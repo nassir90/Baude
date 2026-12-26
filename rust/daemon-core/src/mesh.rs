@@ -489,6 +489,7 @@ impl Mesh {
         let (tokens, isolated) = {
             let deciders = host.fixed.deciders.published();
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             mesh.say(|own| own.deciders = deciders);
             (mesh.configured.keys().copied().collect::<Vec<_>>(), mesh.isolated)
         };
@@ -504,6 +505,7 @@ impl Mesh {
     /// Where this host takes links straight from other members now: said to all of them.
     pub(crate) fn listening(host: &Host, addresses: Vec<String>) {
         let mut mesh = host.fixed.mesh.state();
+        let mesh = &mut *mesh;
         if mesh.addresses != addresses {
             mesh.addresses = addresses;
             mesh.publish();
@@ -557,6 +559,7 @@ impl Mesh {
                 return;
             };
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             if host.fixed.stopped.is_set() {
                 return;
             }
@@ -703,6 +706,7 @@ impl Mesh {
 
     pub fn discover(host: &Host) {
         let mut mesh = host.fixed.mesh.state();
+        let mesh = &mut *mesh;
         if host.fixed.stopped.is_set() || mesh.isolated {
             return;
         }
@@ -1357,6 +1361,7 @@ impl Mesh {
     pub fn change(host: &Host, request: &baude_wire::Request) -> baude_wire::Outgoing {
         use baude_wire::Request as Q;
         let mut mesh = host.fixed.mesh.state();
+        let mesh = &mut *mesh;
         let dir = host.fixed.dir.clone();
         let req = request.req().cloned().map(Some);
         let (op, given_where, given_id) = match request {
@@ -1499,6 +1504,7 @@ impl Mesh {
         let req = j.req.clone();
         let result = {
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             let dir = host.fixed.dir.clone();
             match peer.as_ref() {
                 None => Err("no host given".to_owned()),
@@ -1540,6 +1546,7 @@ impl Mesh {
         'tries: loop {
             let (places, direct, active, wake, anew, member) = {
                 let mut mesh = host.fixed.mesh.state();
+                let mesh = &mut *mesh;
                 if host.fixed.stopped.is_set() {
                     return;
                 }
@@ -1573,6 +1580,7 @@ impl Mesh {
             if direct && std::mem::take(&mut first) {
                 let left = {
                     let mut mesh = host.fixed.mesh.state();
+                    let mesh = &mut *mesh;
                     let b = mesh
                         .backoffs
                         .entry(member.clone().unwrap_or_default())
@@ -1589,6 +1597,7 @@ impl Mesh {
             // for it, when others failed otherwise)
             let (skip, only, changes) = {
                 let mut mesh = host.fixed.mesh.state();
+                let mesh = &mut *mesh;
                 if direct {
                     let b = mesh
                         .backoffs
@@ -1651,6 +1660,7 @@ impl Mesh {
                             // (a .local name, mostly a guess, that didn't resolve on this network: not again till it
                             // changes)
                             let mut mesh = host.fixed.mesh.state();
+                            let mesh = &mut *mesh;
                             if let Some(b) = member
                                 .as_deref()
                                 .and_then(|m| mesh.backoffs.get_mut(m))
@@ -1682,6 +1692,7 @@ impl Mesh {
                 })
             {
                 let mut mesh = host.fixed.mesh.state();
+                let mesh = &mut *mesh;
                 let local = host.fixed.id.clone();
                 let name = mesh.name(&local, &host.fixed.name, member);
                 eprintln!("mesh: no link straight to {name}: {refusal}");
@@ -1702,6 +1713,7 @@ impl Mesh {
                 .collect();
             let wait = {
                 let mut mesh = host.fixed.mesh.state();
+                let mesh = &mut *mesh;
                 let Some(out) = mesh.configured.get_mut(&token) else {
                     return;
                 };
@@ -1834,6 +1846,7 @@ impl Mesh {
         };
         let hello = {
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             let member = peer.id.as_str();
             if member == host.fixed.id {
                 return Err("that's this host".into());
@@ -1883,6 +1896,7 @@ impl Mesh {
         };
         {
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             let dir = host.fixed.dir.clone();
             if !mesh
                 .configured
@@ -1924,6 +1938,7 @@ impl Mesh {
         let (close, mut closed) = watch::channel(false);
         let token = {
             let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             let id = peer.id.as_str();
             if host.fixed.stopped.is_set() || mesh.inactive.contains(id) {
                 return;
@@ -2002,6 +2017,7 @@ impl Mesh {
             }) => {}
         }
         let mut mesh = host.fixed.mesh.state();
+        let mesh = &mut *mesh;
         if mesh.links.remove(&token).is_some() {
             let detail = format!("the link to {} dropped", peer.name.as_deref().unwrap_or_default());
             mesh.tunnels.unlink(token, &detail);
@@ -2069,7 +2085,7 @@ impl Mesh {
                     _ => None,
                 })
                 .collect();
-            let _ = mesh.pin(&host.fixed.dir, &hello);
+            let _ = mesh.pin(&me.dir, &hello);
             let info = wire::MemberInfo {
                 id: hello.id,
                 name: hello.name,
@@ -2107,7 +2123,7 @@ impl Mesh {
                 }
             }
             mesh.expire(&local);
-            host.fixed.info_dirty.set();
+            me.info_dirty.set();
             mesh.changed();
         }
     }
@@ -2230,7 +2246,7 @@ impl Mesh {
         sender: Option<wire::Sender>,
         avoid: &BTreeSet<u64>,
     ) -> Result<Opening, NotOpened> {
-        let local = host.fixed.id.clone();
+        let local = self.me.id.clone();
         let name = self.me.name.clone();
         let mesh = self;
         match to {

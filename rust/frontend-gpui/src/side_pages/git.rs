@@ -65,6 +65,8 @@ struct State {
     pulls: ScrollHandle,
     /// The branch list's search.
     search: Option<Entity<InputState>>,
+    /// Where the branches not shown are scrolled to, under those that are.
+    branches: gpui::UniformListScrollHandle,
     /// The commit whose files are all listed (else the first of them).
     all_files: Option<String>,
     diff: dock::DiffView,
@@ -83,6 +85,7 @@ impl Default for State {
             rows: None,
             pulls: ScrollHandle::new(),
             search: None,
+            branches: Default::default(),
             all_files: None,
             diff: dock::DiffView::default(),
             toasts: Vec::new(),

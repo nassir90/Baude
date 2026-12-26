@@ -79,6 +79,11 @@ impl Shell {
         matches!(self.main_tabs.tabs.get(self.main_tabs.at), Some(MainTab::Chat))
     }
 
+    /// Whether the chat's box is drawn: not under a page, the Inbox or another tab.
+    pub(super) fn box_shown(&self) -> bool {
+        self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
+    }
+
     pub(super) fn fixes_tab_shown(&self) -> bool {
         matches!(self.main_tabs.tabs.get(self.main_tabs.at), Some(MainTab::Fixes))
     }

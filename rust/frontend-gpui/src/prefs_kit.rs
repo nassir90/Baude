@@ -555,10 +555,18 @@ impl DrawnFocus {
         let lost = focused.is_none() || !root.contains_focused(window, cx);
         let was = std::mem::replace(&mut self.unseen, lost.then(|| focused.clone()));
         if !lost {
+            // (what has it may go in this very draw, a menu's search as it closes: looked at again once that's done)
+            let root = root.clone();
+            window.defer(cx, move |window, cx| {
+                if !root.contains_focused(window, cx) {
+                    window.refresh();
+                }
+            });
             return false;
         }
         if was.as_ref() != Some(&focused) {
-            window.refresh();
+            // (asked for as it's drawn, a refresh is nothing: once it's done)
+            window.defer(cx, |window, _| window.refresh());
             return false;
         }
         self.unseen = None;
@@ -718,4 +726,45 @@ pub fn meter(fraction: f64, text: impl Into<SharedString>, look: Look) -> Div {
                 .text_color(if frac > 0.12 { look.accent_fg } else { look.fg })
                 .child(text),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, FocusHandle, IntoElement, Render, TestAppContext};
+
+    /// A window with a menu's search open over it, which goes with nothing else redrawn.
+    struct Holder {
+        root: FocusHandle,
+        search: Option<FocusHandle>,
+        drawn: DrawnFocus,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.drawn.lost(&self.root, window, cx) {
+                window.focus(&self.root, cx);
+            }
+            div().size_full().track_focus(&self.root).children(self.search.as_ref().map(|s| div().track_focus(s)))
+        }
+    }
+
+    /// Given a menu's search with the keys, when the menu closes and nothing more happens, then the window has them again.
+    #[gpui::test]
+    fn what_closes_with_the_keys_gives_them_back(cx: &mut TestAppContext) {
+        let (holder, cx) = cx.add_window_view(|window, cx| {
+            let search = cx.focus_handle();
+            window.focus(&search, cx);
+            Holder { root: cx.focus_handle(), search: Some(search), drawn: DrawnFocus::default() }
+        });
+        cx.run_until_parked();
+        let (root, search) = holder.read_with(cx, |h, _| (h.root.clone(), h.search.clone().unwrap()));
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        holder.update(cx, |h, cx| {
+            h.search = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| root.is_focused(window)));
+    }
 }

@@ -1,5 +1,5 @@
-//! What lets a Bot reach this process's terminals: a Unix
-//! socket of this process's own (`<runtime>/multiplex/<pid>.sock`), a request a line of JSON, its answer a line of
+//! What lets a Bot reach this process's terminals: a socket of this process's own (`<runtime>/multiplex/<pid>.sock`, on
+//! Windows a pipe: baude_pipe::terminals_socket), a request a line of JSON, its answer a line of
 //! JSON. The host process passes a Bot's terminal tools on to it. A terminal's id is this
 //! process's pid and its number here ("4711.2"), so a request finds its process by the id alone.
 //!
@@ -29,56 +29,11 @@ pub const WAIT_MOST_S: f64 = 120.0;
 /// Lines kept above the screen.
 pub const SCROLLBACK: i64 = 10000;
 
-/// The folder the processes' sockets are in: beside the host process's own, or one of this user's own in /tmp where
-/// that is too long a path for a socket.
-pub fn folder() -> std::io::Result<PathBuf> {
-    let base = crate::connection::runtime_dir()?.join("multiplex");
-    let base = if base.join("4194304.sock").as_os_str().len() > 100 {
-        let uid = uid();
-        PathBuf::from("/tmp").join(format!("multiplex-{uid}"))
-    } else {
-        own_dir(&crate::connection::runtime_dir()?)?;
-        base
-    };
-    own_dir(&base)?;
-    Ok(base)
-}
-
-#[cfg(unix)]
-fn uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
-
-#[cfg(not(unix))]
-fn uid() -> u32 {
-    0
-}
-
-/// A folder this user's alone (made if it isn't there).
-fn own_dir(path: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.is_dir() || meta.uid() != uid() {
-            return Err(std::io::Error::other(format!(
-                "{} isn't a folder of this user's own",
-                path.display()
-            )));
-        }
-        if meta.mode() & 0o077 != 0 {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    Ok(())
-}
-
+/// Where the process pid takes Bots' requests.
 pub fn socket_path(pid: u32) -> std::io::Result<PathBuf> {
-    Ok(folder()?.join(format!("{pid}.sock")))
+    baude_pipe::terminals_socket(&crate::connection::runtime_dir()?, pid)
 }
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AskReply<Res> {
@@ -87,7 +42,6 @@ enum AskReply<Res> {
 }
 
 /// msg to the process listening at path: its answer (Err with what went wrong, or what it said did).
-#[cfg(unix)]
 pub fn ask<Req: Serialize, Res: DeserializeOwned>(
     path: &Path,
     msg: &Req,
@@ -105,7 +59,6 @@ pub fn ask<Req: Serialize, Res: DeserializeOwned>(
     }
 }
 
-#[cfg(unix)]
 #[derive(Serialize)]
 struct InfoReq {
     op: &'static str,
@@ -119,7 +72,6 @@ pub struct InfoReply {
     pub opens: bool,
 }
 
-#[cfg(unix)]
 #[derive(Serialize)]
 struct OpenReq<'a> {
     op: &'static str,
@@ -130,43 +82,31 @@ struct OpenReq<'a> {
 }
 
 /// Each process listening here that opens terminals in a window (Multiplex's): its socket.
-#[cfg(unix)]
 pub fn openers() -> Vec<PathBuf> {
-    let Ok(dir) = folder() else { return Vec::new() };
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
+    let there = crate::connection::runtime_dir().and_then(|runtime| baude_pipe::terminals_sockets(&runtime)).unwrap_or_default();
+    there
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sock"))
-        .collect();
-    names.sort();
-    names
-        .into_iter()
-        .filter(|path| {
-            if path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse::<u32>().ok())
-                == Some(std::process::id())
-            {
+        .filter(|(pid, path)| {
+            if *pid == std::process::id() {
                 return false;
             }
             match ask::<_, InfoReply>(path, &InfoReq { op: "info" }, Duration::from_secs(3)) {
                 Ok(info) => info.opens,
                 Err(_) => {
-                    if std::os::unix::net::UnixStream::connect(path).is_err() {
+                    // (a pipe goes with its process: nothing's left of it)
+                    #[cfg(unix)]
+                    if !baude_pipe::answers(path) {
                         let _ = std::fs::remove_file(path);
                     }
                     false
                 }
             }
         })
+        .map(|(_, path)| path)
         .collect()
 }
 
 /// A new tab for argv in cwd in a Multiplex window already running here: true if one took it.
-#[cfg(unix)]
 pub fn hand_over(argv: Option<&[String]>, cwd: &Path, title: Option<&str>) -> bool {
     let msg = OpenReq {
         op: "open",
@@ -341,13 +281,7 @@ impl Request {
             },
             "open" => {
                 let argv = match msg.argv {
-                    None => msg.command.map(|c| {
-                        let shell = std::env::var("SHELL")
-                            .ok()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("/bin/sh".into());
-                        vec![shell, "-lc".into(), c]
-                    }),
+                    None => msg.command.map(|c| baude_children::shell::running(&c)),
                     Some(ArgvArg::List(items)) => Some(items),
                     Some(ArgvArg::Invalid(_)) => return Err("argv is a list of strings".into()),
                 };
@@ -430,8 +364,8 @@ impl Request {
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~") {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-            crate::folders::home().join(rest.trim_start_matches('/'))
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            crate::folders::home().join(rest.trim_start_matches(std::path::is_separator))
         }
         _ => PathBuf::from(path),
     }

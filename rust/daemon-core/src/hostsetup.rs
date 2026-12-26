@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use baude_wire::{Outgoing, Request};
 
-use crate::{given, server::{Host, Req, Sender, Server, denied, failed}, transcriptline::Line};
+use crate::{given, outbox::Answerer, server::{Host, Req, Sender, Server, denied, failed}, transcriptline::Line};
 
 /// The access rule a request's checked for.
 fn rule(request: &Request) -> Option<&'static str> {
@@ -98,10 +98,7 @@ pub(crate) fn handle(
     let tx: Sender = server.connections[&conn].tx.clone();
     Some(match request {
         Request::Deps(_) => {
-            // (on a blocking task of its own, as Ollama's asked and gh run)
-            later(tx, req.clone(), move || {
-                Ok(wire::DepsReply { req, deps: Some(crate::deps::report()), ..Default::default() }.into())
-            });
+            deps(tx.answerer(), req);
             None
         }
         Request::TrustFolder(asked) => Some(crate::claudetrust::handle(server, asked)),
@@ -109,7 +106,7 @@ pub(crate) fn handle(
         Request::Login(asked) => crate::accounts::login(host, server, conn, asked),
         Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
         Request::Themes(_) | Request::ThemeFile(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) => {
-            crate::themes::answer(tx, request.clone());
+            crate::themes::answer(tx.answerer(), request.clone());
             None
         }
         Request::Catalogue(asked) => {
@@ -119,27 +116,12 @@ pub(crate) fn handle(
             {
                 return Some(Some(denied(req, "manage_read").into()));
             }
-            // (each chat's folder as it's written, resolved on disk off the lock: a path's every part looked up, for
-            // every chat, held the host's lock up to 86 ms: BaudeInternal#618)
-            let cwds: Vec<String> = server
-                .sessions
-                .values()
-                .map(|s| s.meta.cwd.clone())
-                .filter(|c| !c.is_empty())
-                .collect();
+            let cwds = server.sessions.values().map(|s| s.meta.cwd.clone()).collect();
             let (kube, dbs) = (
                 server.allowed(conn, "kube_read", None),
                 server.allowed(conn, "databases", None),
             );
-            let asked = asked.clone();
-            later(tx, req.clone(), move || {
-                let folders: Vec<std::path::PathBuf> =
-                    cwds.iter().map(|c| crate::state::real(std::path::Path::new(c))).collect();
-                let mut got =
-                    crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, kube, dbs);
-                got.req = req;
-                Ok(got.into())
-            });
+            catalogue(tx.answerer(), asked.clone(), cwds, (kube, dbs));
             None
         }
         Request::UpdateNow(_) => {
@@ -176,7 +158,7 @@ pub(crate) fn handle(
         Request::TelemetrySet(set) => {
             // (any head's, from anywhere in the mesh: on a blocking task of its own)
             let (telemetry, set) = (telemetry(server), set.clone());
-            later(tx, req, move || {
+            later(tx.answerer(), req, move || {
                 let state = telemetry.set(&set).map_err(|e| crate::state::os_text(&e, None))?;
                 Ok(wire::TelemetrySetReply { req: Some(set.req.clone().flatten()), state, ..Default::default() }.into())
             });
@@ -191,7 +173,7 @@ pub(crate) fn handle(
                 server.dir.clone(),
                 server.sessions.values().filter(|s| !s.keeps_transcript()).map(|s| s.transcript_finder(&server.dir)).collect(),
             );
-            later(tx, req, move || {
+            later(tx.answerer(), req, move || {
                 let reply = telemetry.read(&read, &host_id, || crate::providers::local_models(&chats));
                 let disk = crate::diskuse::latest(dir, transcripts);
                 Ok(wire::TelemetryReadReply { req: Some(read.req.clone().flatten()), disk: Some(disk), ..reply }.into())
@@ -202,11 +184,31 @@ pub(crate) fn handle(
     })
 }
 
-/// answer() sent on tx from a blocking task of its own (Err: what went wrong, as the error to the request req).
-pub(crate) fn later(tx: Sender, req: Req, answer: impl FnOnce() -> Result<Outgoing, String> + Send + 'static) {
+/// deps' answer: made on a blocking task of its own, as Ollama's asked and gh run.
+pub(crate) fn deps(to: Answerer, req: Req) {
+    later(to, req.clone(), move || {
+        Ok(wire::DepsReply { req, deps: Some(crate::deps::report()), ..Default::default() }.into())
+    });
+}
+
+/// catalogue's answer, for a host whose chats are in the folders cwds; kube and dbs: whether who asks may see its
+/// clusters and databases. (Each folder's resolved on disk here, never under the host's lock: a path's every part
+/// looked up, for every chat, held it up to 86 ms: BaudeInternal#618)
+pub(crate) fn catalogue(to: Answerer, asked: wire::Catalogue, cwds: Vec<String>, (kube, dbs): (bool, bool)) {
+    let req = Some(asked.req.clone().flatten());
+    later(to, req.clone(), move || {
+        let folders: Vec<std::path::PathBuf> =
+            cwds.iter().filter(|c| !c.is_empty()).map(|c| crate::state::real(std::path::Path::new(c))).collect();
+        let mut got = crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, kube, dbs);
+        got.req = req;
+        Ok(got.into())
+    });
+}
+
+/// answer() sent to who asked from a blocking task of its own (Err: what went wrong, as the error to the request req).
+pub(crate) fn later(to: Answerer, req: Req, answer: impl FnOnce() -> Result<Outgoing, String> + Send + 'static) {
     tokio::task::spawn_blocking(move || {
-        let said = answer().unwrap_or_else(|e| failed(req, e).into());
-        crate::server::send_on(&tx, said);
+        let _ = to.send(answer().unwrap_or_else(|e| failed(req, e).into()));
     });
 }
 

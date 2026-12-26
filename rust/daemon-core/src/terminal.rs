@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     outbox::Answerer,
-    server::{Host, Req, Server},
+    server::{Req, Server},
     state::{expand, home},
 };
 
@@ -246,23 +246,6 @@ fn query_at(d: &[u8]) -> Option<usize> {
 
 fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
-}
-
-/// A terminal request of one of this machine's own apps (whom every access rule lets), taken without the host's lock.
-/// Whether it was one.
-pub(crate) fn own(host: &Host, to: &Answerer, conn: u64, msg: &serde_json::Value) -> bool {
-    if !msg["op"].as_str().is_some_and(|op| op.starts_with("terminal")) {
-        return false;
-    }
-    let Ok(request) = baude_wire::Request::decode(msg) else { return false };
-    // (the host going: dispatch takes nothing more)
-    if !takes(&request) || host.fixed.stopped.is_set() {
-        return false;
-    }
-    if let Some(bad) = take(&host.fixed.terminals, &host.fixed.stopped, to, conn, &request) {
-        let _ = to.send(crate::server::failed(Some(request.req().cloned()), bad));
-    }
-    true
 }
 
 /// Is a request one of the terminals'?

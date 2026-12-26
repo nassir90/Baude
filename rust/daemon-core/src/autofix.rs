@@ -15,7 +15,6 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::{
     server::{Host, Server},
@@ -721,8 +720,7 @@ fn send(server: &mut Server, sid: &str) {
     if af.waiting.is_empty() || server.sessions.get(sid).is_some_and(|s| crate::sessions::queue_paused(&server.dir, s)) {
         return;
     }
-    let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
-                         "message": {"role": "user", "content": told(&af, &af.waiting)}});
+    let message = crate::agentmsg::input::ToAgent::user(crate::state::new_id(), told(&af, &af.waiting)).line();
     let from = sender(server);
     let Some(destination) = server.sessions.get(sid) else { return };
     let sent = af.writer.as_ref().unwrap_or(&crate::agent_access::Writer::Unknown)
@@ -965,6 +963,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_failed_jobs_log_is_found_by_its_page_and_said_by_its_end() {

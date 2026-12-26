@@ -24,6 +24,7 @@ use crate::{
     mesh::{clean_sender, relay_sender},
     server::{Server, denied, req_of},
     state::*,
+    transcriptline::{Content, Line},
 };
 
 #[derive(Debug)]
@@ -101,7 +102,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     match request {
         Request::Start(s) => return Some(start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))),
         Request::ReadFile(asked) => return read_file(server, conn, asked),
-        Request::Circumvent(c) => return Some(crate::circumvent::op(server, conn, c, msg)),
+        Request::Circumvent(c) => return Some(crate::circumvent::op(server, conn, c)),
         _ => {}
     }
     let Some(sid) = request.session() else {
@@ -173,13 +174,6 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
         _ => {}
     }
     result
-}
-
-fn display(value: &Value) -> String {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| crate::text::json_str(value))
 }
 
 /// The program a model runs on: claude, codex, antigravity, apple, or pi (models::model_program also knows the MLX
@@ -2322,7 +2316,7 @@ fn input(
             }
             if kind == "apply_flag_settings" {
                 if let Some(effort) = &req.settings.effort_level {
-                    session.meta.effort = effort.as_ref().and_then(Value::as_str).map(str::to_owned);
+                    session.meta.effort = effort.0.clone();
                 }
                 if let Some(fast) = &req.settings.fast_mode {
                     session.meta.fast = *fast == Some(true) && matches!(program(session.meta.model.as_deref()), "claude" | "codex");
@@ -2519,7 +2513,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 let held = Held::of(msg.clone());
                 let request = &held.asked;
                 if request.subtype.as_deref() != Some("can_use_tool") {
-                    let error = format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]));
+                    let error = format!("baude-server: unsupported {}", request.subtype.as_deref().unwrap_or("null"));
                     proc.send(Out::refused(held.id, error).line());
                 } else if request.tool_name.as_deref().is_some_and(|tool| {
                     let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
@@ -2848,14 +2842,8 @@ fn note_written(dir: &Path, session: &mut Session) {
 
 /// A chat's size from its transcript as it is now: (bytes, messages, images).
 pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
-    fn images(content: &Value) -> u64 {
-        content
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b.is_object())
-            .map(|b| u64::from(b["type"] == "image") + images(&b["content"]))
-            .sum()
+    fn images(content: &Content) -> u64 {
+        content.blocks().iter().map(|b| u64::from(b.is("image")) + images(&b.content)).sum()
     }
     let Some(path) = path.filter(|p| p.exists()) else {
         return Ok((0, 0, 0));
@@ -2865,32 +2853,21 @@ pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     let mut replies = BTreeSet::new();
     let mut lines = FileLines::open(path, 0)?;
     while let Some(line) = lines.next() {
-        let Ok(d) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
+        let Some(line) = Line::of(String::from_utf8_lossy(line).as_bytes()) else {
             continue;
         };
-        let kind = d["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) || truthy(&d["turnCompanion"]) || truthy(&d["isCompactSummary"]) {
+        if !(line.is("user") || line.is("assistant")) || line.claudes_own() {
             continue;
         }
-        let content = &d["message"]["content"];
+        let content = &line.message.content;
         pictures += images(content);
-        if kind == "assistant" {
-            let mid = if truthy(&d["message"]["id"]) {
-                &d["message"]["id"]
-            } else {
-                &d["uuid"]
-            };
-            if replies.insert(mid.to_string()) {
+        if line.is("assistant") {
+            // (a reply's blocks come a line each, under its one id)
+            if replies.insert(line.message.id.or(line.uuid)) {
                 messages += 1;
             }
-        } else if content.as_str().is_some_and(|t| !baude_wire::is_image_scale_note(t))
-            || content.as_array().is_some_and(|c| {
-                c.iter().any(|b| match b["type"].as_str() {
-                    Some("image") => true,
-                    Some("text") => !baude_wire::is_image_scale_note(b["text"].as_str().unwrap_or_default()),
-                    _ => false,
-                })
-            })
+        } else if content.blocks().iter().any(|b| b.is("image"))
+            || content.texts().iter().any(|t| !baude_wire::is_image_scale_note(t))
         {
             messages += 1;
         }
@@ -2900,6 +2877,16 @@ pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
 
 /// What a claude asked to rename its session is given to answer: then it's done without it.
 const RENAME_S: u64 = 15;
+
+/// A chat's title as Claude Code writes it in its transcript.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TitleLine<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    custom_title: &'a str,
+    session_id: &'a str,
+}
 
 /// A session's title, as Claude Code keeps it: by_claude, its claude wrote it in its transcript; else the record
 /// claude writes for a rename, put in its transcript here; the server's own for a transcript it keeps.
@@ -2920,11 +2907,7 @@ fn write_title(
             .unwrap_or(session.session_id())
             .to_owned();
         let mut file = OpenOptions::new().append(true).open(path)?;
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"custom-title","customTitle":title,"sessionId":cli})
-        )?;
+        writeln!(file, "{}", serde_json::to_string(&TitleLine { kind: "custom-title", custom_title: title, session_id: &cli })?)?;
         if session.process.is_none() {
             session.meta.written = Some(fs::metadata(path)?.len());
         }
@@ -3534,25 +3517,40 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
     out
 }
 
+/// What asks an Emission for its page's frames.
+#[derive(serde::Serialize)]
+struct Watch {
+    op: &'static str,
+    from_pane: bool,
+    max_w: u32,
+    max_h: u32,
+}
+
+/// A frame it sends (no jpeg: another message of its).
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Frame {
+    #[serde(deserialize_with = "given::string")]
+    jpeg: Option<String>,
+    #[serde(deserialize_with = "given::whole")]
+    w: Option<i64>,
+    #[serde(deserialize_with = "given::whole")]
+    h: Option<i64>,
+}
+
 /// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most. Blocks its thread, one
 /// of the runtime's for that.
 fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let first = async {
         let mut sock = crate::platform::connect_local(path).await.ok()?;
-        let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
-        sock.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+        let ask = serde_json::to_string(&Watch { op: "watch", from_pane: false, max_w: PEEK_W, max_h: PEEK_H }).ok()?;
+        sock.write_all((ask + "\n").as_bytes()).await.ok()?;
         let mut reader = BufReader::new(sock.take(8 << 20));
         let mut line = Vec::new();
         while reader.read_until(b'\n', &mut line).await.ok()? > 0 {
-            if let Ok(said) = serde_json::from_slice::<Value>(&line)
-                && let Some(jpeg) = said["jpeg"].as_str()
-            {
-                return Some(wire::PeekReplyBrowser {
-                    jpeg: jpeg.to_owned(),
-                    w: said["w"].as_i64().map(Into::into),
-                    h: said["h"].as_i64().map(Into::into),
-                });
+            if let Some(given::Object(Frame { jpeg: Some(jpeg), w, h })) = given::parse(&line) {
+                return Some(wire::PeekReplyBrowser { jpeg, w: w.map(Into::into), h: h.map(Into::into) });
             }
             line.clear();
         }
@@ -4013,6 +4011,27 @@ mod tests {
         ] {
             assert!(widens(&start(wide.clone())), "{wide}");
         }
+    }
+
+    #[test]
+    fn a_chats_size_counts_its_messages_and_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let note = "[Image: original 10x10, displayed at 5x5. Multiply coordinates by 2 to map to original image.]";
+        fs::write(&path, format!(r#"{{"type":"user","message":{{"content":"hi"}}}}
+{{"type":"assistant","uuid":"u1","message":{{"id":"m1","content":[{{"type":"text","text":"a"}}]}}}}
+{{"type":"assistant","uuid":"u2","message":{{"id":"m1","content":[{{"type":"tool_use","id":"t"}}]}}}}
+{{"type":"assistant","uuid":"u3","message":{{"content":"b"}}}}
+{{"type":"user","message":{{"content":[{{"type":"tool_result","content":[{{"type":"image"}},{{"type":"image"}}]}}]}}}}
+{{"type":"user","message":{{"content":[{{"type":"image"}}]}}}}
+{{"type":"user","message":{{"content":"{note}"}}}}
+{{"type":"user","isMeta":true,"message":{{"content":[{{"type":"image"}}]}}}}
+["user"]
+not JSON
+"#)).unwrap();
+        let (_, messages, pictures) = chat_size(Some(&path)).unwrap();
+        assert_eq!((messages, pictures), (4, 3));
+        assert_eq!(chat_size(None).unwrap(), (0, 0, 0));
     }
 
     /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,

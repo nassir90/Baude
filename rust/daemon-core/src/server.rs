@@ -1122,7 +1122,7 @@ fn restored(
         Ok(None) => true,
         Ok(Some(branch)) => {
             eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
-            let note = claude(sid, &crate::worktree::note(cwd, &branch));
+            let note = own(sid, &crate::worktree::note(cwd, &branch));
             let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
                 s.viewers
                     .iter()

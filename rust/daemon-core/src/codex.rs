@@ -15,6 +15,7 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
+    agentmsg::HeadSaid,
     agentmsg::out::{
         Answer, Applied, AssistantMessage, Block, CanUseTool, CompactMetadata, ContextUsage,
         ControlResponse, ImageData, MessageHead, Out, ResultBlock, RpcId, StreamEvent, System,
@@ -514,6 +515,22 @@ fn log_record(line: &str) -> Option<(String, String, Map<String, Value>)> {
         .and_then(|f| f.get().cloned())
         .unwrap_or_default();
     Some((level, target, fields))
+}
+
+/// What was said in a voice call, as Codex takes it into the thread.
+#[derive(Serialize)]
+struct VoiceItem {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    role: Option<String>,
+    content: [VoiceText; 1],
+}
+
+#[derive(Serialize)]
+struct VoiceText {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: Option<String>,
 }
 
 /// An HTTP error's JSON body, as an error message quotes it.
@@ -2566,7 +2583,7 @@ pub(crate) struct CodexWire {
     pending: HashMap<u64, Pending>,
     asks: HashMap<String, (RpcId, Approval)>, // (its request's id, as text → (that id, what it asked))
     inputs: VecDeque<UserIn>,
-    voice_history: Vec<Value>,
+    voice_history: Vec<VoiceItem>,
     context_usage: Option<ContextUsage>,
     last_text: String,
     streams: HashMap<String, u64>,
@@ -3746,9 +3763,9 @@ impl Wire for CodexWire {
     /// (Claude Code's stream-json as the host sends it: any JSON, the agent's own protocol)
     fn input(&mut self, msg: Value, io: &mut Io) {
         if msg["type"] == "realtime_message" {
-            let kind = if msg["role"] == "assistant" { "output_text" } else { "input_text" };
-            self.voice_history.push(json!({"type":"message","role":msg["role"],
-                "content":[{"type":kind,"text":msg["text"]}]}));
+            let HeadSaid { role, text, .. } = HeadSaid::of(&msg);
+            let kind = if role.as_deref() == Some("assistant") { "output_text" } else { "input_text" };
+            self.voice_history.push(VoiceItem { kind: "message", role, content: [VoiceText { kind, text }] });
             self.advance(io);
             return;
         }

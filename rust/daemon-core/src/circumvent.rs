@@ -6,7 +6,6 @@
 //! follows: waits.rs).
 
 use baude_wire::{Outgoing, types as wire};
-use serde_json::Value;
 
 use crate::access::Level;
 use crate::{
@@ -19,15 +18,15 @@ use crate::{
 const INPUT_MOST: usize = 6000;
 
 /// circumvent: the chat it's handed to started, or why not.
-pub(crate) fn op(server: &mut Server, conn: u64, asked: &wire::Circumvent, msg: &Value) -> Outgoing {
+pub(crate) fn op(server: &mut Server, conn: u64, asked: &wire::Circumvent) -> Outgoing {
     let req = asked.req.clone();
-    match run(server, conn, asked, msg) {
+    match run(server, conn, asked) {
         Ok(out) => out,
         Err(why) => crate::server::failed(req, why).into(),
     }
 }
 
-fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -> Result<Outgoing, String> {
+fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent) -> Result<Outgoing, String> {
     let sid = asked.session.clone();
     let Some(source) = server.sessions.get(&sid) else {
         return Err(format!("no session {sid}"));

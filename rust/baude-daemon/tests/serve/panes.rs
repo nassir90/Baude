@@ -112,38 +112,39 @@ fn a_pane_is_shown_a_bots_browser_and_says_it_has_each_frame() {
     let (over, watch_over) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for stream in browser.incoming() {
-            let mut to = stream.unwrap();
-            let mut from = BufReader::new(to.try_clone().unwrap()).lines();
-            let asked: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
-            if asked["op"] != "watch" {
-                writeln!(to, "{}", json!({"ok": true})).unwrap();
-                continue;
-            }
-            let mut frame = 0;
-            loop {
-                frame += 1;
-                writeln!(to, "{}", json!({"frame": frame, "w": 4, "h": 2, "jpeg": "AAAA"})).unwrap();
-                let Some(Ok(said)) = from.next() else { break };
-                assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["ack"], frame, "{said}");
-            }
-            let _ = over.send(frame);
+            let (mut to, over) = (stream.unwrap(), over.clone());
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(to.try_clone().unwrap()).lines();
+                let asked: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
+                if asked["op"] != "watch" {
+                    writeln!(to, "{}", json!({"ok": true})).unwrap();
+                    return;
+                }
+                let mut frame = 1;
+                // (a watch that's refused is closed at once)
+                while writeln!(to, "{}", json!({"frame": frame, "w": 4, "h": 2, "jpeg": "AAAA"})).is_ok() {
+                    let Some(Ok(said)) = from.next() else { break };
+                    assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["ack"], frame, "{said}");
+                    frame += 1;
+                }
+                let _ = over.send(frame);
+            });
         }
     });
     let mut pane = App::new(&socket);
     pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 1}));
     // (asked twice at once: one watch, and the other refused)
     pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 2}));
-    let mut said = [pane.told(&["emission_watching", "error"]), pane.told(&["emission_watching", "error"])];
+    let any = ["emission_frame", "emission_watching", "error"];
+    let mut said = [pane.told(&any), pane.told(&any), pane.told(&any)];
     said.sort_by_key(|said| said["op"].to_string());
-    assert_eq!([&said[0]["op"], &said[1]["op"]], ["emission_watching", "error"], "{said:?}");
+    assert_eq!([&said[0]["op"], &said[1]["op"], &said[2]["op"]], any, "{said:?}");
+    // (another once it's shown: refused, the first going on)
+    pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 3}));
+    assert_eq!(pane.next("error")["req"], 3);
     for frame in 1..=20 {
-        let shown = pane.next("emission_frame");
+        let shown = if frame == 1 { said[0].clone() } else { pane.next("emission_frame") };
         assert_eq!(shown["frame"], frame, "{shown}");
-        if frame == 1 {
-            // (another once it's shown: refused, the first going on)
-            pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 3}));
-            assert_eq!(pane.next("error")["req"], 3);
-        }
         pane.say(json!({"op": "emission_watch_say", "line": {"ack": frame}}));
     }
     // (its pane gone with a frame not said to be had, so no other's sent: the browser's told, as its line closes)

@@ -242,6 +242,17 @@ fn an_app_reads_tasks_as_a_chats_own_tools_do() {
     for none in [json!({"op": "task", "session": bot, "id": "none"}), json!({"op": "task_run", "session": bot, "run": "none"})] {
         assert_eq!(same(none)["op"], "error");
     }
+    // (one stopped as it goes)
+    let long = act(json!({"op": "run_task", "session": bot, "script": "sleep 60", "runtime": "shell", "name": "Long"}));
+    let long = json!({"op": "task_run", "session": bot, "run": long["run"]["id"]});
+    assert_eq!(same(long.clone())["run"]["status"], "running");
+    act(json!({"op": "task_stop", "session": bot, "run": long["run"]}));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while act(long.clone())["run"]["status"] == "running" {
+        assert!(std::time::Instant::now() < end, "not stopped");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(same(long)["run"]["status"], "stopped");
     // (its Bot renamed, so its folder's elsewhere: still read)
     let renamed = act(json!({"op": "rename", "session": bot, "title": "Potter"}));
     assert_ne!(renamed["op"], "error", "{renamed}");

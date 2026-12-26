@@ -117,10 +117,11 @@ impl Seen {
 
     /// The run rid's log's last limit lines (those that are its lines).
     pub(super) fn read_log(&self, rid: &str, limit: usize) -> Vec<wire::TaskLogLine> {
-        let Ok(text) = fs::read_to_string(self.folder.join("runs").join(format!("{rid}.log")))
-        else {
+        let Ok(text) = fs::read(self.folder.join("runs").join(format!("{rid}.log"))) else {
             return Vec::new();
         };
+        // (its last line may be half written: not one of its lines yet)
+        let text = String::from_utf8_lossy(&text);
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         lines[lines.len().saturating_sub(limit)..]
             .iter()
@@ -225,10 +226,10 @@ impl Store {
         Arc::make_mut(&mut self.change().tasks)
     }
 
-    /// A task's trigger, as it is now (if it has it still).
-    pub(super) fn set_trigger(&mut self, tid: &str, trigger: KeptTrigger) {
+    /// A task's trigger at, as it is now (if it's there still). By its place: nothing keeps two from having one id.
+    pub(super) fn set_trigger(&mut self, tid: &str, at: usize, trigger: KeptTrigger) {
         let Some(i) = self.find(tid) else { return };
-        if let Some(at) = self.tasks[i].triggers.iter().position(|t| t.id == trigger.id) {
+        if self.tasks[i].triggers.get(at).is_some_and(|t| t.id == trigger.id) {
             self.tasks_mut()[i].triggers[at] = trigger;
         }
     }

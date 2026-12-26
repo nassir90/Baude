@@ -94,10 +94,22 @@ fn tasks(host: &Host, to: &Answerer, request: &Request) -> bool {
         return false;
     };
     let folder = crate::state::bot_dir(&host.fixed.dir, &chat).join("tasks");
-    let Some(seen) = host.fixed.tasks.get(&chat.id).filter(|seen| seen.folder == folder) else { return false };
-    let request = request.clone();
+    let Some(mut seen) = host.fixed.tasks.get(&chat.id).filter(|seen| seen.folder == folder) else { return false };
+    let (request, tasks, deleting) = (request.clone(), host.fixed.tasks.clone(), host.fixed.deleting.clone());
     made(to, move || {
-        seen.answer(&chat.id, chat.bot_name(), &request).expect("one of those that only read")
+        let mut again = 3;
+        loop {
+            let answer = seen.answer(&chat.id, chat.bot_name(), &request).expect("one of those that only read");
+            if deleting.has(&chat.id) {
+                let why = format!("session {} is being deleted", chat.id);
+                return crate::server::failed(Some(request.req().cloned()), why).into();
+            }
+            // (read again if they changed meanwhile: its script or its log may have gone as it was read)
+            match tasks.get(&chat.id) {
+                Some(now) if again > 0 && !std::sync::Arc::ptr_eq(&now, &seen) => (seen, again) = (now, again - 1),
+                _ => return answer,
+            }
+        }
     });
     true
 }

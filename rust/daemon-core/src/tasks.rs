@@ -3329,12 +3329,12 @@ fn due(server: &mut Server) {
         let mut new_polls = Vec::new();
         for task in st.tasks.iter().filter(|t| !t.paused) {
             let tid = task.id.clone();
-            for t in &task.triggers {
+            for (place, t) in task.triggers.iter().enumerate() {
                 if t.kind == wire::TaskTriggerKind::Schedule && let Some(next) = t.next {
                     if next <= at {
                         let payload: Event = [("time".to_owned(), iso_minutes(at))].into_iter().collect();
                         let t = KeptTrigger { fired: Some(at), next: Some(next_run(t, at)), ..t.clone() };
-                        fire.push((tid.clone(), t, payload));
+                        fire.push((tid.clone(), place, t, payload));
                     }
                 } else if t.kind == wire::TaskTriggerKind::GitPush {
                     let trid = t.id.clone();
@@ -3352,13 +3352,13 @@ fn due(server: &mut Server) {
             }
         }
         let fired = !fire.is_empty();
-        for (tid, trigger, _) in &fire {
-            st.set_trigger(tid, trigger.clone());
+        for (tid, place, trigger, _) in &fire {
+            st.set_trigger(tid, *place, trigger.clone());
         }
         for key in new_polls {
             server.tasks.polled.insert(key, at);
         }
-        for (tid, trigger, payload) in fire {
+        for (tid, place, trigger, payload) in fire {
             let Some(mut s) = server.sessions.remove(&sid) else {
                 continue;
             };
@@ -3380,7 +3380,7 @@ fn due(server: &mut Server) {
             });
             server.sessions.insert(sid.clone(), s);
             let error = result.and_then(Result::err);
-            server.tasks.stores.get_mut(&sid).unwrap().set_trigger(&tid, KeptTrigger { error, ..trigger });
+            server.tasks.stores.get_mut(&sid).unwrap().set_trigger(&tid, place, KeptTrigger { error, ..trigger });
         }
         if fired && let Some(st) = server.tasks.stores.get(&sid) {
             st.save();
@@ -3415,9 +3415,10 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
             continue;
         };
         let task = st.tasks[i].clone();
-        let Some(trig) = task.triggers.iter().find(|x| x.id == trid) else {
+        let Some(place) = task.triggers.iter().position(|x| x.id == trid) else {
             continue;
         };
+        let trig = &task.triggers[place];
         if trig.seen != t.seen {
             continue;
         }
@@ -3457,7 +3458,7 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
                 trig.error = Some(e);
             }
             let st = server.tasks.stores.get_mut(&sid).unwrap();
-            st.set_trigger(&tid, trig);
+            st.set_trigger(&tid, place, trig);
             st.save();
             server.dirty = true;
         }
@@ -3693,6 +3694,14 @@ mod kept_tests {
         let again = Store::open(folder.clone(), Arc::default());
         assert_eq!(*again.tasks, vec![task]);
         assert_eq!(again.runs.get("r1").map(|r| &**r), Some(&run));
+        // (two triggers with one id: each its own still)
+        let mut two = st.tasks[0].clone();
+        two.id = "t2".into();
+        two.triggers.push(KeptTrigger { every: Some(60), ..two.triggers[0].clone() });
+        st.tasks_mut().push(two.clone());
+        st.set_trigger("t2", 1, KeptTrigger { next: Some(9.0), ..two.triggers[1].clone() });
+        let now = &st.tasks[1].triggers;
+        assert_eq!((now[0].every, now[0].next, now[1].every, now[1].next), (Some(30), Some(1.5), Some(60), Some(9.0)));
         let _ = fs::remove_dir_all(folder);
     }
 }

@@ -30,6 +30,7 @@ use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 
 use crate::{
+    pick_list::{PickList, PickRow},
     prefs_kit::{self as kit, Look, Response},
     resources::{ResCore, ResourcesHost},
     settings_ui::{self, SettingsHost},
@@ -1915,45 +1916,42 @@ pub trait HostPagesOps: HostPagesHost {
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.more_tip", &[])).build(window, cx))
             .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
             .opens_on_press(open, cx.listener(move |this, _, window, cx| {
-                settings_ui::drop_pressed(this, &open_id, window, cx);
+                if settings_ui::drop_pressed(this, &open_id, window, cx) {
+                    *this.settings_had() = window.focused(cx);
+                }
             }));
         let menu = open.then(|| {
-            let mut rows: Vec<AnyElement> = vec![];
-            for (si, section) in card.menu().into_iter().enumerate() {
-                if si > 0 {
-                    rows.push(
-                        div()
-                            .h(px(1.))
-                            .my(px(4.))
-                            .bg(look.border)
-                            .into_any_element(),
-                    );
-                }
-                for item in section {
-                    let (c, action) = (card.clone(), item.action);
-                    rows.push(
-                        kit::option_row(
-                            SharedString::from(format!("{id}-{:?}", item.action)),
-                            item.label.clone(),
-                            None,
-                            item.check == Some(true),
-                            look,
-                        )
-                        .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            *this.settings_drop() = None;
-                            this.card_action(&c, action, window, cx);
-                        }))
-                        .into_any_element(),
-                    );
-                }
-            }
+            let sections = card.menu();
+            let actions: Vec<CardAction> = sections.iter().flatten().map(|item| item.action).collect();
+            let rows = sections.into_iter().enumerate().flat_map(|(si, section)| {
+                section.into_iter().enumerate().map(move |(i, item)| PickRow {
+                    ticked: item.check == Some(true),
+                    ruled: si > 0 && i == 0,
+                    ..PickRow::new(format!("{:?}", item.action), item.label)
+                })
+            });
+            let (me, c) = (cx.entity().downgrade(), card.clone());
+            let shut = me.clone();
+            let ink = crate::model_palette::Ink { fg: look.fg, dim: look.dim };
+            let list = PickList::new(id.clone(), self.res_host_search(), rows.collect(), ink, "", move |key, window, cx| {
+                let Some(action) = actions.iter().copied().find(|a| format!("{a:?}") == key) else { return };
+                let _ = me.update(cx, |this, cx| {
+                    settings_ui::drop_closed(this, window, cx);
+                    this.card_action(&c, action, window, cx);
+                });
+            })
+            .searched(false)
+            .quiet()
+            .on_close(move |window, cx| {
+                let _ = shut.update(cx, |this, cx| settings_ui::drop_closed(this, window, cx));
+            });
             // (under ⋮, its right edge at ⋮'s: within the card, as the card's the page's rightmost thing)
             div().absolute().top_full().right_0().child(
                 deferred(
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
                         .snap_to_window_with_margin(px(8.))
-                        .child(kit::drop_list("list-card-actions", rows, look, 250.)),
+                        .child(kit::drop_panel(vec![list.into_any_element()], look, 250.)),
                 )
                 .with_priority(2),
             )

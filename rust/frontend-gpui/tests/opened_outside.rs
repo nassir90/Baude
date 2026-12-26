@@ -1,6 +1,7 @@
 //! What Baude opens in the person's own programs on Windows, opened for real (BaudeInternal#842): a file, a page's
-//! address, a folder, and a file shown in its folder. The file's kind and the address's are this test's own, registered
-//! for its user to open with this same program, which writes down what it was given; the folders are asked of Explorer.
+//! address, a folder, and the folder of a file to be shown in it. The file's kind and the address's are this test's own,
+//! registered for its user to open with this same program, which writes down what it was given; the folders are asked
+//! of Explorer.
 
 #[cfg(not(windows))]
 fn main() {
@@ -68,7 +69,8 @@ mod windows {
         }
     }
 
-    /// Explorer's windows: each one's folder, then what's selected in it.
+    /// Explorer's windows: each one's folder, then what's selected in it. (That's said, not checked: on GitHub's runner
+    /// Explorer selects nothing, whichever of Windows' own ways it's asked, though one selected by hand is read here.)
     fn explorer(then: &str) -> String {
         let script = format!(
             "foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) {{ \
@@ -117,14 +119,13 @@ mod windows {
         });
 
         let wanted = [file.display().to_string(), "baudetest:hello".to_owned()];
-        let mut windows = vec![format!("{} | {}", shown.display(), picked.display())];
-        windows.extend([&folder, &whole, &left].map(|opened| format!("{} | ", opened.display())));
+        let windows = [&shown, &folder, &whole, &left].map(|opened| opened.display().to_string());
         let until = Instant::now() + Duration::from_secs(40);
         loop {
             let opened = std::fs::read_to_string(&said).unwrap_or_default();
             let explored = explorer("");
             let all = wanted.iter().all(|w| opened.lines().any(|line| line == w))
-                && windows.iter().all(|w| explored.lines().any(|line| line.trim_end() == w.trim_end()));
+                && windows.iter().all(|w| explored.lines().any(|line| line.split(" | ").next() == Some(w.as_str())));
             if all || Instant::now() > until {
                 println!("opened:\n{opened}\nExplorer's windows:\n{explored}");
                 // (only those this opened)

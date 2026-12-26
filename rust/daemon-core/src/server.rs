@@ -116,6 +116,7 @@ fn look(host: &Host) {
             let mut server = host.lock().unwrap();
             if heads_resolved {
                 server.info_dirty.set();
+                server.say_heads();
             }
             let snap = server.tick_prepare(notes, ready, scanned);
             (snap, server.last_sessions.clone())
@@ -525,6 +526,12 @@ impl Server {
             .collect()
     }
 
+    /// The mesh told of the apps subscribed here, as they are now.
+    fn say_heads(&self) {
+        let heads = self.heads();
+        self.mesh.state().say(|own| own.heads = heads);
+    }
+
     /// What every head's told of this host (the wire's Info).
     pub fn info(&self) -> wire::Info {
         let groups: BTreeSet<&str> = self
@@ -644,10 +651,8 @@ impl Server {
             .is_some_and(|c| c.head.is_some() && c.subscribed)
         {
             self.info_dirty.set();
-            let heads = self.heads();
-            let mut mesh = self.mesh.state();
-            mesh.say(|own| own.heads = heads);
-            mesh.changed();
+            self.say_heads();
+            self.mesh.state().changed();
         }
         if self.restart_holds.remove(&conn) {
             self.info_dirty.set();
@@ -1249,6 +1254,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             if let Some(client) = head.filter(|_| hello.here == Some(true)) {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
                 server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
+                // (said again with another commit, once it's subscribed)
+                if server.connections[&conn].subscribed {
+                    server.say_heads();
+                }
             }
             let shown = {
                 let info = Arc::new(server.info());
@@ -1272,8 +1281,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             connection.changes = changes;
             connection.shows_chats = subscribe.shows_chats == Some(true);
             if head_changed {
-                let heads = server.heads();
-                server.mesh.state().say(|own| own.heads = heads);
+                server.say_heads();
             }
             if first {
                 // (with nobody subscribed the look publishes nothing, so the last Info may be an old one)

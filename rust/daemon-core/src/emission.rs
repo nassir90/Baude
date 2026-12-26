@@ -663,6 +663,8 @@ fn pdf_name(title: &str, url: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------------- the ops
 
+const ONE_WATCH: &str = "emission_watch needs a Bot (its id), one on a connection";
+
 /// The watches of Emission panes elsewhere: each connection's line to its Emission (what the pane says back). Their own
 /// state: a pane says it has each frame it's shown, and the host's lock isn't needed for that (BaudeInternal#618).
 #[derive(Default)]
@@ -673,15 +675,18 @@ impl Watches {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// conn's watch, its lines to be sent to its Emission on tx. False if the connection's gone meanwhile.
-    fn begin(&self, conn: u64, to: &Answerer, tx: mpsc::UnboundedSender<Vec<u8>>) -> bool {
-        self.lines().insert(conn, tx);
+    /// conn's watch, its lines to be sent to its Emission on tx. Err if it's another by now (what to say), or gone.
+    fn begin(&self, conn: u64, to: &Answerer, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<(), Option<&'static str>> {
+        match self.lines().entry(conn) {
+            std::collections::btree_map::Entry::Occupied(_) => return Err(Some(ONE_WATCH)),
+            std::collections::btree_map::Entry::Vacant(at) => at.insert(tx),
+        };
         // (looked at after: one going has let go of its connection before it lets go of its watch)
-        let there = to.open();
-        if !there {
-            self.gone(conn);
+        if to.open() {
+            return Ok(());
         }
-        there
+        self.gone(conn);
+        Err(None)
     }
 
     /// A connection gone, or its watch over: let go of (Emission told, as its socket closes).
@@ -790,17 +795,16 @@ pub(crate) fn take(host: &Host, answerer: &Answerer, conn: u64, request: &baude_
         }
         Request::EmissionWatch(asked) => {
             let req = asked.req.clone();
-            let one = "emission_watch needs a Bot (its id), one on a connection";
             let bot = if asked.default == Some(true) {
                 None
             } else {
                 match asked.bot.clone().filter(|b| !b.id.is_empty()) {
-                    None => return Some(failed(req, one).into()),
+                    None => return Some(failed(req, ONE_WATCH).into()),
                     bot => bot,
                 }
             };
             if host.fixed.panes.lines().contains_key(&conn) {
-                return Some(failed(req, one).into());
+                return Some(failed(req, ONE_WATCH).into());
             }
             if let Some(bot) = &bot
                 && host.fixed.phones.shows(&bot.id)
@@ -900,8 +904,12 @@ async fn watch(host: Host, (conn, answerer): (u64, Answerer), asked: wire::Emiss
         return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    if !host.fixed.panes.begin(conn, &answerer, tx) {
-        return; // (its pane went while Emission was started)
+    if let Err(why) = host.fixed.panes.begin(conn, &answerer, tx) {
+        // (its pane went while Emission was started, or it asked twice)
+        if let Some(why) = why {
+            send(failed(req, why).into());
+        }
+        return;
     }
     send(wire::EmissionWatching { req: req.clone(), ..Default::default() }.into());
     let mut lines = BufReader::new(read);

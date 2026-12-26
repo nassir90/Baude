@@ -1,5 +1,5 @@
 //! A Bot's browser shown elsewhere: on a phone, what its tools ask carried there and back; in an Emission pane, its
-//! frames and what the pane says back. None of it waits on the host's lock.
+//! frames and what the pane says back.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -35,18 +35,22 @@ impl App {
         writeln!(self.to, "{message}").unwrap();
     }
 
-    /// The next message with op.
     fn next(&mut self, op: &str) -> Value {
+        self.told(&[op])
+    }
+
+    /// The next message with one of ops.
+    fn told(&mut self, ops: &[&str]) -> Value {
         let end = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            assert!(std::time::Instant::now() < end, "no {op}");
+            assert!(std::time::Instant::now() < end, "no {ops:?}");
             let mut line = String::new();
-            assert!(self.from.read_line(&mut line).unwrap() > 0, "the host's gone, waiting for {op}");
+            assert!(self.from.read_line(&mut line).unwrap() > 0, "the host's gone, waiting for {ops:?}");
             let said: Value = serde_json::from_str(&line).unwrap();
-            if said["op"] == op {
+            if ops.iter().any(|op| said["op"] == *op) {
                 return said;
             }
-            assert_ne!(said["op"], "error", "waiting for {op}: {said}");
+            assert_ne!(said["op"], "error", "waiting for {ops:?}: {said}");
         }
     }
 }
@@ -108,40 +112,46 @@ fn a_pane_is_shown_a_bots_browser_and_says_it_has_each_frame() {
     let (over, watch_over) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for stream in browser.incoming() {
-            let mut to = stream.unwrap();
-            let mut from = BufReader::new(to.try_clone().unwrap()).lines();
-            let asked: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
-            if asked["op"] != "watch" {
-                writeln!(to, "{}", json!({"ok": true})).unwrap();
-                continue;
-            }
-            let mut frame = 0;
-            loop {
-                frame += 1;
-                writeln!(to, "{}", json!({"frame": frame, "w": 4, "h": 2, "jpeg": "AAAA"})).unwrap();
-                let Some(Ok(said)) = from.next() else { break };
-                assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["ack"], frame, "{said}");
-            }
-            let _ = over.send(frame);
+            let (mut to, over) = (stream.unwrap(), over.clone());
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(to.try_clone().unwrap()).lines();
+                let asked: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
+                if asked["op"] != "watch" {
+                    writeln!(to, "{}", json!({"ok": true})).unwrap();
+                    return;
+                }
+                let mut frame = 1;
+                // (a watch that's refused is closed at once)
+                while writeln!(to, "{}", json!({"frame": frame, "w": 4, "h": 2, "jpeg": "AAAA"})).is_ok() {
+                    let Some(Ok(said)) = from.next() else { break };
+                    assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["ack"], frame, "{said}");
+                    frame += 1;
+                }
+                let _ = over.send(frame);
+            });
         }
     });
     let mut pane = App::new(&socket);
     pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 1}));
-    pane.next("emission_watching");
+    // (asked twice at once: one watch, and the other refused)
+    pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 2}));
+    let any = ["emission_frame", "emission_watching", "error"];
+    let mut said = [pane.told(&any), pane.told(&any), pane.told(&any)];
+    said.sort_by_key(|said| said["op"].to_string());
+    assert_eq!([&said[0]["op"], &said[1]["op"], &said[2]["op"]], any, "{said:?}");
+    // (another once it's shown: refused, the first going on)
+    pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 3}));
+    assert_eq!(pane.next("error")["req"], 3);
     for frame in 1..=20 {
-        let shown = pane.next("emission_frame");
+        let shown = if frame == 1 { said[0].clone() } else { pane.next("emission_frame") };
         assert_eq!(shown["frame"], frame, "{shown}");
-        if frame == 1 {
-            // (a second watch on the same connection: refused, the first going on)
-            pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 2}));
-            assert_eq!(pane.next("error")["req"], 2);
-        }
         pane.say(json!({"op": "emission_watch_say", "line": {"ack": frame}}));
     }
+    // (its pane gone with a frame not said to be had, so no other's sent: the browser's told, as its line closes)
+    pane.next("emission_frame");
     drop(pane);
-    // (its pane gone: the browser's told, as its line closes)
-    let shown = watch_over.recv_timeout(Duration::from_secs(20));
+    let shown = std::iter::repeat_with(|| watch_over.recv_timeout(Duration::from_secs(20))).find(|n| !matches!(n, Ok(1)));
     // (a long folder's socket is in /tmp, not in it)
     std::fs::remove_file(&path).unwrap();
-    assert!(shown.unwrap() >= 20);
+    assert_eq!(shown.unwrap().unwrap(), 21);
 }

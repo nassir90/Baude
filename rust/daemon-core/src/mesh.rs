@@ -512,10 +512,6 @@ impl Mesh {
         }
     }
 
-    pub(crate) fn addresses(&self) -> Vec<String> {
-        self.addresses.clone()
-    }
-
     pub(crate) fn sign(&self, body: &[u8]) -> String {
         STANDARD.encode(self.key.sign(body).as_ref())
     }

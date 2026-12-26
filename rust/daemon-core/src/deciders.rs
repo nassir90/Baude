@@ -17,7 +17,7 @@ use serde::Deserialize;
 use crate::{
     given,
     outbox::Answerer,
-    server::{Host, Server},
+    server::Host,
     state::number,
     wording::{say, say_with},
 };

@@ -2,6 +2,6 @@
  "id": "832-a-closed-terminals-program-goes",
  "rows": [],
  "feature": "A terminal closed ends what runs in it, whatever its shell was doing at that moment (BaudeInternal#832)",
- "check": "Given a terminal of this machine's or of another host's, on a Mac or Linux, whose shell is just handing over to its last command (zsh with `echo hello; sleep 50`), when the terminal is closed at that moment and the shell keeps the hang-up to itself, then the command is told again a second later, and has ended within 5 seconds. A program that ended at the first is told nothing more.",
- "gpui": "rust/client-core/src/terminal/pty.rs (a_program_whose_shell_kept_the_hang_up_to_itself_is_told_again, a_program_hung_up_on_ends_with_what_it_started)"
+ "check": "Given a terminal of this machine's or of another host's, on a Mac or Linux, whose shell is just handing over to its last command (zsh with `echo hello; sleep 50`), when the terminal is closed at that moment and the shell keeps the hang-up to itself, then the command is told again a second later, and has ended within 5 seconds. When a program hears the first and starts something to save its work, then that has the time it needs.",
+ "gpui": "rust/client-core/src/terminal/pty.rs (a_program_whose_shell_kept_the_hang_up_to_itself_is_told_again, a_program_hung_up_on_ends_with_what_it_started, a_program_hung_up_on_has_time_to_save)"
 }

@@ -304,6 +304,7 @@ mod tests {
                 }
             });
             let _told = told;
+            let mut hung_up = false;
             loop {
                 match events.blocking_recv().unwrap() {
                     PtyEvent::Output(data) => {
@@ -313,7 +314,7 @@ mod tests {
                             pty.write(b"\x1b[1;1R");
                         }
                         out += &data;
-                        if !at.is_empty() && out.contains(at) {
+                        if !at.is_empty() && out.contains(at) && !std::mem::replace(&mut hung_up, true) {
                             pty.hang_up();
                         }
                     }
@@ -338,6 +339,15 @@ mod tests {
         let (out, status) = ran(line, "hello");
         assert!(out.contains("hello") && status != 0, "{status} {out:?}");
         assert!(began.elapsed() < Duration::from_secs(40), "{:?}", began.elapsed());
+    }
+
+    /// (what it starts as it hears, to save its work, isn't told again)
+    #[cfg(unix)]
+    #[test]
+    fn a_program_hung_up_on_has_time_to_save() {
+        let line = r#"exec /bin/sh -c 'trap "sleep 2; echo saved; exit 5" HUP; echo hello; while :; do sleep 1; done'"#;
+        let (out, status) = ran(line, "hello");
+        assert!(out.contains("saved") && status == 5 << 8, "{status} {out:?}");
     }
 
     /// (as zsh is when it's hung up on while it hands over to its last command)

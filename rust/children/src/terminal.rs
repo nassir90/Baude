@@ -37,9 +37,10 @@ impl Program {
         self.0.collected.store(true, SeqCst);
     }
 
-    /// It and all in its group told that their terminal's gone, and again if it's still there.
+    /// It and all in its group told that their terminal's gone; it alone again if it's still there (not what it may
+    /// have started to save its work as it heard).
     pub fn hang_up(&self) {
-        self.tell();
+        self.tell(true);
         if self.0.told.swap(true, SeqCst) {
             return;
         }
@@ -47,19 +48,19 @@ impl Program {
         let _ = std::thread::Builder::new().name("terminal-close".into()).stack_size(64 * 1024).spawn(move || {
             for wait in AGAIN {
                 std::thread::sleep(wait);
-                program.tell();
+                program.tell(false);
             }
         });
     }
 
-    fn tell(&self) {
+    fn tell(&self, group: bool) {
         let pid = self.0.pid;
         if pid <= 0 || self.0.collected.load(SeqCst) {
             return;
         }
         // SAFETY: a child of this process's that's not been waited for: its number is its own.
         unsafe {
-            if libc::killpg(pid, libc::SIGHUP) != 0 {
+            if !group || libc::killpg(pid, libc::SIGHUP) != 0 {
                 libc::kill(pid, libc::SIGHUP);
             }
         }

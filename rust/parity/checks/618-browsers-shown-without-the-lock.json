@@ -1,0 +1,7 @@
+{
+  "id": "618-browsers-shown-without-the-lock",
+  "rows": [],
+  "feature": "A Bot's browser shown in a pane or on a phone doesn't hold up its host, nor wait on it",
+  "check": "Given a Bot's browser shown in a Browser pane, when its page keeps changing, then the pane shows each frame, and the host's other requests are answered as quickly as with no pane open. And given the same Bot's browser shown on a phone, when the Bot's tools ask two things of it at once, then each gets its own answer, whichever the phone answers first. And when a second phone shows that browser, or the phone's connection goes, then what was asked of the first fails at once, saying the phone's browser closed.",
+  "gpui": ""
+}

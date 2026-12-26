@@ -247,6 +247,27 @@ impl Drop for PendingCommand<'_> {
     }
 }
 
+/// What a page is made in: its window, by the system's own name for it, and how large it is.
+struct PageWindow {
+    #[cfg(not(target_os = "linux"))]
+    native: raw_window_handle::WindowHandle<'static>,
+    size: gpui::Size<gpui::Pixels>,
+}
+
+impl PageWindow {
+    fn of(window: &Window) -> Option<Self> {
+        Some(Self {
+            // SAFETY: a page is made at once in a window that's open; closed meanwhile (Windows), making it fails.
+            #[cfg(not(target_os = "linux"))]
+            native: unsafe {
+                use raw_window_handle::{HasWindowHandle, WindowHandle};
+                WindowHandle::borrow_raw(HasWindowHandle::window_handle(window).ok()?.as_raw())
+            },
+            size: window.viewport_size(),
+        })
+    }
+}
+
 pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
@@ -416,26 +437,8 @@ pub fn run(launch: Launch) -> ExitCode {
                     if lock_profile(&pid) {
                         listen(&model, &control, &pid, cx);
                         // (the tabs made once the app's running, outside any update: a page is set into the window through it)
-                        let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
-                        cx.spawn(async move |_| {
-                            let (urls, selected, why) = open_pages(&pid);
-                            m.told_reopened(&pid, &urls, why.as_deref());
-                            for u in &urls {
-                                m.open_tab(Some(u));
-                            }
-                            if let Some(url) = &url {
-                                m.open_tab(Some(url));
-                            } else if let Some(id) = urls
-                                .get(selected)
-                                .and(m.tabs.borrow().get(selected).map(|t| t.id.clone()))
-                            {
-                                m.select(&id);
-                            } else if urls.is_empty() {
-                                m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-                            }
-                            m.kept.set(true);
-                        })
-                        .detach();
+                        let (m, url) = (Rc::clone(&model), launch.url.clone());
+                        cx.spawn(async move |_| m.reopen(url.as_deref())).detach();
                     }
                     let m = Rc::clone(&model);
                     cx.spawn(async move |cx| {
@@ -926,6 +929,30 @@ impl Model {
         }
     }
 
+    /// The profile's pages as they were left, then the one asked for (in a pane, unless it's the one in front already).
+    fn reopen(self: &Rc<Self>, url: Option<&str>) {
+        let pid = self.profile_id.borrow().clone();
+        let (urls, selected, why) = open_pages(&pid);
+        self.told_reopened(&pid, &urls, why.as_deref());
+        let url = url.filter(|u| !self.hosted || urls.get(selected).is_none_or(|at| at != u));
+        let opened: Vec<String> = urls.iter().map(String::as_str).chain(url).map(|u| self.open_tab(Some(u)).id.clone()).collect();
+        // (closed while they were being made: what was kept stays as it was)
+        if self.done.get() {
+            return;
+        }
+        if opened.is_empty() {
+            self.open_tab(Some(if self.agent { "about:blank" } else { HOME_PAGE }));
+        } else if url.is_none()
+            && let Some(id) = opened.get(selected)
+            && self.tabs.borrow().iter().any(|t| t.id == *id)
+            // (unless another was picked meanwhile)
+            && self.selected.borrow().as_ref() == opened.last()
+        {
+            self.select(id);
+        }
+        self.kept.set(true);
+    }
+
     fn open_tab(self: &Rc<Self>, url: Option<&str>) -> Rc<Tab> {
         self.made.set(self.made.get() + 1);
         let id = format!("tab{}{}", self.made.get(), self.run);
@@ -936,6 +963,10 @@ impl Model {
             last: RefCell::new(PageState::default()),
             noted: RefCell::new((String::new(), String::new())),
         });
+        // (its window or pane closed as another's page was made)
+        if self.done.get() {
+            return tab;
+        }
         let pid = self.profile_id.borrow().clone();
         let url = url.map(address);
         let asked = Arc::clone(&self.asked_open);
@@ -944,7 +975,10 @@ impl Model {
         #[cfg(target_os = "macos")]
         let nav_page = Rc::downgrade(&web);
         let tab_id = id.clone();
-        let built = self.with_window(move |window, _cx| {
+        // (in the strip before its page is made: on Windows that runs the window's messages, more tabs asked for among them)
+        self.tabs.borrow_mut().push(Rc::clone(&tab));
+        let front = self.selected.borrow().clone();
+        let build = move |window: &PageWindow| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
             #[cfg(not(target_os = "macos"))]
@@ -1072,14 +1106,13 @@ impl Model {
             // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
             #[cfg(target_os = "linux")]
             let view = {
-                let _ = window;
                 match x11::own_window(if me.upgrade().is_some_and(|m|m.hosted){"baude"}else{APP_ID}) {
                     Some(parent) => builder.build_as_child(&parent),
                     None => Err(wry::Error::UnsupportedWindowHandle),
                 }
             };
             #[cfg(not(target_os = "linux"))]
-            let view = builder.build_as_child(window);
+            let view = builder.build_as_child(&window.native);
             // Wry 0.53 builds an HTTP request from the page URI and unwraps it
             // before invoking its IPC callback. Valid WebKit addresses (file:///…)
             // need not be HTTP URIs. Read the registered channel directly instead.
@@ -1096,10 +1129,12 @@ impl Model {
                 });
                 // (a page just opened has the keys, as on a Mac, unless they're in use: an address or a name being
                 // typed; not a Bot's, nor one in another window's pane)
-                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent)
-                    && window.focused(_cx).is_none()
-                {
-                    window.focus(&m.focus, _cx);
+                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent) {
+                    m.with_window(|window, cx| {
+                        if window.focused(cx).is_none() {
+                            window.focus(&m.focus, cx);
+                        }
+                    });
                 }
                 if let Some(manager) = v.webview().user_content_manager() {
                     manager.connect_script_message_received(Some("ipc"), move |_, message| {
@@ -1119,7 +1154,7 @@ impl Model {
                 if !unseen {
                     return;
                 }
-                let size = window.viewport_size();
+                let size = window.size;
                 let bar = crate::header::HEIGHT;
                 let _ = v.set_bounds(wry::Rect {
                     position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(0., f64::from(bar))),
@@ -1147,8 +1182,13 @@ impl Model {
                 m.contexts.borrow_mut().insert(pid.clone(), context);
             }
             view
-        });
+        };
+        // (made with nothing of GPUI's in use: on Windows what the window's sent meanwhile is GPUI's to answer)
+        let built = self.with_window(|window, _| PageWindow::of(window)).flatten().map(|window| build(&window));
+        // (its tab closed meanwhile: its page goes too)
+        let there = self.tabs.borrow().iter().any(|t| t.id == id);
         match built {
+            _ if !there => {}
             Some(Ok(view)) => {
                 // (the profile's tracking prevention, as it was left: Prevent Cross-Site Tracking)
                 #[cfg(target_os = "macos")]
@@ -1161,8 +1201,11 @@ impl Model {
             Some(Err(why)) => eprintln!("emission: a page couldn't be made: {why}"),
             None => {}
         }
-        self.tabs.borrow_mut().push(Rc::clone(&tab));
-        self.select(&id);
+        if there {
+            // (in front, unless another was picked meanwhile)
+            let now = self.selected.borrow().clone().filter(|now| front.as_ref() != Some(now));
+            self.select(now.as_deref().unwrap_or(&id));
+        }
         tab
     }
 
@@ -2497,22 +2540,7 @@ impl EmissionView {
             if model.done.get() {
                 return;
             }
-            let (urls, index, why) = open_pages(&pid);
-            model.told_reopened(&pid, &urls, why.as_deref());
-            for u in &urls {
-                model.open_tab(Some(u));
-            }
-            if let Some(url) = url.filter(|u| urls.get(index) != Some(u)) {
-                model.open_tab(Some(&url));
-            } else if urls.is_empty() {
-                model.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-            } else {
-                let restored = model.tabs.borrow().get(index).map(|t| t.id.clone());
-                if let Some(id) = restored {
-                    model.select(&id);
-                }
-            }
-            model.kept.set(true);
+            model.reopen(url.as_deref());
             while !model.done.get() {
                 if model.clicked.replace(false) {
                     let _ = weak.update(cx, |_, cx| cx.emit(Selected));

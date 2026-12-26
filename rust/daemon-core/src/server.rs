@@ -117,6 +117,7 @@ fn look(host: &Host) {
             let mut server = host.lock().unwrap();
             if heads_resolved {
                 server.info_dirty.set();
+                server.say_heads();
             }
             let snap = server.tick_prepare(notes, ready, scanned);
             (snap, server.last_sessions.clone())
@@ -362,9 +363,9 @@ pub(crate) struct Server {
     pub made: Option<i64>,
     pub sessions: BTreeMap<String, Session>,
     pub connections: BTreeMap<u64, Connection>,
-    pub mesh: Mesh,
+    pub mesh: Arc<crate::mesh::Meshed>,
     pub access: Access,
-    pub operators: crate::operators::Operators,
+    pub operators: Arc<crate::operators::Operators>,
     pub profiles: crate::policy::Profiles,
     pub presences: crate::presence::Presences,
     pub health: crate::health::Health,
@@ -374,10 +375,6 @@ pub(crate) struct Server {
     pub dirty: bool,
     /// Info to be made again and said at the next look: set without the lock too.
     pub info_dirty: Arc<crate::flag::Flag>,
-    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
-    /// written the first time the mesh changes and again only if what it says does.
-    pub endpoints: PathBuf,
-    pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     /// The host's going: set once, read without the lock too.
     pub stopped: Arc<crate::flag::Flag>,
     pub restart: bool,
@@ -398,8 +395,8 @@ pub(crate) struct Server {
     /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
     pub tasks: crate::tasks::Tasks,
     pub terminals: Arc<crate::terminal::Terminals>,
-    pub phones: crate::phones::Phones,
-    pub emission: crate::emission::Watches,
+    pub phones: Arc<crate::phones::Phones>,
+    pub panes: Arc<crate::emission::Watches>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
     exit: Duration,
@@ -537,24 +534,6 @@ impl Server {
         }
     }
 
-    /// This host as it says itself to another (its hello in the mesh).
-    pub fn hello(&self) -> wire::HostHello {
-        wire::HostHello {
-            id: self.id().to_owned(),
-            name: Some(self.name().to_owned()),
-            group: self.identity.group.clone(),
-            host: Some(self.host.clone()),
-            version: Some(constants::VERSION.into()),
-            bonjour: self.mesh.bonjour.clone(),
-            dial: None,
-            key: Some(self.mesh.public_key()),
-            addresses: Some(self.mesh.addresses()).filter(|a| !a.is_empty()),
-            parts: Some(true),
-            acts: Some(true),
-            operator: self.operators.card(self.id()),
-        }
-    }
-
     /// The apps subscribed here (heads on this machine, not through the mesh): each client and commit once, with
     /// when its commit was made (git here, if it has it).
     pub fn heads(&self) -> Vec<wire::Head> {
@@ -578,6 +557,12 @@ impl Server {
             .collect()
     }
 
+    /// The mesh told of the apps subscribed here, as they are now.
+    fn say_heads(&self) {
+        let heads = self.heads();
+        self.mesh.state().say(|own| own.heads = heads);
+    }
+
     /// What every head's told of this host (the wire's Info).
     pub fn info(&self) -> wire::Info {
         let groups: BTreeSet<&str> = self
@@ -588,7 +573,7 @@ impl Server {
             .chain(self.sessions.values().filter_map(|s| s.meta.group.as_deref()))
             .filter(|g| !g.is_empty())
             .collect();
-        let mesh = self.mesh.view(self);
+        let mesh = self.mesh.state().view();
         let newest = mesh.newest.clone().flatten();
         let behind_by = |commit: Option<&str>| {
             Some(behind(&self.checkout, commit, newest.as_deref()).map(|n| (n as i64).into()))
@@ -605,7 +590,7 @@ impl Server {
         let init = self.identity.init.clone();
         wire::Info {
             id: self.id().to_owned(),
-            operator: Some(self.operators.own().map(str::to_owned)),
+            operator: Some(self.operators.own()),
             name: Some(self.name().to_owned()),
             group: self.identity.group.clone(),
             groups: Some(groups.into_iter().map(str::to_owned).collect()),
@@ -710,8 +695,8 @@ impl Server {
     pub fn trusts(&self, member: &str) -> bool {
         let origin = Origin {
             member: member.to_owned(),
-            verified: self.mesh.pinned(member).is_some(),
-            operator: self.operators.of_member(member).map(str::to_owned),
+            verified: self.mesh.state().pinned(member).is_some(),
+            operator: self.operators.of_member(member),
             ..Default::default()
         };
         member == self.id() || self.access.level(Some(&origin)) == Level::HostWrite
@@ -730,8 +715,8 @@ impl Server {
             .is_some_and(|c| c.head.is_some() && c.subscribed)
         {
             self.info_dirty.set();
-            Mesh::publish(self);
-            Mesh::changed(self);
+            self.say_heads();
+            self.mesh.state().changed();
         }
         if self.restart_holds.remove(&conn) {
             self.info_dirty.set();
@@ -748,7 +733,7 @@ impl Server {
         }
         crate::terminal::gone(&self.terminals, conn);
         crate::phones::gone(self, conn);
-        crate::emission::gone(self, conn);
+        self.panes.gone(conn);
         crate::presence::gone(self, conn);
         if detach {
             self.expire_drafts();
@@ -788,6 +773,7 @@ impl Server {
             self.info_dirty.set();
         }
         let mut closed = Vec::new();
+        self.dirty |= self.operators.moved();
         self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
         for (sid, rid) in closed {
             crate::inbox::question_closed(self, &sid, &rid, false);
@@ -861,7 +847,7 @@ impl Server {
             && self.last_connection.elapsed() >= self.exit
             && self.connections.is_empty()
             && !running
-            && self.mesh.is_empty()
+            && self.mesh.state().is_empty()
             && !crate::tasks::keeps_host(self)
             && !crate::terminal::running(self)
         {
@@ -1278,6 +1264,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             if let Some(client) = head.filter(|_| hello.here == Some(true)) {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
                 server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
+                // (said again with another commit, once it's subscribed)
+                if server.connections[&conn].subscribed {
+                    server.say_heads();
+                }
             }
             let shown = {
                 let info = Arc::new(server.info());
@@ -1301,14 +1291,14 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             connection.changes = changes;
             connection.shows_chats = subscribe.shows_chats == Some(true);
             if head_changed {
-                Mesh::publish(&mut server);
+                server.say_heads();
             }
             if first {
                 // (with nobody subscribed the look publishes nothing, so the last Info may be an old one)
                 server.info_dirty.set();
                 server.setup.claude_lookup.notify_one();
                 // (this machine's providers looked at again for a head that's come, and the mesh told)
-                Mesh::changed(&mut server);
+                server.mesh.state().changed();
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
             // taken here (pointers: #1683), the listing made from them, filtered and sent off the lock: it was the
@@ -1502,14 +1492,15 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             crate::terminal::take(&server.terminals, &server.stopped, &to, conn, &request).map(|bad| failed(req_of(&msg), bad).into())
         }
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
-            crate::emission::take(&mut server, conn, &request)
+            let (to, shell) = (server.connections[&conn].tx.answerer(), server.allowed(conn, Level::HostWrite, None));
+            crate::emission::take(host, &to, conn, &request, shell)
         }
         Request::EmissionServe(s) => {
             crate::phones::serve(&mut server, conn, s);
             None
         }
         Request::EmissionAnswer(a) => {
-            crate::phones::answer(&mut server, conn, a);
+            server.phones.answer(conn, a);
             None
         }
         Request::Multiplex(m) => multiplex(server.connections[&conn].tx.answerer(), &server.checkout, m),
@@ -1938,19 +1929,35 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let mesh = Mesh::load(&options.state, options.isolated())?;
-    let mut operators = crate::operators::Operators::load(&options.state);
+    let operators = Arc::new(crate::operators::Operators::load(&options.state));
     let known = mesh.known();
     operators.keep(|member| Some(member) == identity.id.as_deref() || known.iter().any(|k| k == member));
     operators.begin(identity.id.as_deref().unwrap_or_default());
     let (mut access, old_rules) = Access::load(&options.state, &known);
-    access.owner = operators.own().map(str::to_owned);
+    access.owner = operators.own();
     if let Some(old) = old_rules {
         crate::access::shares_of_old_rules(&options.state, &mut sessions, &old, &known);
     }
+    let (info_dirty, halted): (Arc<crate::flag::Flag>, Arc<crate::flag::Flag>) = Default::default();
+    let me = crate::mesh::Me {
+        id: identity.id.clone().unwrap_or_default(),
+        name: identity.name.clone().unwrap_or_default(),
+        group: identity.group.clone(),
+        host: host.clone(),
+        commit: commit.clone(),
+        made,
+        dir: options.state.clone(),
+        checkout: checkout.clone(),
+        socket: options.socket.clone(),
+        endpoints: endpoints.clone(),
+        info_dirty: info_dirty.clone(),
+        stopped: halted.clone(),
+        operators: operators.clone(),
+    };
     let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
-        mesh,
+        mesh: Arc::new(crate::mesh::Meshed::new(mesh, me)),
         access,
         operators,
         profiles: crate::policy::Profiles::load(&options.state),
@@ -1973,10 +1980,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         agents,
         next: 0,
         dirty: false,
-        info_dirty: Arc::default(),
-        endpoints: endpoints.clone(),
-        endpoints_told: None,
-        stopped: Arc::default(),
+        info_dirty,
+        stopped: halted,
         restart: false,
         restart_requested: false,
         restart_holds: BTreeSet::new(),
@@ -1984,7 +1989,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         tasks: Default::default(),
         terminals: Default::default(),
         phones: Default::default(),
-        emission: Default::default(),
+        panes: Default::default(),
         shutdown: Some(shutdown),
         idle: options.idle,
         exit: options.exit,
@@ -1998,10 +2003,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::agenttools::set_socket(&options.socket);
     {
         // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up)
-        crate::bot::settle(&mut local.lock().unwrap());
-    }
-    {
-        let server = local.lock().unwrap();
+        let mut server = local.lock().unwrap();
+        crate::bot::settle(&mut server);
         println!(
             "{}",
             json!({"socket":options.socket,"id":server.id(),"group":server.identity.group})

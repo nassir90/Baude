@@ -477,15 +477,16 @@ async fn find(host: &Host, known: Option<&str>) -> (Option<Keeper>, bool) {
         return (Some(Keeper { id: me, name: host.fixed.name.clone() }), true);
     }
     let (me, members, sure) = {
+        // (whom this host trusts is by its access rules: its lock, before the mesh's)
         let server = host.lock().unwrap();
-        let near = server.mesh.nearest(server.id());
-        let sure = !near.is_empty() || !server.mesh.has_outs();
-        let members: Vec<Keeper> = near.into_iter()
-            .filter(|id| server.trusts(id))
-            .map(|id| Keeper { name: server.mesh.name(server.id(), server.name(), &id), id })
-            .collect();
-        let sure = sure && known.is_none_or(|k| k == server.id() || members.iter().any(|m| m.id == k));
-        (server.id().to_owned(), members, sure)
+        let crate::ownwatch::Fixed { id: own, name, .. } = &host.fixed;
+        let near = server.mesh.state().nearest(own);
+        let trusted: Vec<String> = near.iter().filter(|id| server.trusts(id)).cloned().collect();
+        let mesh = server.mesh.state();
+        let members: Vec<Keeper> = trusted.into_iter().map(|id| Keeper { name: mesh.name(own, name, &id), id }).collect();
+        let sure = !near.is_empty() || !mesh.has_outs();
+        let sure = sure && known.is_none_or(|k| k == own || members.iter().any(|m| m.id == k));
+        (own.clone(), members, sure)
     };
     let mut sure = sure;
     for member in members.into_iter().filter(|m| m.id != me) {

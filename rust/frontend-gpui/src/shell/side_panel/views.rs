@@ -18,14 +18,14 @@ pub fn open_code(shell: &mut Shell, path: &str, line: Option<i64>, cx: &mut Cont
                 .update(cx, |_, window, cx| frontend_gpui::markdown_file::open(&path, editor, window, cx))
                 .unwrap_or(false);
             if !shown {
-                files.update(cx, |files, _| files.open_file(&path));
+                files.update(cx, |files, cx| files.open_file(&path, cx));
             }
         });
         return;
     }
     // (in a code tab, at its line (show_code); code_viewer off: the Files page's way)
     if !shell.want_code(path, line.and_then(|l| usize::try_from(l).ok()), cx) {
-        shell.side.files.update(cx, |files, _| files.open_file(path));
+        shell.side.files.update(cx, |files, cx| files.open_file(path, cx));
     }
 }
 

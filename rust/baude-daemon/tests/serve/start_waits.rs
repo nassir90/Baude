@@ -250,3 +250,34 @@ fn a_head_cant_name_another_sender() {
     assert_eq!(lab.told_within("Feed the dog", 30), 1);
     assert_eq!(lab.told("Someone else"), 0);
 }
+
+/// Tasks of one Bot that ask it at once: one at a time, each run done with its own answer, and one stopped as it waits
+/// for a busy Bot over at once, its question out of the queue.
+#[test]
+fn a_bots_tasks_ask_it_one_at_a_time_and_a_stopped_one_waits_no_more() {
+    let lab = Lab::new();
+    let bot = lab.started("hello");
+    lab.head().ask(json!({"op":"bot","session":bot,"bot":{"name":"Juniper"}}));
+    let ask = |script: &str| {
+        let run = lab.head().ask(json!({"op":"run_task","session":bot,"script":script,"runtime":"bot","name":"Parcels"}));
+        run["run"]["id"].as_str().unwrap_or_else(|| panic!("{run}")).to_owned()
+    };
+    let shown = |run: &str| lab.head().ask(json!({"op":"task_run","session":bot,"run":run}));
+    let runs = [ask("Weigh the parcels"), ask("Stamp the parcels")];
+    for run in &runs {
+        lab.soon("answered", || shown(run)["run"]["status"] == "done");
+        let log = shown(run)["log"].clone();
+        let kinds: Vec<&str> = log.as_array().unwrap().iter().map(|line| line["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["ask", "answer"], "{log}");
+    }
+    assert_eq!((lab.told("Weigh the parcels"), lab.told("Stamp the parcels")), (1, 1));
+    lab.head().ask(json!({"op":"input","session":bot,"msg":{"type":"user","uuid":"00000000-0000-4000-8000-00000000000a","message":{"role":"user","content":"wait here"}}}));
+    lab.soon("at a turn", || fs::read_to_string(lab.home.join("heard")).unwrap_or_default().contains("wait here"));
+    let run = ask("Post the parcels");
+    lab.soon("in the queue", || lab.queue(&bot).len() == 1);
+    assert_eq!(shown(&run)["run"]["status"], "asking");
+    lab.head().ask(json!({"op":"task_stop","session":bot,"run":run}));
+    lab.soon("stopped", || shown(&run)["run"]["status"] == "stopped");
+    assert_eq!(lab.queue(&bot).len(), 0);
+    assert_eq!(lab.told("Post the parcels"), 0);
+}

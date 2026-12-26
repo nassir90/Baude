@@ -92,6 +92,8 @@ pub mod menu_ui;
 #[cfg(feature = "gpui")]
 pub mod missing;
 #[cfg(feature = "gpui")]
+pub mod outside;
+#[cfg(feature = "gpui")]
 pub mod app_dialogs_ui;
 pub mod update_dialog;
 #[cfg(feature = "gpui")]

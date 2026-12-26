@@ -295,7 +295,8 @@ fn refresh_providers(host: &Host) {
         if published(&found) != published(&server.setup.providers) {
             server.setup.providers = found;
             server.info_dirty.set();
-            crate::mesh::Mesh::publish(&mut server);
+            let providers = providers_published(&server);
+            server.mesh.state().say(|own| own.providers = providers);
         } else {
             server.setup.providers = found;
         }
@@ -379,9 +380,9 @@ pub(crate) fn providers_published(server: &Server) -> Vec<wire::Provider> {
 
 /// These modules stopped with the host: telemetry's errors and counts written.
 pub(crate) fn stop(host: &Host) {
-    crate::agentproxy::end_all(&mut host.lock().unwrap());
     let (telemetry, dir) = {
-        let server = host.lock().unwrap();
+        let mut server = host.lock().unwrap();
+        crate::agentproxy::end_all(&mut server);
         (server.setup.telemetry.clone(), server.dir.clone())
     };
     crate::ownwatch::stop_profiling();
@@ -394,10 +395,10 @@ pub(crate) fn stop(host: &Host) {
 /// Info's telemetry and front: its state, and the chats in front on this machine.
 pub(crate) fn info(server: &Server) -> (wire::TelemetryState, Vec<wire::TelemetryFront>) {
     match &server.setup.telemetry {
-        Some(t) => (t.state(), t.front(server.operators.own())),
+        Some(t) => (t.state(), t.front(server.operators.own().as_deref())),
         None => {
             let t = crate::telemetry::Telemetry::new(&server.dir, server.commit.as_deref());
-            (t.state(), t.front(server.operators.own()))
+            (t.state(), t.front(server.operators.own().as_deref()))
         }
     }
 }

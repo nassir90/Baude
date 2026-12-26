@@ -65,6 +65,12 @@ jobs:
         if: steps.had.outputs.had != 'true'
         with:
           ref: ${{ inputs.commit }}
+      # (the commits before it, for the app's Changelog (client-core's build.rs): with none of their files, a second's
+      # fetch. Without them it's built all the same, its Changelog just that commit)
+      - if: steps.had.outputs.had != 'true'
+        name: Its history
+        shell: bash
+        run: git fetch -q --unshallow --no-tags --filter=tree:0 origin "$BAUDE_COMMIT" || echo "::warning title=Changelog::No history fetched"
       # (the commit's code, built as this workflow's own commit says to: an earlier release may have no such action)
       - uses: actions/checkout@v7
         if: steps.had.outputs.had != 'true'

@@ -254,14 +254,14 @@ async fn met(
     }
     let nonce = new_id();
     let (answer, key, own) = {
-        let mut server = host.lock().unwrap();
-        let own = server.id().to_owned();
+        let own = host.fixed.id.clone();
         let key = match &meet.invite {
-            Some(invite) => invited(&mut server, &meet, invite)?,
-            None => server.mesh.welcome(&server, &meet.meet)?,
+            Some(invite) => invited(&host.lock().unwrap(), &meet, invite)?,
+            None => host.fixed.mesh.state().welcome(&meet.meet)?,
         };
-        let sig = server.mesh.sign(&signed("listener", &own, &meet.meet, (&meet.nonce, &nonce)));
-        (Meeting { host: Some(server.hello()), nonce: nonce.clone(), sig, error: None }, key, own)
+        let mesh = host.fixed.mesh.state();
+        let sig = mesh.sign(&signed("listener", &own, &meet.meet, (&meet.nonce, &nonce)));
+        (Meeting { host: Some(mesh.hello()), nonce: nonce.clone(), sig, error: None }, key, own)
     };
     say(write, &answer).await.map_err(|e| e.to_string())?;
     let proof: Met = hear(&mut read).await.ok_or_else(no)?;
@@ -282,22 +282,23 @@ async fn met(
 }
 
 /// An invitation's use, if its proof is right: the key it's used with (known here once it's proved to be theirs).
-fn invited(server: &mut Server, meet: &Meet, invite: &Invited) -> Result<String, String> {
+fn invited(server: &Server, meet: &Meet, invite: &Invited) -> Result<String, String> {
     let no = || crate::wording::say("operators.bad_code", &[]);
     let key = invite.host.key.clone().filter(|_| invite.host.id == meet.meet).ok_or_else(no)?;
     let said = invite_said(server.id(), &meet.meet, &key, &meet.nonce);
     server.operators.invited(&invite.id, &said, &invite.proof).ok_or_else(no)?;
-    let known = server.mesh.pinned(&meet.meet).is_none_or(|had| had == key);
+    let mesh = server.mesh.state();
+    let known = mesh.pinned(&meet.meet).is_none_or(|had| had == key);
     let card = invite.host.operator.as_ref().is_some_and(|card| crate::operators::checks(card, &meet.meet, &key));
-    (known && card && !server.mesh.isolated && !server.stopped.is_set()).then_some(key).ok_or_else(no)
+    (known && card && !mesh.isolated && !server.stopped.is_set()).then_some(key).ok_or_else(no)
 }
 
 /// The one who used an invitation has proved the key's theirs: known here from now on, with the level it gives.
 fn admitted(server: &mut Server, invite: &Invited) -> Result<(), String> {
     // (used by another meanwhile, by the same code)
     let (level, by) = server.operators.used(&invite.id).ok_or_else(|| crate::wording::say("operators.bad_code", &[]))?;
-    Mesh::admit(server, &invite.host)?;
-    let operator = server.operators.of_member(&invite.host.id).map(str::to_owned);
+    server.mesh.state().admit(&invite.host)?;
+    let operator = server.operators.of_member(&invite.host.id);
     if let Some(operator) = operator {
         server.access.invited(&operator, level, by)?;
     }
@@ -315,7 +316,7 @@ pub(crate) fn use_invitation(host: &Host, conn: u64, asked: &wire::OperatorJoin)
                 let server = host.lock().unwrap();
                 let own = server.operators.own().unwrap_or_default();
                 let theirs = server.operators.of_member(&inviter).unwrap_or(own);
-                match server.operators.shown(theirs) {
+                match server.operators.shown(&theirs) {
                     Some(operator) => wire::OperatorReply { req: asked.req, operator, ..Default::default() }.into(),
                     None => crate::server::failed(asked.req, crate::wording::say("operators.unknown", &[])).into(),
                 }
@@ -331,7 +332,7 @@ async fn meet_with(host: &Host, code: &str) -> Result<String, String> {
     if host.lock().unwrap().operators.own().is_none() {
         return Err(crate::wording::say("operators.none_yet", &[]));
     }
-    Mesh::invited_to(&mut host.lock().unwrap(), &code.id, &code.key, code.name.clone(), &code.addresses)?;
+    host.fixed.mesh.state().invited_to(&code.id, &code.key, code.name.clone(), &code.addresses)?;
     let mut last = crate::wording::say("operators.bad_code", &[]);
     for at in code.addresses.iter().filter_map(|a| valid(a)) {
         match dial_with(host, at, &code.id, Some(&code)).await {
@@ -372,7 +373,7 @@ async fn dial_with(
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let nonce = new_id();
-    let (own, hello) = (host.fixed.id.clone(), host.lock().unwrap().hello());
+    let (own, hello) = (host.fixed.id.clone(), host.fixed.mesh.state().hello());
     let invite = code.and_then(|code| {
         let said = invite_said(member, &own, hello.key.as_deref()?, &nonce);
         Some(Invited { id: code.invite.clone(), proof: crate::operators::invite_proof(&code.secret, &said)?, host: hello })
@@ -385,12 +386,11 @@ async fn dial_with(
     let nonces = (nonce.as_str(), answer.nonce.as_str());
     let hello = answer.host.filter(|h| h.id == member);
     let sig = {
-        let server = host.lock().unwrap();
-        let known = server
-            .mesh
+        let mesh = host.fixed.mesh.state();
+        let known = mesh
             .pinned(member)
             .is_some_and(|key| crate::mesh::signed_by(key, &signed("listener", member, &own, nonces), &answer.sig));
-        known.then(|| server.mesh.sign(&signed("dialer", member, &own, nonces)))
+        known.then(|| mesh.sign(&signed("dialer", member, &own, nonces)))
     };
     let (Some(hello), Some(sig)) = (hello, sig) else {
         return Err((format!("{at}: another host is there"), false));

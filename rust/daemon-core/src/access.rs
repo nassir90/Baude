@@ -560,7 +560,7 @@ pub(crate) fn operator_of(server: &Server, conn: u64) -> Option<String> {
     match server.connections.get(&conn).map(|c| &c.origin) {
         Some(Some(origin)) => server.access.who(origin).map(str::to_owned),
         // (its own user's, or the host itself)
-        _ => server.operators.own().map(str::to_owned),
+        _ => server.operators.own(),
     }
 }
 
@@ -570,7 +570,7 @@ pub(crate) fn reader(server: &Server, conn: u64) -> Option<String> {
     let origin = server.connections.get(&conn)?.origin.as_ref()?;
     let who = server.access.who(origin);
     let own = match server.operators.own() {
-        Some(own) => who == Some(own),
+        Some(own) => who == Some(&own),
         None => server.access.level(Some(origin)) == Level::HostWrite,
     };
     (!own).then(|| who.unwrap_or(&origin.member).to_owned())
@@ -659,7 +659,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request) -> Outgo
 
 /// The machines a rule can name: those reached, lately or by a rule, that no operator has claimed.
 fn machines(server: &Server) -> Vec<wire::AccessMember> {
-    let view = server.mesh.view(server);
+    let view = server.mesh.state().view();
     let reached = view.members.iter().flatten().map(|m| (Some(m.id.clone()), m.name.clone()));
     let gone = view.gone.iter().flatten().map(|g| (g.id.clone(), g.name.clone()));
     let named = server.access.grants.iter().filter_map(|g| match &g.who {
@@ -672,7 +672,7 @@ fn machines(server: &Server) -> Vec<wire::AccessMember> {
         if let Some(id) = id.filter(|id| is_id(id) && server.operators.of_member(id).is_none())
             && listed.insert(id.clone())
         {
-            let name = name.unwrap_or_else(|| server.mesh.name(server.id(), server.name(), &id));
+            let name = name.unwrap_or_else(|| server.mesh.state().name(server.id(), server.name(), &id));
             all.push(wire::AccessMember { id, name });
         }
     }
@@ -742,7 +742,7 @@ impl Set {
                 return Err(say_with("access.owner_set", &[("name", server.operators.name(id).into())]));
             }
             Who::Operator(id) => server.operators.profile(id).is_some(),
-            Who::Machine(id) => server.mesh.pinned(id).is_some() || server.access.names(id),
+            Who::Machine(id) => server.mesh.state().pinned(id).is_some() || server.access.names(id),
             Who::Operators => true,
         };
         known.then_some(()).ok_or_else(|| say("access.not_known", &[]))
@@ -940,7 +940,7 @@ fn explain(server: &Server, req: Req, sid: Option<&str>, asked: &wire::AccessExp
                 warnings.push(say_with("access.warn_payer", &[("owner", server.operators.name(owner).into())]));
             }
             if let Who::Machine(id) = who {
-                let name = server.mesh.name(server.id(), server.name(), id);
+                let name = server.mesh.state().name(server.id(), server.name(), id);
                 warnings.push(say_with("access.warn_machine", &[("name", name.into())]));
             }
         }

@@ -1,0 +1,7 @@
+{
+  "id": "618-runs-go-without-the-lock",
+  "rows": [],
+  "feature": "A task that prints a lot doesn't hold up the chats",
+  "check": "Given a Bot with a task whose script prints thousands of lines, when it runs, then every line is in its log in order, and chats and pages answer as they do with no task running. And given a task with a text to stop on, a time limit, or one stopped by hand, when the line, the limit or the stop comes, then it ends at once and says why. And given two tasks asking one Bot, then it's asked one at a time and each run gets its own answer; one stopped as it waits is over, and its question leaves the Bot's queue.",
+  "gpui": ""
+}

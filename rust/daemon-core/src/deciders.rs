@@ -13,12 +13,12 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::{
+    given,
     outbox::Answerer,
-    server::{Host, Server},
-    state::{number, truthy},
+    server::Host,
+    state::number,
     wording::{say, say_with},
 };
 
@@ -177,6 +177,17 @@ fn unreachable(url: &str, why: &str) -> String {
     }
 }
 
+/// Why a decider refused, as its answer says it (its detail: text, or JSON shown as it is).
+fn refusal(answer: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        #[serde(default, deserialize_with = "given::truthy_as")]
+        detail: Option<given::Said>,
+    }
+    let given::Object(Refusal { detail }) = given::parse(answer)?;
+    detail.map(|given::Said(why)| why)
+}
+
 /// The server's JSON answer (body: POSTed as JSON). Err(Unavailable) if it doesn't answer; Err(Refused) for a 4xx.
 fn fetch<T: serde::de::DeserializeOwned>(
     url: &str,
@@ -217,16 +228,7 @@ fn fetch<T: serde::de::DeserializeOwned>(
     let status = answer.status();
     let data = answer.body_mut().read_to_vec().unwrap_or_default();
     if status.as_u16() >= 400 {
-        let said = serde_json::from_slice::<Value>(if data.is_empty() { b"{}" } else { &data })
-            .ok()
-            .map(|v| v["detail"].clone())
-            .unwrap_or(Value::Null);
-        let reason = status.canonical_reason().unwrap_or_default();
-        let text = match &said {
-            Value::String(s) => s.clone(),
-            v if truthy(v) => crate::text::json_str(v),
-            _ => reason.to_owned(),
-        };
+        let text = refusal(&data).unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_owned());
         let code = status.as_u16();
         if (400..500).contains(&code) && ![404, 408, 429].contains(&code) {
             return Err(Failed::Refused(format!("{code}: {text}")));
@@ -435,6 +437,11 @@ impl Deciders {
     }
 
     /// This host's, as the mesh is told of them: no URL.
+    /// The deciders this host's record says it has, for the mesh.
+    pub(crate) fn published(&self) -> Vec<wire::Decider> {
+        self.published.lock().unwrap().clone()
+    }
+
     fn published_of(listed: &[wire::Decider]) -> Vec<wire::Decider> {
         listed
             .iter()
@@ -519,23 +526,12 @@ pub(crate) fn from_record(said: &[wire::Decider]) -> Vec<wire::Decider> {
 /// This host's deciders as they are now: the mesh told if that's news.
 fn changed(host: &Host, listed: &[wire::Decider]) {
     let decs = Deciders::published_of(listed);
-    let mut server = host.lock().unwrap();
-    let news = {
-        let mut published = server.deciders.published.lock().unwrap();
-        let news = *published != decs;
-        if news {
-            *published = decs;
-        }
-        news
-    };
-    if news {
-        crate::mesh::Mesh::publish(&mut server);
+    // (held till the mesh has them: two changes at once told in turn)
+    let mut published = host.fixed.deciders.published.lock().unwrap();
+    if *published != decs {
+        published.clone_from(&decs);
+        host.fixed.mesh.state().say(|own| own.deciders = decs);
     }
-}
-
-/// The deciders this host's record says it has, for the mesh.
-pub(crate) fn published(server: &Server) -> Vec<wire::Decider> {
-    server.deciders.published.lock().unwrap().clone()
 }
 
 fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -> wire::DecidersReply {
@@ -560,13 +556,12 @@ fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -
     if what != W::List || failed.is_none() {
         changed(host, &own);
     }
-    let server = host.lock().unwrap();
-    let here = server.name().to_owned();
+    let crate::ownwatch::Fixed { id: me, name: here, mesh, .. } = &host.fixed;
     let mut listed: Vec<wire::Decider> = own
         .into_iter()
         .map(|d| wire::Decider { host: Some(None), host_name: Some(Some(here.clone())), ..d })
         .collect();
-    for (member, name, decs) in server.mesh.member_deciders(server.id(), &here) {
+    for (member, name, decs) in mesh.state().member_deciders(me, here) {
         listed.extend(decs.into_iter().map(|d| wire::Decider {
             value: Some(format!("{name}/{}", d.id)),
             host: Some(Some(member.clone())),
@@ -628,10 +623,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
     };
     let gone = |host_name: &str| say_with("deciders.host_gone", &[("host", host_name.into())]);
     if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != *me {
-        let member = {
-            let server = host.lock().unwrap();
-            server.mesh.member_named(me, here, &member_name)
-        };
+        let member = host.fixed.mesh.state().member_named(me, here, &member_name);
         let Some(member) = member else {
             return Ok(unavailable(&which, &member_name, gone(&member_name)));
         };
@@ -716,5 +708,15 @@ mod tests {
             kept,
             [("spam".into(), "Spam".into(), "http://localhost:8000".into()), ("unnamed".into(), "unnamed".into(), "http://h:2".into())]
         );
+    }
+
+    #[test]
+    fn a_refusal_says_the_deciders_own_reason() {
+        let why = |answer: &str| refusal(answer.as_bytes());
+        assert_eq!(why(r#"{"detail": "not yours"}"#).as_deref(), Some("not yours"));
+        assert_eq!(why(r#"{"detail": [{"msg": "too long"}]}"#).as_deref(), Some(r#"[{"msg":"too long"}]"#));
+        for none in ["", "no", r#"["x"]"#, "{}", r#"{"detail": ""}"#, r#"{"detail": null}"#] {
+            assert_eq!(why(none), None, "{none}");
+        }
     }
 }

@@ -136,8 +136,6 @@ pub struct HostPages {
     pub place: gpui_kit::in_sight::Place,
     /// What had the keys as a list with a search in it opened (settings_ui::drop_closed).
     pub had: Option<gpui::FocusHandle>,
-    /// The dialog over the page that had them last.
-    pub top: kit::TopDialog,
     pub subs: Vec<HostSubs>,
     pub subs_listed: Option<Instant>,
     pub deps: Vec<DepsHost>,
@@ -221,7 +219,6 @@ impl Default for HostPages {
             page: Page::General,
             place: Default::default(),
             had: None,
-            top: Default::default(),
             subs: vec![],
             subs_listed: None,
             deps: vec![],
@@ -300,7 +297,6 @@ pub trait HostPagesOps: HostPagesHost {
         let pages = self.hp_mut();
         pages.go_to(Page::General);
         pages.had = None;
-        pages.top = Default::default();
         pages.visit = Default::default();
         pages.deps_asked = None;
         pages.subs_listed = None;

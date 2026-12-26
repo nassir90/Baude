@@ -126,13 +126,13 @@ fn starter(server: &Server, session: &Session) -> Option<Origin> {
     match &meta.started_by {
         // (a member's: a grant to that machine counts too, and the operator it's known to act for by now)
         Some(by) => {
-            let known = by.operator.clone().or_else(|| server.operators.of_member(&by.id).map(str::to_owned));
+            let known = by.operator.clone().or_else(|| server.operators.of_member(&by.id));
             let origin = Origin { operator: known, ..by.origin() };
             // (this machine's own user's, from any machine of theirs that may do it all here and no chat with less)
-            let ours = by.ours || own.is_some() && server.access.who(&origin) == own;
+            let ours = by.ours || own.is_some() && server.access.who(&origin) == own.as_deref();
             (!ours || server.access.level(Some(&origin)) < Level::HostWrite).then_some(origin)
         }
-        None => meta.operator.as_deref().filter(|id| Some(*id) != own).map(|id| Origin {
+        None => meta.operator.as_deref().filter(|id| Some(*id) != own.as_deref()).map(|id| Origin {
             verified: true,
             operator: Some(id.to_owned()),
             ..Default::default()
@@ -368,7 +368,7 @@ pub(crate) fn acting(server: &Server, sid: &str) -> Option<Origin> {
     Some(Origin {
         member,
         verified,
-        acting: if ours { server.operators.own().map(str::to_owned) } else { operator },
+        acting: if ours { server.operators.own() } else { operator },
         most: Some(policy.level),
         chat: true,
         ours,

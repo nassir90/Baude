@@ -186,6 +186,8 @@ impl Shell {
             (gpui::Focusable::focus_handle(self.meta.input.read(cx), cx), "Meta's box")
         } else if chat_here {
             (gpui::Focusable::focus_handle(self.composer.read(cx), cx), "the chat's box")
+        } else if !self.area.overlays.is_empty() {
+            (self.overlay_focus.clone(), "the dialog")
         } else {
             (self.root_focus.clone(), "the window")
         };
@@ -294,7 +296,6 @@ impl Render for Shell {
         // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
         #[cfg(target_os = "macos")]
         frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
-        self.focus_drawn(window, cx);
         // (the open chat told seen once you're looking at its end: its unread dot cleared everywhere)
         self.tell_seen(cx);
         // (and to its host as the one I'm in, for the others in it)
@@ -334,20 +335,25 @@ impl Render for Shell {
             };
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
+        // (the dialogs' keys; one of gpui-kit's or a menu, drawn over them, has its own)
+        let (open, were) = (self.area.overlays.len(), self.dialog_keys.open());
+        // (a dialog opened by its keys with ☰ or another menu open: that closes, as a press outside it closes it)
+        if open > were {
+            self.menu = None;
+        }
+        let over = self.dialog_up(window, cx) || self.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle()));
+        let left = !over && self.dialog_keys.keep(open, &self.root_focus, &self.overlay_focus, window, cx);
+        // (the transcript only had them of a press on it: the box, as once a picture closes)
+        let fell = were > 0 && open == 0 && self.chat_focus.is_focused(window);
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
-        let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
-        // (closed with the keys still its own)
-        let left = had.is_some() && self.overlay_focus.contains_focused(window, cx);
-        if (std::mem::take(&mut self.focus_box) || left) && self.area.overlays.is_empty() {
-            // (what a dialog took the keys from, if it's still here)
-            if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
-                window.focus(&had, cx);
-            } else if let Some(focus) = self.lightbox_focus(window) {
+        if std::mem::take(&mut self.focus_box) && open == 0 || left || fell {
+            if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if self.box_shown() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
             }
         }
+        self.focus_drawn(window, cx);
         // (a refused message, a hung-up call's unsent words put back in their chat's box)
         if !self.put_in_box.is_empty() {
             self.put_back(window, cx);

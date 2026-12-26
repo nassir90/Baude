@@ -201,13 +201,13 @@ impl FilesPage {
     }
 
     /// A file clicked (here, or a path in a chat): a picture large with its folder's others; anything else in its app.
-    pub fn open_file(&mut self, path: &str) {
-        open_file(self, path);
+    pub fn open_file(&mut self, path: &str, cx: &mut gpui::App) {
+        open_file_in(self, path, None, cx);
     }
 
     /// The same, at a line (1-based) where the window shows code (Signal's places).
-    pub fn open_file_at(&mut self, path: &str, line: Option<usize>) {
-        open_file(self, path);
+    pub fn open_file_at(&mut self, path: &str, line: Option<usize>, cx: &mut gpui::App) {
+        open_file_in(self, path, None, cx);
         if let Some((_, at)) = self.state.code.as_mut() {
             *at = line;
         }
@@ -773,15 +773,10 @@ fn go(page: &mut FilesPage, path: &str, folder: bool) {
     keep(state);
 }
 
-/// A file clicked: a picture large with its folder's others; one to read in the window's code view, if it has one;
-/// anything else in its app.
-fn open_file(page: &mut FilesPage, path: &str) {
-    open_file_in(page, path, None);
-}
-
-/// A file clicked in the page: a picture large (if the large view's on), a Markdown file rendered (BaudeInternal#642),
-/// anything else in its own app.
-fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
+/// A file clicked: a picture large with its folder's others (if the large view's on); a Markdown file rendered
+/// (BaudeInternal#642), clicked in the page (window); one to read in the window's code view, if it has one; anything
+/// else in its own app.
+fn open_file_in(page: &mut FilesPage, path: &str, window: Option<&mut Window>, cx: &mut gpui::App) {
     if page.elsewhere.is_some() {
         let state = &mut page.state;
         let mut beside = Vec::new();
@@ -796,7 +791,7 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
         state.elsewhere = Some((path.to_owned(), beside));
         return;
     }
-    if let Some((window, cx)) = window
+    if let Some(window) = window
         && !(page.large_view && core::is_shown_large(path))
         && client_core::side_panel::files::is_markdown(path)
     {
@@ -810,7 +805,7 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
     } else if page.code_view && !core::is_shown_large(path) && !client_core::side_panel::files::is_markdown(path) {
         page.state.code = Some((path.to_owned(), None));
     } else {
-        core::launch(path, false);
+        crate::outside::open(path, cx);
     }
 }
 
@@ -977,7 +972,7 @@ fn render(
             flat("files-manager")
                 .tooltip(Copy::file_manager())
                 .child(icon("adwaita/folder-open-symbolic.svg").text_color(theme.foreground))
-                .on_click(cx.listener(|this, _, _, _| {
+                .on_click(cx.listener(|this, _, _, cx| {
                     let now = &this.state.now;
                     if let Some(p) = now
                         .gallery
@@ -985,7 +980,7 @@ fn render(
                         .or(now.selected.clone())
                         .or(now.root.clone())
                     {
-                        core::launch(&p, true);
+                        crate::outside::reveal(&p, cx);
                     }
                 }))
         }));
@@ -1132,7 +1127,7 @@ fn tree_view(
                         keep(state);
                     } else {
                         keep(state);
-                        open_file_in(this, &p1, Some((window, &mut **cx)));
+                        open_file_in(this, &p1, Some(window), cx);
                     }
                     cx.notify();
                 }))
@@ -1359,7 +1354,7 @@ fn gallery_view(
                             .child(face)
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                open_file_in(this, &path, Some((window, &mut **cx)));
+                                open_file_in(this, &path, Some(window), cx);
                                 cx.notify();
                             })),
                     );
@@ -1407,7 +1402,7 @@ fn open_menu(page: &mut FilesPage, path: &str, at: gpui::Point<gpui::Pixels>, on
             });
         }))
         .when(here, |menu| {
-            menu.item(PopupMenuItem::new(Copy::file_manager()).on_click(move |_, _, _| core::launch(&manager, true)))
+            menu.item(PopupMenuItem::new(Copy::file_manager()).on_click(move |_, _, cx| crate::outside::reveal(&manager, cx)))
         })
     };
     page.state.menu = Some(MenuAt::open(at, on, window, cx, fill, |page: &mut FilesPage| page.state.menu = None));

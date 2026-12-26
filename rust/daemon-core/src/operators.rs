@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use base64::{
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     access::Level,
+    flag::Flag,
     mesh::signed_by,
     server::{Req, Server, failed},
     state::{is_id, new_id, now, read_kept, shorten, write_strict},
@@ -111,7 +113,89 @@ pub(crate) struct Code {
     pub until: f64,
 }
 
+/// The operators known here, their state its own: who a member acts for is known as its record's read, with no lock of
+/// the host's (BaudeInternal#618). Its lock is never held outside a call, so it may be asked with any other held.
+#[derive(Default)]
 pub(crate) struct Operators {
+    book: Mutex<Book>,
+    /// Somebody's card changed: the chats said again, as whose they are may have.
+    moved: Flag,
+}
+
+impl Operators {
+    pub fn load(dir: &Path) -> Self {
+        Self { book: Mutex::new(Book::load(dir)), moved: Flag::default() }
+    }
+
+    fn book(&self) -> MutexGuard<'_, Book> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has a card changed since this was last asked?
+    pub fn moved(&self) -> bool {
+        self.moved.take()
+    }
+
+    pub fn begin(&self, member: &str) {
+        self.book().begin(member);
+    }
+
+    pub fn keep(&self, known: impl Fn(&str) -> bool) {
+        self.book().keep(known);
+    }
+
+    pub fn own(&self) -> Option<String> {
+        self.book().own().map(str::to_owned)
+    }
+
+    pub fn of_member(&self, member: &str) -> Option<String> {
+        self.book().of_member(member).map(str::to_owned)
+    }
+
+    pub fn profile(&self, operator: &str) -> Option<Profile> {
+        self.book().profile(operator).cloned()
+    }
+
+    pub fn name(&self, operator: &str) -> String {
+        self.book().name(operator)
+    }
+
+    pub fn machines(&self, operator: &str) -> Vec<String> {
+        self.book().machines(operator)
+    }
+
+    pub fn shown(&self, operator: &str) -> Option<wire::Operator> {
+        self.book().shown(operator)
+    }
+
+    pub fn roster(&self) -> Vec<wire::Operator> {
+        self.book().roster()
+    }
+
+    pub fn card(&self, member: &str) -> Option<wire::OperatorCard> {
+        self.book().card(member)
+    }
+
+    pub fn take(&self, member: &str, member_key: &str, card: &wire::OperatorCard) -> bool {
+        let changed = self.book().take(member, member_key, card);
+        if changed {
+            self.moved.set();
+        }
+        changed
+    }
+
+    pub fn invited(&self, id: &str, said: &[u8], proof: &str) -> Option<Level> {
+        self.book().invited(id, said, proof)
+    }
+
+    pub fn used(&self, id: &str) -> Option<(Level, Option<String>)> {
+        self.book().used(id)
+    }
+}
+
+/// What's known of them, and kept.
+#[derive(Default)]
+struct Book {
     dir: PathBuf,
     /// This machine's operator's key, if it was made here.
     key: Option<Ed25519KeyPair>,
@@ -182,7 +266,7 @@ pub(crate) fn checks(card: &wire::OperatorCard, member: &str, member_key: &str) 
         && card.taken.as_deref().is_some_and(|sig| signed_by(member_key, card.cert.as_bytes(), sig))
 }
 
-impl Operators {
+impl Book {
     pub fn load(dir: &Path) -> Self {
         let key = fs::read_to_string(dir.join("operator-key"))
             .ok()
@@ -424,8 +508,11 @@ pub(crate) fn read_code(code: &str) -> Option<Code> {
 
 /// This machine acts for the operator of a card, from now on: its own signature added, and its record said again.
 fn take_own(server: &mut Server, card: wire::OperatorCard) -> Result<(), String> {
-    let (member, key) = (server.id().to_owned(), server.mesh.public_key());
-    let taken = server.mesh.sign(card.cert.as_bytes());
+    let member = server.id().to_owned();
+    let (key, taken) = {
+        let mesh = server.mesh.state();
+        (mesh.public_key(), mesh.sign(card.cert.as_bytes()))
+    };
     let card = wire::OperatorCard { taken: Some(taken), ..card };
     if checked(&card, &member, &key).is_none() {
         return Err(say("operators.bad_card", &[]));
@@ -438,11 +525,11 @@ fn take_own(server: &mut Server, card: wire::OperatorCard) -> Result<(), String>
 
 /// Who operates what has changed: the access rules follow it, and it's said again to the apps and the mesh.
 pub(crate) fn changed(server: &mut Server) {
-    server.access.owner = server.operators.own().map(str::to_owned);
+    server.access.owner = server.operators.own();
     crate::policy::hold(server);
     server.info_dirty.set();
     server.dirty = true;
-    crate::mesh::Mesh::publish(server);
+    server.mesh.state().publish();
 }
 
 /// The operators' own ops (None: not one of them). Which connection may ask each is access::needs'.
@@ -464,11 +551,11 @@ fn shown_reply(server: &Server, req: Req, operator: &str) -> Result<Outgoing, St
 }
 
 fn set(server: &mut Server, req: Req, asked: &wire::OperatorSet) -> Result<Outgoing, String> {
-    let had = server.operators.own().map(str::to_owned);
-    if had.is_some() && !server.operators.has_key() {
+    let had = server.operators.own();
+    if had.is_some() && !server.operators.book().has_key() {
         return Err(say("operators.no_key", &[]));
     }
-    let was = had.as_deref().and_then(|id| server.operators.profile(id)).cloned();
+    let was = had.as_deref().and_then(|id| server.operators.profile(id));
     let name = match &asked.name {
         Some(name) => clean_name(name).ok_or_else(|| say("operators.no_name", &[]))?,
         None => was.as_ref().map(|p| p.name.clone()).ok_or_else(|| say("operators.no_name", &[]))?,
@@ -481,18 +568,20 @@ fn set(server: &mut Server, req: Req, asked: &wire::OperatorSet) -> Result<Outgo
         Some("") => None,
         Some(data) => {
             let bytes = STANDARD.decode(data).map_err(|_| say("operators.bad_picture", &[]))?;
-            Some(server.operators.keep_picture(&bytes)?)
+            Some(server.operators.book().keep_picture(&bytes)?)
         }
         None => was.as_ref().and_then(|p| p.picture.clone()),
     };
-    server.operators.make_key()?;
-    let id = server.operators.sign_profile(name, color, picture)?;
-    server.operators.save()?;
+    let id = {
+        let mut book = server.operators.book();
+        book.make_key()?;
+        let id = book.sign_profile(name, color, picture)?;
+        book.save()?;
+        id
+    };
     if had.is_none() {
-        let card = server
-            .operators
-            .sign_for(server.id(), &server.mesh.public_key())
-            .ok_or_else(|| say("operators.no_key", &[]))?;
+        let key = server.mesh.state().public_key();
+        let card = server.operators.book().sign_for(server.id(), &key).ok_or_else(|| say("operators.no_key", &[]))?;
         take_own(server, card)?;
     } else {
         changed(server);
@@ -503,7 +592,7 @@ fn set(server: &mut Server, req: Req, asked: &wire::OperatorSet) -> Result<Outgo
 /// A machine made this machine's operator's: its card signed here (member), or one signed elsewhere taken here (card).
 fn claim(server: &mut Server, conn: u64, req: Req, asked: &wire::OperatorClaim) -> Result<Outgoing, String> {
     if let Some(card) = &asked.card {
-        let own = server.operators.own().map(str::to_owned);
+        let own = server.operators.own();
         let of = profile_of(&card.profile, &card.profile_sig).ok_or_else(|| say("operators.bad_card", &[]))?;
         // (through the mesh: only by that operator, and only while this machine is nobody's)
         if let Some(origin) = server.connections.get(&conn).and_then(|c| c.origin.as_ref()) {
@@ -519,19 +608,19 @@ fn claim(server: &mut Server, conn: u64, req: Req, asked: &wire::OperatorClaim) 
     }
     // (signed for a member: the card goes to it by operator_claim, from the app that asked)
     let member = asked.member.as_deref().filter(|m| is_id(m)).ok_or_else(|| say("operators.unknown_machine", &[]))?;
-    let key = server.mesh.pinned(member).ok_or_else(|| say("operators.unknown_machine", &[]))?.to_owned();
+    let key = server.mesh.state().pinned(member).map(str::to_owned).ok_or_else(|| say("operators.unknown_machine", &[]))?;
     if server.operators.of_member(member).is_some_and(|o| Some(o) != server.operators.own()) {
         return Err(say("operators.taken", &[]));
     }
-    let card = server.operators.sign_for(member, &key).ok_or_else(|| say("operators.no_key", &[]))?;
-    let id = server.operators.own().unwrap_or_default().to_owned();
+    let card = server.operators.book().sign_for(member, &key).ok_or_else(|| say("operators.no_key", &[]))?;
+    let id = server.operators.own().unwrap_or_default();
     let operator = server.operators.shown(&id).ok_or_else(|| say("operators.unknown", &[]))?;
     Ok(wire::OperatorReply { req, operator, card: Some(card), ..Default::default() }.into())
 }
 
 fn picture(server: &Server, req: Req, operator: &str) -> Outgoing {
-    let hash = server.operators.profile(operator).and_then(|p| p.picture.clone());
-    let bytes = hash.as_deref().and_then(|h| server.operators.picture(h));
+    let hash = server.operators.profile(operator).and_then(|p| p.picture);
+    let bytes = hash.as_deref().and_then(|h| server.operators.book().picture(h));
     wire::OperatorPictureReply {
         req,
         operator: operator.to_owned(),
@@ -546,29 +635,35 @@ fn invite(server: &mut Server, conn: u64, req: Req, asked: &wire::OperatorInvite
     if server.operators.own().is_none() {
         return Err(say("operators.none_yet", &[]));
     }
-    let addresses = server.mesh.addresses();
+    let (key, addresses) = {
+        let mesh = server.mesh.state();
+        (mesh.public_key(), mesh.addresses.clone())
+    };
     if addresses.is_empty() {
         return Err(say("operators.no_address", &[]));
     }
     let at = now();
-    server.operators.invites.retain(|_, i| i.until > at);
-    if server.operators.invites.len() >= INVITES_MAX {
-        return Err(say("operators.many_invites", &[]));
-    }
     let mut secret = [0u8; 16];
     SystemRandom::new().fill(&mut secret).map_err(|_| "no random numbers".to_owned())?;
     let (id, secret, until) = (new_id(), URL_SAFE_NO_PAD.encode(secret), (at + INVITE_S).floor());
     let by = server.connections.get(&conn).map(|c| match &c.origin {
         Some(o) => server.access.who(o).map(str::to_owned),
-        None => server.operators.own().map(str::to_owned),
+        None => server.operators.own(),
     });
     let invite = Invite { secret: secret.clone(), level: Level::of(&asked.level), until, by: by.flatten() };
-    server.operators.invites.insert(id.clone(), invite);
-    server.operators.save_invites()?;
+    {
+        let mut book = server.operators.book();
+        book.invites.retain(|_, i| i.until > at);
+        if book.invites.len() >= INVITES_MAX {
+            return Err(say("operators.many_invites", &[]));
+        }
+        book.invites.insert(id.clone(), invite);
+        book.save_invites()?;
+    }
     let code = Code {
         v: 1,
         id: server.id().to_owned(),
-        key: server.mesh.public_key(),
+        key,
         name: Some(server.name().to_owned()),
         addresses,
         invite: id,
@@ -612,8 +707,8 @@ pub(crate) mod tests {
     const PHONE: &str = "22222222-2222-4222-8222-222222222222";
 
     /// An operator with a key of their own, kept in dir.
-    fn made(dir: &Path, name: &str) -> (Operators, String) {
-        let mut ops = Operators::load(dir);
+    fn made(dir: &Path, name: &str) -> (Book, String) {
+        let mut ops = Book::load(dir);
         ops.make_key().unwrap();
         let id = ops.sign_profile(name.into(), color(Some("#3b82f6")), None).unwrap();
         ops.save().unwrap();
@@ -627,8 +722,8 @@ pub(crate) mod tests {
         let (ada, id) = made(ada_dir.path(), "Ada");
         let mac = Machine::new(MAC, 1);
         let card = mac.takes(ada.sign_for(MAC, &mac.public()).unwrap());
-        let mut host = Operators::load(dir.path());
-        let refused = |host: &mut Operators, member: &str, key: &str, card: &wire::OperatorCard| {
+        let mut host = Book::load(dir.path());
+        let refused = |host: &mut Book, member: &str, key: &str, card: &wire::OperatorCard| {
             assert!(!host.take(member, key, card));
             assert_eq!(host.of_member(member), None);
         };
@@ -643,11 +738,11 @@ pub(crate) mod tests {
         assert_eq!(host.of_member(MAC), Some(id.as_str()));
         assert_eq!(host.name(&id), "Ada");
         assert!(!host.take(MAC, &mac.public(), &card), "the same again changes nothing");
-        assert_eq!(Operators::load(dir.path()).of_member(MAC), Some(id.as_str()), "kept");
+        assert_eq!(Book::load(dir.path()).of_member(MAC), Some(id.as_str()), "kept");
         // (its key forgotten: whoever comes by its id next isn't Ada's)
         host.keep(|member| member != MAC);
         assert_eq!(host.of_member(MAC), None);
-        assert_eq!(Operators::load(dir.path()).of_member(MAC), None);
+        assert_eq!(Book::load(dir.path()).of_member(MAC), None);
     }
 
     /// Nobody else can say they're an operator: the id is the key's.
@@ -666,7 +761,7 @@ pub(crate) mod tests {
             mac.takes(wire::OperatorCard { profile: text, profile_sig: sig, ..card })
         };
         let dir = tempfile::tempdir().unwrap();
-        let mut host = Operators::load(dir.path());
+        let mut host = Book::load(dir.path());
         assert!(!host.take(MAC, &mac.public(), &forged));
         assert!(host.take(MAC, &mac.public(), &mac.takes(ada.sign_for(MAC, &mac.public()).unwrap())));
     }
@@ -675,7 +770,7 @@ pub(crate) mod tests {
     #[test]
     fn an_invitation_is_used_once_by_who_has_its_secret() {
         let dir = tempfile::tempdir().unwrap();
-        let mut ops = Operators::load(dir.path());
+        let mut ops = Book::load(dir.path());
         let secret = URL_SAFE_NO_PAD.encode([7u8; 16]);
         let invite = |until| Invite { secret: secret.clone(), level: Level::BaudeRead, until, by: None };
         ops.invites.insert("one".into(), invite(now() + 60.0));

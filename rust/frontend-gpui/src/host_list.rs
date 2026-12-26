@@ -123,6 +123,11 @@ pub fn option(id: impl Into<gpui::ElementId>, on: bool, theme: &gpui_kit::Theme)
         .when(!on, |d| d.hover(move |s| s.bg(hovered)))
 }
 
+/// An option's ground with the keys' light on it.
+pub fn lit_bg(on: bool, theme: &gpui_kit::Theme) -> gpui::Hsla {
+    if on { theme.primary.opacity(0.32) } else { theme.foreground.opacity(0.1) }
+}
+
 /// The line between what's picked and the rest.
 pub fn rule(theme: &gpui_kit::Theme) -> Div {
     div().h(px(1.)).my(px(3.)).w_full().flex_none().bg(theme.border)
@@ -203,7 +208,7 @@ impl RenderOnce for HostList {
             let menu = on_menu.clone().map(|m| (m, item.key.clone()));
             rows = rows.child(
                 option(SharedString::from(format!("{id}-{}", item.key)), on, &theme)
-                    .when(lit, |d| d.bg(if on { theme.primary.opacity(0.32) } else { theme.foreground.opacity(0.1) }))
+                    .when(lit, |d| d.bg(lit_bg(on, &theme)))
                     .children(face)
                     .children(crate::steps::mark(format!("{id}-{}", item.key), item.name.clone()))
                     .children(item.icon.map(|icon| {

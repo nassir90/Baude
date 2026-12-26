@@ -145,7 +145,7 @@ pub(crate) fn start(
         ..Default::default()
     };
     // (does its model call tools, as its host says: one that doesn't only talks, its program starting no servers)
-    let view = server.mesh.view(server);
+    let view = server.mesh.state().view();
     let calls_tools = view
         .members
         .iter()

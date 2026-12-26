@@ -1,0 +1,7 @@
+{
+ "id": "841-branches-by-keyboard",
+ "rows": [],
+ "feature": "The Git page's branch list is used by keyboard (BaudeInternal#841)",
+ "check": "Given the Git page's branch list open, when ↑, ↓ or a Page key is pressed, then a light moves through the branches, those shown first, and the list scrolls to it; Enter shows the one lit alone and closes the list, and with Ctrl (⌘ on a Mac) adds it, or takes it off, and leaves the list open. Typing lights the first match. With nothing lit Enter does nothing. The button's tooltip isn't shown over the open list.",
+ "gpui": "cargo test -p frontend-gpui --lib -- pick_list:: host_list::"
+}

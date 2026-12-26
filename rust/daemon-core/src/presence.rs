@@ -86,7 +86,7 @@ fn seen_by(server: &Server, conn: u64) -> Vec<wire::Presence> {
             let session = front.session.clone().filter(|_| sees);
             let name = match &operator {
                 Some(id) => server.operators.name(id),
-                None => server.mesh.name(server.id(), server.name(), &member),
+                None => server.mesh.state().name(server.id(), server.name(), &member),
             };
             Some(wire::Presence {
                 operator: Some(operator),

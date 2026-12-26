@@ -137,7 +137,7 @@ fn apply_inner(
     code_font: Option<&str>,
     cx: &mut App,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
+    let mut themes: ThemeSet = serde_json::from_value(serde_json::to_value(package.gpui_theme_set())?)?;
     // (text in the desktop's fonts where the package names none)
     let (ui, mono) = desktop_fonts(cx);
     for config in &mut themes.themes {
@@ -237,13 +237,9 @@ fn apply_inner(
         }
     }
     // (its skin's "scrollbars": "classic": gpui-kit's scrollbars always shown, square and bevelled from the face)
-    theme.scrollbar_classic = package
-        .artwork()
-        .and_then(|artwork| artwork.skin.as_ref())
-        .and_then(|skin| skin.properties.get("scrollbars"))
-        .and_then(|value| value.as_str())
-        == Some("classic");
-    crate::working::take(package.look().working.clone(), cx);
+    let look = package.look();
+    theme.scrollbar_classic = look.classic_scrollbars;
+    crate::working::take(look.working, cx);
     Theme::change(shown_mode(package, mode), window, cx);
     crate::accent::theme_loaded(cx);
     Ok(())

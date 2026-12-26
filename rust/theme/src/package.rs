@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use zip::ZipArchive;
 
-use crate::{Color, Error, MAX_TEXT, Theme, invalid};
+use crate::{Color, Error, MAX_TEXT, Skin, Theme, invalid};
 
 const FORMAT: u32 = 3;
 const ARCHIVE_MAX: u64 = 64 * 1024 * 1024;
@@ -106,14 +106,7 @@ impl Artwork {
     }
 
     pub fn font(&self, role: &str) -> Option<&Font> {
-        let path = self
-            .skin
-            .as_ref()?
-            .properties
-            .get("fonts")?
-            .get(role)?
-            .as_str()?;
-        self.fonts.get(path)
+        self.fonts.get(self.skin.as_ref()?.fonts.get(role)?)
     }
 
     /// The plain skin intentionally uses the app's normal surfaces and hides the scene.
@@ -129,28 +122,6 @@ impl Artwork {
 pub struct Font {
     pub bytes: Arc<[u8]>,
     pub families: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Skin {
-    pub address: Option<ThreeSlice>,
-    pub tabs: Option<ThreeSlice>,
-    /// Retains every skin option. Asset references are relative to the package root.
-    #[serde(flatten)]
-    pub properties: Map<String, Value>,
-}
-
-impl Skin {
-    pub fn is_plain(&self) -> bool {
-        ["surfaces", "cards"]
-            .into_iter()
-            .all(|key| match self.properties.get(key) {
-                Some(Value::Object(items)) => items.is_empty(),
-                Some(Value::Array(items)) => items.is_empty(),
-                Some(Value::Null) | None => true,
-                _ => false,
-            })
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -363,7 +334,7 @@ fn from_assets(
             .map(|path| text(&files, path))
             .transpose()?
             .flatten()
-            .map(serde_json::from_str)
+            .map(Skin::read)
             .transpose()?;
         let scene = manifest
             .scene

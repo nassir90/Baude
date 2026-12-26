@@ -208,7 +208,7 @@ pub(crate) fn program(model: Option<&str>) -> &'static str {
 pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
     // (another member's, run there: while it's in the mesh)
     if let Some((member, _)) = crate::models::proxied(model) {
-        return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
+        return server.mesh.state().view().members.iter().flatten().any(|m| m.id == member);
     }
     match program(model) {
         // (Claude's: always: one with no claude here starts, and its turn says what's missing)
@@ -2153,7 +2153,7 @@ fn input(
                 // (its agent's told who's speaking when it isn't the one whose chat it is)
                 // (one from before there were operators is this machine's own)
                 let own = server.operators.own().filter(|_| session.meta.started_by.is_none());
-                let owner = session.meta.operator.as_deref().or(own);
+                let owner = session.meta.operator.as_deref().or(own.as_deref());
                 if !speaks {
                     value["message"]["content"] = said_by(&sender, None, &value["message"]["content"]);
                 } else if owner.is_some() && sender["operator"].as_str() != owner {
@@ -3065,7 +3065,7 @@ fn sent_by(server: &Server, conn: u64, msg: &Value) -> Option<baude_wire::types:
         return None;
     };
     said.host = Some(origin.member.clone());
-    let name = server.mesh.name(server.id(), server.name(), &origin.member);
+    let name = server.mesh.state().name(server.id(), server.name(), &origin.member);
     if name != shorten(&origin.member, 8) {
         said.host_name = Some(name);
     }
@@ -3085,7 +3085,7 @@ fn sender_of(server: &Server, conn: u64, msg: &Value) -> Option<wire::Sender> {
         kind: wire::SenderKind::Operator,
         name: Some(server.operators.name(&by)),
         host: Some(host.to_owned()),
-        host_name: Some(server.mesh.name(server.id(), server.name(), host)),
+        host_name: Some(server.mesh.state().name(server.id(), server.name(), host)),
         operator: Some(Some(by)),
         ..Default::default()
     })

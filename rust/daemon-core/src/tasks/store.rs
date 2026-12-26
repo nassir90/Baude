@@ -21,6 +21,8 @@ pub(crate) struct Seen {
     pub(super) runs: BTreeMap<String, Arc<KeptRun>>,
     /// What's said of each task's variables bound to what isn't there now.
     pub(super) warned: BTreeMap<String, BTreeMap<String, String>>,
+    /// What's never shown of a run: masked in all that's kept of it.
+    pub(super) secrets: BTreeMap<String, Vec<String>>,
 }
 
 /// Every Bot's opened store, by its chat's id, as last published.
@@ -47,7 +49,6 @@ pub(crate) fn publish_stores(tasks: &Tasks) {
 /// One Bot's tasks, as they're kept in its folder (folder: <bot_dir>/tasks).
 pub(crate) struct Store {
     seen: Arc<Seen>,
-    pub(super) secrets: BTreeMap<String, Vec<String>>,
     published: Arc<Published>,
 }
 
@@ -127,6 +128,38 @@ impl Seen {
             .iter()
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect()
+    }
+
+    pub(super) fn mask_form(&self, rid: &str, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
+        mask_form(form, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
+    }
+
+    pub(super) fn mask_str(&self, rid: &str, text: &str) -> String {
+        mask_text(text, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
+    }
+
+    /// A line in the run rid's log, written as it's said now: its text (and its values) masked.
+    pub(super) fn log(&self, rid: &str, line: wire::TaskLogLine) {
+        let path = self.folder.join("runs").join(format!("{rid}.log"));
+        if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+            return;
+        }
+        let secrets = self.secrets.get(rid).map_or(&[][..], Vec::as_slice);
+        let line = wire::TaskLogLine {
+            at: number(round3(now())),
+            text: cut(&self.mask_str(rid, &line.text), 20000),
+            values: line.values.map(|v| {
+                v.map(|v| v.into_iter().map(|(k, v)| (k, masked(&v, secrets))).collect())
+            }),
+            ..line
+        };
+        let _ = crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700);
+        let mut opts = fs::OpenOptions::new();
+        opts.append(true).create(true);
+        crate::platform::open_mode(&mut opts, 0o666);
+        if let Ok(mut f) = opts.open(&path) {
+            let _ = f.write_all(format!("{}\n", serde_json::to_string(&line).unwrap_or_default()).as_bytes());
+        }
     }
 
     /// A task as the wire shows it: its warnings, its last run, when it's next due, and its script if asked for.
@@ -286,7 +319,7 @@ impl Store {
             runs.insert(r.id.clone(), Arc::new(r));
         }
         published.written.set();
-        Self { seen: Arc::new(Seen { folder, tasks: Arc::new(tasks), runs, warned: BTreeMap::new() }), secrets: BTreeMap::new(), published }
+        Self { seen: Arc::new(Seen { folder, tasks: Arc::new(tasks), runs, warned: BTreeMap::new(), secrets: BTreeMap::new() }), published }
     }
 
     pub(super) fn save(&self) {
@@ -350,7 +383,7 @@ impl Store {
     pub(super) fn drop_runs(&mut self, runs: &[String]) {
         for rid in runs {
             self.change().runs.remove(rid);
-            self.secrets.remove(rid);
+            self.change().secrets.remove(rid);
             for ext in ["json", "log"] {
                 let _ = fs::remove_file(self.folder.join("runs").join(format!("{rid}.{ext}")));
             }
@@ -457,43 +490,11 @@ impl Store {
         }
         let mut all = [have, new].concat();
         all.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
-        self.secrets.insert(rid.to_owned(), all);
+        self.change().secrets.insert(rid.to_owned(), all);
         if let Some(run) = self.runs.get(rid).map(|run| (**run).clone()) {
             self.put_run(run);
         }
         Ok(true)
-    }
-
-    pub(super) fn mask_form(&self, rid: &str, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
-        mask_form(form, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
-    }
-
-    pub(super) fn mask_str(&self, rid: &str, text: &str) -> String {
-        mask_text(text, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
-    }
-
-    /// A line in the run rid's log, written as it's said now: its text (and its values) masked.
-    pub(super) fn log(&self, rid: &str, line: wire::TaskLogLine) {
-        let path = self.folder.join("runs").join(format!("{rid}.log"));
-        if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
-            return;
-        }
-        let secrets = self.secrets.get(rid).map_or(&[][..], Vec::as_slice);
-        let line = wire::TaskLogLine {
-            at: number(round3(now())),
-            text: cut(&self.mask_str(rid, &line.text), 20000),
-            values: line.values.map(|v| {
-                v.map(|v| v.into_iter().map(|(k, v)| (k, masked(&v, secrets))).collect())
-            }),
-            ..line
-        };
-        let _ = crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700);
-        let mut opts = fs::OpenOptions::new();
-        opts.append(true).create(true);
-        crate::platform::open_mode(&mut opts, 0o666);
-        if let Ok(mut f) = opts.open(&path) {
-            let _ = f.write_all(format!("{}\n", serde_json::to_string(&line).unwrap_or_default()).as_bytes());
-        }
     }
 
     /// The run rid changed by how, and kept.

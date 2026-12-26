@@ -574,31 +574,62 @@ impl DrawnFocus {
     }
 }
 
-/// The keys kept to a dialog opened over another: Enter pressed again is its own, not what's under it.
+/// Who has the keys while dialogs are open over a window (Settings, an alert, one opened over another): what's typed goes
+/// to the one on top, never to what's under it, which has them back as it closes.
 #[derive(Default)]
-pub struct TopDialog {
-    /// Which was on top at the last draw.
-    top: Option<&'static str>,
-    /// What it took them from.
-    had: Option<gpui::FocusHandle>,
+pub struct DialogKeys {
+    /// What had them as each dialog open now opened, the lowest first; none where the dialog had put them in a field of
+    /// its own by then.
+    had: Vec<Option<gpui::FocusHandle>>,
 }
 
-impl TopDialog {
-    /// Asked once a draw while a dialog's open, top the one that takes them, drawn in dialog's focus: from what's drawn
-    /// under it (root the window's), given back as it closes. A box of its own focused as it opened keeps them: that
-    /// isn't drawn yet.
-    pub fn keep(&mut self, top: Option<&'static str>, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
-        if std::mem::replace(&mut self.top, top) != top {
-            if let Some(had) = self.had.take() {
-                window.focus(&had, cx);
+impl DialogKeys {
+    /// Asked once a draw, open how many dialogs are, the one on top drawn in dialog's focus and all of it under root's
+    /// (the window's). Whether the last has closed with the keys still in it and nothing left to have them back: they're
+    /// the caller's to put somewhere.
+    pub fn keep(&mut self, open: usize, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+        let focused = window.focused(cx);
+        // (all of these are read against the frame last drawn)
+        let drawn = |at: &gpui::FocusHandle, window: &Window| root.contains(at, window);
+        if open > self.had.len() {
+            // (a field of the dialog's own, focused as it opened, isn't in that frame yet: it keeps them)
+            let under = focused.clone().filter(|at| drawn(at, window));
+            if under.is_some() || focused.is_none() {
+                window.focus(dialog, cx);
             }
-            // (the frame last drawn hasn't it: looked at again in the next)
-            return window.defer(cx, |window, _| window.refresh());
+            self.had.resize(open, under);
+            return false;
         }
-        if top.is_some() && root.contains_focused(window, cx) && !dialog.contains_focused(window, cx) {
-            self.had = window.focused(cx);
+        if open < self.had.len() {
+            let had = self.had.swap_remove(open);
+            self.had.truncate(open);
+            // (unless something else was given them as it closed)
+            if focused.is_some_and(|at| at != *root && !dialog.contains(&at, window)) {
+                return false;
+            }
+            if let Some(had) = had.filter(|had| drawn(had, window)) {
+                window.focus(&had, cx);
+                return false;
+            }
+            if open > 0 {
+                window.focus(dialog, cx);
+            }
+            return open == 0;
+        }
+        if open > 0 && focused.is_none_or(|at| drawn(&at, window) && !dialog.contains(&at, window)) {
             window.focus(dialog, cx);
         }
+        false
+    }
+
+    /// How many dialogs were open at the last draw.
+    pub fn open(&self) -> usize {
+        self.had.len()
+    }
+
+    /// What had the keys before any of the dialogs open now.
+    pub fn under(&self) -> Option<&gpui::FocusHandle> {
+        self.had.first()?.as_ref()
     }
 }
 
@@ -766,5 +797,118 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.update(|window, _| root.is_focused(window)));
+    }
+
+    /// A window with a chat's box in it and dialogs open over it, each with a button and, one with a search, that too.
+    struct Dialogs {
+        root: FocusHandle,
+        chat: FocusHandle,
+        dialog: FocusHandle,
+        keys: DialogKeys,
+        over: Vec<(FocusHandle, Option<FocusHandle>)>,
+        left: bool,
+    }
+
+    impl Render for Dialogs {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.left |= self.keys.keep(self.over.len(), &self.root, &self.dialog, window, cx);
+            let top = self.over.len();
+            div().size_full().track_focus(&self.root).child(div().track_focus(&self.chat)).children(self.over.iter().enumerate().map(|(i, (button, search))| {
+                gpui::prelude::FluentBuilder::when(div(), i + 1 == top, |d| d.track_focus(&self.dialog))
+                    .child(div().track_focus(button))
+                    .children(search.as_ref().map(|s| div().track_focus(s)))
+            }))
+        }
+    }
+
+    /// A window as above with the chat's box having the keys, and what the test opens, closes and asks in it.
+    fn dialogs(cx: &mut TestAppContext) -> (gpui::Entity<Dialogs>, &mut gpui::VisualTestContext) {
+        let (it, cx) = cx.add_window_view(|window, cx| {
+            let chat = cx.focus_handle();
+            window.focus(&chat, cx);
+            Dialogs { root: cx.focus_handle(), chat, dialog: cx.focus_handle(), keys: DialogKeys::default(), over: Vec::new(), left: false }
+        });
+        cx.run_until_parked();
+        (it, cx)
+    }
+
+    /// One more dialog opened over the window, its search with the keys if it has one; its button and that search.
+    fn opened(it: &gpui::Entity<Dialogs>, search: bool, cx: &mut gpui::VisualTestContext) -> (FocusHandle, Option<FocusHandle>) {
+        let made = it.update_in(cx, |d, window, cx| {
+            let made = (cx.focus_handle(), search.then(|| cx.focus_handle()));
+            if let Some(search) = &made.1 {
+                window.focus(search, cx);
+            }
+            d.over.push(made.clone());
+            cx.notify();
+            made
+        });
+        cx.run_until_parked();
+        made
+    }
+
+    fn closed(it: &gpui::Entity<Dialogs>, cx: &mut gpui::VisualTestContext) {
+        it.update(cx, |d, cx| {
+            d.over.pop();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Given a chat's box with the keys, when dialogs open over it and each other, then each has them in turn, and gives
+    /// them back as it closes.
+    #[gpui::test]
+    fn each_dialog_has_the_keys_and_gives_them_back(cx: &mut TestAppContext) {
+        let (it, cx) = dialogs(cx);
+        let (chat, dialog) = it.read_with(cx, |d, _| (d.chat.clone(), d.dialog.clone()));
+        let (button, _) = opened(&it, false, cx);
+        assert!(cx.update(|window, _| dialog.is_focused(window)));
+        assert_eq!(it.read_with(cx, |d, _| d.keys.under().cloned()), Some(chat.clone()));
+        cx.update(|window, cx| window.focus(&button, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| button.is_focused(window)));
+        opened(&it, false, cx);
+        assert!(cx.update(|window, _| dialog.is_focused(window)));
+        // (what's under it asking for them is refused)
+        for under in [&chat, &button] {
+            it.update_in(cx, |_, window, cx| {
+                window.focus(under, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| dialog.is_focused(window)));
+        }
+        closed(&it, cx);
+        assert!(cx.update(|window, _| button.is_focused(window)));
+        closed(&it, cx);
+        assert!(cx.update(|window, _| chat.is_focused(window)));
+        assert!(!it.read_with(cx, |d, _| d.left));
+    }
+
+    /// Given a dialog that opens with its own search focused, when it's open the search keeps the keys, and when it closes
+    /// the caller is told they're nobody's.
+    #[gpui::test]
+    fn a_dialogs_own_search_keeps_the_keys(cx: &mut TestAppContext) {
+        let (it, cx) = dialogs(cx);
+        let search = opened(&it, true, cx).1.unwrap();
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        assert!(!it.read_with(cx, |d, _| d.left));
+        closed(&it, cx);
+        assert!(it.read_with(cx, |d, _| d.left));
+    }
+
+    /// Given a dialog open, when something new is given the keys as it closes, then it has them still.
+    #[gpui::test]
+    fn what_a_dialog_leads_to_keeps_the_keys(cx: &mut TestAppContext) {
+        let (it, cx) = dialogs(cx);
+        opened(&it, false, cx);
+        let new = cx.update(|_, cx| cx.focus_handle());
+        it.update_in(cx, |d, window, cx| {
+            d.over.pop();
+            window.focus(&new, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| new.is_focused(window)));
     }
 }

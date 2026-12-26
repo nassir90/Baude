@@ -415,7 +415,7 @@ pub struct Record {
     focus: gpui::FocusHandle,
     /// ☰'s app dialog's, and what had the keys as it opened.
     dialog_focus: gpui::FocusHandle,
-    dialog_took: Option<gpui::FocusHandle>,
+    dialog_keys: frontend_gpui::prefs_kit::DialogKeys,
     drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
     /// The right panel (as Baude's side panel): its place in the window (340 wide at the
     /// start, slid open and shut, its rule dragged), whether it's open, the page shown, its pages (Baude's own views,
@@ -627,7 +627,7 @@ impl Record {
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
-            dialog_took: None,
+            dialog_keys: Default::default(),
             drawn_focus: Default::default(),
             right: Frame::opening_at(RIGHT_WIDTH),
             // (open as the window opens; right-shut: a scene's shut)
@@ -4469,9 +4469,6 @@ impl Render for Record {
             _ => None,
         };
         let hold = |dialog: gpui::AnyElement, name: &str| if top == Some(name) { on_top(dialog) } else { over(dialog) };
-        if top.is_some() && !gpui_kit::WindowExt::has_active_dialog(window, cx) && self.palette.is_none() {
-            self.host_pages.top.keep(top, &self.focus, &self.dialog_focus, window, cx);
-        }
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -5450,19 +5447,14 @@ impl Record {
         if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
             return;
         }
-        let open = self.app_dialog.is_some() || self.settings_open;
-        let on_window = self.focus.is_focused(window);
-        if open && self.dialog_took.is_none() {
-            self.dialog_took = Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
-            window.focus(&self.dialog_focus, cx);
-        } else if !open && let Some(had) = self.dialog_took.take() {
-            // (unless something else here was given them as it closed)
-            if on_window || self.dialog_focus.contains_focused(window, cx) || !self.focus.contains_focused(window, cx) {
-                window.focus(&had, cx);
-            }
-        }
-        if self.drawn_focus.lost(&self.focus, window, cx) || open && on_window {
-            window.focus(if open { &self.dialog_focus } else { &self.focus }, cx);
+        // (⌘K and Send Feedback over them have fields of their own)
+        let over = self.palette.is_some() || self.feedback_shown.is_some();
+        let pages = &self.host_pages;
+        let open = usize::from(self.settings_open) * (1 + usize::from(pages.group_editor.is_some() || pages.sub_dialog.is_some()))
+            + usize::from(self.app_dialog.is_some());
+        let left = !over && self.dialog_keys.keep(open, &self.focus, &self.dialog_focus, window, cx);
+        if left || self.drawn_focus.lost(&self.focus, window, cx) {
+            window.focus(if open > 0 { &self.dialog_focus } else { &self.focus }, cx);
         }
     }
 

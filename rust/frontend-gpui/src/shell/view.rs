@@ -331,15 +331,14 @@ impl Render for Shell {
             };
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
-        // (only where the box is what's shown: not under a page, the Inbox or a dialog)
-        let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
-        // (closed with the keys still its own)
-        let left = had.is_some() && self.overlay_focus.contains_focused(window, cx);
-        if (std::mem::take(&mut self.focus_box) || left) && self.area.overlays.is_empty() {
-            // (what a dialog took the keys from, if it's still here)
-            if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
-                window.focus(&had, cx);
-            } else if let Some(focus) = self.lightbox_focus(window) {
+        // (the dialogs' keys; one of gpui-kit's, drawn over them, has its own)
+        let open = self.area.overlays.len();
+        // (only where the box is what's shown: not under a page, the Inbox or a dialog, nor as one closes, which gives
+        // them back itself)
+        let to_box = std::mem::take(&mut self.focus_box) && open == 0 && self.dialog_keys.open() == 0;
+        let left = !self.dialog_up(window, cx) && self.dialog_keys.keep(open, &self.root_focus, &self.overlay_focus, window, cx);
+        if to_box || left {
+            if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if self.box_shown() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));

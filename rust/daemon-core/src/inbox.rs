@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::{
+    asks::Asks,
     agentmsg::{input::{ToAgent, Wanted}, out::{Decision, Out, RpcId}},
     agent_access::{self, Writer},
     forms,
@@ -50,7 +51,6 @@ const WAIT_MAX_S: f64 = 600.0;
 const DONE_KEEP_S: f64 = 7.0 * 86400.0;
 const DISMISSED_S: f64 = 2.0 * 86400.0;
 
-type Asks = BTreeMap<String, KeptAsk>;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -341,7 +341,7 @@ impl KeptAsk {
 #[derive(Default)]
 pub(crate) struct Inbox {
     folder: PathBuf,
-    asks: Asks,
+    pub asks: Asks,
     /// Pending answers by destination, so listing one chat never scans the whole Inbox.
     pending: BTreeMap<String, Vec<String>>,
     /// Pictures just kept and not yet in an ask: sha -> when, so save() leaves them.
@@ -645,7 +645,7 @@ impl Inbox {
             asks: Vec<KeptAsk>,
         }
         let folder = dir.join("inbox");
-        let mut asks = Asks::new();
+        let mut asks = Asks::default();
         let kept: Kept = fs::read(folder.join("asks.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
@@ -730,7 +730,7 @@ impl Inbox {
     fn save(&mut self) {
         self.index_pending();
         let path = self.folder.join("asks.json");
-        let all: Vec<&KeptAsk> = self.asks.values().collect();
+        let all: Vec<&KeptAsk> = self.asks.values().map(|a| &**a).collect();
         let _ = crate::state::write_json_indented(&path, &json!({"asks": all}));
         self.fresh.retain(|_, t| t.elapsed() < FRESH);
         let mut used: std::collections::BTreeSet<String> = self.fresh.keys().cloned().collect();
@@ -854,7 +854,7 @@ impl Inbox {
     }
 
     fn get(&self, aid: &str) -> Option<&KeptAsk> {
-        self.asks.get(aid)
+        self.asks.get(aid).map(|a| &**a)
     }
 }
 
@@ -924,21 +924,49 @@ fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
 }
 
 fn listing(server: &Server, conn: u64) -> Vec<wire::InboxAsk> {
-    let mut asks: Vec<&KeptAsk> = server
-        .inbox
-        .asks
+    listed(&server.inbox.asks, |a| {
+        let session = server.sessions.get(&a.session);
+        server
+            .allowed(conn, "manage_read", session)
+            .then(|| a.shown(server.allowed(conn, "manage_write", session)))
+    })
+}
+
+/// The asks the Inbox lists, oldest first, as shown has each (None: one that who asks may not see).
+fn listed(
+    asks: &BTreeMap<String, Arc<KeptAsk>>,
+    shown: impl Fn(&KeptAsk) -> Option<wire::InboxAsk>,
+) -> Vec<wire::InboxAsk> {
+    let mut asks: Vec<&KeptAsk> = asks
         .values()
+        .map(|a| &**a)
         .filter(|a| matches!(a.status, Status::Waiting | Status::Stopped) || a.dismissed())
         .collect();
     asks.sort_by(|a, b| a.at.total_cmp(&b.at));
-    asks.into_iter()
-        .filter_map(|a| {
-            let session = server.sessions.get(&a.session);
-            server
-                .allowed(conn, "manage_read", session)
-                .then(|| a.shown(server.allowed(conn, "manage_write", session)))
-        })
-        .collect()
+    asks.into_iter().filter_map(shown).collect()
+}
+
+/// One of the Inbox's requests that only read, from one of this machine's own apps: its answer to be made with no lock
+/// (reads.rs). None for another request.
+pub(crate) fn read(
+    asks: Arc<BTreeMap<String, Arc<KeptAsk>>>,
+    dir: &Path,
+    request: &Request,
+) -> Option<Box<dyn FnOnce() -> Outgoing + Send>> {
+    let req = Some(request.req().cloned());
+    match request {
+        Request::Inbox(_) => Some(Box::new(move || {
+            wire::InboxReply { req, asks: listed(&asks, |a| Some(a.shown(true))), ..Default::default() }.into()
+        })),
+        Request::InboxPictureGet(p) => {
+            let picture = asks.get(&p.ask).ok_or_else(|| no_ask(&p.ask)).and_then(|a| picture(a, &dir.join("inbox"), p, req.clone()));
+            Some(match picture {
+                Ok(read) => Box::new(read),
+                Err(issue) => Box::new(move || error_req(req, issue)),
+            })
+        }
+        _ => None,
+    }
 }
 
 fn acting(server: &Server, conn: u64) -> Option<&str> {
@@ -2325,20 +2353,20 @@ pub(crate) fn question_closed(server: &mut Server, sid: &str, rid: &str, answere
 
 /// Comments taken into the asking chat's turn, as its messages are taken or its turn ends.
 pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, before: Option<f64>) {
-    let mut changed = Vec::new();
-    for (aid, ask) in server.inbox.asks.iter_mut() {
-        if ask.session != sid || ask.tell {
-            continue;
-        }
-        for c in &mut ask.comments {
-            let taken = ids.is_some_and(|ids| ids.contains(&c.id))
-                || before.is_some_and(|b| c.at.as_f64().unwrap_or(0.0) < b);
-            if c.pending && taken {
-                c.pending = false;
-                if !changed.contains(aid) {
-                    changed.push(aid.clone());
-                }
-            }
+    let taken = |c: &wire::InboxAskCommentsItem| {
+        c.pending
+            && (ids.is_some_and(|ids| ids.contains(&c.id)) || before.is_some_and(|b| c.at.as_f64().unwrap_or(0.0) < b))
+    };
+    let changed: Vec<String> = server
+        .inbox
+        .asks
+        .values()
+        .filter(|ask| ask.session == sid && !ask.tell && ask.comments.iter().any(taken))
+        .map(|ask| ask.id.clone())
+        .collect();
+    for aid in &changed {
+        for c in mut_ask(server, aid).comments.iter_mut().filter(|c| taken(c)) {
+            c.pending = false;
         }
     }
     if !changed.is_empty() {
@@ -2427,7 +2455,16 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
 
 fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<()> {
     let aid = find(server, conn, &p.ask, None, false)?;
-    let ask = server.inbox.get(&aid).unwrap();
+    let read = picture(server.inbox.get(&aid).unwrap(), &server.inbox.folder, p, req)?;
+    let to = server.connections[&conn].tx.answerer();
+    tokio::task::spawn_blocking(move || {
+        let _ = to.send(read());
+    });
+    Ok(())
+}
+
+/// The answer to a picture asked for of one of ask's versions, read (from the Inbox's folder) as it's called.
+fn picture(ask: &KeptAsk, folder: &Path, p: &wire::InboxPictureGet, req: Req) -> Result<impl FnOnce() -> Outgoing + Send + use<>> {
     let n = p.version.as_i64().filter(|n| (1..=ask.versions.len() as i64).contains(n));
     let Some(n) = n else {
         return Err(format!("no version {}", crate::text::str_of(&json!(p.version))));
@@ -2436,25 +2473,20 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
         return Err(format!("no picture {}", p.name));
     };
     // (read off the lock: a video's part, or a picture, from a disk)
-    let (path, name, mime) = (server.inbox.folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
+    let (path, name, mime) = (folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
     let count = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
     let (offset, limit) = (count(&p.offset).unwrap_or(0), count(&p.limit));
-    let tx = server.connections[&conn].tx.clone();
-    tokio::task::spawn_blocking(move || {
-        let answer = match pictures::part(&path, &name, offset, limit) {
-            Ok((data, size)) => wire::InboxPictureReply {
-                req,
-                mime,
-                data: base64::engine::general_purpose::STANDARD.encode(data),
-                size: Some((size as i64).into()),
-                ..Default::default()
-            }
-            .into(),
-            Err(why) => error_req(req, why),
-        };
-        crate::server::send_on(&tx, answer);
-    });
-    Ok(())
+    Ok(move || match pictures::part(&path, &name, offset, limit) {
+        Ok((data, size)) => wire::InboxPictureReply {
+            req,
+            mime,
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            size: Some((size as i64).into()),
+            ..Default::default()
+        }
+        .into(),
+        Err(why) => error_req(req, why),
+    })
 }
 
 /// A chat's model waiting on its ask (inbox_wait with its session): answered as it isn't waiting, or the time's up,

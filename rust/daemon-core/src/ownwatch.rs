@@ -412,6 +412,8 @@ pub(crate) struct Fixed {
     pub peeked: Mutex<HashMap<String, crate::sessions::Peeked>>,
     /// The chats, as they were when the lock was last let go of.
     pub chats: crate::chats::Chats,
+    /// The Inbox's asks, as they were then.
+    pub asks: crate::asks::Published,
 }
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
@@ -458,7 +460,7 @@ pub(crate) fn take_lock_times() -> Vec<(wire::TelemetryCountKind, String, (i64, 
 
 impl ServerLock {
     /// Made on the host's runtime, the one entered as it's held.
-    pub(crate) fn new(server: Server) -> Self {
+    pub(crate) fn new(mut server: Server) -> Self {
         let fixed = Fixed {
             id: server.id().to_owned(),
             name: server.name().to_owned(),
@@ -475,8 +477,10 @@ impl ServerLock {
             ahead: server.ahead.clone(),
             peeked: Mutex::default(),
             chats: Default::default(),
+            asks: Default::default(),
         };
         fixed.chats.publish(&server.sessions);
+        fixed.asks.publish(&mut server.inbox.asks);
         Self { server: Mutex::new(server), runtime: Handle::try_current().ok(), fixed }
     }
 
@@ -489,7 +493,7 @@ impl ServerLock {
         let now = Instant::now();
         let held = |guard| Held {
             guard: ManuallyDrop::new(guard),
-            chats: &self.fixed.chats,
+            published: &self.fixed,
             at,
             waited: now - began,
             since: now,
@@ -505,7 +509,7 @@ impl ServerLock {
 /// The server, held; its wait and hold kept as it's let go of.
 pub(crate) struct Held<'a> {
     guard: ManuallyDrop<MutexGuard<'a, Server>>,
-    chats: &'a crate::chats::Chats,
+    published: &'a Fixed,
     at: &'static Location<'static>,
     waited: Duration,
     since: Instant,
@@ -528,7 +532,8 @@ impl DerefMut for Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         // (while it's held: whoever holds it next publishes over this, never the other way round)
-        self.chats.publish(&self.guard.sessions);
+        self.published.chats.publish(&self.guard.sessions);
+        self.published.asks.publish(&mut self.guard.inbox.asks);
         let held = self.since.elapsed();
         // SAFETY: the guard is dropped once, here, and never used after.
         unsafe { ManuallyDrop::drop(&mut self.guard) };

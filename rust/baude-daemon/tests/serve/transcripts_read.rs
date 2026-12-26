@@ -14,7 +14,7 @@ use super::{ask, serve};
 
 const CHATS: [&str; 2] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
 
-fn open(socket: &Path, hello: Value) -> impl FnMut(Value) -> Value {
+fn open(socket: &Path, hello: Value) -> impl FnMut(Value) -> Value + use<> {
     let mut stream = UnixStream::connect(socket).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());

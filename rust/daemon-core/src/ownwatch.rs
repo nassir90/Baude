@@ -414,6 +414,8 @@ pub(crate) struct Fixed {
     pub chats: crate::chats::Chats,
     /// The Inbox's asks, as they were then or when a change to one was last told.
     pub asks: Arc<crate::asks::Published>,
+    /// The Bots' tasks and their runs, as they were when the lock was last let go of: those opened since the host started.
+    pub tasks: Arc<crate::tasks::Published>,
 }
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
@@ -478,6 +480,7 @@ impl ServerLock {
             peeked: Mutex::default(),
             chats: Default::default(),
             asks: server.inbox.asks.published.clone(),
+            tasks: server.tasks.published.clone(),
         };
         fixed.chats.publish(&server.sessions);
         server.inbox.asks.publish();
@@ -534,6 +537,7 @@ impl Drop for Held<'_> {
         // (while it's held: whoever holds it next publishes over this, never the other way round)
         self.chats.publish(&self.guard.sessions);
         self.guard.inbox.asks.publish();
+        crate::tasks::publish_stores(&self.guard.tasks);
         let held = self.since.elapsed();
         // SAFETY: the guard is dropped once, here, and never used after.
         unsafe { ManuallyDrop::drop(&mut self.guard) };

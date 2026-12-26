@@ -50,6 +50,9 @@ pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request)
         Request::Memory(_) | Request::BotDocs(_) | Request::Bookmarks(_) if !crate::docs::writes(request) => {
             return docs(host, to, request);
         }
+        Request::Tasks(_) | Request::TaskGet(_) | Request::TaskRunGet(_) if crate::tasks::reads(request) => {
+            return tasks(host, to, request);
+        }
         _ => {
             let Some(chat) = chat(host, request) else { return false };
             let Some(answer) = crate::chats::transcript_op(&chat, &fixed.dir, request) else { return false };
@@ -82,6 +85,20 @@ fn docs(host: &Host, to: &Answerer, request: &Request) -> bool {
         crate::sessions::docs_reply(&dir, &chat, &request)
     };
     crate::sessions::docs_answered(host, to.clone(), work, |_, _| {});
+    true
+}
+
+/// A Bot's tasks, one of them, or a run with its log. The host answers till it's opened them where the Bot's folder is.
+fn tasks(host: &Host, to: &Answerer, request: &Request) -> bool {
+    let Some(chat) = chat(host, request).filter(|chat| chat.bot.is_some() && chat.routines.is_empty()) else {
+        return false;
+    };
+    let folder = crate::state::bot_dir(&host.fixed.dir, &chat).join("tasks");
+    let Some(seen) = host.fixed.tasks.get(&chat.id).filter(|seen| seen.folder == folder) else { return false };
+    let request = request.clone();
+    made(to, move || {
+        seen.answer(&chat.id, chat.bot_name(), &request).expect("one of those that only read")
+    });
     true
 }
 

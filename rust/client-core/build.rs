@@ -36,7 +36,7 @@ fn main() -> std::io::Result<()> {
 /// set by CI: BAUDE_BUILT_RELEASE) and its commit (BAUDE_COMMIT, CI's), or, built in a checkout, its commit, whether it
 /// had uncommitted changes as it was built, and its folder (BAUDE_BUILT_COMMIT, BAUDE_BUILT_DIRTY,
 /// BAUDE_BUILT_CHECKOUT); and when its commit was made (BAUDE_BUILT_AT, seconds). Built again as the checkout's HEAD
-/// moves (a pull, a commit, a checkout).
+/// moves (a pull, a commit, a checkout). commits.txt: a release's commits, newest first, empty in any other build.
 fn built_from() {
     println!("cargo:rerun-if-env-changed=BAUDE_RELEASE");
     println!("cargo:rerun-if-env-changed=BAUDE_COMMIT");
@@ -50,6 +50,8 @@ fn built_from() {
     if let Some(release) = &release {
         println!("cargo:rustc-env=BAUDE_BUILT_RELEASE={release}");
     }
+    let commits = |log: String| fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("commits.txt"), log).unwrap();
+    commits(String::new());
     let Some(commit) = given("BAUDE_COMMIT").or_else(|| git(&["rev-parse", "HEAD"]).filter(|c| !c.is_empty())) else {
         return;
     };
@@ -58,6 +60,8 @@ fn built_from() {
         println!("cargo:rustc-env=BAUDE_BUILT_AT={at}");
     }
     if release.is_some() {
+        // (a release has no checkout to ask: its history goes with it, as the phone's does, for Changelog)
+        commits(git(&["log", "--format=%h%x1f%ct%x1f%p%x1f%s", &commit]).unwrap_or_default());
         return;
     }
     let (Some(top), Some(dir)) = (

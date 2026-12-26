@@ -327,6 +327,8 @@ def invitation():
     check("Noor set up on Shed", lambda: shed.ask("Shed", op="access")["state"].get("owner"), 5)
     noor = shed.ask("Shed", op="access")["state"].get("owner")
     check("Studio doesn't know Noor", lambda: not person(studio, "Studio", noor))
+    # (the page takes the name in, and what's under it moves up)
+    check("and their page has it", lambda: not theirs.marks("operator-save"), 10)
     theirs.do("click operator-join", "click join-code", "type not a code", "click join-do")
     check("a wrong code isn't taken, and why's said", lambda: theirs.says("join-failed"), 5)
     print("     “" + (theirs.says("join-failed") or "") + "”")

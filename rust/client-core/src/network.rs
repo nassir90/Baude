@@ -1303,6 +1303,8 @@ mod save_tests {
     }
 
     /// What's in front of a window is told its host from the window's own thread.
+    // (the host is a stand-in on a Unix socket)
+    #[cfg(unix)]
     #[test]
     fn given_a_window_when_a_chat_comes_to_its_front_then_the_host_hears_so() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};

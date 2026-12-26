@@ -4,5 +4,5 @@
   "feature": "Every program Baude starts is collected when it ends (BaudeInternal#774)",
   "check": "Given Baude running with hosts reached over ssh and its daemon with a link and terminals up, when either restarts in place (an update, a rebuilt program, Restart Baude, Force Restart) again and again, then its ended children don't add up: within a few seconds of each restart the process list has none of them under it. The same goes for a page opened in the browser, a file opened in its app or shown in its folder, a profile's window, Record opened from Baude, a language server or Signal's reader closed, and Multiplex or Emission started by the daemon.",
   "gtk": "",
-  "gpui": "baude_children: rust/children/tests/inherited.rs; the daemon: rust/baude-daemon/tests/site_updates.rs a_host_restarted_in_place_leaves_no_ended_programs_uncollected; the apps' openers: frontend-gpui/src/outside.rs, whose xdg-open is left to baude_children and whose others are GPUI's own, which wait for what they start"
+  "gpui": "baude_children: rust/children/tests/inherited.rs; the daemon: rust/baude-daemon/tests/site_updates.rs a_host_restarted_in_place_leaves_no_ended_programs_uncollected; the apps' openers: frontend-gpui/src/outside.rs, whose xdg-open and explorer are left to baude_children and whose others are GPUI's own, which wait for what they start"
 }

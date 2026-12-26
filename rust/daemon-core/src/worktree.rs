@@ -12,10 +12,9 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
-
 use crate::{
     agentmsg::out::Out,
+    given,
     lookup::tilde,
     procs,
     state::{expand, real},
@@ -104,6 +103,16 @@ fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
     (out.returncode() == 0).then(|| str::trim(&String::from_utf8_lossy(&out.stdout)).to_owned())
 }
 
+/// Where a line of a transcript says the chat was.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct At {
+    #[serde(default, deserialize_with = "given::string")]
+    cwd: Option<String>,
+    #[serde(default, deserialize_with = "given::text")]
+    git_branch: Option<String>,
+}
+
 /// The branch the chat was on in the worktree at top, as its transcript last says (Claude Code's gitBranch).
 fn transcript_branch(transcript: Option<&Path>, top: &str) -> Option<String> {
     let mut f = fs::File::open(transcript?).ok()?;
@@ -112,16 +121,11 @@ fn transcript_branch(transcript: Option<&Path>, top: &str) -> Option<String> {
     let mut data = Vec::new();
     f.read_to_end(&mut data).ok()?;
     for line in data.split(|b| *b == b'\n').rev() {
-        let Ok(rec) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        let (cwd, branch) = (rec["cwd"].as_str(), rec["gitBranch"].as_str());
-        if let (Some(cwd), Some(branch)) = (cwd, branch)
+        if let Some(given::Object(At { cwd: Some(cwd), git_branch: Some(branch) })) = given::parse(line)
             && (cwd == top || cwd.starts_with(&format!("{top}/")))
-            && !branch.is_empty()
             && branch != "HEAD"
         {
-            return Some(branch.to_owned());
+            return Some(branch);
         }
     }
     None

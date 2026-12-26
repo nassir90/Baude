@@ -7,7 +7,7 @@
 use baude_notesync::Book;
 use baude_wire::types::{self as wire, Edit, EditStatus};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::state::{now, number};
 
@@ -209,7 +209,7 @@ impl<'a> Edits<'a> {
             .iter()
             .find(|t| t.id == name)
             .or_else(|| self.books.iter().find(|t| full_name(t).to_lowercase() == name.to_lowercase()))
-            .ok_or_else(|| format!("There's no notebook {}: list_notebooks lists them.", crate::text::json_str(&json!(name))))
+            .ok_or_else(|| format!("There's no notebook {}: list_notebooks lists them.", crate::text::json_str(&name)))
     }
 
     fn page(&self, nb: &Book, name: &str) -> Result<String, String> {
@@ -217,7 +217,7 @@ impl<'a> Edits<'a> {
             let listed: Vec<&str> = sorted_pages(nb.pages().keys().map(String::as_str)).into_iter().take(40).collect();
             format!(
                 "There's no page {} in {}. Its pages: {}.",
-                crate::text::json_str(&json!(name)),
+                crate::text::json_str(&name),
                 full_name(nb),
                 listed.join(", ")
             )
@@ -262,7 +262,7 @@ impl<'a> Edits<'a> {
 
     fn waiting_named(&self, nb: &Book, id: &str) -> Result<usize, String> {
         self.waiting(nb).into_iter().find(|&i| self.edits[i].id == id).ok_or_else(|| {
-            format!("No edit with the id {} is waiting in {}.", crate::text::json_str(&json!(id)), full_name(nb))
+            format!("No edit with the id {} is waiting in {}.", crate::text::json_str(&id), full_name(nb))
         })
     }
 

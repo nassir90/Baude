@@ -188,7 +188,7 @@ pub fn changelog_body<H: 'static>(
     show_all: impl Fn(&mut H, &mut Context<H>) + 'static,
 ) -> AnyElement {
     let Some((_, entries)) = log.0.get() else {
-        return gpui_kit::spinner::Spinner::new().into_any_element();
+        return kit::column().flex_1().items_center().justify_center().child(gpui_kit::spinner::Spinner::new()).into_any_element();
     };
     let shown = prefs::changelog_shown(entries.len(), all);
     let mut rows: Vec<AnyElement> = entries[..shown]

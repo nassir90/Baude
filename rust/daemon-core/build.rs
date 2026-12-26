@@ -12,7 +12,7 @@ fn main() {
     // (when that commit was made, for a release whose host has no checkout holding it: install.rs's COMMIT_MADE)
     if let Ok(commit) = env::var("BAUDE_COMMIT")
         && let Ok(out) = std::process::Command::new("git")
-            .args(["-C", env!("CARGO_MANIFEST_DIR"), "show", "-s", "--format=%ct", &commit])
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "log", "-1", "--format=%ct", &commit])
             .output()
         && out.status.success()
         && let Ok(made) = String::from_utf8_lossy(&out.stdout).trim().parse::<i64>()

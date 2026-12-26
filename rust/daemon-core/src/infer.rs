@@ -6,9 +6,9 @@ use std::{collections::BTreeMap, time::Duration};
 
 use base64::Engine;
 use baude_wire::{Outgoing, types as wire};
-use serde_json::Value;
 
 use crate::{
+    given,
     mlxserver, providers,
     server::{Req, Sender, failed, send_on},
 };
@@ -68,22 +68,17 @@ fn run(tx: &Sender, me: &str, asked: &wire::Infer) {
     let mut user = None;
     if p.kind.as_deref() == Some("mlx") && method == "POST" {
         // (its one server, started for a request to it if no chat here has; a look, GET, doesn't start it)
-        let want = serde_json::from_slice::<Value>(
-            body.as_deref().filter(|b| !b.is_empty()).unwrap_or(b"{}"),
-        )
-        .ok()
-        .map_or(Value::Null, |v| {
-            if v.is_object() {
-                v["model"].clone()
-            } else {
-                Value::Null
-            }
-        });
+        #[derive(Default, serde::Deserialize)]
+        struct Wants {
+            #[serde(default, deserialize_with = "given::string")]
+            model: Option<String>,
+        }
+        let given::Object(Wants { model: want }) = body.as_deref().and_then(given::parse).unwrap_or_default();
         let has = p
             .models
             .iter()
             .flatten()
-            .any(|m| want.as_str().is_some() && m.id.as_deref() == want.as_str());
+            .any(|m| want.is_some() && m.id == want);
         if !has {
             return send(error(format!("{name} on {me} has no model {}", crate::text::json_str(&want))));
         }

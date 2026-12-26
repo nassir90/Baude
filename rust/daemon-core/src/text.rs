@@ -12,8 +12,7 @@ pub(crate) fn str_of(value: &Value) -> String {
 }
 
 /// Compact JSON string via serde_json.
-/// (any JSON: said as text)
-pub(crate) fn json_str(value: &Value) -> String {
+pub(crate) fn json_str(value: &(impl serde::Serialize + ?Sized)) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 

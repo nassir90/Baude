@@ -1157,7 +1157,7 @@ fn schema_read(server: &Server, database: &str) -> R<Schema> {
     if server.arango() {
         let js = format!(
             "var DATABASE = {};{ARANGO_SCHEMA_JS}",
-            crate::text::json_str(&json!(database))
+            crate::text::json_str(&database)
         );
         Ok(arango_normalize(&arango_eval(server, &js, ARANGO_S)?))
     } else {
@@ -1205,8 +1205,8 @@ fn rows_of(
     if server.arango() {
         let js = format!(
             "db._useDatabase({}); print(JSON.stringify(db._query(\"FOR d IN @@c LIMIT 50 RETURN UNSET(d, '_id', '_rev')\", {{\"@c\": {}}}).toArray()));",
-            crate::text::json_str(&json!(database)),
-            crate::text::json_str(&json!(table))
+            crate::text::json_str(&database),
+            crate::text::json_str(&table)
         );
         let rows: Vec<Loose<DbRow>> = arango_eval(server, &js, ARANGO_S)?;
         let rows = rows

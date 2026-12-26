@@ -628,6 +628,7 @@ impl RenderOnce for Button {
                         .build(window, cx)
                 })
             })
+            .when(is_focused, |this| this.child(crate::in_sight::here()))
             .focus_ring(is_focused, px(0.), window, cx)
     }
 }

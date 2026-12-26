@@ -150,7 +150,13 @@ pub fn glow_tokens() -> GlowTokens {
 
 pub fn font() -> Font {
     Font {
-        family: if cfg!(target_os = "macos") { "Menlo".into() } else { "DejaVu Sans Mono".into() },
+        family: if cfg!(target_os = "macos") {
+            "Menlo".into()
+        } else if cfg!(windows) {
+            "Consolas".into()
+        } else {
+            "DejaVu Sans Mono".into()
+        },
         features: Default::default(),
         fallbacks: Some(FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into()])),
         weight: FontWeight::NORMAL,
@@ -167,7 +173,7 @@ impl Terminal {
     pub fn new(id: String, run: Run, title: Option<String>, cx: &mut Context<Self>) -> Self {
         let (argv, cwd, host, hosted) = match run {
             Run::Local { argv, cwd } => {
-                let argv = if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv };
+                let argv = if argv.is_empty() { baude_children::shell::login() } else { argv };
                 (argv, cwd, client_core::terminal::this_name(), None)
             }
             Run::Hosted(hosted) => (
@@ -307,7 +313,7 @@ impl Terminal {
             match event {
                 TermEvent::PtyWrite(text) => self.send_input(text.as_bytes()),
                 TermEvent::Title(title) => {
-                    self.title = Some(title);
+                    self.title = Some(title).filter(|title| !client_core::terminal::untitled(title));
                     cx.emit(Emitted::Titled);
                 }
                 TermEvent::ResetTitle => {
@@ -449,7 +455,7 @@ impl Terminal {
             match (&self.hosted, self.argv.first()) {
                 (Some(h), _) => h.name.clone(),
                 (None, Some(program)) => {
-                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().trim_end_matches(".exe").to_owned()).unwrap_or_default()
                 }
                 (None, None) => String::new(),
             }

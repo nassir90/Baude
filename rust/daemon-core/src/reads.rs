@@ -45,6 +45,12 @@ pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request)
             let chats = fixed.chats.all().to_vec();
             made(to, crate::sessions::file_read(chats, fixed.dir.clone(), false, asked.clone()));
         }
+        Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
+            if let Some(answer) = crate::emission::take(host, to, conn, request, true) {
+                let _ = to.send(answer);
+            }
+        }
+        Request::EmissionAnswer(asked) => fixed.phones.answer(conn, asked),
         Request::Inbox(_) => crate::inbox::list(fixed.asks.clone(), to.clone(), req()),
         Request::InboxPictureGet(asked) => return crate::inbox::picture_read(&fixed.asks, &fixed.dir, to, asked, req()),
         Request::Memory(_) | Request::BotDocs(_) | Request::Bookmarks(_) if !crate::docs::writes(request) => {

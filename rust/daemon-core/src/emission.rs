@@ -23,7 +23,7 @@ use crate::{
     multiplex::{Failed, line_call},
     outbox::Answerer,
     phones::Free,
-    server::{Host, Req, Server, failed, refusal},
+    server::{Host, Req, failed, refusal},
     state::{read_json, write_json_indented},
     wording::say,
 };
@@ -663,23 +663,42 @@ fn pdf_name(title: &str, url: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------------- the ops
 
-/// The watches of Emission panes elsewhere: each connection's line to its Emission (what the pane says back).
+/// The watches of Emission panes elsewhere: each connection's line to its Emission (what the pane says back). Their own
+/// state: a pane says it has each frame it's shown, and the host's lock isn't needed for that (BaudeInternal#618).
 #[derive(Default)]
-pub(crate) struct Watches {
-    lines: std::collections::BTreeMap<u64, mpsc::UnboundedSender<Vec<u8>>>,
-}
+pub(crate) struct Watches(std::sync::Mutex<std::collections::BTreeMap<u64, mpsc::UnboundedSender<Vec<u8>>>>);
 
-fn launch(server: &mut Server) -> Launch {
-    Launch {
-        checkout: server.checkout.clone(),
+impl Watches {
+    fn lines(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<u64, mpsc::UnboundedSender<Vec<u8>>>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// conn's watch, its lines to be sent to its Emission on tx. False if the connection's gone meanwhile.
+    fn begin(&self, conn: u64, to: &Answerer, tx: mpsc::UnboundedSender<Vec<u8>>) -> bool {
+        self.lines().insert(conn, tx);
+        // (looked at after: one going has let go of its connection before it lets go of its watch)
+        let there = to.open();
+        if !there {
+            self.gone(conn);
+        }
+        there
+    }
+
+    /// A connection gone, or its watch over: let go of (Emission told, as its socket closes).
+    pub(crate) fn gone(&self, conn: u64) {
+        self.lines().remove(&conn);
     }
 }
 
+fn launch(host: &Host) -> Launch {
+    Launch { checkout: host.fixed.checkout.clone() }
+}
+
 /// emission, browser_open, emission_watch, emission_watch_say (a task's connection's own Bot put in by the server).
-pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<Outgoing> {
+/// shell: may who asks use a shell here?
+pub(crate) fn take(host: &Host, answerer: &Answerer, conn: u64, request: &baude_wire::Request, shell: bool) -> Option<Outgoing> {
     use baude_wire::Request;
-    let host = crate::tasks::host_of(server)?;
-    let answerer = server.connections.get(&conn)?.tx.answerer();
+    let (host, answerer) = (host.clone(), answerer.clone());
     match request {
         Request::Emission(asked) => {
             let req = asked.req.clone();
@@ -692,7 +711,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
             // A profile owner's existing SSH destinations can only be used by a
             // peer already trusted for both browser_write (server::needs) and shell.
             if matches!(call_op.as_str(), Some("exit_node" | "exit_nodes"))
-                && (!own || !server.allowed(conn, "shell", None))
+                && (!own || !shell)
             {
                 return Some(failed(req, "Exit Node requires shell and browser write access").into());
             }
@@ -720,14 +739,14 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                     Err(e) => failed(req, e).into(),
                 }
             };
-            if let Some(bot) = bot.clone().filter(|b| !own && server.phones.phone(&b.id).is_some()) {
+            if let Some(bot) = bot.clone().filter(|b| !own && host.fixed.phones.shows(&b.id)) {
                 tokio::spawn(async move {
                     let got = crate::phones::call(&host, &bot, &call_said).await;
                     let _ = answerer.send(answer(req, got));
                 });
                 return None;
             }
-            let launch = launch(server);
+            let launch = launch(&host);
             tokio::spawn(async move {
                 let got = tokio::task::spawn_blocking(move || match bot {
                     Some(bot) if !own => call_bot(
@@ -750,7 +769,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
             None
         }
         Request::BrowserOpen(asked) => {
-            let launch = launch(server);
+            let launch = launch(&host);
             let req = asked.req.clone();
             tokio::spawn(async move {
                 let got = tokio::task::spawn_blocking(move || open_window(&launch, true))
@@ -780,22 +799,22 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                     bot => bot,
                 }
             };
-            if server.emission.lines.contains_key(&conn) {
+            if host.fixed.panes.lines().contains_key(&conn) {
                 return Some(failed(req, one).into());
             }
             if let Some(bot) = &bot
-                && server.phones.phone(&bot.id).is_some()
+                && host.fixed.phones.shows(&bot.id)
             {
                 return Some(failed(req, say("host_errors.browser_on_phone", &[])).into());
             }
-            let launch = launch(server);
+            let launch = launch(&host);
             tokio::spawn(watch(host, (conn, answerer), asked.clone(), bot, launch));
             None
         }
         Request::EmissionWatchSay(said) => {
             // What the pane says back (a frame taken, its new size), carried to Emission.
             if let Some(line) = said.line.as_ref().filter(|l| l.ack.is_some() || l.max_w.is_some() || l.max_h.is_some())
-                && let Some(tx) = server.emission.lines.get(&conn)
+                && let Some(tx) = host.fixed.panes.lines().get(&conn)
             {
                 let mut bytes = crate::atomic::dumps(line, None);
                 bytes.push(b'\n');
@@ -881,14 +900,10 @@ async fn watch(host: Host, (conn, answerer): (u64, Answerer), asked: wire::Emiss
         return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    {
-        let mut server = host.lock().unwrap();
-        if !server.connections.contains_key(&conn) {
-            return; // (its pane went while Emission was started)
-        }
-        server.emission.lines.insert(conn, tx);
-        server.send(conn, wire::EmissionWatching { req: req.clone(), ..Default::default() });
+    if !host.fixed.panes.begin(conn, &answerer, tx) {
+        return; // (its pane went while Emission was started)
     }
+    send(wire::EmissionWatching { req: req.clone(), ..Default::default() }.into());
     let mut lines = BufReader::new(read);
     let mut buf = Vec::new();
     loop {
@@ -928,9 +943,8 @@ async fn watch(host: Host, (conn, answerer): (u64, Answerer), asked: wire::Emiss
         }
     }
     let _ = write.shutdown().await;
-    let mut server = host.lock().unwrap();
-    server.emission.lines.remove(&conn);
-    server.send(conn, end(None));
+    host.fixed.panes.gone(conn);
+    send(end(None));
 }
 
 /// A line Emission says to a pane watching it: a frame of the page in front, or its state as it changes (what of
@@ -948,11 +962,6 @@ struct FrameSaid {
     view: Option<Option<Vec<baude_wire::Integer>>>,
     error: Option<String>,
     state: Option<wire::WatchState>,
-}
-
-/// A connection gone: its pane's watch let go of (Emission told, as its socket closes).
-pub(crate) fn gone(server: &mut Server, conn: u64) {
-    server.emission.lines.remove(&conn);
 }
 
 /// Refused for a task's connection: a task drives its Bot's own browser, never Emission's own window.

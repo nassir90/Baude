@@ -5,7 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     emission::HOST_WAIT,
+    outbox::Answerer,
     server::{Host, Server},
     wording::say,
 };
@@ -25,15 +26,21 @@ const GONE: &str = "the phone's browser closed before it answered";
 /// A note to a Bot's Emission here: (bot, why, urls, note).
 type Note = (String, Option<String>, Vec<String>, String);
 
-pub(crate) struct Phones {
-    serving: BTreeMap<String, u64>,
+/// Which phones show which Bots' browsers, and what's asked of them: their own state, no lock of the host's needed to ask
+/// one or to take its answer (BaudeInternal#618).
+#[derive(Default)]
+pub(crate) struct Phones(Mutex<State>);
+
+struct State {
+    /// By Bot: the connection of the phone that shows its browser.
+    serving: BTreeMap<String, (u64, Answerer)>,
     waiting: BTreeMap<String, (u64, String, oneshot::Sender<Result<Free, String>>)>,
     prefix: String,
     ids: u64,
     notes: Option<mpsc::UnboundedSender<Note>>,
 }
 
-impl Default for Phones {
+impl Default for State {
     fn default() -> Self {
         let mut bytes = [0u8; 4];
         let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes);
@@ -55,10 +62,30 @@ pub(crate) fn on_phone(sid: &str) -> bool {
 }
 
 impl Phones {
-    pub fn phone(&self, bot: &str) -> Option<u64> {
-        self.serving.get(bot).copied()
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Is a Bot's browser on a phone now?
+    pub fn shows(&self, bot: &str) -> bool {
+        self.state().serving.contains_key(bot)
+    }
+
+    /// emission_answer {id, result | error}: a request's answer, from the phone it went to.
+    pub fn answer(&self, conn: u64, a: &wire::EmissionAnswer) {
+        let mut state = self.state();
+        let Some(rid) = a.id.as_deref().filter(|rid| state.waiting.get(*rid).is_some_and(|(c, ..)| *c == conn)) else {
+            return;
+        };
+        let (.., tx) = state.waiting.remove(rid).unwrap();
+        let _ = tx.send(match &a.result {
+            Some(result) => Ok(result.clone()),
+            None => Err(a.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "no answer".into())),
+        });
+    }
+}
+
+impl State {
     fn listed(&self) {
         *ON_PHONE.lock().unwrap() = self.serving.keys().cloned().collect();
     }
@@ -68,22 +95,22 @@ impl Phones {
         self.waiting
             .retain(|_, (c, b, _)| !(*c == conn && bot.is_none_or(|bot| bot == b)));
     }
-}
 
-fn note(server: &mut Server, n: Note) {
-    if server.phones.notes.is_none() {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Note>();
-        tokio::spawn(async move {
-            while let Some((bot, why, urls, note)) = rx.recv().await {
-                let _ = tokio::task::spawn_blocking(move || {
-                    crate::emission::noted(&bot, why.as_deref(), &urls, &note)
-                })
-                .await;
-            }
+    fn note(&mut self, n: Note) {
+        let notes = self.notes.get_or_insert_with(|| {
+            let (tx, mut rx) = mpsc::unbounded_channel::<Note>();
+            tokio::spawn(async move {
+                while let Some((bot, why, urls, note)) = rx.recv().await {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::emission::noted(&bot, why.as_deref(), &urls, &note)
+                    })
+                    .await;
+                }
+            });
+            tx
         });
-        server.phones.notes = Some(tx);
+        let _ = notes.send(n);
     }
-    let _ = server.phones.notes.as_ref().unwrap().send(n);
 }
 
 /// What Emission's ops are asked and answer: an object of any JSON (each op's own fields), as the schema has the
@@ -98,26 +125,19 @@ pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
         return;
     };
     if s.on != Some(true) {
-        let had = server.phones.serving.get(&bot) == Some(&conn);
-        if had {
-            server.phones.serving.remove(&bot);
-        }
-        server.phones.fail(conn, Some(&bot));
-        if had {
-            let urls = s.urls.clone().unwrap_or_default();
-            let said = s.note.clone().unwrap_or_default();
-            note(
-                server,
-                (
-                    bot.clone(),
-                    Some("the phone closed it".to_owned()),
-                    urls,
-                    said,
-                ),
-            );
-            server.phones.listed();
-            server.dirty = true;
-        }
+        let had = {
+            let mut state = server.phones.state();
+            let had = state.serving.get(&bot).is_some_and(|(c, _)| *c == conn);
+            if had {
+                state.serving.remove(&bot);
+                let (urls, said) = (s.urls.clone().unwrap_or_default(), s.note.clone().unwrap_or_default());
+                state.note((bot.clone(), Some("the phone closed it".to_owned()), urls, said));
+                state.listed();
+            }
+            state.fail(conn, Some(&bot));
+            had
+        };
+        server.dirty |= had;
         server.send(conn, wire::EmissionServing { req, bot: Some(bot), on: Some(false), ..Default::default() });
         return;
     }
@@ -130,44 +150,46 @@ pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
         return;
     }
     server.send(conn, wire::EmissionServing { req, bot: Some(bot.clone()), on: Some(true), ..Default::default() });
-    note(server, (bot.clone(), None, Vec::new(), String::new()));
-    let was = server.phones.serving.insert(bot.clone(), conn);
-    if let Some(was) = was.filter(|w| *w != conn) {
-        server.phones.fail(was, Some(&bot));
-        server.send(
-            was,
-            wire::EmissionUnserved { bot: Some(bot), why: Some(say("host_errors.another_phone", &[])), ..Default::default() },
-        );
+    let to = server.connections[&conn].tx.answerer();
+    let was = {
+        let mut state = server.phones.state();
+        state.note((bot.clone(), None, Vec::new(), String::new()));
+        let was = state.serving.insert(bot.clone(), (conn, to)).filter(|(was, _)| *was != conn);
+        if let Some((was, _)) = &was {
+            state.fail(*was, Some(&bot));
+        }
+        state.listed();
+        was
+    };
+    if let Some((_, was)) = was {
+        let _ = was.send(wire::EmissionUnserved { bot: Some(bot), why: Some(say("host_errors.another_phone", &[])), ..Default::default() });
     }
-    server.phones.listed();
     server.dirty = true;
 }
 
 /// call (a Bot's tools' request) carried to the phone showing bot's browser: its answer, or what went wrong.
 pub(crate) async fn call(host: &Host, bot: &wire::BotRef, call: &Free) -> Result<Free, String> {
+    let phones = &host.fixed.phones;
     let (rx, rid) = {
-        let mut server = host.lock().unwrap();
+        let mut state = phones.state();
         let bid = bot.id.clone();
-        let Some(conn) = server.phones.phone(&bid) else {
+        let Some((conn, to)) = state.serving.get(&bid).cloned() else {
             return Err(GONE.to_owned());
         };
-        server.phones.ids += 1;
-        let rid = format!("{}-{}", server.phones.prefix, server.phones.ids);
+        state.ids += 1;
+        let rid = format!("{}-{}", state.prefix, state.ids);
         let (tx, rx) = oneshot::channel();
-        server.phones.waiting.insert(rid.clone(), (conn, bid.clone(), tx));
-        server.send(
-            conn,
-            wire::EmissionCall {
-                id: Some(rid.clone()),
-                bot: Some(wire::BotRef { id: bid, name: bot.name.clone() }),
-                call: Some(call.clone()),
-                ..Default::default()
-            },
-        );
+        state.waiting.insert(rid.clone(), (conn, bid.clone(), tx));
+        let _ = to.send(wire::EmissionCall {
+            id: Some(rid.clone()),
+            bot: Some(wire::BotRef { id: bid, name: bot.name.clone() }),
+            call: Some(call.clone()),
+            ..Default::default()
+        });
         (rx, rid)
     };
     let got = tokio::time::timeout(HOST_WAIT, rx).await;
-    host.lock().unwrap().phones.waiting.remove(&rid);
+    phones.state().waiting.remove(&rid);
     let mut result = match got {
         Err(_) => return Err("the phone's browser didn't answer in time".to_owned()),
         Ok(Err(_)) => return Err(GONE.to_owned()),
@@ -222,53 +244,18 @@ pub(crate) async fn call(host: &Host, bot: &wire::BotRef, call: &Free) -> Result
     Ok(result)
 }
 
-/// emission_answer {id, result | error}: a request's answer, from the phone it went to.
-pub(crate) fn answer(server: &mut Server, conn: u64, a: &wire::EmissionAnswer) {
-    let Some(rid) = a.id.as_deref() else {
-        return;
-    };
-    if server
-        .phones
-        .waiting
-        .get(rid)
-        .is_none_or(|(c, _, _)| *c != conn)
-    {
-        return;
-    }
-    let (_, _, tx) = server.phones.waiting.remove(rid).unwrap();
-    let got = match &a.result {
-        Some(result) => Ok(result.clone()),
-        None => Err(a.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "no answer".into())),
-    };
-    let _ = tx.send(got);
-}
-
 /// A connection gone: the Bots it was showing, Emission's again.
 pub(crate) fn gone(server: &mut Server, conn: u64) {
-    let bots: Vec<String> = server
-        .phones
-        .serving
-        .iter()
-        .filter(|(_, c)| **c == conn)
-        .map(|(b, _)| b.clone())
-        .collect();
+    let mut state = server.phones.state();
+    let bots: Vec<String> = state.serving.iter().filter(|(_, (c, _))| *c == conn).map(|(b, _)| b.clone()).collect();
     for bot in &bots {
-        server.phones.serving.remove(bot);
+        state.serving.remove(bot);
+        state.note((bot.clone(), Some("the phone's connection went".to_owned()), Vec::new(), String::new()));
     }
-    server.phones.fail(conn, None);
-    for bot in &bots {
-        note(
-            server,
-            (
-                bot.clone(),
-                Some("the phone's connection went".to_owned()),
-                Vec::new(),
-                String::new(),
-            ),
-        );
-    }
+    state.fail(conn, None);
     if !bots.is_empty() {
-        server.phones.listed();
+        state.listed();
+        drop(state);
         server.dirty = true;
     }
 }

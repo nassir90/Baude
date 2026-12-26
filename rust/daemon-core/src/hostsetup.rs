@@ -391,9 +391,9 @@ pub(crate) fn providers_published(server: &Server) -> Vec<wire::Provider> {
 
 /// These modules stopped with the host: telemetry's errors and counts written.
 pub(crate) fn stop(host: &Host) {
-    crate::agentproxy::end_all(&mut host.lock().unwrap());
     let (telemetry, dir) = {
-        let server = host.lock().unwrap();
+        let mut server = host.lock().unwrap();
+        crate::agentproxy::end_all(&mut server);
         (server.setup.telemetry.clone(), server.dir.clone())
     };
     crate::ownwatch::stop_profiling();

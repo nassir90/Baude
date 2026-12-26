@@ -54,6 +54,8 @@ pub struct LocalPty {
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pid: Option<u32>,
+    #[cfg(unix)]
+    program: Option<baude_children::terminal::Program>,
     /// Its program ended by force, one that a closed console doesn't end (a window of its own).
     #[cfg(windows)]
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
@@ -105,6 +107,10 @@ impl LocalPty {
             .map_err(|e| e.to_string())?;
         drop(pair.slave);
         let pid = child.process_id();
+        #[cfg(unix)]
+        let program = pid.and_then(|pid| i32::try_from(pid).ok()).map(baude_children::terminal::Program::new);
+        #[cfg(unix)]
+        let waited = program.clone();
         #[cfg(windows)]
         let killer = Mutex::new(child.clone_killer());
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -180,6 +186,8 @@ impl LocalPty {
                 }
                 #[cfg(unix)]
                 let status = { child }.wait().ok();
+                #[cfg(unix)]
+                waited.inspect(|program| program.collected());
                 #[cfg(windows)]
                 let status = ended.join().ok().and_then(Result::ok);
                 let status = status.map_or(-1, |status| wait_status(&status));
@@ -190,6 +198,8 @@ impl LocalPty {
             master,
             writer: Arc::new(Mutex::new(writer)),
             pid,
+            #[cfg(unix)]
+            program,
             #[cfg(windows)]
             killer,
             clears: size_tx,
@@ -258,14 +268,8 @@ impl Pty for LocalPty {
 
     fn hang_up(&self) {
         #[cfg(unix)]
-        if let Some(pid) = self
-            .pid
-            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-        {
-            use rustix::process::{Signal, kill_process, kill_process_group};
-            if kill_process_group(pid, Signal::HUP).is_err() {
-                let _ = kill_process(pid, Signal::HUP);
-            }
+        if let Some(program) = &self.program {
+            program.hang_up();
         }
         #[cfg(windows)]
         {
@@ -334,5 +338,16 @@ mod tests {
         let (out, status) = ran(line, "hello");
         assert!(out.contains("hello") && status != 0, "{status} {out:?}");
         assert!(began.elapsed() < Duration::from_secs(40), "{:?}", began.elapsed());
+    }
+
+    /// (as zsh is when it's hung up on while it hands over to its last command)
+    #[cfg(unix)]
+    #[test]
+    fn a_program_whose_shell_kept_the_hang_up_to_itself_is_told_again() {
+        let line = r#"exec /bin/sh -c 'trap heard=1 HUP; echo hello; while [ -z "$heard" ]; do sleep 1; done; exec sleep 50'"#;
+        let began = std::time::Instant::now();
+        let (out, status) = ran(line, "hello");
+        assert!(out.contains("hello") && status != 0, "{status} {out:?}");
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
     }
 }

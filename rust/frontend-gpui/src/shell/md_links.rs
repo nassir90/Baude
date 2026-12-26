@@ -77,15 +77,16 @@ pub(super) enum In {
     Internal,
 }
 
-/// A page opened: this machine's as its file:// address; a host's served here through it first (its folder and below,
+/// A page opened: this machine's by its path, or in Emission as its file:// address; a host's served here through it first (its folder and below,
 /// client_core::html_links::serve). Emission's opening blocks, so it's off the window's thread; why not, said.
 pub(super) fn open_page(shell: &mut super::Shell, linked: Linked, how: In, cx: &mut gpui::Context<super::Shell>) {
+    if let (In::Yours, Linked::Here { path, .. }) = (how, &linked) {
+        return frontend_gpui::outside::open(&path.to_string_lossy(), cx);
+    }
+    // (the address still to be opened: the person's browser is asked by the window)
     let go = move |url: String| match how {
-        In::Yours => {
-            client_core::html_links::open_in_browser(&url);
-            Ok(())
-        }
-        In::Internal => client_core::html_links::open_in_emission(&url),
+        In::Yours => Ok(Some(url)),
+        In::Internal => client_core::html_links::open_in_emission(&url).map(|()| None),
     };
     let task = match linked.clone() {
         Linked::Here { path, .. } => {
@@ -108,12 +109,14 @@ pub(super) fn open_page(shell: &mut super::Shell, linked: Linked, how: In, cx: &
     };
     cx.spawn(async move |weak, cx| {
         let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
-        if let Err(why) = done {
-            let _ = weak.update(cx, |this, cx| {
+        let _ = weak.update(cx, |this, cx| match done {
+            Ok(Some(url)) => frontend_gpui::outside::page(&url, cx),
+            Ok(None) => {}
+            Err(why) => {
                 this.failure = Some(not_opened(this, &linked, &why));
                 cx.notify();
-            });
-        }
+            }
+        });
     })
     .detach();
 }
@@ -634,6 +637,10 @@ impl super::Shell {
                 ("html_links.open_in_your_browser", In::Yours),
                 ("html_links.open_in_internal_browser", In::Internal),
             ] {
+                // (Windows opens a file by its kind, whatever it's asked with: a script would be run, not shown)
+                if cfg!(windows) && here && matches!(how, In::Yours) && !client_core::html_links::is_html(&path) {
+                    continue;
+                }
                 let linked = linked.clone();
                 items.push(item(say(word, &[]), Box::new(move |this, cx| {
                     open_page(this, linked.clone(), how, cx);
@@ -647,7 +654,7 @@ impl super::Shell {
         })));
         if folder && here {
             items.push(item(say("linked_media.open_folder_outside", &[]), Box::new(move |this, cx| {
-                client_core::side_panel::files::launch(&path.to_string_lossy(), true);
+                frontend_gpui::outside::reveal(&path.to_string_lossy(), cx);
                 cx.notify();
             })));
         }

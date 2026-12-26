@@ -1398,7 +1398,7 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         Some((path, line)) => {
             if let Some(files) = shell.signal_files() {
                 let line = line.and_then(|l| usize::try_from(l).ok());
-                files.update(cx, |files, _| files.open_file_at(&path, line));
+                files.update(cx, |files, cx| files.open_file_at(&path, line, cx));
             }
         }
         None => {

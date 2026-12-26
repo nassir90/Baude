@@ -2,7 +2,7 @@
 namespace daemon.chats
 
 /// How long a turn has to end once it's interrupted.
-const INTERRUPT_S: f64 = 5.0
+const INTERRUPT_MS: u64 = 5_000
 /// How long an agent that's idle has had to begin a turn with what was said to it at the last one.
 const TAKEN_S: f64 = 10.0
 
@@ -92,7 +92,7 @@ priv fn overdue(mut h: daemon.Host) needs { daemon.Here } {
             }
         }
         if h.chats.all[i].interrupted is .Some(at) {
-            if h.chats.all[i].busy && h.chats.all[i].runs() && h.now - at >= INTERRUPT_S { interrupt_over(mut h, id) }
+            if h.chats.all[i].busy && h.chats.all[i].runs() && h.mono >= at + INTERRUPT_MS { interrupt_over(mut h, id) }
         }
         // (said to it at a turn that's over, and it began no other: it took it in there)
         if h.chats.all[i].meta.given.any(|g| !g.gone) && !h.chats.all[i].busy && h.chats.all[i].runs() && h.now - (h.chats.all[i].meta.said ?? 0.0) > TAKEN_S {

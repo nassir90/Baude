@@ -1256,6 +1256,7 @@ def anothers_notebooks(p):
     there = lambda: json.loads((at / "records.json").read_text())["records"]
     trunks = lambda: next(r for r in there() if r["id"] == "cccccccccccc")["pages"].get("Trunks")
     was = on_disk(p)
+    p.rig.link("far", "slow")
     p.press("=local")
     p.press("=Attic")
     p.see("=Loft", 10)
@@ -1267,6 +1268,7 @@ def anothers_notebooks(p):
     p.key("cmd+right")
     p.type(" Four")
     until_disk(p, lambda: trunks() == "Three of them. Four\n\nBrass.\n\nLast.", "what's typed, on the other machine")
+    p.rig.link("far", "ok")
     p.rest(1)
     now = json.loads((at / "records.json").read_text())
     next(r for r in now["records"] if r["id"] == "cccccccccccc")["pages"]["Trunks"] = "Three of them. Four\n\nBrass and tin.\n\nLast."
@@ -2167,3 +2169,20 @@ def git_of_the_checkout(p):
     p.until(lambda f: any(l.text.startswith(on) and l.rect.x > side for l in f.lines), f"{on}, the one it's on", 12)
     p.rest(1)
     p.shot("record-git-checkout.png")
+
+
+def named_table():
+    notes = books()
+    notes["records"][0]["pages"]["Home"] = "At the pier\n\n| Place | Crop |\n| --- | --- |\n| @Garden | Beans |\n\nAfterwards."
+    return notes
+
+
+@check("6-235", record=named_table)
+def table_name_card(p):
+    "A name in a drawn table has its card too, gone on moving to the next cell"
+    p.see("Afterwards.")
+    p.move(word(p, "Garden"))
+    p.see("=Notebook", 4)
+    p.shot(f"table-card-{int(p.light)}.png")
+    p.move(word(p, "Beans"))
+    p.gone("=Notebook", 4)

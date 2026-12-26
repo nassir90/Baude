@@ -24,3 +24,13 @@ test "attached: a long name is cut in its middle" {
     assert client.cut_middle("notes.txt", 22) == "notes.txt"
     assert client.cut_middle("a very long name of a picture.png", 11) == "a ver…e.png"
 }
+
+test "inline drafts from before separate storage still restore attachment data and names" {
+    let old = "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QQ==\"},\"title\":\"road.png\"},{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"Qg==\"},\"title\":\"map.pdf\"}]"
+    let files = client.files_in(old, true)
+    assert files.len() == 2 && files[0].name == "road.png" && files[1].data == "Qg=="
+    assert client.content_of("", files) == old
+    let _ = files.try_remove(0)
+    let after = client.content_of("", files)
+    assert !after.contains("QQ==") && after.contains("map.pdf")
+}

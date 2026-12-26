@@ -27,10 +27,7 @@ struct HostDeps { host: str, name: str, came: bool = false, error: str = "", dep
 fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
 
 /// The Hosts filter's pick; never picked, the host New session starts on.
-fn picked(s: views.Model) -> client.Picked {
-    if s.app.prefs.hosts_for(.Deps) is .None { if client.chosen_host(choices(s), s.app.prefs) is .Some(c) { return .Keys([c.key.clone()]) } }
-    s.app.prefs.picked(.Deps, false)
-}
+fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked_of(.Deps, choices(s)) }
 
 /// The Deciders shown are the first one's.
 fn owner(s: views.Model) -> str { if s.areas.settings.deps.len() > 0 { s.areas.settings.deps[0].host.clone() } else { "" } }

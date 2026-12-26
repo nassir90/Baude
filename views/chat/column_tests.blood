@@ -1,0 +1,10 @@
+namespace views.chat
+
+test "Full width on a phone keeps the text margin and disabled tightens the safe page before its margin" {
+    let (a, b) = column(340.0, Around { phone: true, full: true })
+    let (x, y) = column(340.0, Around { phone: true, full: false })
+    assert a == 16.0 && b == 308.0 && x == a && y == b
+    let (side, wide) = column(730.0, Around { phone: true, full: false })
+    // 130 above 600, one sixth of the way along Kotlin's cubic.
+    assert side > 26.0 && side < 27.0 && wide + side * 2.0 == 730.0
+}

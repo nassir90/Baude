@@ -25,8 +25,8 @@ pub enum Msg {
 
 /// What the app keeps once: what hosts said, by host and chat.
 pub struct State { chats: Vec<Known> = [], wanted: Option<Wanted> = .None
-    /// Every chat's side questions, their boxes, and the hosts reached whose chats aren't listed yet.
-    side: client.SideQuestions = client.SideQuestions {}, asking: Vec<Asking> = [], reached: Set<str> = Set.new<str>()
+    /// Every chat's side questions and their boxes.
+    side: client.SideQuestions = client.SideQuestions {}, asking: Vec<Asking> = []
     clock_ns: u64 = 0
     /// Tasks asked to stop from the list Rotate shows.
     stopping: Vec<str> = []

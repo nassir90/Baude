@@ -39,6 +39,7 @@ pub enum Act {
     Move { x: f32, y: f32 }
     Up
     Wheel { dx: f32, dy: f32 }
+    Zoom { dy: f32, precise: bool, ns: u64 }
     Leave
 }
 
@@ -450,6 +451,7 @@ pub fn Lines.on(mut l: Lines, a: Act, k: look.Look) {
         }
         .Move { x, y } => l.drag(k, x, y)
         .Up => { if !l.moved && (l.grip is .Words && l.unit == 1 || l.grip is .Pan) { l.hit = l.link_at(k, l.mouse.0, l.mouse.1) }; if l.grip is .Pan && l.now > l.held + 80000000 { l.speed = 0.0 }; l.grip = .None }
+        .Zoom { .. } => {} // handled by the page which owns the text size
         .Leave => l.near = false
     }
 }
@@ -561,7 +563,7 @@ pub fn Lines.copied(l: Lines) -> str {
 // ---- drawn
 
 /// Fills its room. `ground` is what it's on.
-pub fn Lines.draw<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, k: look.Look, ground: ui.Color, send: |Act| -> Msg) {
+pub fn Lines.draw<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, k: look.Look, ground: ui.Color, send: |Act| -> Msg, zoomable: bool = false) {
     let clip = v.style(ui.Style { clip_children: true, caret_ink: if l.grip is .None && !l.near && !l.on_link { kit.shape(.Text) } else { .None } })
     v.stack(key, ui.Box { w: .Fixed(l.w), h: .Fixed(l.h), style: clip }) { mut v =>
         let (a, b) = l.sight()
@@ -574,7 +576,7 @@ pub fn Lines.draw<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, k: look.Look, gr
         .Move => if l.grip is .None && (e.x > l.w - 14.0 || e.y > l.h - 14.0) == l.near && (l.link_at(k, e.x, e.y) is .Some(_)) == l.on_link { .Take } else { .Send(send(.Move { x: e.x, y: e.y })) }
         .Up { .. } => .Send(send(.Up))
         .Cancel => .Send(send(.Up))
-        .Wheel { dx, dy, .. } => .Send(send(.Wheel { dx, dy }))
+        .Wheel { dx, dy, precise } => if zoomable && (e.mods.ctrl || e.mods.cmd) { .Send(send(.Zoom { dy, precise, ns: e.time_ns })) } else { .Send(send(.Wheel { dx, dy })) }
         .Leave => if l.near { .Send(send(.Leave)) } else { .Pass }
         _ => .Pass
     } }

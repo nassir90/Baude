@@ -23,7 +23,7 @@ pub fn write_whole(path: str, bytes: [u8], mode: u32, strict: bool) -> bool need
         .Err(e) => {
             try { std.sys.Fs.remove(tmp)? } catch { _ => {} }
             if strict || !full(e) { fail e }
-            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not saved (kept in memory; the one before stays)") }
+            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not saved (${no_room(e, path)}; kept in memory, the one before stays)") }
             false
         }
     }
@@ -34,6 +34,12 @@ fn write_new(tmp: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.
     let wrote: std.Result<(), std.sys.IoError> = try { std.sys.Fs.write_all(fd, bytes)?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.close(move fd)?
     if wrote is .Err(e) { fail e }
+}
+
+/// What the system said of it, and what it says is free there: a quota, or room it holds back, isn't a full disk to look at.
+fn no_room(e: std.sys.IoError, path: str) -> str needs { Native } {
+    let free = Native.free(c(parent(path)).view_of())
+    "${os_text(e, "")}${if free >= 0 { ", $free bytes free" } else { "" }}"
 }
 
 /// No space left, or no quota.

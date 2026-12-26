@@ -6,16 +6,20 @@ const FORM_ROW: f32 = 50.0
 /// How wide what's typed in one is.
 pub const FORM_ENTRY: f32 = 150.0
 
-/// What the name has of a row `w` wide, beside `side`; a tick's box when that's 0.
-priv fn form_name(l: look.Look, w: f32, side: f32) -> f32 { std.num.max<f32>(w - 24.0 - 10.0 - (if side > 0.0 { side } else { kit.icon_size(l, 16.0) }), 40.0) }
+fn form_box(l: look.Look) -> f32 { if l.touch { 20.0 } else { 16.0 } }
+fn form_gap(l: look.Look, side: f32) -> f32 { if l.touch && side == 0.0 { 24.0 } else { 10.0 } }
+pub fn form_size(l: look.Look) -> f32 { if l.touch { kit.PHONE_BODY } else { kit.TEXT } }
 
-pub fn form_row_h(l: look.Look, title: str, w: f32, side: f32) -> f32 { std.num.max<f32>(kit.para_h(l, title, kit.TEXT, form_name(l, w, side)) + 16.0, FORM_ROW) }
+/// What the name has of a row `w` wide, beside `side`; a tick's box when that's 0.
+priv fn form_name(l: look.Look, w: f32, side: f32) -> f32 { std.num.max<f32>(w - 24.0 - form_gap(l, side) - (if side > 0.0 { side } else { kit.icon_size(l, form_box(l)) }), 40.0) }
+
+pub fn form_row_h(l: look.Look, title: str, w: f32, side: f32) -> f32 { std.num.max<f32>(kit.para_h(l, title, form_size(l), form_name(l, w, side)) + 16.0, if l.touch && side == 0.0 { 64.0 } else { FORM_ROW }) }
 
 /// One that's on or off: anywhere on it ticks it. `key` is the row's, `ground` what it's on.
 pub fn form_tick(l: look.Look, mut v: ui.View<Msg>, key: str, title: str, on: bool, w: f32, disabled: bool, ground: ui.StyleId, move msg: Msg) {
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(form_row_h(l, title, w, 0.0)), gap: 10.0, align: .Center, style: ground, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        kit.check(l, mut v, "box", "", on, msg.clone(), disabled)
-        kit.para(l, mut v, "title", title, kit.TEXT, kit.ink(l), form_name(l, w, 0.0))
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(form_row_h(l, title, w, 0.0)), gap: form_gap(l, 0.0), align: .Center, style: ground, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.check(l, mut v, "box", "", on, msg.clone(), disabled, form_box(l))
+        kit.para(l, mut v, "title", title, form_size(l), kit.ink(l), form_name(l, w, 0.0))
     }
     if !disabled { v.on_click(move msg) }
     v.describe(if on { ui.CHECKED } else { 0u8 }, title)
@@ -24,7 +28,7 @@ pub fn form_tick(l: look.Look, mut v: ui.View<Msg>, key: str, title: str, on: bo
 /// Any other: `control` draws what it's set with, `side` wide.
 pub fn form_row(l: look.Look, mut v: ui.View<Msg>, key: str, title: str, w: f32, side: f32, ground: ui.StyleId, control: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(form_row_h(l, title, w, side)), gap: 10.0, align: .Center, style: ground, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        kit.para(l, mut v, "title", title, kit.TEXT, kit.ink(l), form_name(l, w, side))
+        kit.para(l, mut v, "title", title, form_size(l), kit.ink(l), form_name(l, w, side))
         control(mut v)
     }
 }

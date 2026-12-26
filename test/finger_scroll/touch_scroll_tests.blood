@@ -1,0 +1,32 @@
+namespace finger_scroll
+
+@derive(Copy, Eq)
+enum Msg { Tap }
+struct App {}
+
+fn draw(_s: App, mut v: ui.View<Msg>) {
+    let bright = v.style(ui.Style { opacity: 0.25, hover_opacity: .Some(1.0) })
+    v.scroll("list", ui.Box { w: .Fixed(160.0), h: .Fixed(40.0) }) { mut v =>
+        v.button_box("one", "First", .Fixed(160.0), .Fixed(40.0), bright, .Tap)
+        v.button_box("two", "Second", .Fixed(160.0), .Fixed(40.0), bright, .Tap)
+    }
+}
+
+fn on(mut _s: App, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { cmds }
+
+fn scroll(mouse: bool) {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64, 160.0, 40.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    ui.android.route_with(mut w, mut app, ui.engine.HostEvent { kind: if mouse { ui.engine.EV_MOVE } else { ui.engine.EV_DOWN }, mods: 0, a: 480, b: 320, t_ns: 100 }, draw, on)
+    ui.android.route_with(mut w, mut app, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 200 }, draw, on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    assert w.scroll_of(ui.key("list")) == 40.0
+    if mouse { assert w.eph.hover == ui.key("list").child("two") }
+    else { assert w.eph.hover.is_none() }
+}
+
+test "a scroll cannot turn a finger into a hovering pointer" { scroll(false) }
+test "an actual mouse still highlights the row that rolls under it" { scroll(true) }

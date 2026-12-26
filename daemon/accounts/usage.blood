@@ -186,6 +186,6 @@ pub fn spent_now(mut h: daemon.Host, key: str, reset: Option<f64>) -> bool needs
     let writes = h.accounts.store.exhausted(key, until)
     if writes.len() == 0 { return false }
     change(mut h, move writes, .Nothing)
-    subscription_disabled(mut h, key)
+    subscription_disabled(mut h, key, reset)
     true
 }

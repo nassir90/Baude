@@ -227,6 +227,7 @@ class Fake:
         elif sub == "get_usage":
             now = time.time()
             back = {"rate_limits": {"five_hour": {"utilization": 38, "resetsAt": now + 2.4 * 3600}, "seven_day": {"utilization": 64, "resetsAt": now + 3.2 * 86400}}}
+            if own("only_limits", False): back["rate_limits"] = {}
             back["rate_limits"].update(own("more_limits.json", {}))
         elif sub == "background_tasks" and step is not None:
             back = {"backgrounded": True}
@@ -551,7 +552,10 @@ class Fake:
     def do_shell(self):
         """The message's next SHELL line, run as its Bash does."""
         command = self.commands.pop(0)
-        t = self.call("Bash", {"command": command})
+        # (SHELL [timeout 5000] …: with that argument beside the command)
+        own = re.match(r"\[timeout (\d+)\] ", command)
+        command = command[own.end():] if own else command
+        t = self.call("Bash", {"command": command, **({"timeout": int(own[1])} if own else {})})
         ran = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
         self.back(t, ran.stdout + ran.stderr, ran.returncode != 0)
         self.say(f"{ran.stdout}{ran.stderr}(exit {ran.returncode})")

@@ -110,17 +110,20 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             s.areas.voice.presses += 1
             s.areas.voice.held = false
             let on = calls(s, at, m.to) || listens(s, at, m.to)
+            // (with nothing to pick from, a long press is a press)
+            let picks = !only_dictates(s, at, m.to) || on_codex(s, at, m.to)
             s.areas.voice.spot = .Some(move m)
-            if !on { cmds.after(std.time.millis(MIC_HOLD), .In(at, .Voice(.Held(s.areas.voice.presses)))) }
+            if !on && picks { cmds.after(std.time.millis(MIC_HOLD), .In(at, .Voice(.Held(s.areas.voice.presses)))) }
         }
         .Up(m, on) => {
             s.areas.voice.presses += 1
             if std.mem.replace(mut s.areas.voice.held, false) || !on { return }
             if s.areas.voice.ears.on.len() > 0 { if listens(s, at, m.to) { off(mut s) } }
-            else if only_heard(m.to) { if s.areas.voice.call.len() == 0 { begin(mut s, at, m.to, false, true); look(mut s) } }
+            else if only_heard(m.to) || only_dictates(s, at, m.to) { if s.areas.voice.call.len() == 0 { begin(mut s, at, m.to, false, true); look(mut s) } }
             else if calls(s, at, m.to) { hang_up(mut s) }
             else { call(mut s, at, m.to, false) }
-            s.focus(at.window, m.text)
+            // (a phone's keyboard would come up over what's being talked with)
+            if !s.look.native { s.focus(at.window, m.text) }
         }
         .Held(n) => {
             if n != s.areas.voice.presses { return }

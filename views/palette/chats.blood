@@ -210,10 +210,14 @@ fn pill_rows(l: look.Look, all: Vec<Pill>, wide: f32) -> Vec<(u64, u64)> {
 fn pill(l: look.Look, mut v: ui.View<views.Msg>, i: u64, p: Pill, at: views.At) {
     if p.apart { v.spacer("gap${i}", .Fixed(8.0), .Fixed(1.0)) }
     let c = l.c
-    let ground = v.style(if p.on { ui.Style { bg: .Some(c.accent_bg_color), radius: PILL / 2.0, border_w: 1.0, border: .Some(c.accent_bg_color) } }
-        else { ui.Style { radius: PILL / 2.0, border_w: 1.0, border: .Some(kit.solid(l, c.borders)), hover_bg: .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, 0.06)) } })
+    let tint = if p.on { c.accent_bg_color } else { c.window_fg_color }
+    let amount: f32 = if p.on { 0.18 } else { 0.08 }
+    let ground = v.style(ui.Style {
+        radius: l.control(8.0), bg: .Some(kit.glaze_on(l, c.dialog_bg_color, tint.with_alpha(1.0), amount))
+        hover_bg: .Some(kit.glaze_on(l, c.dialog_bg_color, tint.with_alpha(1.0), amount + 0.06))
+    })
     v.row_at("pill", i, ui.Box { w: .Fixed(p.w), h: .Fixed(PILL), align: .Center, justify: .Center, style: ground }) { mut v =>
-        kit.text(l, mut v, "label", p.label, 12.0, if p.on { c.accent_fg_color } else { kit.dim(l) })
+        kit.text(l, mut v, "label", p.label, 12.0, kit.ink(l))
     }
     v.on_click(.In(at, .Palette(.AllNarrow(p.how.clone()))))
     v.describe(if p.on { ui.SELECTED } else { 0u8 }, p.label)
@@ -240,9 +244,9 @@ fn hit_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, f: client.FoundLin
     v.col_at("hit", i, ui.Box { w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(8.0, 6.0), style: ground }) { mut v => {
         v.on_click(move msg)
         v.row("head", ui.Box { w: .Fixed(inner), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let host = std.num.min<f32>(std.f32.ceil(l.wide(f.host_name, kit.TEXT, look.MONO)), 188.0)
-            kit.tag(l, mut v, "host", f.host_name, 188.0)
-            kit.line(l, mut v, "name", head, kit.TEXT, kit.dim(l), std.num.max<f32>(inner - host - 18.0, 20.0))
+            let host = kit.tag_w(l, f.host_name)
+            kit.tag(l, mut v, "host", f.host_name)
+            kit.line(l, mut v, "name", head, kit.TEXT, kit.dim(l), std.num.max<f32>(inner - host - 6.0, 20.0))
         }
         for n in 0..lines.len() {
             let (from, to) = lines[n]

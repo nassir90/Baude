@@ -15,7 +15,8 @@ def foot(p, f=None):
     boxes = [c.rect for c in f.controls if c.role == "field" and c.rect.x >= 100 and c.rect.y > f.size[1] * 0.5]
     # (with a menu or a list open nothing behind it is said to be a control: a one-line box is where it always is)
     top = max(boxes, key=lambda r: r.bottom).y if boxes else f.size[1] - 73
-    return " ".join(tidy(l.text) for l in f.lines if l.rect.x > p.edge and top - 110 < l.rect.cy < top)
+    # (a notice floating there, as of a subscription at its limit, isn't of it)
+    return " ".join(tidy(l.text) for l in f.lines if l.rect.x > p.edge and top - 110 < l.rect.cy < top and " limit · resets " not in l.text)
 
 
 def clouded(side, name, f):

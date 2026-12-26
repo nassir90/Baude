@@ -51,7 +51,7 @@ fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Loo
     let has_input = !client.input_redundant(t.name, t.input)
     let gives = client.card_buttons(t.name, t.output, s, x.agents.contains(t.id.clone()))
     if t.name == "Read" && t.pictures.len() > 0 && !s.failed { gives.output = false }
-    if has_input { c.buttons.push(pill(l, client.input_word(t.name), .Input, c.open, c.color)) }
+    if has_input { c.buttons.push(pill(l, client.input_word(t.name), .Input, c.open && !c.shuts, c.color)) }
     if x.claude && asked is .None && client.movable(t.name, s) {
         let b = pill(l, words.tool_calls.to_background(), .Background, false, c.color)
         b.tip = words.tool_calls.to_background_tip()
@@ -59,11 +59,11 @@ fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Loo
         c.buttons.push(move b)
     }
     if gives.view && x.agents.contains(t.id.clone()) { let b = pill(l, words.common.view(), .View, false, c.color); b.tip = words.tool_calls.view_tip(); c.buttons.push(move b) }
-    if gives.output { c.buttons.push(pill(l, client.output_word(s.failed), .Output, c.open_out, c.color)) }
+    if gives.output { c.buttons.push(pill(l, client.output_word(s.failed), .Output, c.open_out && !c.shuts_out, c.color)) }
     if x.changes.len() > 0 { kept_or_not(mut c, client.call_key(t.name, t.input), x.changes, l) }
     if c.post != "" { add(mut c, mut r, words_of(words.inbox.answered_in_chat(), l, ink(l, 0.55)), x.paper(), UNDER) }
-    if c.open && has_input { given(mut c, mut r, t, x, l) }
-    if c.open_out && gives.output { gave(mut c, mut r, t, x, l) }
+    if c.open && has_input { let n = c.items.len(); given(mut c, mut r, t, x, l); c.inputs = Span { from: n + 1, to: c.items.len() } }
+    if c.open_out && gives.output { let n = c.items.len(); gave(mut c, mut r, t, x, l); c.outputs = Span { from: n + 1, to: c.items.len() } }
     if c.ask > 0 && c.ask <= x.cards.len() { asks_for(mut c, mut r, x.cards[c.ask - 1], x, l, 8.0) }
     if t.pictures.len() > 0 {
         let file = views.files.name_of(t.file_read())
@@ -87,7 +87,7 @@ fn kept_or_not(mut c: Cell, call: str, all: Vec<client.Action>, l: look.Look) {
 }
 
 fn pill(l: look.Look, said: str, act: Act, open: bool, color: ui.Color) -> Bit {
-    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), size: NOTE, face: look.SANS_BOLD, color, fill: tint(l, if open { 0.18 } else { 0.1 }), hover: tint(l, if open { 0.23 } else { 0.15 }), radius: 4.0, act }
+    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), size: NOTE, face: look.SANS_BOLD, color, fill: tint(l, if open { 0.18 } else { 0.1 }), hover: tint(l, 0.15), radius: 4.0, act }
 }
 
 fn words_of(text: str, l: look.Look, color: ui.Color, face: u8 = look.SANS) -> kit.text.Prose { let _ = l.text; kit.text.Prose.made(plain(text, BODY, color, face), body_line()) }
@@ -130,12 +130,12 @@ fn meshed(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
         say(mut r, 0, m.said, false, kit.text.Paper { over: .Some(solid(l, tint(l, 0.08))), ..x.paper() })
     } else {
         c.about = m.sub.clone()
-        c.buttons.push(pill(l, words.common.prompt(), .Input, c.open, ink(l)))
+        c.buttons.push(pill(l, words.common.prompt(), .Input, c.open && !c.shuts, ink(l)))
         // (an answer that isn't the mesh's own is there to read as it came)
         let odd = t.output != "" && (t.state.failed || !m.read)
-        if odd { c.buttons.push(pill(l, client.output_word(t.state.failed), .Output, c.open_out, ink(l))) }
-        if c.open { given(mut c, mut r, t, x, l) }
-        if c.open_out && odd { gave(mut c, mut r, t, x, l) }
+        if odd { c.buttons.push(pill(l, client.output_word(t.state.failed), .Output, c.open_out && !c.shuts_out, ink(l))) }
+        if c.open { let n = c.items.len(); given(mut c, mut r, t, x, l); c.inputs = Span { from: n + 1, to: c.items.len() } }
+        if c.open_out && odd { let n = c.items.len(); gave(mut c, mut r, t, x, l); c.outputs = Span { from: n + 1, to: c.items.len() } }
     }
     c.half = !m.whole
     if m.answer != "" {
@@ -198,16 +198,16 @@ fn given(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Lo
 
 fn letters(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len { if (s.byte(i) & 192) != 128 { n += 1 } }; n }
 
-/// Arguments by name, each at the right of a column as wide as the longest.
+/// Arguments by name, each at the left, under the card's own words, and what it was given in a column after the longest.
 fn table(mut c: Cell, mut r: kit.page.Row, rows: Vec<client.ArgRow>, l: look.Look, x: Around, first: f32) {
     if rows.len() == 0 { return }
     let paper = x.paper()
     let widest: u64 = 0
     for a in rows { widest = std.num.max<u64>(widest, letters(a.name)) }
-    let key = std.num.clamp<f32>(widest.to_f32() * BODY * 0.62, 40.0, 200.0)
+    let key = std.num.min<f32>(widest.to_f32() * BODY * 0.62, 200.0)
     let gap = first
     for a in rows {
-        let put: Put = .Named { key }
+        let put: Put = .Named { key: -key }
         let left = a.level.to_f32() * 14.0
         if a.block {
             let (p, own) = boxed(a.said, "", l, x)
@@ -289,13 +289,12 @@ fn gave(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Loo
 
 fn choice(l: look.Look, said: str, act: Act, tone: Option<bool>, off: bool) -> Bit {
     let (fill, hover, color) = match tone {
-        .Some(true) => { let p = l.primary(); (p.0, on_top(p.0, l), p.1) }
-        .Some(false) => (l.c.destructive_color.with_alpha(0.2), l.c.destructive_color.with_alpha(0.3), if l.dressed() { look.readable(l.c.error_color, look.mix(l.c.dialog_bg_color, l.c.destructive_color, 0.2), l.c.view_fg_color) } else { l.c.error_color })
-        .None => (tint(l, 0.1), tint(l, 0.15), ink(l))
+        .Some(true) => { let p = l.primary(); (p.0, p.0, p.1) }
+        .Some(false) => (l.c.accent_red, l.c.accent_red, ui.Color.from_rgb(0xffffff, 1.0))
+        .None => (tint(l, 0.08), tint(l, 0.14), ink(l))
     }
-    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), face: look.SANS_BOLD, color, fill, hover, radius: l.control(), act, off, size: BODY }
+    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), face: if tone is .None { look.SANS } else { look.SANS_BOLD }, color, fill, hover, radius: l.control(6.0), act, off, size: BODY }
 }
-fn on_top(c: ui.Color, l: look.Look) -> ui.Color { look.mix(c, l.c.view_fg_color, 0.1) }
 
 fn asks_for(mut c: Cell, mut r: kit.page.Row, a: client.AskCard, x: Around, l: look.Look, gap: f32) {
     let off = !(a.look is .Live)

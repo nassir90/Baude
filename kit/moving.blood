@@ -63,6 +63,7 @@ pub fn Pictures.to_stop(mut p: Pictures) -> Vec<u32> {
         let drawn = p.drew.lookup(m.window) ?? 0
         if !p.from.contains_str(m.key) || seen > 0 && drawn > seen + UNSEEN { over.push(m.slot) }
     }
+    p.stopped += over.len()
     for n in over { p.moving.retain(|m| m.slot != n); p.still(n) }
     over
 }

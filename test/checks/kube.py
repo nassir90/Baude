@@ -219,9 +219,15 @@ def kube_dock(p):
     p.show("keep2", 8)
     # (by its tip: where there's no room its words are cut)
     tab = lambda n: next((c.rect for c in p.now.controls if pods[n] in c.value and c.rect.y > 300 and 20 < c.rect.h < 40), None)
+    if not tab(0):
+        p.scroll(tab(2), 0, dx=-1000)
+        p.until(lambda f: tab(0), "first tab", 3)
     p.press(tab(0))
     p.until(lambda f: any(" INFO " in w.text for w in f.texts), "its log", 8)
     must(not p.now.has("keep2"), "the shell's still shown")
+    if not tab(2):
+        p.scroll(tab(0), 0, dx=1000)
+        p.until(lambda f: tab(2), "shell tab", 3)
     p.press(tab(2))
     p.show("keep2", 5)
     row = tab(1)
@@ -354,3 +360,26 @@ def kube_moved_out(p):
     p.until(lambda f: len(webs(f)) == 3, "the same pods in the second", 6)
     p.settle(0.4, 5)
     p.shot("kube-out.png")
+
+
+@check("2-72", "6-280")
+def kube_strip(p):
+    "On a narrow dock the picked pod is legible and the other tabs can be reached by scrolling"
+    open_it(p)
+    p.press("=Filter")
+    p.type("web")
+    webs = lambda f: [n for n in names(f) if n.startswith("web-")]
+    p.until(lambda f: len(webs(f)) == 3, "three pods", 8)
+    pods = webs(p.now)
+    for pod in pods:
+        p.press(on_row(p, pod, 0).rect)
+        p.rest(0.6)
+    p.resize(440, 800)
+    p.rest(0.8)
+    def title(name):
+        return next((w.rect for w in p.now.texts if 350 < w.rect.y < 520 and (w.text.startswith(name) or w.text.endswith(name[-5:])) and w.seen.w >= w.rect.w - 1), None)
+    must(title(pods[-1]), "last pod's tab unreadable")
+    p.scroll(title(pods[-1]), 0, dx=-1000)
+    p.until(lambda f: title(pods[0]), "scroll back to the first pod", 3)
+    p.scroll(title(pods[0]), 0, dx=1000)
+    p.until(lambda f: title(pods[-1]), "scroll to the last pod", 3)

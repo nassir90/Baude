@@ -57,11 +57,17 @@ pub struct Bit {
     /// Seen only with the pointer over its row.
     pub shy: bool = false
     pub off: bool = false
+    /// What its words do under the pointer.
+    pub tells: Tells = .Not
 }
+
+/// How a button's words say they're a link: a line under them always, or with the pointer on them; or they're paler till it's there; or both, the line always there.
+@derive(Copy, Eq)
+pub enum Tells { Not, Lined, LinedOver, Lit, LinedLit }
 
 @derive(Copy, Eq)
 pub enum What {
-    Box, Words, Button, Spin, Picture, Field
+    Box, Words, Button, Spin, Picture, Field, Hint
     /// A Bot's round picture, or another operator's, which has their colour: `text` the name, `tip` the picture's key.
     Face
 }
@@ -115,6 +121,12 @@ pub struct Cell {
     pub many: u64 = 0
     pub open: bool = false
     pub open_out: bool = false
+    /// Each is still there, on its way shut; and which of its items they are, one more than the first, and where they stand.
+    shuts: bool = false
+    shuts_out: bool = false
+    inputs: Span = Span {}
+    outputs: Span = Span {}
+    sects: Vec<Sect> = []
     pub in_run: bool = false
     /// The last card of an open run.
     pub last: bool = false
@@ -304,7 +316,7 @@ fn matched(mut cells: Vec<Cell>, mut page: kit.page.Page, move want: Vec<Cell>) 
             let c = std.mem.replace(mut was[from], Cell { key: 0, kind: .Said })
             from += 1
             if c.stamp != w.stamp || c.last != w.last {
-                c.stamp = w.stamp; c.kind = w.kind; c.piece = w.piece; c.many = w.many; c.open = w.open; c.open_out = w.open_out; c.in_run = w.in_run; c.last = w.last; c.ask = w.ask; c.by = w.by; c.post = w.post.clone(); c.who = w.who.clone()
+                c.stamp = w.stamp; c.kind = w.kind; c.piece = w.piece; c.many = w.many; c.open = w.open; c.open_out = w.open_out; c.shuts = w.shuts; c.shuts_out = w.shuts_out; c.in_run = w.in_run; c.last = w.last; c.ask = w.ask; c.by = w.by; c.post = w.post.clone(); c.who = w.who.clone()
                 page.changed(i)
                 changed = true
             }

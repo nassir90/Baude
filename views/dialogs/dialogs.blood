@@ -41,7 +41,7 @@ pub enum Msg {
 }
 
 /// What's pressed on This phone. `Trust`: Yes to a host's key.
-pub enum PhoneDo { Copy, Read, AskNew, Make, AskName, Open(str), Trash(str), Restore(str), Trust(client.SeenKey) }
+pub enum PhoneDo { Copy, Share, Read, AskNew, Make, AskName, Open(str), Trash(str), Restore(str), Trust(client.SeenKey) }
 
 /// What the app keeps once: what hosts said, by host and chat.
 pub struct State {

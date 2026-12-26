@@ -365,9 +365,10 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     let moved = false
     if s.seats[i].palette.reveal {
         s.seats[i].palette.reveal = false
-        let y = s.seats[i].palette.pick.to_f32() * ROW
-        let all = s.seats[i].palette.shown.len().to_f32() * ROW
-        let to = if y < top { y } else if y + ROW > top + box.h { y + ROW - box.h } else { top }
+        let row = name_height(s.look)
+        let y = s.seats[i].palette.pick.to_f32() * row
+        let all = s.seats[i].palette.shown.len().to_f32() * row
+        let to = if y < top { y } else if y + row > top + box.h { y + row - box.h } else { top }
         if to != top { moved = w.eph.scroll_by(list, to - top, std.num.max<f32>(all - box.h, 0.0), t_ns); top = to }
     }
     if s.seats[i].palette.top != top { s.seats[i].palette.top = top; moved = true }

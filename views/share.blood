@@ -12,6 +12,7 @@ const SHEET: u64 = 15
 pub fn Model.share_in(mut s: Model, c: std.json.Cursor) {
     s.shared = .Some(Shared { text: client.text_at(c, "text"), files: if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "" } })  // (untyped: from before the rule)
     s.touch(.Sidebar)
+    s.kit.dropped()
     if client.node_at(c, "to") is .Some(to) {
         let id = client.text_at(to, "id")  // (untyped: from before the rule)
         if id != "" { s.open_from(FIRST, "", client.text_at(to, "host"), id); return }  // (untyped: from before the rule)

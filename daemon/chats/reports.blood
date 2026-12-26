@@ -1,11 +1,15 @@
 /// Messages kept for a chat from another, or from the host, said to it between its turns: a task's finished run told its Bot,
 /// the answer of a chat it didn't wait on. Kept in its file till they're taken, so a restart of the host sends them then; one
-/// at a time, the oldest first, once it's idle with nothing asked and its subscription's on.
+/// at a time, the oldest first, once it's idle with nothing asked and its subscription's on. Those that say a restart of the host
+/// cut a chat short are said in one, and not at all once that chat's been written to again (the Rust host says each, whatever's
+/// come of it since: a turn a chat, long after they'd all gone on).
 namespace daemon.chats
 
 const AGAIN_S: f64 = 5.0
 /// One its chat's refused for this long is let go of, not tried for ever.
 const STUCK_S: f64 = 3600.0
+/// How long the first that says a chat was cut short waits for the others: each is found by a program of its own as the host starts.
+const TOGETHER_S: f64 = 5.0
 
 /// `text` kept for a chat from `sender` (JSON), and sent if it's idle. One of the same `key` is replaced.
 pub fn report(mut h: daemon.Host, id: str, text: str, sender: str, key: str) needs { daemon.Here } { report_from(mut h, id, text, sender, key, .Host) }
@@ -39,8 +43,23 @@ priv fn give_report(mut h: daemon.Host, id: str) needs { daemon.Here } {
     let c = h.chats.all[i]
     if h.stopped || !(c.deleting is .None) || c.meta.archived || c.busy || c.asks.len() > 0 || c.meta.given.len() > 0 { return }
     // (one that may not be, held, neither expires nor keeps the others)
+    let news = [r.id.clone() for r in c.meta.reports if !moved_on(h, r)]
+    if news.len() < c.meta.reports.len() {
+        h.chats.all[i].meta.reports.retain(|r| news.any(|x| x == r.id))
+        save(mut h, id)
+        h.changed()
+        return give_report(mut h, id)
+    }
     let .Some(at) = c.meta.reports.find_index(|r| (r.writer ?? .Nobody).lacks(h, id, false) == .None) else { return }
     let r = c.meta.reports[at].clone()
+    if r.key is .Some(key) && key.starts_with(STOP_GROUP) {
+        r.text = stopped_text(h, key)
+        if r.text == "" {
+            h.chats.all[i].meta.reports.retain(|x| x.id != r.id)
+            save(mut h, id)
+            return
+        }
+    }
     let name = daemon.some_text(daemon.cursor(r.sender), "name") ?? "someone"
     if r.stuck(h.now) {
         std.sys.Stdio.eprintln("baude-server: ${id}: a message from ${name} let go of: refused for an hour")
@@ -49,11 +68,14 @@ priv fn give_report(mut h: daemon.Host, id: str) needs { daemon.Here } {
         return
     }
     if (r.retry ?? 0.0) > h.now || subscription_off(h, id) || daemon.bots.task_asking(h, id) { return }
+    if r.of_cut() is .Some(_) && h.now - r.at < TOGETHER_S && h.chats.following.any(|f: Following| f.chat == id && f.resumed) { return }
     if look_first(mut h, id, .Tick { part: .Chats, tag: "looked report $id" }) { return }
-    let why = take_from(mut h, id, r.id, daemon.quoted(r.text), r.sender, r.writer ?? .Nobody)
+    let others: Vec<str> = []
+    let send = together(h, i, r, mut others)
+    let why = take_from(mut h, id, r.id, daemon.quoted(send.text), send.sender, r.writer ?? .Nobody)
     if why == "" {
         // (a crash before this is written: its id's among those taken, so it isn't said twice)
-        h.chats.all[i].meta.reports.retain(|x| x.id != r.id)
+        h.chats.all[i].meta.reports.retain(|x| x.id != r.id && !others.contains(x.id))
         save(mut h, id)
         return
     }
@@ -65,6 +87,44 @@ priv fn give_report(mut h: daemon.Host, id: str) needs { daemon.Here } {
     r.retry = .Some(h.now + AGAIN_S)
     if h.chats.all[i].meta.reports.find_index(|x| x.id == r.id) is .Some(n) { h.chats.all[i].meta.reports[n] = move r }
     save(mut h, id)
+}
+
+/// Only an individual restart report from a follower. Subscription notices
+/// and host shutdown summaries also say stopped, but have their own lifetime.
+fn Report.of_cut(r: Report) -> Option<str> {
+    if r.text != words.held_answer.interrupted() || (r.key ?? "").starts_with(STOP_GROUP) { return .None }
+    let sender = wire.Sender.read(daemon.cursor(r.sender))
+    if sender.over == .Stopped { sender.session.clone() } else { .None }
+}
+
+/// Only this host can tell whether a child has gone on since the restart.
+fn moved_on(h: daemon.Host, r: Report) -> bool {
+    let .Some(child) = r.of_cut() else { return false }
+    let host = wire.Sender.read(daemon.cursor(r.sender)).host ?? ""
+    if host != "" && host != h.id { return false }
+    let .Some(i) = h.chats.at(child) else { return true }
+    let c = h.chats.all[i]
+    c.meta.cut.is_none() || c.meta.archived || c.deleting.is_some() || c.meta.resume_at.is_some() || c.meta.has_sendable() && !c.meta.queue_paused
+}
+
+/// Keep the individual reports until delivery succeeds. On retry the parent
+/// may no longer need to hear about every child. Never combine writers.
+priv fn together(h: daemon.Host, place: u64, first: Report, mut ids: Vec<str>) -> Report {
+    if first.of_cut().is_none() { return first.clone() }
+    let names: Vec<str> = []
+    for r in h.chats.all[place].meta.reports {
+        if r.writer != first.writer { continue }
+        let .Some(child) = r.of_cut() else { continue }
+        let sender = wire.Sender.read(daemon.cursor(r.sender))
+        let name = if sender.name is .Some(title) { "$title ($child)" } else { child.clone() }
+        if !names.contains(name) { names.push(name.clone()) }
+        if r.id != first.id { ids.push(r.id.clone()) }
+    }
+    if ids.len() == 0 { return first.clone() }
+    let one = first.clone()
+    one.text = "${first.text} ${std.text.join(names, ", ")}"
+    one.sender = wire.Sender { kind: .Host, name: .Some(h.name.clone()), host: .Some(h.id.clone()), host_name: .Some(h.name.clone()), over: .Stopped }.write()
+    one
 }
 
 priv fn deliver_reports(mut h: daemon.Host) needs { daemon.Here } {
@@ -101,4 +161,80 @@ priv fn tidy_all(mut h: daemon.Host) needs { daemon.Starting } {
         }
         if h.chats.all[i].meta.reports.len() < n { save(mut h, id) }
     }
+}
+
+/// Only a queued report carries this key. Keep the child ids with it so it can
+/// be brought up to date if a child gets going before its parent reads it.
+const STOP_GROUP: str = "children-stopped:"
+
+pub fn stopped_children(mut h: daemon.Host, children: Vec<str>, reason: str) needs { daemon.Here } {
+    let groups: Map<str, Vec<str>> = Map.new()
+    for id in children {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let .Some(parent) = h.chats.all[i].meta.spawned_by else { continue }
+        if parent == id || h.chats.all[i].meta.archived || h.chats.all[i].deleting.is_some() { continue }
+        let ids = groups.remove(parent) ?? []
+        ids.push(id.clone())
+        groups.insert(parent.clone(), move ids)
+    }
+    for parent in groups.keys() {
+        let .Some(ids) = groups.get_view_str(parent) else { continue }
+        let key = "${STOP_GROUP}${reason}:${std.text.join(ids, ",")}"
+        let text = stopped_text(h, key)
+        if text == "" { continue }
+        let sender = wire.Sender { kind: .Host, host: .Some(h.id.clone()), host_name: .Some(h.name.clone()), over: .Stopped }
+        report(mut h, parent, text, sender.write(), key)
+    }
+}
+
+/// A host message, not a failure attributed to one of the children. A restart
+/// doesn't need intervention where a queued message or resume takes over.
+fn stopped_text(h: daemon.Host, key: str) -> str needs { std.sys.Clock } {
+    let parts = std.text.split(key, ":")
+    if parts.len() != 3 { return "" }
+    let reason = parts[1]
+    let groups: Map<str, Vec<str>> = Map.new()
+    for id in std.text.split(parts[2], ",") {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let c = h.chats.all[i]
+        if c.meta.archived || c.deleting.is_some() || c.runs() && c.busy { continue }
+        if reason == "restart" && (c.meta.resume_at.is_some() || c.meta.has_sendable() && !c.meta.queue_paused) { continue }
+        let when = if c.meta.resume_at is .Some(at) { daemon.accounts.resume_line(at, h.now) } else { "No automatic resume" }
+        let names = groups.remove(when) ?? []
+        names.push(daemon.tidy(c.title() ?? words.common.untitled(), 160))
+        groups.insert(when, move names)
+    }
+    let times = groups.keys()
+    if times.len() == 0 { return "" }
+    times.sort()
+    let lines: Vec<str> = []
+    for when in times {
+        let .Some(names) = groups.get_view_str(when) else { continue }
+        lines.push("${std.text.join(names, ", ")} ($when)")
+    }
+    let why = if reason == "restart" { "Host restarted" } else if reason == "limit" { "Subscription limit reached" } else { "Subscription disabled" }
+    "$why — ${std.text.join(lines, " · ")}"
+}
+
+/// A new turn overtakes its child's pending stop notice. Leave the other
+/// children in that notice, even if they had the same title.
+priv fn overtook_stop(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(parent) = h.chats.all[i].meta.spawned_by.clone() else { return }
+    let .Some(p) = h.chats.at(parent) else { return }
+    let changed = false
+    for n in 0..h.chats.all[p].meta.reports.len() {
+        let key = h.chats.all[p].meta.reports[n].key.clone() ?? ""
+        if key == "child-stopped:$id" { h.chats.all[p].meta.reports[n].text = ""; changed = true; continue }
+        if !key.starts_with(STOP_GROUP) || !key.contains(id) { continue }
+        let parts = std.text.split(key, ":")
+        if parts.len() != 3 { continue }
+        let left = [x.clone() for x in std.text.split(parts[2], ",") if x != id]
+        let next = "${STOP_GROUP}${parts[1]}:${std.text.join(left, ",")}"
+        let text = stopped_text(h, next)
+        h.chats.all[p].meta.reports[n].text = move text
+        h.chats.all[p].meta.reports[n].key = .Some(move next)
+        changed = true
+    }
+    if changed { h.chats.all[p].meta.reports.retain(|r| r.text != ""); save(mut h, parent) }
 }

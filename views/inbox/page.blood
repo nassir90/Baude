@@ -173,6 +173,17 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
         let had = if opened { (s.seats[k].inbox.page.w, s.seats[k].inbox.page.h) } else { (s.seats[k].inbox.list.w, s.seats[k].inbox.list.h) }
         let new = had.0 != r.w || had.1 != r.h
         if new {
+            // When the keyboard rises, keep the field being edited above the reply bar.
+            // Only follow the resize, so the person can still scroll away afterwards.
+            if s.look.touch && had.1 > r.h && s.seats[k].inbox.typing.starts_with("field ") {
+                if w.rect_of(w.focused()) is .Some(field) {
+                    let dy = field.y + field.h + 12.0 - (r.y + r.h)
+                    if dy > 0.0 && field.y < r.y + had.1 {
+                        if opened && s.seats[k].inbox.pin == 0.0 { s.seats[k].inbox.page.scroll(dy) }
+                        else if !opened { s.seats[k].inbox.list.scroll(dy) }
+                    }
+                }
+            }
             // The words are laid for the new width before it's told to them.
             s.seats[k].inbox.list.w = r.w
             s.seats[k].inbox.page.w = r.w
@@ -231,6 +242,18 @@ fn wants_pictures(mut s: views.Model, at: views.At, k: u64) -> bool {
             _ => {}
         }
     }
+    fetch_pictures(mut s, at, want)
+}
+
+/// Ask cards embedded in a chat are outside the Inbox's page and list.
+/// Use the same versioned cache and retry rules on all three surfaces.
+pub fn chat_pictures(mut s: views.Model, at: views.At, items: Vec<client.Item>) {
+    let want: Vec<(client.Item, u64, str)> = []
+    for item in items { wanted(s, item, .Chat, mut want) }
+    let _ = fetch_pictures(mut s, at, want)
+}
+
+fn fetch_pictures(mut s: views.Model, at: views.At, want: Vec<(client.Item, u64, str)>) -> bool {
     let n = now(s)
     let asked = false
     for x in want {
@@ -327,7 +350,7 @@ fn toggle(s: views.Model, at: views.At, x: f32, mut v: ui.View<views.Msg>) {
     let h = line_h(l) + 8.0
     let whole = s.areas.inbox.i.whole
     put_at(mut v, "toggle", 0, rect(x, 0.0, 260.0, h + 2.0)) { mut v =>
-        let box = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), clip_children: true })
+        let box = v.style(ui.Style { radius: l.control(), bg: .Some(ink(l, 0.05)), clip_children: true })
         v.row("it", ui.Box { w: .Hug, h: .Fixed(h + 2.0), style: box, pad: ui.Insets.all(1.0) }) { mut v =>
             for to in [false, true] {
                 let on = whole == to

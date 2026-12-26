@@ -215,13 +215,35 @@ def allowed_elsewhere(p):
 def ask_splits_a_run(p):
     "An ask raised between calls stands by itself: a folded run before it, one after it"
     p.mine()
-    p.say("TOOLS 3 ASKPERSON TOOLS 3")
-    p.until(lambda f: sum("tool calls" in l.text for l in p.read(f)) >= 2, "two runs", 20)
-    p.rest(0.6)                                 # (never still: the runs' marks and the caret go on)
-    runs = [l.rect.y for l in p.read() if "tool calls" in l.text][-2:]
-    ask = p.see("Release notes for 2.4", 3, inside=p.pane, last=True).rect.y
+    split_runs(p)
+
+
+@check("6-54", own=True, s=90)
+def far_card_runs(p):
+    "On a slow link the ask stays between the two runs, once."
+    p.go_to("Sweep the attic stairs")
+    p.rig.link("far", "slow")
+    try:
+        split_runs(p)
+    finally:
+        p.rig.link("far", "ok")
+
+
+def split_runs(p):
+    sent = "TOOLS 3 ASKPERSON TOOLS 3"
+    p.say(sent)
+    # Earlier turns can already show two runs while this one is still arriving.
+    def positions(f):
+        lines = p.read(f)
+        top = max((l.rect.bottom for l in lines if sent in l.text), default=0)
+        lines = [l for l in lines if l.rect.y > top]
+        runs = [l.rect.cy for l in lines if l.text.strip().startswith("3 tool calls")]
+        asks = [l.rect.cy for l in lines if "Release notes for 2.4" in l.text]
+        return (runs, asks) if len(runs) >= 2 and asks else None
+
+    runs, asks = p.until(positions, "two three-call runs and the ask", 40)
     p.shot(f"ask-between-{p.name}.png")
-    expect(runs[0] < ask < runs[1], f"the ask is at {ask}, the runs at {runs}")
+    expect(len(asks) == 1 and runs[-2] < asks[0] < runs[-1], f"runs {runs}, asks {asks}")
 
 
 @check("P438-1", own=True, web=True, s=60)
@@ -750,6 +772,36 @@ def last_lines_whole(p):
         expect(p.now.fill(line.rect.x + 2, line.rect.bottom + 5) == ground, f"no room under {line.text!r}")
         p.press(head)
         p.rest(0.4)
+
+
+@check(web=True, s=60)
+def open_card_even(p):
+    "A tool call's open Command and Output have as much room under them as at their sides, and an argument's name starts where the card's own name does"
+    p.mine()
+    p.press(p.box)
+    p.type("SHELL [timeout 5000] printf 'grey pigs jump by\\n'")
+    p.key("cmd+enter")
+    p.done(15)
+    p.settle(0.4, 4)
+    for button, last in (("=Output", "grey pigs jump by"), ("=Command", "timeout")):
+        p.press(p.until(lambda f: f.find(button, kind="control", inside=p.pane, last=True), button[1:], 4))
+        p.rest(0.8)
+        p.shot(f"open-card-{button[1:]}-{p.name}.png")
+        head = p.now.find(button, kind="control", inside=p.pane, last=True)
+        lines = [l for l in p.read() if l.rect.y > head.rect.bottom]
+        line = min((l for l in lines if last in l.text), key=lambda l: l.rect.y)
+        name = next(l for l in p.read() if l.text.startswith("Bash") and abs(l.rect.y - head.rect.y) < 12)
+        if last == "timeout":
+            expect(abs(line.rect.x - name.rect.x) < 1, f"timeout starts at {line.rect.x:.1f}, the card's name at {name.rect.x:.1f}")
+        else:
+            # (the boxes the words stand in, from the smallest: the output's own, then the card's)
+            boxes = sorted((r for r in (Rect(*f[4:8]) for f in p.now.raw["fill"]) if r.holds(line.rect.x + 2, line.rect.cy) and r.w > 60), key=lambda r: r.w * r.h)
+            own = boxes[0]
+            card = next(r for r in boxes if r.holds(name.rect.x + 1, name.rect.cy))
+            side, foot = own.x - card.x, card.bottom - own.bottom
+            expect(abs(foot - side) <= 1, f"{side:.1f} at its side, {foot:.1f} under it")
+        p.press(head)
+        p.rest(0.5)
 
 
 @check("1-54", "1-53", web=True, s=60)

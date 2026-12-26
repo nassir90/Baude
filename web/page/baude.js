@@ -660,7 +660,11 @@ globalThis.bloodOpened = (opened, step) => {
   frame = step
   const says = (op, body) => tell(SAID, op, JSON.stringify(body))
   ime.open(opened, step)
-  addEventListener('pointerdown', e => app.guard(() => app.e.app_pressed(app.handle, BigInt(Math.round(e.timeStamp)))), true)
+  // A hold starts now, not at the last periodic tick up to half a second ago.
+  addEventListener('pointerdown', e => {
+    tick()
+    app.guard(() => app.e.app_pressed(app.handle, BigInt(Math.round(e.timeStamp))))
+  }, true)
   place.open(opened, withBytes, redraw, () => step(7, 0, 27))
   pointer.open(opened, step, place.go)
   shell.open(says)

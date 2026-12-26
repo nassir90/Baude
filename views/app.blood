@@ -69,6 +69,8 @@ pub struct Model {
     laters: Vec<Later> = []
     /// What the system's bars and keyboard cover.
     pub edges: ui.Insets = ui.Insets.all(0.0)
+    /// How much larger the system has all text (Android's Font size): Settings' own is over it.
+    pub system_text: f32 = 1.0
     /// A finger's stroke sideways takes a page along (swipe.blood).
     pub stroke: bool = false
     /// The platform draws and edits the focused field itself (Android).
@@ -164,6 +166,8 @@ pub enum BackTo {
     Shut
     /// A terminal's over the page: Escape is its shell's.
     Close
+    /// A shell inside a resource page. Leave the page and other tabs open.
+    Dock(u64, u64)
     /// From the side panel to the chat, from the chat to the list.
     Home
     /// What a wide window showed before.
@@ -175,12 +179,21 @@ pub enum BackTo {
 
 pub fn Model.back_to(s: Model) -> BackTo {
     let w = s.windows[0]
-    if w.over.len() > 0 && w.over[w.over.len() - 1].area is .Terminal && w.over[w.over.len() - 1].kind is .Full && s.kit.open_now() == "" { .Close } else if w.over.len() > 0 || s.kit.open_now() != "" { .Shut } else if w.narrow() { if w.at_home { if s.shared is .Some(_) { .Unshare } else { .Leave } } else { .Home } } else if w.step > 0 { .Before } else { .Leave }
+    if s.kit.open_now() != "" { return .Shut }
+    if w.over.len() > 0 {
+        let o = w.over[w.over.len() - 1]
+        if o.kind is .Full {
+            if o.area is .Terminal { return .Close }
+            if o.area is .Resources && views.resources.shell_back(s, o.what) is .Some(back) { return back }
+        }
+        return .Shut
+    }
+    if w.narrow() { if w.at_home { if s.shared is .Some(_) { .Unshare } else { .Leave } } else { .Home } } else if w.step > 0 { .Before } else { .Leave }
 }
 
 /// Goes there, where it isn't Escape's to do.
 pub fn Model.go_back(s: Model, mut scene: ui.Scene<Msg>) {
-    let msg: AreaMsg = match s.back_to() { .Close => .Frame(.Key(.Shut)), .Home => .Frame(.Home), .Before => .Frame(.Key(.Back)), .Unshare => .Sidebar(.ShareOff), _ => return }
+    let msg: AreaMsg = match s.back_to() { .Dock(n, tab) => .Resources(.F(n, .TabShut(tab))), .Close => .Frame(.Key(.Shut)), .Home => .Frame(.Home), .Before => .Frame(.Key(.Back)), .Unshare => .Sidebar(.ShareOff), _ => return }
     scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, move msg) })
     scene.invalidate()
 }
@@ -235,6 +248,7 @@ pub fn Model.repaint(mut s: Model, move l: look.Look) {
 }
 /// After `look` itself was changed.
 pub fn Model.refit(mut s: Model) {
+    s.kit.menu_colours(s.look)
     s.side = s.look.on(.Side, s.look.c.sidebar_bg_color)
     s.head = s.look.on(.Header, s.look.c.frame)
     s.bare = s.look.bare()

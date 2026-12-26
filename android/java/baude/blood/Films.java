@@ -135,7 +135,13 @@ final class Films {
         }
         // (a file is a computer's)
         if (d.has("file")) throw new IOException("can't be played");
-        if (f != null) { if (d.optBoolean("stop")) f.gone(); else f.goes(d); }
+        if (f != null) {
+            if (d.optBoolean("stop")) {
+                f.gone();
+                if (wire.measuring && f.loops)
+                    android.util.Log.i("ButterBench", "released " + (f instanceof Gif ? "GIF" : "film") + " slot=" + f.slot + " frames=" + f.delivered);
+            } else f.goes(d);
+        }
         wire.answer(tag, new JSONObject());
     }
 
@@ -160,7 +166,7 @@ final class Films {
         final JSONObject asked;
         final boolean loops;
         boolean gone, away;
-        int wide, tall;
+        int wide, tall, delivered;
         /** How much of it across and down that is. */
         float across = 1, down = 1;
 
@@ -179,6 +185,8 @@ final class Films {
         }
 
         void hand(ByteBuffer pixels) {
+            if (gone) return;
+            delivered++;
             wire.tell(FRAME, "", ByteBuffer.allocate(12 + wide * tall * 4).order(ByteOrder.LITTLE_ENDIAN).putInt(slot).putInt(wide).putInt(tall).put(pixels).array());
         }
 

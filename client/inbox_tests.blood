@@ -209,6 +209,23 @@ test "words to an ask leave its box at once, one at a time, and close its tab wh
     assert next.contains("say:u2")
 }
 
+test "an answer sent offline leaves the field, survives a restart and goes once when the host returns" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    hosts[0].link = .Away
+    s.typed(hosts, it("a"), "Both lamps", 100.0)
+    let queued = s.say(hosts, it("a"), "offline", 101.0)
+    assert queued.ask.len() == 0 && s.box_text(it("a")) == "" && s.said.len() == 1
+    assert s.unconfirmed(hosts, s.said[0], 101.0) is .Some(_)
+    let again = client.InboxState {}
+    again.restore(s.kept(), 102.0)
+    hosts[0].link = .Joined
+    let did = again.reached(hosts, "h", 103.0)
+    assert did.ask.any(|r| r.tag == "say:offline" && r.body.contains("Both lamps"))
+    assert !again.reached(hosts, "h", 104.0).ask.any(|r| r.tag == "say:offline")
+}
+
 test "words refused come back to the box, after what's been written since" {
     let hosts = three()
     let s = client.InboxState {}
@@ -549,4 +566,53 @@ test "the line of a model's answer has the model's icon, a Bot's none" {
     hosts[0].inbox[2].proposal = .Some(wire.InboxProposal { model: "Opus", name: "Opus", status: .Answering })
     let x = look(mut s, hosts)
     if x.asks[0].proposed() is .Some(p) { assert p.icon == "" } else { assert false }
+}
+
+test "a phone's offline answer waits for the same version, once, and a settled ask drops the answer" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    hosts[0].link = .Away
+    let d = s.press(hosts, it("a"), 0, true)
+    assert d.ask.is_empty() && d.tell.is_empty()
+    let saved = s.kept()
+    for change in ["same", "answered", "changed"] {
+        let b = client.InboxState {}
+        b.restore(saved, 101.0)
+        let now = three()
+        if change == "answered" { now[0].inbox.clear() }
+        if change == "changed" { now[0].inbox[2].versions.push(wire.InboxVersion { n: 2, at: 40.0, title: "Again" }) }
+        let did = b.reached(now, "h", 102.0)
+        if change == "same" { assert did.ask.len() == 1 && did.ask[0].tag == "press:a" }
+        else { assert did.ask.is_empty() && did.tell == [if change == "changed" { words.inbox.changed() } else { words.inbox.not_waiting() }] }
+        assert b.reached(now, "h", 103.0).ask.is_empty()
+    }
+}
+
+test "a text reply queued offline is discarded when the host says the ask is over" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    hosts[0].link = .Away
+    s.typed(hosts, it("a"), "Both lamps", 100.0)
+    let _ = s.say(hosts, it("a"), "offline", 101.0)
+    let b = client.InboxState {}
+    b.restore(s.kept(), 102.0)
+    hosts[0].link = .Joined
+    hosts[0].inbox.clear()
+    let did = b.reached(hosts, "h", 103.0)
+    assert did.tell == [words.inbox.not_waiting()] && !did.ask.any(|r| r.tag == "say:offline") && b.said.is_empty()
+}
+
+test "an offline follow-up on an already answered item stays a comment" {
+    let hosts: Vec<client.Host> = [ask_host("[${put_ask("a", 30, "answered")}]")]
+    let s = client.InboxState {}
+    hosts[0].link = .Away
+    s.typed(hosts, it("a"), "A second thought", 100.0)
+    let _ = s.say(hosts, it("a"), "comment", 101.0)
+    let b = client.InboxState {}
+    b.restore(s.kept(), 102.0)
+    hosts[0].link = .Joined
+    let did = b.reached(hosts, "h", 103.0)
+    assert did.tell.is_empty() && did.ask.any(|r| r.tag == "say:comment")
 }

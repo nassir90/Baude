@@ -21,7 +21,7 @@ pub enum FormDo {
 fn form_box(l: look.Look, w: f32, long: bool) -> kit.edit.Shape {
     let line = l.line(kit.TEXT)
     let tall = kit.TALL - 2.0
-    kit.edit.Shape { width: std.num.max<f32>(w, 40.0) - 2.0, size: kit.TEXT, ground: .Some(l.c.frame), pad_x: 10.0, pad_y: std.num.max<f32>((tall - line) / 2.0, 2.0), least: if long { LONG } else { tall }, most: if long { LONG } else { tall } }
+    kit.edit.Shape { width: std.num.max<f32>(w, 40.0) - 2.0, size: kit.TEXT, ground: .Some(kit.field_fill(l, l.c.view_bg_color)), pad_x: 10.0, pad_y: std.num.max<f32>((tall - line) / 2.0, 2.0), least: if long { LONG } else { tall }, most: if long { LONG } else { tall } }
 }
 
 fn box_w(width: f32) -> f32 { std.num.max<f32>(width - PAD * 2.0 - LABEL - 2.0, 60.0) }
@@ -188,7 +188,7 @@ fn form(s: views.Model, at: views.At, f: client.MetaForm, width: f32, mut v: ui.
                     let e = s.areas.meta.boxes[k].e.clone()
                     let want = form_box(l, box_w(width), x.long)
                     if e.shape != want { e.shape = want; e.fit(l) }
-                    let box = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(if e.focused { l.c.accent_color } else { kit.solid(l, l.c.rule) }), clip_children: true })
+                    let box = v.style(kit.field_style(l, l.c.view_bg_color, e.focused))
                     let (form, name) = (id.clone(), x.name.clone())
                     v.col(x.name, ui.Box { w: .Fixed(box_w(width)), h: .Fixed(tall), pad: ui.Insets.all(1.0), style: box }) { mut v =>
                         e.draw(mut v, l, "text", x.hint, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Meta(.Form(form.clone(), .Edit(name.clone(), move ev)))) })

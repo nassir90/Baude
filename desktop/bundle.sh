@@ -43,9 +43,10 @@ if [ desktop/icon.png -nt out/icon.icns ]; then
 fi
 cp out/icon.icns "$R/icon.icns"
 
-# What it says of itself (client/update.blood): the commit it's from, and for a computer's own build the folder; BAUDE_RELEASE=1.2.0 makes one to give out.
-COMMIT=$(git rev-parse HEAD 2>/dev/null || true)
-MADE=$(git log -1 --format=%ct 2>/dev/null || true)
+# What it says of itself (client/update.blood): the commit it's from, and for a computer's own build the folder; BAUDE_RELEASE=1.2.0 makes one to give out
+# (tools/release.py), BAUDE_COMMIT and BAUDE_MADE the public commit it's of and when that was.
+COMMIT=${BAUDE_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}
+MADE=${BAUDE_MADE:-$(git log -1 --format=%ct 2>/dev/null || true)}
 RELEASE=${BAUDE_RELEASE:-}
 FROM=$PWD; [ -z "$RELEASE" ] || FROM=
 cat > "$NEW/Contents/Info.plist" <<PLIST

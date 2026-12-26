@@ -3,7 +3,7 @@
 
     python3 -I test/move.py [part ...] [--small]       BAUDE_DAEMON and BAUDE_RUST name the programs, as in host.py
 """
-import contextlib, json, os, pathlib, shutil, subprocess, sys, time
+import contextlib, json, os, pathlib, shutil, subprocess, sys, time, uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import host, rig
@@ -169,6 +169,110 @@ def from_a_chat(h):
     return bad
 
 
+def themes(h):
+    "the themes beside the new program come along: listed and read from ours as the Rust host has them, on a machine that had none"
+    import base64, hashlib, io, zipfile
+    source = os.environ.get("BAUDE_THEMES")
+    if not source:
+        return ["BAUDE_THEMES names Baude's own `themes` folder"]
+
+    def packages():
+        c = h.conn()
+        c.f.close()
+        c.f = c.s.makefile("rb", 1 << 22)
+        out = {}
+        for t in c.ask("themes")["themes"]:
+            if t.get("package"):
+                data = b""
+                while True:
+                    got = base64.b64decode(c.ask("theme_file", name=t["name"], offset=len(data), length=1 << 20).get("data") or "")
+                    data += got
+                    if not got:
+                        break
+                z = zipfile.ZipFile(io.BytesIO(data))
+                out[t["name"]] = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith("/")}
+        c.close()
+        return out
+    rust = packages()
+    with_ = h.root / "with"
+    with_.mkdir()
+    subprocess.run([sys.executable, "-I", rig.TOP / "tools/pack_themes.py", source, with_], check=True, stdout=subprocess.DEVNULL)
+    h.run([h.command, "quit"])
+    rig.wait(lambda: not h.conn(True), "the host's end", 20)
+    shutil.rmtree(h.root / "data/baude/themes/.bundled")
+    h.start()
+    shutil.copy2(host.OURS, with_ / "baude-daemon")
+    said = h.run(["/bin/sh", MOVE, "go", "--now", "--program", with_ / "baude-daemon"])
+    shutil.rmtree(h.root / "data/baude/themes/.bundled", ignore_errors=True)
+    ours = packages()
+    # (and put into one that runs without them, as those moved before were: no restart)
+    kept = h.root / "data/baude/daemon/blood/themes"
+    kept.rename(h.root / "aside")
+    without, was = packages(), h.pid()
+    shutil.copytree(h.root / "aside", kept)
+    if set(without) & {"Claude", "IceWM", "XP"} or packages() != ours or h.pid() != was:
+        return [f"put in later: {list(without)} before, {list(packages())} after"]
+    print(f"       the Rust host's: {({k: len(v) for k, v in rust.items()})}, ours: {({k: len(v) for k, v in ours.items()})} files")
+    return [] if h.what() == "ours" and {"Claude", "IceWM", "XP"} <= set(ours) and ours == rust else [f"not the same: {[k for k in {*rust, *ours} if rust.get(k) != ours.get(k)]}: {said[-200:]}"]
+
+
+def restarted(h):
+    "the machine restarted (everything gone at once, the socket's folder emptied): a link's `connect` starts ours, with all of it"
+    h.move("go", "--now")
+    before, args = listed(h), subprocess.run(["/bin/ps", "-p", str(h.pid()), "-o", "command="], capture_output=True, text=True).stdout.strip()
+    old = h.pid()
+    os.kill(old, 9)
+    rig.wait(lambda: not h.conn(True) and not rig.born(old), "the old one's end", 20)
+    shutil.rmtree(h.root / "run")
+    (h.root / "run").mkdir(mode=0o700)
+    # (what the mesh and the apps run on a machine, by ssh)
+    p = subprocess.Popen(rig.boxed(h.root, [h.command, "connect"]), env=h.env, cwd=h.env["HOME"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p.stdin.write(b'{"op":"hello","client":"test","version":1,"req":1}\n')
+    p.stdin.flush()
+    began, said = time.time(), json.loads(p.stdout.readline() or b"{}")
+    print(f"       before: {args}\n       {said.get('op')} in {time.time() - began:.1f} s, now {h.what()}: {subprocess.run(['/bin/ps', '-p', str(h.pid()), '-o', 'command='], capture_output=True, text=True).stdout.strip()}")
+    p.stdin.close()
+    p.wait(20)
+    time.sleep(1)
+    # (the link's gone, and the host stays)
+    return [] if said.get("op") == "hello" and h.pid() != old and h.what() == "ours" and listed(h) == before else [f"{said.get('op')}, {h.what()}"]
+
+
+def big(h):
+    "1,500 chats with 1.5 GB of transcripts, 2.5 GB and 60,000 small files in the host's folder: how long there's no host"
+    h.run([h.command, "quit"])
+    rig.wait(lambda: not h.conn(True), "the host's end", 20)
+    data, i = h.root / "data/baude", h.ids["clock"]
+    one = json.loads((data / f"server/sessions/{i}.json").read_text())
+    said = next(p for p in h.root.rglob(f"{i}.jsonl") if "projects" in p.parts)
+    text = said.read_text()
+    while len(text) < 1_100_000:
+        text += said.read_text()
+    for n in range(1500 - len(list((data / "server/sessions").glob("*.json")))):
+        new = str(uuid.uuid5(uuid.NAMESPACE_URL, f"big {n}"))
+        (data / f"server/sessions/{new}.json").write_text(json.dumps(one | {k: v.replace(i, new) for k, v in one.items() if isinstance(v, str)} | {"title": f"Chat {n}"}))
+        (said.parent / f"{new}.jsonl").write_text(text.replace(i, new))
+    lump = os.urandom(1 << 20)
+    (data / "emission/lumps").mkdir(parents=True)
+    for n in range(50):
+        with open(data / f"emission/lumps/{n}", "wb") as f:
+            for _ in range(50):
+                f.write(lump)
+    for n in range(60_000):
+        at = data / f"emission/small/{n // 500}"
+        if n % 500 == 0:
+            at.mkdir(parents=True)
+        (at / str(n)).write_bytes(lump[:900])
+    h.start()
+    began = time.time()
+    said = h.move("go", "--now")
+    print("       " + "\n       ".join(said.splitlines()[-9:]) + f"\n       {time.time() - began:.0f} s in all")
+    began = time.time()
+    back = h.move("back")
+    print(f"       back in {time.time() - began:.0f} s")
+    return [] if "MOVED" in said and "BACK" in back and len(listed(h)) >= 1500 else [said[-500:] + back[-500:]]
+
+
 def fails(h):
     "a program that isn't sound: back by itself, nothing lost"
     bad = []
@@ -222,7 +326,7 @@ def _cut(h, step):
 def main(args):
     template = rig.template("--small" in args)
     info = json.loads((template / "template.json").read_text())
-    parts = [there_and_back, at_work, from_a_chat, fails, cut_short]
+    parts = [there_and_back, at_work, from_a_chat, restarted, themes, big, fails, cut_short]
     names = [a for a in args if not a.startswith("--")]
     failed = 0
     for part in [p for p in parts if not names or p.__name__ in names]:

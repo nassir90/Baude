@@ -16,7 +16,7 @@ import rig
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OURS = os.environ.get('BAUDE_OURS') or os.path.join(APP, '.tmp/baude-daemon')
-RUST = os.path.join(APP, '.tmp/reference-bins/baude-daemon')
+RUST = os.environ.get('BAUDE_RUST') or os.path.join(APP, '.tmp/reference-bins/baude-daemon')
 HELLO = {'op': 'hello', 'client': 'tool', 'version': 57, 'req': 1}
 
 

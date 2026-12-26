@@ -21,6 +21,8 @@ struct Film {
     size: i64 = 0
     here: Vec<(i64, i64)> = []
     waits: bool = false
+    /// The pieces asked for as its host went, from where and how much: asked for again once it's back.
+    lost: Vec<(i64, i64)> = []
     /// Where along its line the pointer has it, not let go yet.
     pulled: Option<f32> = .None
 }
@@ -70,7 +72,7 @@ fn film_goes(mut s: views.Model, i: u64, there: bool) -> bool {
     let (window, at) = (s.areas.files.large[i].window, s.areas.files.large[i].at)
     let item = s.areas.files.large[i].items[at].clone()
     if s.areas.files.large[i].film is .Some(f) {
-        if f.item == at { return false }
+        if f.item == at { return pieces_again(mut s, i) }
         film_ends(mut s, i)
         return true
     }
@@ -98,6 +100,15 @@ priv fn want_piece(mut s: views.Model, i: u64, f: Film, at: i64, most: i64) {
     let _ = s.app.ask(item.host, .Files, views.At { window: s.areas.files.large[i].window }.tag("reel ${at} ${f.id}"), ask.write())
 }
 
+/// Its host is back: what it was asked for as it went is asked for again.
+priv fn pieces_again(mut s: views.Model, i: u64) -> bool {
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return false }
+    if f.lost.is_empty() || !s.app.there(s.areas.files.large[i].items[f.item].host) { return false }
+    s.areas.files.large[i].film = .Some(Film { lost: [], ..f.clone() })
+    for x in f.lost { want_piece(mut s, i, f, x.0, x.1) }
+    true
+}
+
 /// It came, or didn't: the first begins the film, and any other goes to it as it plays.
 fn piece_said(mut s: views.Model, said: str, r: client.Reply) {
     let part = said.splitn(" ", 2)
@@ -107,6 +118,8 @@ fn piece_said(mut s: views.Model, said: str, r: client.Reply) {
     let .Some(f) = s.areas.files.large[i].film.clone() else { return }
     let window = s.areas.files.large[i].window
     let got = wire.File.read(std.json.Cursor.new(r.body))
+    // (its host's gone: the film waits for it)
+    if r.op == "lost" { f.lost.push((at, A_PIECE)); s.areas.files.large[i].film = .Some(f); return }
     let bad = r.error != "" || got.error != "" || got.data == ""
     if f.size > 0 {
         if !bad { s.areas.files.large[i].film = .Some(Film { here: with_stretch(f.here, at, at + bytes_in(got.data)), ..f.clone() }); s.touch(.Files) }

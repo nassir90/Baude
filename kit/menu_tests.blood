@@ -1,0 +1,23 @@
+namespace kit
+
+test "a held menu clears the status bar, cutout and keyboard at either corner in landscape" {
+    let edges = ui.Insets { left: 36.0, top: 24.0, right: 12.0, bottom: 116.0 }
+    let room = menu_room(ui.Size { w: 844.0, h: 390.0 }, edges)
+    let (left, top) = keep(0.0, 0.0, 200.0, 180.0, room, edges)
+    let (right, bottom) = keep(844.0, 390.0, 200.0, 180.0, room, edges)
+    assert left == 44.0 && top == 32.0
+    assert right + 200.0 == 824.0 && bottom + 180.0 == 266.0
+    let (x, y) = keep(150.0, 57.0, 200.0, 180.0, room, edges)
+    assert x == 150.0 && y == 57.0
+}
+
+test "the phone's compact and searched menus use the body and leave room for enlarged text" {
+    let l = look.Look.of(true)
+    assert Sort.Tight.size(l) == SMALL
+    l.touch = true
+    assert Sort.Tight.size(l) == 13.0 && Sort.Pick.size(l) == 13.0
+    assert heading_size(l) == PHONE_CAPTION
+    l.text = 2.0
+    assert Sort.Pick.search(l).0 >= lead(l, PHONE_BODY) + 12.0
+    assert Sort.Tight.row(l) >= lead(l, PHONE_BODY) + 12.0
+}

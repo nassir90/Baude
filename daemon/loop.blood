@@ -236,6 +236,25 @@ fn written(mut h: Host, bad: Vec<(u64, str)>) needs { Here } {
     }
     h.disk.later = move left
     for i in 0..h.streams.len() { release_held(mut h, i) }
+    if h.disk.failed.len() > 256 { forget_failures(mut h) }
+}
+
+/// Only discard failures older than every outstanding reply or notification.
+/// Even the first of hundreds of failed saves may still be waiting on a slow link.
+fn forget_failures(mut h: Host) {
+    let oldest = h.disk.done()
+    for c in h.conns {
+        for l in c.late { oldest = std.num.min(oldest, l.waits.from) }
+        for i in 0..c.queue.len() {
+            let .Some(q) = c.queue.get(i) else { continue }
+            match q {
+                .Held { waits, .. } | .IfKept { waits, .. } => { oldest = std.num.min(oldest, waits.from); break }
+                _ => {}
+            }
+        }
+    }
+    for s in h.streams { if s.held.len() > 0 { oldest = std.num.min(oldest, s.held[0].0.from) } }
+    h.disk.failed.retain(|f| f.0 > oldest)
 }
 
 /// What a program's to be told, once what was written for it is there; what was told of something that couldn't be is dropped.
@@ -250,8 +269,12 @@ fn release_held(mut h: Host, i: u64) {
 fn write_out(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>,
              unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { std.sys.Host, Native } {
     loop {
+        if h.disk.done() == h.disk.asked {
+            act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+            if h.disk.done() == h.disk.asked { return }
+        }
+        // A final action can queue another write. Send it before waiting for its completion.
         send_puts(mut h, puts)
-        if h.disk.done() == h.disk.asked { act(mut h, mut poll, jobs, streams, unwanted, mut asking); if h.disk.done() == h.disk.asked { return } }
         let b = back.recv() ?? return
         let Back { what, .. } = move b
         if what is .Wrote { bad, .. } { written(mut h, bad) }
@@ -476,6 +499,8 @@ fn flush(mut s: Stream, now: u64) needs { Native } {
             if n != Native.again().to_i64() { s.out.clear(); s.sent = 0; s.closing = true }
             break
         }
+        if n == 0 { break }
+        s.sending = now
         s.sent += n.to_u64()
         s.heard = now
         if s.sent == s.out.len() { s.out.clear(); s.sent = 0; s.drained = true }
@@ -656,6 +681,11 @@ fn reap(mut h: Host) needs { Here, Native } {
     }
 }
 
+fn silent_stream(h: Host, id: u64) -> bool {
+    let .Some(s) = h.stream_of(id) else { return true }
+    h.mono >= s.heard + SILENT_MS || (s.out.len() > s.sent && h.mono >= s.sending + SILENT_MS)
+}
+
 /// Timers that are due, programs that have had their time, connections that have said nothing for too long.
 fn overdue(mut h: Host) needs { Here, Native } {
     let due = [(t.part, t.tag.clone()) for t in h.timers if t.due <= h.mono]
@@ -673,7 +703,7 @@ fn overdue(mut h: Host) needs { Here, Native } {
         h.streams[i].timed_out = true
         let _ = Native.signal(h.streams[i].pid.to_i32(), 9)
     }
-    let silent = [c.id for c in h.conns if c.stream != 0 && h.mono >= h.heard(c.stream) + SILENT_MS]
+    let silent = [c.id for c in h.conns if c.stream != 0 && silent_stream(h, c.stream)]
     for conn in silent { bye(mut h, conn) }
 }
 

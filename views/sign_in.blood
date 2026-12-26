@@ -14,7 +14,7 @@ pub fn password_id() -> ui.Id { form().child("password") }
 fn sign_in_page(s: Model, mut v: ui.View<Msg>) {
     let l = s.look
     v.row("page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.c.window_bg_color) }), pad: s.edges }) { mut v =>
-        if (s.app.signed is .Out | .Busy) && !s.own_sign_in { v.col("sign", ui.Box { h: .Fill, gap: 12.0, justify: .Center, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+        if (s.app.signed is .Out | .Busy) && !s.own_sign_in && !s.app.reading_lists() { v.col("sign", ui.Box { h: .Fill, gap: 12.0, justify: .Center, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
             kit.text(l, mut v, "title", "Baude", 22.0, kit.ink(l), look.SANS_BOLD)
             v.col("form", ui.Box { max_w: FORM, gap: 10.0 }) { mut v =>
                 field(s, mut v, "server", "Server address", s.server)
@@ -34,7 +34,7 @@ fn sign_in_page(s: Model, mut v: ui.View<Msg>) {
 priv fn field(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str) {
     let l = s.look
     let box = v.style(ui.Style {
-        bg: .Some(l.c.dialog_bg_color), color: .Some(if value == "" { kit.dim(l) } else { kit.ink(l) }), radius: 8.0, border_w: 1.0, border: .Some(kit.solid(l, l.c.rule))
+        bg: .Some(kit.field_fill(l, l.c.frame)), color: .Some(if value == "" { kit.dim(l) } else { kit.ink(l) }), radius: 8.0
         pad: ui.Insets.xy(12.0, 11.0)
     })
     v.platform_field(key, name, value, s.selection, s.revision, false, ui.FieldSpec { h: .Fixed(BOX_H), font: .Some(ui.Font.sized(FIELD_TEXT, ui.FACE_REGULAR)), style: box })

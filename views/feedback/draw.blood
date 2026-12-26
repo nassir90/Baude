@@ -61,27 +61,34 @@ fn send(s: views.Model, at: views.At, text: ui.Id, room: ui.Size, mut v: ui.View
     let inner = w - SIDE * 2.0
     let empty = !f.note.can_save()
     head(s, w, words.feedback.title(), mut v, (words.common.cancel(), said(at, .Cancel)), (words.common.save(), empty, said(at, .Save)))
-    v.col("body", ui.Box { w: .Fixed(w), gap: GAP, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: SIDE } }) { mut v =>
-        if f.note.shots.len() > 0 { strip(s, at, inner, mut v) }
-        let tall = f.edit.height()
-        let card = v.style(ui.Style { bg: .Some(ground(l)), radius: l.card(12.0), border_w: 1.0, border: .Some(look.mix(l.c.dialog_bg_color, l.c.rule.with_alpha(1.0), l.c.rule.a)) })
-        v.stack("card", ui.Box { w: .Fixed(inner), h: .Fixed(tall + FOOT + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
-            v.col("under", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT) }) { mut v =>
-                let i_beam = v.style(ui.Style { caret_ink: kit.shape(.Text) })
-                v.spacer("text", .Fill, .Fixed(tall))
-                v.row("rest", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(FOOT), style: i_beam }) { mut v => v.on_click(said(at, .Focus)) }
-            }
-            v.col("words", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall) }) { mut v =>
-                f.edit.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Feedback(.Edit(move ev))) })
-            }
-            v.row("corner", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: CORNER, bottom: CORNER } }) { mut v =>
-                let tip = if under(s, at) { words.feedback.capture_open() } else { words.feedback.add_capture() }
-                kit.button(l, s.kit, mut v, "add", kit.Button { icon: .ListAdd, kind: .Flat, small: true, pill: true, tip, disabled: f.note.shots.len() >= client.SHOTS_MOST }, said(at, .Add))
-                views.voice.corner(s, at, .Note, text, ground(l), f.edit.text.trim() != "", said(at, .Save), words.common.save(), mut v)
-            }
+    // A tall capture can take all the space above a landscape keyboard.
+    // Keep Cancel and Save fixed while the capture, note and checkbox scroll together.
+    let available = std.num.max<f32>(room.h - HEAD, 1.0)
+    let needed = 12.0 + SIDE + f.edit.height() + FOOT + 2.0
+    if f.note.shots.len() > 0 { needed += THUMB + GAP }
+    if s.app.has_open_chat() { needed += std.num.max<f32>(l.line(kit.TEXT), 16.0) + GAP }
+    let body = ui.Box { w: .Fixed(w), gap: GAP, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: SIDE } }
+    let group = if needed > available { v.open_scroll("body", ui.Box { h: .Fixed(available), ..body }) } else { v.open_col("body", body) }
+    if f.note.shots.len() > 0 { strip(s, at, inner, mut v) }
+    let tall = f.edit.height()
+    let card = v.style(ui.Style { bg: .Some(ground(l)), radius: l.card(12.0), border_w: 1.0, border: .Some(look.mix(l.c.dialog_bg_color, l.c.rule.with_alpha(1.0), l.c.rule.a)) })
+    v.stack("card", ui.Box { w: .Fixed(inner), h: .Fixed(tall + FOOT + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
+        v.col("under", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT) }) { mut v =>
+            let i_beam = v.style(ui.Style { caret_ink: kit.shape(.Text) })
+            v.spacer("text", .Fill, .Fixed(tall))
+            v.row("rest", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(FOOT), style: i_beam }) { mut v => v.on_click(said(at, .Focus)) }
         }
-        if s.app.has_open_chat() { attach(s, at, f.note.transcripts, mut v) }
+        v.col("words", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall) }) { mut v =>
+            f.edit.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Feedback(.Edit(move ev))) })
+        }
+        v.row("corner", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: CORNER, bottom: CORNER } }) { mut v =>
+            let tip = if under(s, at) { words.feedback.capture_open() } else { words.feedback.add_capture() }
+            kit.button(l, s.kit, mut v, "add", kit.Button { icon: .ListAdd, kind: .Flat, small: true, pill: true, tip, disabled: f.note.shots.len() >= client.SHOTS_MOST }, said(at, .Add))
+            views.voice.corner(s, at, .Note, text, ground(l), f.edit.text.trim() != "", said(at, .Save), words.common.save(), mut v)
+        }
     }
+    if s.app.has_open_chat() { attach(s, at, f.note.transcripts, mut v) }
+    v.end(move group)
 }
 
 fn attach(s: views.Model, at: views.At, on: bool, mut v: ui.View<views.Msg>) {

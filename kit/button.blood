@@ -3,7 +3,7 @@ namespace kit
 
 @derive(Copy, Eq, Show)
 pub enum Kind {
-    /// On a page, with an edge.
+    /// On a page, with a quiet fill.
     Plain
     /// The one to press.
     Suggested
@@ -62,8 +62,8 @@ pub struct Button {
     pub rolls: bool = false
 }
 
-/// What a button is drawn in: its ground, edge and ink at rest, pointed at, pressed.
-struct Dress { bg: ui.Color, edge: ui.Color, ink: ui.Color, hover: ui.Color, hover_edge: ui.Color, press: ui.Color, press_edge: ui.Color }
+/// What a button is drawn in: its ground and ink at rest, pointed at, pressed.
+struct Dress { bg: ui.Color, ink: ui.Color, hover: ui.Color, press: ui.Color }
 
 /// `c` with its HSL lightness times `k`, as the Rust app's lighten and darken.
 fn shift(c: ui.Color, k: f32) -> ui.Color {
@@ -80,12 +80,6 @@ fn shift(c: ui.Color, k: f32) -> ui.Color {
 
 priv fn level(v: f32) -> u8 { (std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
 
-/// A fill let through at `a`, and the edge it has: the same again over itself.
-priv fn fill(l: look.Look, c: ui.Color, a: f32) -> (ui.Color, ui.Color) {
-    let once = c.a * a
-    (glaze(l, c, a), solid(l, c.with_alpha(1.0), 1.0 - (1.0 - once) * (1.0 - once)))
-}
-
 fn dress(l: look.Look, b: Button) -> Dress {
     let c = l.c
     let deep: f32 = if l.dark { 0.2 } else { 0.1 }
@@ -93,30 +87,30 @@ fn dress(l: look.Look, b: Button) -> Dress {
     match b.kind {
         .Plain => {
             if b.disabled {
-                let (bg, edge) = fill(l, c.card_bg_color.with_alpha(std.num.min<f32>(c.card_bg_color.a * 1.5, 1.0)), 1.0)
-                return Dress { bg, edge, ink: quiet, hover: bg, hover_edge: edge, press: bg, press_edge: edge }
+                let bg = glaze(l, c.card_bg_color.with_alpha(std.num.min<f32>(c.card_bg_color.a * 1.5, 1.0)), 1.0)
+                return Dress { bg, ink: quiet, hover: bg, press: bg }
             }
-            let (bg, edge) = fill(l, c.card_bg_color, 1.0)
+            let bg = glaze(l, c.card_bg_color, 1.0)
             let over = solid(l, c.card_bg_color, 0.9)
-            let (press, press_edge) = fill(l, shift(c.card_bg_color, 1.0 - deep), 1.0)
-            Dress { bg, edge, ink: ink(l), hover: over, hover_edge: over, press, press_edge }
+            let press = glaze(l, shift(c.card_bg_color, 1.0 - deep), 1.0)
+            Dress { bg, ink: ink(l), hover: over, press }
         }
         .Suggested | .Destructive => {
             let own: Option<look.Press> = if b.kind is .Suggested { l.skin.primary } else { .None }
-            if own is .Some(p) && !b.disabled { return Dress { bg: p.fill, edge: p.fill, ink: p.ink, hover: p.over, hover_edge: p.over, press: p.over, press_edge: p.over } }
+            if own is .Some(p) && !b.disabled { return Dress { bg: p.fill, ink: p.ink, hover: p.over, press: p.over } }
             let base = if own is .Some(p) { p.fill } else if b.kind is .Suggested { c.accent_bg_color } else { c.destructive_color }
             if b.disabled {
-                let (bg, edge) = fill(l, base, 0.15)
-                return Dress { bg, edge, ink: quiet, hover: bg, hover_edge: edge, press: bg, press_edge: edge }
+                let bg = glaze(l, base, 0.15)
+                return Dress { bg, ink: quiet, hover: bg, press: bg }
             }
             let over = solid(l, base, 0.9)
             let down = shift(base, 1.0 - deep)
-            Dress { bg: base, edge: base, ink: c.accent_fg_color, hover: over, hover_edge: over, press: down, press_edge: down }
+            Dress { bg: base, ink: c.accent_fg_color, hover: over, press: down }
         }
         .Flat => {
             let k: f32 = if l.dark { 1.0 } else { -1.0 }
             let none = c.window_fg_color.with_alpha(0.0)
-            Dress { bg: none, edge: none, ink: if b.disabled { quiet } else { ink(l) }, hover: glaze(l, shift(c.card_bg_color, 1.0 + 0.1 * k), 0.8), hover_edge: none, press: glaze(l, shift(c.card_bg_color, 1.0 + 0.2 * k), 0.8), press_edge: none }
+            Dress { bg: none, ink: if b.disabled { quiet } else { ink(l) }, hover: glaze(l, shift(c.card_bg_color, 1.0 + 0.1 * k), 0.8), press: glaze(l, shift(c.card_bg_color, 1.0 + 0.2 * k), 0.8) }
         }
     }
 }
@@ -185,15 +179,7 @@ pub fn split_button<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key
     }
 }
 
-fn body<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, b: Button, dead: bool) {
-    let d = dress(l, b)
-    let part = if b.on && !b.disabled && b.lit is .Some(_) { b.lit } else { b.part }
-    let grounded = if part is .Some(p) { grounded(l, p) } else { false }
-    if b.ink is .Some(c) { d.ink = if b.disabled { c.scale_alpha(0.45) } else { c } }
-    if part is .Some(p) { let own = l.ink_of(p, d.ink); d.ink = if b.disabled && own != d.ink { own.scale_alpha(0.45) } else { own } }
-    let tall = if b.h > 0.0 { b.h } else if b.small { SHORT } else { TALL }
-    let bare = b.label == "" && !b.caret
-    let pad: f32 = if bare { 0.0 } else if b.pad > 0.0 { b.pad } else if b.small { if b.tight { 5.0 } else { 9.0 } } else if b.tight { 8.0 } else { 12.0 }
+fn button_style(l: look.Look, b: Button, d: Dress, tall: f32, dead: bool, ringed: bool, grounded: bool) -> ui.Style {
     let r = if b.pill { tall / 2.0 } else { l.control() }
     let radii = match b.side {
         .Whole => Option<ui.CornerRadii>.None
@@ -204,20 +190,31 @@ fn body<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, b: Button, d
     let busy = b.busy && !b.disabled
     let ground = if held { d.press } else if busy { d.bg.scale_alpha(0.8) } else { d.bg }
     // (reached by Tab: a ring inside its edge, as libadwaita's, on its own ground and not as if it were pressed)
-    let ringed = k.ringed.lookup(v.window) is .Some(id) && id == v.scope_id().child(key)
     let ring = l.c.accent_color.scale_alpha(0.5)
     if b.kind is .Suggested { ring = l.c.accent_fg_color.scale_alpha(0.6) }
-    let box = if ringed && !grounded { v.style(ui.Style {
+    if ringed && !grounded { ui.Style {
         bg: .Some(ground), hover_bg: .Some(ground), pressed_bg: .Some(ground), border: .Some(ring), hover_border: .Some(ring), pressed_border: .Some(ring), border_w: 2.0
         radius: r, radii, transition: .Snap, caret_ink: if dead { shape(.Default) } else { .None }
-    }) } else if grounded { v.style(ui.Style { caret_ink: if dead { shape(.Default) } else { .None } }) } else { v.style(ui.Style {
-        bg: .Some(ground), border: .Some(if held { d.press_edge } else { d.edge }), border_w: 1.0
+    } } else if grounded { ui.Style { caret_ink: if dead { shape(.Default) } else { .None } } } else { ui.Style {
+        bg: .Some(ground)
         hover_bg: if dead { .None } else { .Some(if held { d.press } else { d.hover }) }
-        hover_border: if dead { .None } else { .Some(d.hover_edge) }
         pressed_bg: if dead { .None } else { .Some(d.press) }
-        pressed_border: if dead { .None } else { .Some(d.press_edge) }
         radius: r, radii, transition: .Snap, caret_ink: if dead { shape(.Default) } else { .None }
-    }) }
+    } }
+}
+
+fn body<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, b: Button, dead: bool) {
+    let d = dress(l, b)
+    let part = if b.on && !b.disabled && b.lit is .Some(_) { b.lit } else { b.part }
+    let grounded = if part is .Some(p) { grounded(l, p) } else { false }
+    if b.ink is .Some(c) { d.ink = if b.disabled { c.scale_alpha(0.45) } else { c } }
+    if part is .Some(p) { let own = l.ink_of(p, d.ink); d.ink = if b.disabled && own != d.ink { own.scale_alpha(0.45) } else { own } }
+    let tall = if b.h > 0.0 { b.h } else if b.small { SHORT } else { TALL }
+    let bare = b.label == "" && !b.caret
+    let pad: f32 = if bare { 0.0 } else if b.pad > 0.0 { b.pad } else if b.small { if b.tight { 5.0 } else { 9.0 } } else if b.tight { 8.0 } else { 12.0 }
+    let busy = b.busy && !b.disabled
+    let ringed = k.ringed.lookup(v.window) is .Some(id) && id == v.scope_id().child(key)
+    let box = v.style(button_style(l, b, d, tall, dead, ringed, grounded))
     let w: ui.Sizing = if b.w > 0.0 { .Fixed(b.w) } else if b.w < 0.0 { .Fill } else if bare { .Fixed(if b.tight { tall - 6.0 } else { tall }) } else { .Hug }
     let size = std.num.min<f32>(if b.glyph > 0.0 { b.glyph } else if b.small && !bare { 14.0 } else { 16.0 }, if b.small { 24.0 } else { 30.0 })
     let gap: f32 = if b.gap > 0.0 { b.gap } else if b.small { 4.0 } else { 8.0 }
@@ -230,7 +227,7 @@ fn body<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, b: Button, d
     let inner = ui.Box { w, h: .Fixed(tall), gap, align: .Center, justify: .Center, style: box, pad: ui.Insets.xy(if bare { 0.0 } else { pad + 1.0 }, 0.0) }
     if grounded {
         v.stack(key, ui.Box { w, h: .Fixed(tall), style: box }) { mut v =>
-            if part is .Some(p) { coats(l, k, mut v, p, if b.w > 0.0 { b.w } else if bare { tall } else { 0.0 }, tall, r) }
+            if part is .Some(p) { coats(l, k, mut v, p, if b.w > 0.0 { b.w } else if bare { tall } else { 0.0 }, tall, if b.pill { tall / 2.0 } else { l.control() }) }
             v.row("in", ui.Box { style: ui.StyleId.none(), ..inner }) { mut v => filled(l, k, mut v, b, busy, dead, d.ink, size, said, room, face) }
         }
     } else { v.row(key, inner) { mut v => filled(l, k, mut v, b, busy, dead, d.ink, size, said, room, face) } }

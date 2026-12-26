@@ -15,12 +15,14 @@ import org.json.JSONObject;
 final class Sounds {
     private final Wire wire;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean closed;
     private final Map<String, MediaPlayer> on = new HashMap<>();
 
     Sounds(Wire wire) { this.wire = wire; }
 
     void play(String tag, String data) {
         main.post(() -> {
+            if (closed) return;
             try { does(tag, new JSONObject(data)); }
             catch (JSONException | IOException | RuntimeException e) { wire.refuse(tag, String.valueOf(e.getMessage())); }
         });
@@ -33,7 +35,9 @@ final class Sounds {
         if (!d.has("sound")) {
             if (p == null) throw new IOException("that sound isn't there any more");
             if (d.has("at")) p.seekTo((long)(d.getDouble("at") * 1000), MediaPlayer.SEEK_CLOSEST);
-            if (d.optBoolean("pause")) p.pause(); else p.start();
+            main.removeCallbacksAndMessages(p);
+            if (d.optBoolean("pause")) p.pause();
+            else { p.start(); follow(id, p); }
             says(id, p, !d.optBoolean("pause"));
             wire.answer(tag, length(p));
             return;
@@ -42,6 +46,11 @@ final class Sounds {
         byte[] all = Base64.getMimeDecoder().decode(d.getString("sound"));
         MediaPlayer n = new MediaPlayer();
         on.put(id, n);
+        try { prepare(tag, id, n, all); }
+        catch (IOException | RuntimeException e) { end(id); throw e; }
+    }
+
+    private void prepare(String tag, String id, MediaPlayer n, byte[] all) throws IOException {
         n.setDataSource(new MediaDataSource() {
             @Override public int readAt(long at, byte[] to, int from, int size) {
                 if (at >= all.length) return -1;
@@ -54,15 +63,21 @@ final class Sounds {
         });
         n.setOnPreparedListener(x -> {
             if (on.get(id) != n) return;
-            n.start();
-            try { says(id, n, true); wire.answer(tag, length(n)); } catch (JSONException never) { }
-            follow(id, n);
+            try {
+                n.start();
+                says(id, n, true);
+                wire.answer(tag, length(n));
+                follow(id, n);
+            } catch (JSONException | RuntimeException e) { end(id); wire.refuse(tag, "this phone can't play it"); }
         });
-        n.setOnCompletionListener(x -> { if (on.get(id) == n) try { wire.says("played", new JSONObject().put("id", id)); } catch (JSONException never) { } });
+        n.setOnCompletionListener(x -> {
+            if (on.get(id) != n) return;
+            end(id);
+            try { wire.says("played", new JSONObject().put("id", id)); } catch (JSONException never) { }
+        });
         n.setOnErrorListener((x, what, more) -> {
             boolean mine = on.get(id) == n;
-            if (mine) { on.remove(id); wire.refuse(tag, "this phone can't play it"); }
-            n.release();
+            if (mine) { end(id); wire.refuse(tag, "this phone can't play it"); }
             return true;
         });
         n.prepareAsync();
@@ -77,12 +92,14 @@ final class Sounds {
     private void follow(String id, MediaPlayer p) {
         main.postDelayed(() -> {
             if (on.get(id) != p) return;
-            try { if (p.isPlaying()) says(id, p, true); } catch (JSONException never) { }
+            try { if (p.isPlaying()) says(id, p, true); }
+            catch (IllegalStateException failed) { end(id); return; }
+            catch (JSONException never) { }
             follow(id, p);
-        }, 250);
+        }, p, 250);
     }
 
-    private void end(String id) { MediaPlayer p = on.remove(id); if (p != null) p.release(); }
+    private void end(String id) { MediaPlayer p = on.remove(id); if (p != null) { main.removeCallbacksAndMessages(p); p.release(); } }
 
-    void close() { for (MediaPlayer p : on.values()) p.release(); on.clear(); }
+    void close() { closed = true; main.removeCallbacksAndMessages(null); for (MediaPlayer p : on.values()) p.release(); on.clear(); }
 }

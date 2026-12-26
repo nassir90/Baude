@@ -80,6 +80,8 @@ struct Room {
     browser: bool = false
     /// When the theme's scene wants its next picture, by the clock of frames; 0: not by itself.
     scene: u64 = 0
+    /// When a page that asked for another frame must have its next layout pass.
+    follow: u64 = 0
     /// What moves in it by itself, and whether it's in sight.
     beats: views.Beats = views.Beats {}
     seen: bool = true
@@ -625,6 +627,12 @@ priv fn density(sh: ui.Window, wide: f32) -> f32 needs { ui.WindowHost } {
 /// Draws a window that has anything new, and again at once if what it showed moved something.
 priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) -> bool needs { ui.WindowHost, Native } {
     let n = w.id.n
+    // The runner can draw a pending invalidation before we get here. Its draw
+    // doesn't run views.after, where pages advance their motion and ask again.
+    if s.room(n) is .Some(i) {
+        let due = s.rooms[i].follow
+        if due != 0 && t >= due && (s.rooms[i].seen || s.headless) { w.session.invalidate() }
+    }
     if !w.session.has_work() {
         let _ = w.sh.set_cursor(s.model.kit.pointer(w.session.scene))
         beat(mut s, mut w, t)
@@ -648,6 +656,7 @@ priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) ->
     w.session.dirty = false
     let _ = w.sh.set_cursor(s.model.kit.pointer(w.session.scene))
     if s.room(n) is .Some(i) {
+        s.rooms[i].follow = if w.session.has_work() { t + 16000000 } else { 0 }
         s.rooms[i].drawn = w.session.scene.slab.v.window
         if !(kind is .Idle) { s.rooms[i].beats = views.beats_of(s.model, n, s.rooms[i].beats, anew, mut w.session.scene) }
         s.rooms[i].beats.go(s.model, n, mut w.session.scene, t)
@@ -798,6 +807,7 @@ priv fn again(mut s: State, mut r: ui.app.Runner<Win, views.Msg>) {
 priv fn till_beat(s: State, t: u64) -> u64 {
     let out: u64 = 60000
     for r in s.rooms {
+        if r.follow != 0 && (r.seen || s.headless) { out = std.num.min<u64>(out, if r.follow <= t { 1 } else { (r.follow - t) / 1000000 + 1 }) }
         if r.scene != 0 { out = std.num.min<u64>(out, if r.scene <= t { 1 } else { (r.scene - t) / 1000000 + 1 }) }
         if !r.seen || !r.beats.any() { continue }
         let due = r.beats.due

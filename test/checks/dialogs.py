@@ -378,12 +378,31 @@ def long_names_wrap(p):
     p.key("esc")
 
 
-def _restart_of_attic(p):
-    """Mesh's Restart… of the other machine, asked while something's at work there: Waiting For, open."""
+def _restart_fixture(p):
+    where = "workshop" if isinstance(p, Desktop) else "attic"
+    h = p.rig.host(where)
+    # This check has a private rig. Its background WORK turns can enter the list mid-check.
+    if where == "workshop":
+        import heavy
+        for key in heavy.LIVE:
+            h.ask("stop", session=p.rig.ids[key])
+    return where, h
+
+
+def _restart_of(p, where):
+    """The reference host permits restart locally. Mesh rows can arrive in either order."""
     if not p.now.find("=Mesh", inside=Rect(p.edge, 0, 2000, 2000)):
         p.press(p.any("=Menu", "open-menu"))
+        top = p.see("Copy Transcript", 5)
+        p.settle(0.3, 4)
+        if not p.now.find("=Mesh"):
+            p.scroll(top, 2000)
+            p.settle(0.3, 4)
         p.press(p.see("=Mesh", 3))
-    p.press(p.see("Restart…", 10, last=True))
+    def beside(f):
+        name = f.find("=" + where.capitalize(), kind="text", last=True)
+        return name and next((l for l in f.lines if l.text in ("Restart", "Restart…") and abs(l.rect.cy - name.rect.cy) < 14 and l.rect.x > name.rect.right), None)
+    p.press(p.until(beside, "Restart beside " + where, 10))
     p.until(lambda f: f.find("Force Restart"), "Waiting For", 6)
 
 
@@ -399,13 +418,13 @@ def _waited_for(f):
 @check("3-15", web=True, own=True, s=80)
 def rules_between_rows(p):
     "Waiting For with one row has no line under it and no empty band below; with three it has two lines, each between two rows"
-    h = p.rig.host("attic")
+    where, h = _restart_fixture(p)
     idle = [c for c in h.chats().values() if c.get("title") and not c.get("archived") and not c.get("bot") and c.get("state") not in ("working", "waiting")][:3]
     work = lambda c: h.ask("input", session=c["id"], msg={"type": "user", "message": {"role": "user", "content": "STEPS 1 90"}})
     low = {}
     for n, more in ((1, idle[:1]), (3, idle[1:])):
         for c in more: work(c)
-        _restart_of_attic(p) if n == 1 else None
+        if n == 1: _restart_of(p, where)
         p.until(lambda f: len(_waited_for(f)[1]) == n, f"{n} at work", 12)
         p.settle(0.4, 6)
         box, rows, rules = _waited_for(p.now)
@@ -419,31 +438,34 @@ def rules_between_rows(p):
 @check("3-14", web=True, own=True, s=110)
 def waiting_live(p):
     "Waiting For has a row, with See Thread, for each chat a restart waits for; one that's done leaves it within two seconds, the last leaves Nothing running, and nothing restarts while it's open; Force Restart goes at once, and what was queued is there after"
-    import reference
-    h = p.rig.host("attic")
+    where, h = _restart_fixture(p)
     idle = [c for c in h.chats().values() if c.get("title") and not c.get("archived") and not c.get("bot") and c.get("state") not in ("working", "waiting")][:2]
     put = lambda c, words: h.ask("input", session=c["id"], msg={"type": "user", "message": {"role": "user", "content": words}})
     names = [c["title"][:12] for c in idle]
-    key = next(k for k, t in reference.titles(p.rig).items() if t == idle[0]["title"] and k.startswith("attic"))
+    key = idle[0]["id"]
     for c, s in zip(idle, (22, 34)): put(c, f"STEPS 1 {s}")
-    _restart_of_attic(p)
+    _restart_of(p, where)
     p.until(lambda f: len(_waited_for(f)[1]) == 2 and all(f.has(n) for n in names), "a row for each", 10)
+    p.press(p.need("=Restart", kind="control"))
+    p.press(p.see("Details", 6))
+    p.until(lambda f: f.find("Force Restart") and h.ask("restart_status").get("paused"), "Details holds the restart", 6)
     busy = lambda: {b.get("name", "")[:12] for b in h.ask("restart_status")["blockers"]}
     p.until(lambda f: names[0] not in busy(), "the first done", 40)
     p.until(lambda f: len(_waited_for(f)[1]) == 1 and f.has(names[1]), "its row gone, the other's there", 2)
     p.until(lambda f: not busy(), "the second done", 40)
     p.until(lambda f: f.has("Nothing running"), "Nothing running", 2)
     p.rest(4)
-    expect(not h.ask("restart_status").get("restarting") and p.now.find("Force Restart"), "it restarted while it's open")
+    expect(h.ask("restart_status").get("paused") and p.now.find("Force Restart"), "it restarted while it's open")
     p.key("esc")
-    p.until(lambda f: not f.find("Force Restart"), "it shut", 4)
+    p.until(lambda f: f.find("Daemon restarted"), "restart after closing Details", 35)
+    h = p.rig.host(where)
     # and at once, with a message waiting its turn
     words = p.fresh("still waiting its turn")
     p.rest(3)
     put(idle[0], "STEPS 1 60")
     p.until(lambda f: busy(), "at work again", 15)
-    put(idle[0], words)
-    _restart_of_attic(p)
+    h.ask("queue", session=key, add=[{"id": str(uuid.uuid4()), "text": words, "content": words}])
+    _restart_of(p, where)
     p.press(p.need("=Force Restart", role="button"))
 
     def gone(_):
@@ -453,6 +475,36 @@ def waiting_live(p):
     p.until(gone, "its host gone", 8)
 
     def there(_):
-        try: return words in json.dumps(p.rig.said(key, "attic"), ensure_ascii=False) or words in json.dumps(p.rig.host("attic").chats().get(idle[0]["id"], {}), ensure_ascii=False)
+        try: return words in json.dumps(p.rig.said(key, where), ensure_ascii=False) or words in json.dumps(p.rig.host(where).chats().get(idle[0]["id"], {}), ensure_ascii=False)
         except (OSError, ValueError): return False      # (it's starting)
     p.until(there, "what was queued, there after", 40)
+
+@check("5-25", own=True, s=90)
+def far_host_menu(p):
+    "The host menu still chooses the right row by drag with a slow mesh connection"
+    p.rig.link("far", "slow")
+    try:
+        menu_by_drag(p)
+    finally:
+        p.rig.link("far", "ok")
+
+
+@check("4-96", "5-26", ways=(DARK, LIGHT))
+def menu_labels(p):
+    "Databases and Add Subscription have no ellipsis, nor do the chat row actions"
+    p.go_to("Fix the slow clock")
+    p.right(p.row("Fix the slow clock"))
+    p.see("=Move to Trash", kind="text")
+    p.see("=Rename", kind="text")
+    p.see("=Promote", kind="text")
+    p.move(p.see("=Move to Group", kind="text"))
+    p.see("=New Group", kind="text")
+    p.key("esc")
+    p.gone("=New Group", kind="text")
+    if p.now.find("=Move to Trash"): p.key("esc")
+    p.gone("Move to Trash")
+    p.press(p.any("open-menu", "=Menu"))
+    p.see("=Databases", kind="text")
+    p.press(p.see("=Settings", kind="text"))
+    p.press(p.see("=Subscriptions", 5, role="button"))
+    p.see("=Add Subscription", 5, kind="text")

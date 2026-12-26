@@ -5,10 +5,11 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.util.TypedValue;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -36,6 +37,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private static native long open(Context context, byte[] state);
     private static native android.graphics.Typeface typeface(long token, int face);
     private static native void close(long token);
+    private static native String windowIssue(long token);
     private static native boolean window(long token, Surface surface, int w, int h, float scale);
     private static native int event(long token, int kind, int mods, int a, int b, long ns, byte[] text, boolean[] surface, boolean reduced);
     final BloodEditor editor;
@@ -65,7 +67,33 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private final ViewConfiguration config;
     private final OverScroller fling;
     private volatile Handler worker;
-    private HandlerThread thread;
+    // A native Blood frame can exceed the default Android thread stack (1 MiB).
+    private static final class RenderThread extends Thread {
+        private Looper loop;
+
+        RenderThread() { super(null, null, "BloodView", 8L << 20); }
+
+        @Override public void run() {
+            Looper.prepare();
+            synchronized (this) {
+                loop = Looper.myLooper();
+                notifyAll();
+            }
+            Looper.loop();
+        }
+
+        synchronized Looper getLooper() {
+            boolean interrupted = false;
+            while (loop == null && isAlive()) {
+                try { wait(); }
+                catch (InterruptedException e) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+            return loop;
+        }
+    }
+
+    private RenderThread thread;
     private final Handler main = new Handler(android.os.Looper.getMainLooper());
     private volatile byte[] restored;
     // One gate per Surface. Only the render thread starts GPU work.
@@ -88,6 +116,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         fling = new OverScroller(context);
         canvas = new SurfaceView(context);
         canvas.getHolder().addCallback(this);
+        cover(true);
         addView(canvas, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         reader = new BloodAccessibility(this);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -119,7 +148,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (thread == null) {
-            thread = new HandlerThread("BloodView");
+            thread = new RenderThread();
             thread.start();
         }
         Handler owner = new Handler(thread.getLooper());
@@ -138,7 +167,32 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         surfaceLive = new boolean[] { true, false };
     }
 
+    private int windowChange, losses;
+    private android.widget.TextView failure;
+
+    private void explain(String reason) {
+        ready = false;
+        if (failure == null) {
+            failure = new android.widget.TextView(getContext());
+            failure.setGravity(android.view.Gravity.CENTER);
+            failure.setPadding(48, 48, 48, 48);
+            failure.setTextSize(18);
+            failure.setBackgroundColor(0xff17191d);
+            failure.setTextColor(0xffffffff);
+            addView(failure, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        }
+        failure.setText(reason + "\n\nTry reopening the app.");
+        failure.setVisibility(VISIBLE);
+    }
+
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        losses = 0;
+        if (failure != null) failure.setVisibility(GONE);
+        configureWindow(holder, w, h, 0);
+    }
+
+    private void configureWindow(SurfaceHolder holder, int w, int h, int attempt) {
+        int change = ++windowChange;
         // (everything's a fifth larger than on a screen that's nearer: the Kotlin app's BASE_SCALE)
         density = getResources().getDisplayMetrics().density * 1.2f;
         float d = density;
@@ -158,7 +212,17 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 finishGpuWork(live);
             }
             if (!configured) {
-                post(() -> { if (worker == owner) ready = false; });
+                String why = windowIssue(token);
+                // A newer resize may already have succeeded on this very Surface.
+                main.post(() -> {
+                    if (worker != owner || change != windowChange) return;
+                    ready = false;
+                    if (attempt < 3) main.postDelayed(() -> {
+                        if (worker == owner && change == windowChange && surface.isValid())
+                            configureWindow(holder, w, h, attempt + 1);
+                    }, 100L << attempt);
+                    else explain(why);
+                });
                 return;
             }
             event(token, RESIZE, 0, Math.round(16 * w / d), Math.round(16 * h / d), System.nanoTime(), null, null, reduced);
@@ -179,6 +243,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     // Prevent new work, then give an in-flight call a bounded time to finish.
     // The worker retains its ANativeWindow and renderer until that call returns.
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        ++windowChange;
         ready = false;
         stopFrames();
         synchronized (surfaceLive) {
@@ -195,11 +260,21 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 }
             }
         }
+        cover(true);
         if (worker == null) return;
         worker.post(() -> {
             window(token, null, 0, 0, 0);
             configured = false;
         });
+    }
+
+    /** A surface nothing was drawn on yet is black: till then the window's own ground is over it. */
+    private boolean covered;
+    private void cover(boolean on) {
+        covered = on;
+        TypedValue ground = new TypedValue();
+        if (on && getContext().getTheme().resolveAttribute(android.R.attr.windowBackground, ground, true) && ground.type >= TypedValue.TYPE_FIRST_COLOR_INT && ground.type <= TypedValue.TYPE_LAST_COLOR_INT) canvas.setBackgroundColor(ground.data);
+        else canvas.setBackground(null);
     }
 
     private void snapshot() {
@@ -213,9 +288,9 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 snapshot();
                 saved.countDown();
             });
-            // Give an idle app one frame to save; otherwise use the last snapshot.
+            // (Baude: a busy app is waited for: with an older one, or none, it would open again somewhere else than it was left)
             try {
-                saved.await(16, TimeUnit.MILLISECONDS);
+                saved.await(700, TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -246,7 +321,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             main.post(() -> {
                 // A quick reattach queues open behind close on this same thread.
                 if (worker == null && thread == owner.getLooper().getThread()) {
-                    thread.quitSafely();
+                    thread.getLooper().quitSafely();
                     thread = null;
                 }
             });
@@ -527,12 +602,17 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
      * any thread. A detached View rejects new work.
      */
     public boolean postEvent(int code, byte[] data) {
+        return postEvent(code, data, () -> true);
+    }
+
+    /** Test ownership on the app thread, in order with opens and drops. */
+    public boolean postEvent(int code, byte[] data, java.util.function.BooleanSupplier current) {
         Handler owner = worker;
         if (owner == null) return false;
         long ns = System.nanoTime();
         byte[] copy = data == null ? null : data.clone();
         return owner.post(() -> {
-            if (worker == owner && token != 0) dispatch(owner, 265, 0, code, 0, ns, copy);
+            if (worker == owner && token != 0 && current.getAsBoolean()) dispatch(owner, 265, 0, code, 0, ns, copy);
         });
     }
 
@@ -544,7 +624,41 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         clock.postFrameCallback(frame);
     }
 
+    // Vote only on our UI surface. Films keep their own cadence. A held
+    // finger keeps its vote even when it pauses between moves.
+    private boolean fingerDown, voted;
+    private final Runnable idleRate = () -> vote(false);
+
+    private void vote(boolean active) {
+        if (Build.VERSION.SDK_INT < 30 || voted == active) return;
+        Surface surface = canvas.getHolder().getSurface();
+        if (!surface.isValid()) { voted = false; return; }
+        float hz = 0;
+        if (active) {
+            Display display = getDisplay();
+            if (display == null) return;
+            Display.Mode here = display.getMode();
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == here.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == here.getPhysicalHeight())
+                    hz = Math.max(hz, mode.getRefreshRate());
+            }
+        }
+        surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        voted = active;
+    }
+
+    private void motion() {
+        main.removeCallbacks(idleRate);
+        if (!ready || !visible) return;
+        vote(true);
+        if (!fingerDown) main.postDelayed(idleRate, 400);
+    }
+
     private void stopFrames() {
+        fingerDown = false;
+        main.removeCallbacks(idleRate);
+        vote(false);
         clock.removeFrameCallback(frame);
         scheduled = false;
         stopTouch();
@@ -578,6 +692,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void drawFrame(long ns) {
         scheduled = pending = false;
         inFlight = true;
+        int change = windowChange;
         boolean afterTab = changingFocus;
         boolean[] live = surfaceLive;
         Handler owner = worker;
@@ -585,6 +700,17 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
             int flags = visible && ready && configured ? tick(ns, live) : 0;
+            if ((flags & (1 << 28)) != 0) {
+                String why = windowIssue(token);
+                main.post(() -> {
+                    if (worker != owner) return;
+                    inFlight = false;
+                    if (windowChange != change || surfaceLive != live) { if (pending) requestFrame(); return; }
+                    if (++losses > 2) explain(why);
+                    else configureWindow(canvas.getHolder(), canvas.getWidth(), canvas.getHeight(), 0);
+                });
+                return;
+            }
             if ((flags & SNAPSHOT) != 0) snapshot();
             if (visible && ready) reportBack(owner, flags);
             byte[] tree = reader.enabled && visible && ready ? readerState(token) : null;
@@ -593,12 +719,14 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             post(() -> {
                 if (worker != owner) return;
                 if (visible && ready && surfaceLive == live) {
+                    if (covered && configured) cover(false);
                     editor.sync(state, density, font);
                     for (Grip g : grips) g.follow();
                     if (afterTab) resumeKeys();
                     if (tree != null) reader.update(tree, density);
                 }
                 inFlight = false;
+                if (moving || (flags & FRAME) != 0) motion();
                 if (pending || (flags & FRAME) != 0 || moving) requestFrame();
             });
         });
@@ -642,7 +770,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if (!fling.isFinished() && nextX == flingX && nextY == flingY) return;
         int phase = fling.isFinished() ? ENDED : CHANGED;
         int flags = dispatch(owner, SCROLL, PRECISE | phase << 19,
-                dp(nextX - flingX), dp(nextY - flingY), ns, null);
+                dp(nextX) - dp(flingX), dp(nextY) - dp(flingY), ns, null);
         // No paint requested for a nonzero delta: the list hit its limit.
         if (phase == CHANGED && (flags & FRAME) == 0) {
             fling.forceFinished(true);
@@ -652,8 +780,18 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         flingY = nextY;
     }
 
+    private boolean hovering;
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (!ready) return false;
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && hovering && e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+            // Android can transfer from a mouse to touch without sending HOVER_EXIT.
+            send(MOVE, 0, -16, -16, e.getEventTime() * 1000000L, null);
+            hovering = false;
+        }
+        fingerDown = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
+        motion();
         MotionEvent copy = MotionEvent.obtain(e);
         Handler owner = worker;
         editor.afterTyping(() -> {
@@ -705,7 +843,14 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     /** Held still, and what's under it took that: it goes on as the right button. */
     private boolean holding;
-    private final Runnable longPress = () -> {
+    private final Runnable longPress = this::stillHeld;
+    // (where the finger has gone meanwhile may wait for Android's own thread, on a busy phone: a scroll begun is no holding still. That thread is asked first)
+    private void stillHeld() {
+        long of = downAt;
+        Handler owner = worker;
+        if (owner != null) post(() -> owner.post(() -> { if (worker == owner && downAt == of) hold(); }));
+    }
+    private void hold() {
         if (velocity == null || scrolling) return;
         long ns = System.nanoTime();
         int px = dp(x), py = dp(y);
@@ -722,7 +867,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         send(DOWN, 0, px, py, ns, null);
         scrubbing = picking = true;
         post(() -> performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
-    };
+    }
 
     /** A quick stroke sideways: the next page, or the one before. The app says whether there's one to turn. */
     private void flick(MotionEvent e, int vx, int vy, long ns) {
@@ -812,7 +957,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             // In a drawn box a drag scrolls, and a long press takes a word: letting go of it opens the menu.
             inBox = editor.unseen() && editor.box.contains(Math.round(x), Math.round(y));
             if (inBox) scrubbing = false;
-            worker.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+            if (!scrubbing) worker.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
         } else if (action != MotionEvent.ACTION_MOVE || scrolling || scrubbing) worker.removeCallbacks(longPress);
         if (action == MotionEvent.ACTION_POINTER_DOWN) cancelTouch(ns);
         if (e.getPointerCount() > 1) {
@@ -843,7 +988,15 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if (scrubbing) {
                 send(MOVE, 0, dp(e.getX()), dp(e.getY()), ns, null);
             } else {
-                send(SCROLL, PRECISE | (scrolling ? CHANGED : BEGAN) << 16, dp(dx), dp(dy), ns, null);
+                // Only travel beyond the threshold belongs to the page. Absolute
+                // positions keep fractional pixels across slow moves and reversals.
+                if (!scrolling) {
+                    double fraction = config.getScaledTouchSlop() / Math.hypot(dx, dy);
+                    x += dx * fraction;
+                    y += dy * fraction;
+                }
+                send(SCROLL, PRECISE | (scrolling ? CHANGED : BEGAN) << 16,
+                        dp(e.getX()) - dp(x), dp(e.getY()) - dp(y), ns, null);
                 scrolling = true;
                 x = e.getX();
                 y = e.getY();
@@ -864,6 +1017,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 send(UP, 0, dp(e.getX()), dp(e.getY()), ns, null);
                 // (nothing's under a finger that has gone)
                 if (!picking) send(MOVE, 0, -16, -16, ns, null);
+                // (a box that has the keys already changes nothing by being pressed: its keyboard, put away, comes again all the same)
+                if (inBox && !picking) post(editor::raise);
             }
             if (picking) {
                 send(DOWN, 1 << 16, dp(e.getX()), dp(e.getY()), ns, null);
@@ -877,12 +1032,14 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     @Override public boolean onHoverEvent(MotionEvent e) {
         boolean exit = e.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT;
+        hovering = !exit;
         send(MOVE, 0, exit ? -16 : dp(e.getX()), exit ? -16 : dp(e.getY()), e.getEventTime() * 1000000L, null);
         return true;
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if (e.getActionMasked() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
+        hovering = true;
         long ns = e.getEventTime() * 1000000L;
         send(MOVE, 0, dp(e.getX()), dp(e.getY()), ns, null);
         send(SCROLL, 0, dp(-e.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.getScaledHorizontalScrollFactor()),

@@ -389,7 +389,7 @@ def wayland(p):
     """KDE's compositor drawing to nowhere, with a folder and settings of its own: nothing of the person's session is asked or told."""
     at = p.at / "wl"
     at.mkdir(mode=0o700)
-    env = {"HOME": str(p.at / "home"), "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(at), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={p.at}/none", "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={p.at}/none", "LC_ALL": "C.UTF-8", **({} if os.environ.get("BAUDE_GPU") else {"KWIN_COMPOSE": "Q"})}   # (BAUDE_GPU: on the machine's own, which draws to nowhere all the same)
+    env = {"HOME": str(p.at / "home"), "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(at), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={p.at}/none", "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={p.at}/none", "LC_ALL": "C.UTF-8", "KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1", **({} if os.environ.get("BAUDE_GPU") else {"KWIN_COMPOSE": "Q"})}   # (BAUDE_GPU: on the machine's own, which draws to nowhere all the same)
     x = subprocess.Popen(["kwin_wayland", "--virtual", "--width", "1400", "--height", "900", "--socket", "bb", "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"], env=env, stdout=subprocess.DEVNULL, stderr=open(p.at / "kwin.log", "wb"))
     if not soon((at / "bb").exists, 10): x.kill(); raise AssertionError("no compositor: " + (p.at / "kwin.log").read_text()[-300:])
     return x, {"WAYLAND_DISPLAY": "bb", "XDG_RUNTIME_DIR": str(at)}

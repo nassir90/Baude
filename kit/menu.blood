@@ -193,16 +193,17 @@ fn Menu.sort<Msg>(m: Menu<Msg>, open: Open, d: u64) -> Sort {
     if m.main { .Main } else if m.pick { .Pick } else if m.tight { .Tight } else if m.roomy { .Roomy } else if open.by is .Pointer { .Doing } else { .List }
 }
 fn Sort.lists(s: Sort) -> bool { s is .List | .Pick | .Tight | .Roomy }
-fn Sort.size(s: Sort) -> f32 { if s is .Roomy { 13.0 } else if s is .Tight { SMALL } else { TEXT } }
+fn heading_size(l: look.Look) -> f32 { if l.touch { PHONE_CAPTION } else { 9.0 } }
+fn Sort.size(s: Sort, l: look.Look) -> f32 { if l.touch { PHONE_BODY } else if s is .Roomy { 13.0 } else if s is .Tight { SMALL } else { TEXT } }
 /// Points from its edge to its rows: rem in the Rust app, but for a list.
 /// A row of any menu on a phone, for a finger (tokens' popup.row).
 pub const FINGER_ROW: f32 = 34.0
 fn Sort.pad(s: Sort, l: look.Look) -> f32 { if l.touch || s is .List | .Roomy { 6.0 } else { 3.0 * l.text } }
 fn Sort.radius(s: Sort, l: look.Look) -> f32 { l.control(match s { .List => 10.0, .Main | .Pick | .Tight | .Roomy => 6.0 * l.text, .Doing => 6.0 }) }
-fn Sort.row(s: Sort, l: look.Look) -> f32 { let h = 12.0 + lead(l, TEXT); if l.touch { std.num.max<f32>(FINGER_ROW, h) } else if s is .Roomy { std.num.max<f32>(34.0, 12.0 + lead(l, 13.0)) } else if s is .Doing | .Pick | .Tight { std.num.max<f32>(32.0, h) } else { h } }
+fn Sort.row(s: Sort, l: look.Look) -> f32 { let h = 12.0 + lead(l, if l.touch { PHONE_BODY } else { TEXT }); if l.touch { std.num.max<f32>(FINGER_ROW, h) } else if s is .Roomy { std.num.max<f32>(34.0, 12.0 + lead(l, 13.0)) } else if s is .Doing | .Pick | .Tight { std.num.max<f32>(32.0, h) } else { h } }
 fn Sort.gap(s: Sort, l: look.Look) -> f32 { if l.touch { 0.0 } else if s is .Main | .Tight { 1.0 } else { 2.0 } }
 /// A search's height over it, with what's between that and the rows.
-fn Sort.search(s: Sort, l: look.Look) -> (f32, f32) { let h = if s is .Pick { 32.0 } else { 34.0 }; (std.num.max<f32>(h, 12.0 + lead(l, TEXT)), if s is .Pick { 4.0 } else { 6.0 }) }
+fn Sort.search(s: Sort, l: look.Look) -> (f32, f32) { let h = if s is .Pick && !l.touch { 32.0 } else { FINGER_ROW }; (std.num.max<f32>(h, 12.0 + lead(l, if l.touch { PHONE_BODY } else { TEXT })), if s is .Pick { 4.0 } else { 6.0 }) }
 
 /// A line's height as the Rust app has it, for text at `size`.
 pub fn lead(l: look.Look, size: f32) -> f32 { std.f32.round(size * l.text * 1.618034 * 2.0) / 2.0 }
@@ -218,6 +219,8 @@ pub struct Open {
     window: u64
     at: ui.Rect
     by: By
+    /// A touch selection has a tick. Reserve the highlight for keyboard navigation.
+    keyed: bool = false
     /// The item lit in each menu that's open, from the first: the last may have none.
     path: Vec<u64> = []
     /// Where its press went down and when, while that's still held.
@@ -269,6 +272,13 @@ const EDGE: f32 = 8.0
 
 /// Whether the menu `what` is open.
 pub fn State.shows(k: State, what: str) -> bool { k.open.len() > 0 && k.open[0].what == what }
+/// Whether the row that's lit in the open menu `m` is under the one named `own`, that the app draws itself.
+pub fn State.lit_under<Msg>(k: State, m: Menu<Msg>, own: str) -> bool {
+    if k.open.len() == 0 || k.open[0].path.len() == 0 { return false }
+    let .Some(lit) = m.at(k.open[0].path[0..1], k.open[0].query()) else { return false }
+    let .Some(i) = m.items.find_index(|x| x.own == own) else { return false }
+    lit > i
+}
 /// Whether what opened a menu is still held down.
 fn State.holding(k: State) -> bool { k.open.len() > 0 && k.open[0].held }
 
@@ -283,6 +293,12 @@ pub fn State.await_pick(mut k: State) { k.said = std.num.max<u64>(k.now, 1) }
 pub fn State.heard(mut k: State) { k.said = 0 }
 pub fn State.awaits(k: State) -> bool { k.said != 0 && k.now < k.said + 1500000000 }
 
+/// The menu takes keys until its search asks for them. On touch this waits for a tap.
+fn State.menu_focus(k: State, window: u64) -> ui.Id {
+    if k.open.len() == 0 { return ui.NO_KEY }
+    if k.open[0].search.len() > 0 && k.open[0].search[0].focused { k.box } else { k.menu_id(window) }
+}
+
 fn State.menu_id(k: State, window: u64) -> ui.Id { k.layers.lookup(window) ?? ui.NO_KEY }
 
 fn State.menu_down<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, move what: str, at: ui.Rect, x: f32, y: f32, ns: u64, by: By, window: u64, mut cmds: ui.Cmds<Msg>) {
@@ -293,7 +309,7 @@ fn State.menu_down<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, move wh
     let by_key = by is .Key
     // A row's place matters only for where its press is let go of.
     let on = if by is .Pointer && at.h > ROW_MOST { ui.Rect.new(x - NEAR, y - NEAR, NEAR * 2.0, NEAR * 2.0) } else { at }
-    let open = Open { what, window, at: on, by, held: !by_key, x, y, ns, placed: l.touch }
+    let open = Open { what, window, at: on, by, keyed: by_key, held: !by_key, x, y, ns, placed: l.touch }
     k.open = []
     k.panels = []
     k.open.push(move open)
@@ -313,6 +329,16 @@ pub fn State.shut<Msg: Hears>(mut k: State, mut cmds: ui.Cmds<Msg>) {
     k.focused.insert(window, ui.NO_KEY)
 }
 
+/// The same where nothing of the window's was pressed: something else is shown from outside, and the keys are that one's to give.
+pub fn State.dropped(mut k: State) {
+    if k.open.len() == 0 { return }
+    let window = k.open[0].window
+    k.open.clear()
+    k.left = k.menu_id(window)
+    k.back = ui.NO_KEY
+    k.focused.insert(window, ui.NO_KEY)
+}
+
 /// Lights what a menu that has just opened starts at: the one picked in a list that's searched, or by keys the first.
 fn State.light<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, by_key: bool) {
     if k.open.len() == 0 { return }
@@ -324,8 +350,11 @@ fn State.light<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, by_key: bool) {
         let (h, _) = sort.search(l)
         let e = Edit.new("", Rules { lines: false, list: true, mac: l.mac })
         let least = if d == 0 { m.least } else { DROP_W }
-        e.shape = kit.edit.Shape { width: least - sort.pad(l) * 2.0, size: TEXT, color: .Some(look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a)), ground: .Some(field_ground(l)), line: lead(l, TEXT) / l.text, pad_x: 12.0, pad_y: (h - std.f32.ceil(lead(l, TEXT))) / 2.0, least: h }
-        e.focused = true
+        let size = if l.touch { PHONE_BODY } else { TEXT }
+        let inset = if l.touch { 24.0 + icon_size(l, 16.0) } else { 12.0 }
+        e.shape = kit.edit.Shape { width: least - sort.pad(l) * 2.0, size, color: .Some(look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a)), ground: .Some(field_ground(l)), line: lead(l, size) / l.text, pad_x: inset, pad_y: (h - std.f32.ceil(lead(l, size))) / 2.0, least: h }
+        // A finger opens the list first. Tapping the search itself brings up the keyboard.
+        e.focused = !l.touch || by_key
         e.fit(l)
         k.open[0].search.push(move e)
     } else if !by_key { return }
@@ -363,6 +392,17 @@ fn State.relight<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, d: u64, by_key: 
 /// As tall as a list's rows get before they scroll, and as wide as one under a split row is.
 const LIST_MOST: f32 = 420.0
 const DROP_W: f32 = 236.0
+
+/// A query can stay open while Android changes appearance.
+pub fn State.menu_colours(mut k: State, l: look.Look) {
+    if k.open.len() == 0 || k.open[0].search.len() == 0 { return }
+    let ground = field_ground(l)
+    let ink = look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a)
+    if k.open[0].search[0].shape.ground == .Some(ground) && k.open[0].search[0].shape.color == .Some(ink) { return }
+    k.open[0].search[0].shape.ground = .Some(ground)
+    k.open[0].search[0].shape.color = .Some(ink)
+    k.open[0].search[0].fit(l)
+}
 
 fn field_ground(l: look.Look) -> ui.Color { look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) }
 
@@ -415,13 +455,18 @@ priv fn State.under(k: State, levels: [Level], x: f32, y: f32) -> Option<(u64, O
     .Some((if hit is .Some((on, _)) { on } else { levels.len() - 1 }, .None))
 }
 
+// Rotation or hiding the keyboard can leave less to scroll than before.
+priv fn offset(l: Level, y: f32) -> f32 {
+    std.num.clamp<f32>(y, 0.0, std.num.max<f32>(l.tall + l.top - l.h, 0.0))
+}
+
 priv fn row_under(levels: [Level], slid_by: [f32], x: f32, y: f32) -> Option<(u64, Option<u64>)> {
     let d = levels.len()
     while d > 0 {
         d -= 1
         let l = levels[d]
         if x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h { continue }
-        let slid = if d < slid_by.len() { slid_by[d] } else { 0.0 }
+        let slid = if d < slid_by.len() { offset(l, slid_by[d]) } else { 0.0 }
         if l.top > 0.0 && y < l.y + l.top { return .Some((d, .None)) }
         for i in 0..l.rows.len() {
             let top = l.y + l.top + l.rows[i].y - slid
@@ -533,7 +578,7 @@ fn State.menu_wheel(mut k: State, levels: [Level], x: f32, y: f32, dy: f32) {
     if k.open.len() == 0 { return }
     let .Some((d, _)) = at else { return }
     while k.open[0].slid.len() <= d { k.open[0].slid.push(0.0) }
-    k.open[0].slid[d] = std.num.clamp<f32>(k.open[0].slid[d] + dy, 0.0, std.num.max<f32>(levels[d].tall + levels[d].top - levels[d].h, 0.0))
+    k.open[0].slid[d] = offset(levels[d], offset(levels[d], k.open[0].slid[d]) + dy)
 }
 
 /// The next row that can be lit, from `at` by `by`, round the end.
@@ -552,6 +597,7 @@ priv fn next_live(l: Level, at: Option<u64>, by: i64, ends: bool) -> Option<u64>
 fn State.menu_key<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], key: ui.KeyIn, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
     if k.open.len() == 0 { return [] }
     if levels.len() == 0 { if key == .Escape { k.shut(mut cmds) }; return [] }
+    k.open[0].keyed = true
     // The menu the keys are in: the last with an item lit, else the first.
     let d = if k.open[0].dropped { levels.len() - 1 } else if k.open[0].path.len() == 0 { 0 } else { std.num.min<u64>(k.open[0].path.len(), levels.len()) - 1 }
     let at = if k.open[0].path.len() > d { Option.Some(k.open[0].path[d]) } else { Option<u64>.None }
@@ -707,7 +753,7 @@ pub fn accel(l: look.Look, keys: str) -> str {
 /// Everything that's over the page: the open menu. Drawn last, at the root, once a window, also with none open: a menu that opens is given
 /// the keys there and then, and what's typed before it's drawn is kept for it.
 /// `menus` puts in what's in the menu it's given the name of; `own` draws a row the app draws itself.
-pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> ()) {
+pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.Insets, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> ()) {
     bar(l, k, mut v, true)
     if k.open.len() == 0 || k.open[0].window != v.window {
         let none = v.style(ui.Style { overlay: true, blocks_input: false })
@@ -725,6 +771,8 @@ pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, menus: |st
     let menu = Menu<Msg> {}
     menus(open.what, mut menu)
     let room = v.vp()
+    // The backdrop takes the whole screen. Only the panels avoid the bars and keyboard.
+    let free = menu_room(room, edges)
     let placed: Vec<Level> = []
     let q = open.query()
     // The first, and one for each item lit that has its own.
@@ -732,7 +780,8 @@ pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, menus: |st
         let d = placed.len()
         let from = if d == 0 { Option<Level>.None } else { Option.Some(placed[d - 1].clone()) }
         let ids = menu.rows(open.path[0..d], q)
-        placed.push(place(l, mut v, menu, ids.view_of(), open, d, from, if d == 0 { 0.0 } else { placed[d - 1].w }, room, k.classic))
+        placed.push(place(l, mut v, menu, ids.view_of(), open, d, from, if d == 0 { 0.0 } else { placed[d - 1].w }, free, edges, k.classic))
+        if d < open.slid.len() { open.slid[d] = offset(placed[d], open.slid[d]) }
         // (one that another's in the place of isn't there to be pressed)
         if placed[d].back > 0.0 { placed[d - 1].w = 0.0; placed[d - 1].h = 0.0 }
         if !opens_more(menu, open, d, ids.view_of()) { break }
@@ -792,7 +841,7 @@ priv fn seen<Msg: Hears>(what: str, drawn: [Level], slid: [f32], x: f32, y: f32,
 }
 
 fn row_h<Msg>(l: look.Look, m: Menu<Msg>, it: Item<Msg>, sort: Sort) -> f32 {
-    if it.line { 1.0 } else if small_head(it, sort) { 10.0 + lead(l, 9.0) } else if it.h > 0.0 { if l.touch { std.num.max<f32>(it.h, FINGER_ROW) } else { it.h } } else if it.plain && !l.touch { std.num.max<f32>(32.0, 12.0 + lead(l, TEXT)) } else { sort.row(l) }
+    if it.line { 1.0 } else if small_head(it, sort) { 10.0 + lead(l, heading_size(l)) } else if it.h > 0.0 { if l.touch { std.num.max<f32>(it.h, FINGER_ROW) } else { it.h } } else if it.plain && !l.touch { std.num.max<f32>(32.0, 12.0 + lead(l, TEXT)) } else { sort.row(l) }
 }
 
 /// Whether any row has something before its words.
@@ -843,12 +892,12 @@ priv fn wide_of<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64]
         if it.own != "" || it.line { continue }
         let after = if it.more { icon_size(l, 16.0) + 16.0 } else if it.keys != "" && !l.touch { l.width(mut v, accel(l, it.keys), TEXT) + 24.0 } else if rows[i].letter != "" && sort is .Doing && !l.touch { 28.0 } else if sort.lists() && it.checked is .Some(_) { icon_size(l, 16.0) + 8.0 } else { 0.0 }
         if it.note != "" { after += l.width(mut v, it.note, TEXT) + 12.0 }
-        wide = std.num.max<f32>(wide, lead + l.width(mut v, it.label, if small_head(it, sort) { 9.0 } else if it.plain { SMALL } else { sort.size() }, if it.head { look.SANS_BOLD } else { look.SANS }) + after + 16.0 + sort.pad(l) * 2.0)
+        wide = std.num.max<f32>(wide, lead + l.width(mut v, it.label, if small_head(it, sort) { heading_size(l) } else if it.plain { SMALL } else { sort.size(l) }, if it.head { look.SANS_BOLD } else { look.SANS }) + after + 16.0 + sort.pad(l) * 2.0)
     }
     std.f32.ceil(wide)
 }
 
-priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], open: Open, d: u64, from: Option<Level>, was_w: f32, room: ui.Size, classic: bool) -> Level {
+priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], open: Open, d: u64, from: Option<Level>, was_w: f32, room: ui.Size, edges: ui.Insets, classic: bool) -> Level {
     let sort = m.sort(open, d)
     let (rows, tall) = spots(l, m, ids, sort)
     let back = back_of(l, open, d, sort)
@@ -862,12 +911,14 @@ priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], 
     if none { tall += 16.0 + lead(l, TEXT) }
     // (a list with a search: its rows get that tall, and the search is over them)
     let most: f32 = match sort { .Main => room.h, .List | .Pick | .Tight | .Roomy => LIST_MOST + top, .Doing => 450.0 }
+    // (a phone's is as long as there's room for, clear of the system's own bar at the foot)
+    if l.touch { most = std.num.max<f32>(most, room.h) }
     let h = std.num.min<f32>(tall + top, std.num.min<f32>(room.h - EDGE * 2.0, most))
     if classic && back <= 0.0 && tall + top > h + 0.5 { w = std.num.min<f32>(w + RAIL + edge_w(l), room.w - EDGE * 2.0) }
     let under = open.at.y + open.at.h
     // Never over its own button, whose next press would pick what's there: under it, or over it where there's more room, and scrolled.
     let gap: f32 = if m.hang is .Middle { TAIL_GAP + TAIL_H - 1.0 } else { 4.0 }
-    let (below, above) = (room.h - EDGE - under - gap, open.at.y - gap - EDGE)
+    let (below, above) = (edges.top + room.h - EDGE - under - gap, open.at.y - gap - EDGE - edges.top)
     let up = below < h && above > below
     if from is .None && !(open.by is .Pointer) { h = std.num.max<f32>(std.num.min<f32>(h, if up { above } else { below }), std.num.min<f32>(h, 48.0)) }
     let hung = if up { open.at.y - gap - h } else { under + gap }
@@ -883,21 +934,25 @@ priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], 
             let row = p.rows[open.path[d - 1]].clone()
             let slid = open.slid.get(d - 1) ?? 0.0
             if open.dropped {
-                let (dx, dy) = keep(p.x + p.w - 3.0 * l.text - CARET_W, p.y + p.top + row.y + row.h - 4.0 - slid, w, h, room)
+                let (dx, dy) = keep(p.x + p.w - 3.0 * l.text - CARET_W, p.y + p.top + row.y + row.h - 4.0 - slid, w, h, room, edges)
                 return Level { x: dx, y: dy, w, h, tall, top, search, back, rows }
             }
-            if back > 0.0 { let (hx, hy) = keep(p.x, p.y, w, h, room); return Level { x: hx, y: hy, w, h, tall, top, search, back, rows } }
+            if back > 0.0 { let (hx, hy) = keep(p.x, p.y, w, h, room, edges); return Level { x: hx, y: hy, w, h, tall, top, search, back, rows } }
             let right = p.x + p.w - 8.0
-            (if right + w > room.w - EDGE { p.x - w + 8.0 } else { right }, p.y + p.top + row.y - slid - sort.pad(l))
+            (if right + w > edges.left + room.w - EDGE { p.x - w + 8.0 } else { right }, p.y + p.top + row.y - slid - sort.pad(l))
         }
     }
-    let (px, py) = keep(x, y, w, h, room)
+    let (px, py) = keep(x, y, w, h, room, edges)
     Level { x: px, y: py, w, h, tall, top, search, back, rows }
 }
 
-/// Wholly in the window: moved up or left as far as it takes.
-pub fn keep(x: f32, y: f32, w: f32, h: f32, room: ui.Size) -> (f32, f32) {
-    (std.f32.round(std.num.max<f32>(std.num.min<f32>(x, room.w - EDGE - w), EDGE)), std.f32.round(std.num.max<f32>(std.num.min<f32>(y, room.h - EDGE - h), EDGE)))
+fn menu_room(room: ui.Size, edges: ui.Insets) -> ui.Size {
+    ui.Size { w: std.num.max<f32>(room.w - edges.left - edges.right, EDGE * 2.0 + 1.0), h: std.num.max<f32>(room.h - edges.top - edges.bottom, EDGE * 2.0 + 1.0) }
+}
+
+/// Within the free part of the window, whose origin is the top left inset.
+pub fn keep(x: f32, y: f32, w: f32, h: f32, room: ui.Size, edges: ui.Insets = ui.Insets.all(0.0)) -> (f32, f32) {
+    (std.f32.round(std.num.max<f32>(std.num.min<f32>(x, edges.left + room.w - EDGE - w), edges.left + EDGE)), std.f32.round(std.num.max<f32>(std.num.min<f32>(y, edges.top + room.h - EDGE - h), edges.top + EDGE)))
 }
 
 /// A popover's tail, and how far under its button it starts.
@@ -908,7 +963,7 @@ pub const TAIL_GAP: f32 = 2.0
 priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, at: Level, open: Open, menu: Menu<Msg>, own: |move str, mut ui.View<Msg>| -> ()) {
     let c = l.c
     let sort = menu.sort(open, d)
-    let r = sort.radius(l)
+    let r = if l.touch { l.card(look.RADIUS_POPOVER) } else { sort.radius(l) }
     let box = v.style(ui.Style { bg: .Some(c.dialog_bg_color), radius: r, border_w: edge_w(l), border: .Some(l.seam(c.dialog_bg_color)), clip_children: true })
     let slid = open.slid.get(d) ?? 0.0
     // One shape with its menu, and at its button wherever that had to go.
@@ -926,6 +981,11 @@ priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, a
                 let field = v.style(ui.Style { bg: .Some(field_ground(l)), radius: l.control(), clip_children: true })
                 v.stack("over", ui.Box { w: .Fixed(at.w), h: .Fill, pad: pads(sort.pad(l), sort.pad(l) + at.back, 0.0, 0.0) }) { mut v =>
                     v.stack("search", ui.Box { w: .Fixed(at.w - sort.pad(l) * 2.0), h: .Fixed(sort.search(l).0), style: field }) { mut v =>
+                        if l.touch {
+                            v.row("glass", ui.Box { h: .Fill, align: .Center, pad: pads(12.0, 0.0, 0.0, 0.0) }) { mut v =>
+                                icon(l, mut v, "icon", .LucideSearch, 16.0, dim(l))
+                            }
+                        }
                         open.search[0].draw(mut v, l, "box", at.search, |move ev: ui.InputEvent| -> Msg { Msg.hear(.MenuSearch { ev: move ev }) })
                     }
                 }
@@ -936,7 +996,7 @@ priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, a
                 v.row("back", ui.Box { w: .Fixed(at.w), h: .Fixed(at.back), align: .Center, pad: pads(sort.pad(l) + 8.0, sort.pad(l), sort.pad(l) + 8.0, 0.0) }) { mut v =>
                     icon(l, mut v, "icon", .GoPrevious, 16.0, ink)
                     v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
-                    line(l, mut v, "label", menu.items[up[open.path[d - 1]]].label, sort.size(), ink, std.num.max<f32>(at.w - sort.pad(l) * 2.0 - 24.0 - icon_size(l, 16.0), 0.0), look.SANS)
+                    line(l, mut v, "label", menu.items[up[open.path[d - 1]]].label, sort.size(l), ink, std.num.max<f32>(at.w - sort.pad(l) * 2.0 - 24.0 - icon_size(l, 16.0), 0.0), look.SANS)
                 }
             }
             let cut = v.style(ui.Style { clip_children: true })
@@ -950,7 +1010,7 @@ priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, a
                         let s = at.rows[i]
                         let y = s.y - slid
                         if y + s.h < 0.0 || y > at.h { continue }
-                        let lit = open.path.len() > d && open.path[d] == i
+                        let lit = open.path.len() > d && open.path[d] == i && (!l.touch || open.keyed || open.query() != "" || !(sort is .Pick))
                         // (in a menu a rule goes from side to side)
                         let side = if sort is .Doing { 0.0 } else { sort.pad(l) }
                         // (nothing can be put higher than its place: one that's over the edge has what's left of it, hung by its foot)
@@ -978,20 +1038,20 @@ priv fn row<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, m: Menu<Msg
     let on = c.dialog_bg_color
     let shade: f32 = if sort is .Pick { 0.1 } else { 0.08 }
     let lit_bg = if !(sort is .Doing) { look.mix(on, c.window_fg_color, c.window_fg_color.a * shade) } else { look.mix(on, c.raised, c.raised.a) }
-    let ground = if it.on && it.plain { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * (if lit { 0.1 } else { 0.06 }))) } else if it.on { Option.Some(look.mix(on, c.accent_bg_color, 0.18)) } else if sort is .Tight && it.checked == .Some(true) && !lit { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.06)) } else if lit && !(it.split && caret) { Option.Some(lit_bg) } else { Option<ui.Color>.None }
+    let ground = if it.on && it.plain { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * (if lit { 0.1 } else { 0.06 }))) } else if it.on { Option.Some(look.mix(on, c.accent_bg_color, 0.18)) } else if !l.touch && sort is .Tight && it.checked == .Some(true) && !lit { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.06)) } else if lit && !(it.split && caret) { Option.Some(lit_bg) } else { Option<ui.Color>.None }
     let grey = it.faint || it.disabled && !(sort is .Pick && it.checked == .Some(true))
     let box = v.style(ui.Style { bg: ground, radius: l.control(), opacity: if grey && it.own != "" { kit.faded(l, 0.5) } else { 1.0 } })
     let ink = if it.danger { c.destructive_color } else { look.mix(on, c.window_fg_color, c.window_fg_color.a) }
     if grey { ink = look.mix(on, ink, 0.5) }
     let dim = look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.55)
-    let size = if it.plain { SMALL } else { sort.size() }
+    let size = if it.plain { SMALL } else { sort.size(l) }
     let inner = w - sort.pad(l) * 2.0
     if small_head(it, sort) {
-        v.stack("name", ui.Box { w: .Fixed(w), h: .Fixed(s.h), pad: pads(sort.pad(l) + 8.0, 8.0, 0.0, 2.0) }) { mut v => one(l, mut v, "label", it.label, 9.0, dim, kit.lead(l, 9.0), look.SANS_BOLD) }
+        v.stack("name", ui.Box { w: .Fixed(w), h: .Fixed(s.h), pad: pads(sort.pad(l) + 8.0, 8.0, 0.0, 2.0) }) { mut v => one(l, mut v, "label", it.label, heading_size(l), dim, kit.lead(l, heading_size(l)), look.SANS_BOLD) }
         return
     }
     v.row("place", ui.Box { w: .Fixed(w), h: .Fixed(s.h), align: .Center, pad: ui.Insets.xy(sort.pad(l), 0.0) }) { mut v =>
-        v.row("row", ui.Box { w: .Fixed(if it.split { inner - CARET_W } else { inner }), h: .Fill, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("row", ui.Box { w: .Fixed(if it.split { inner - CARET_W } else { inner }), h: .Fill, align: .Center, style: box, pad: ui.Insets.xy(if l.touch { look.POPUP_INSET - sort.pad(l) } else { 8.0 }, 0.0) }) { mut v =>
             if it.own != "" { own(it.own.clone(), mut v); return }
             if it.plain { v.spacer("edge", .Fixed(3.0), .Fixed(1.0)) }
             let lead = if it.plain { 3.0 } else { lead }
@@ -1012,13 +1072,13 @@ priv fn row<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, m: Menu<Msg
             line(l, mut v, "label", it.label, size, if it.head && !(sort is .Main) { dim } else { ink }, named, face)
             if it.note != "" { if sort.lists() { v.space() } else { v.spacer("gap", .Fixed(12.0), .Fixed(1.0)) }; text(l, mut v, "note", it.note, TEXT, dim) }
             // (in a list the note's at the row's end: with room to stretch on both sides of it, it floated between)
-            if sort is .Tight {
+            if sort is .Tight && !l.touch {
                 if it.checked == .Some(true) { v.spacer("near", .Fixed(4.0), .Fixed(1.0)); icon(l, mut v, "tick", .ObjectSelect, 16.0, ink) }
                 v.space()
                 return
             }
             if it.note == "" || !sort.lists() { v.space() } else if tick || it.more { v.spacer("last", .Fixed(8.0), .Fixed(1.0)) }
-            if tick { if it.checked == .Some(true) { icon(l, mut v, "tick", .ObjectSelect, 16.0, ink) } }
+            if tick { if it.checked == .Some(true) { icon(l, mut v, "tick", .ObjectSelect, 16.0, if l.touch { c.accent_color } else { ink }) } }
             else if it.more && !it.split { icon(l, mut v, "more", .PanEnd, 16.0, ink) }
             else if keys != "" { text(l, mut v, "keys", keys, TEXT, dim) }
         }

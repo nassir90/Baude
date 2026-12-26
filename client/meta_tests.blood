@@ -408,3 +408,15 @@ test "on a phone Meta reads the ask that's open and fills in its form, and press
     assert told.contains("status=\\\"waiting\\\"")
     assert sent(a, "inbox_answer") == ""
 }
+
+test "Meta on a phone waits for a machine even when the phone joins first" {
+    let a = client.App.new(7, true)
+    a.hosts = [client.Host { key: client.PHONE.clone(), link: .Joined }]
+    a.new_host = client.PHONE.clone()
+    assert a.meta_host() == ""
+    a.hosts.push(client.Host { key: "attic", link: .Joined })
+    assert a.meta_host() == "attic"
+    a.hosts.push(client.Host { key: "workshop", link: .Joined })
+    a.new_host = "workshop"
+    assert a.meta_host() == "workshop"
+}

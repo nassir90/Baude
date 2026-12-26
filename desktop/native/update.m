@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <sys/stdio.h>
 
-static NSString *name_here(void) { return native_is_record() ? @"record-blood" : @"baude-blood"; }
+static NSString *name_here(void) { return native_is_record() ? @"record-blood" : native_is_emission() ? @"emission-blood" : native_is_multiplex() ? @"multiplex-blood" : @"baude-blood"; }
 
 static NSString *folder(void) {
     NSString *given = NSProcessInfo.processInfo.environment[@"BAUDE_APPS_DIR"];
@@ -35,7 +35,7 @@ static NSDictionary *mine(void) {
     NSString *target = @"x86_64-apple-darwin";
 #endif
     NSString *release = said_in(info, @"BaudeRelease"), *pending = [folder() stringByAppendingPathComponent:@"pending.json"];
-    NSMutableDictionary *out = [@{ @"code": @(code_of(info)), @"release": release.length ? @YES : @NO, @"name": release, @"commit": said_in(info, @"BaudeCommit"), @"made": @(said_in(info, @"BaudeMade").longLongValue), @"folder": said_in(info, @"BaudeCheckout"),
+    NSMutableDictionary *out = [@{ @"code": @(code_of(info)), @"release": release.length ? @YES : @NO, @"given": release.length ? @YES : @NO, @"name": release, @"commit": said_in(info, @"BaudeCommit"), @"made": @(said_in(info, @"BaudeMade").longLongValue), @"folder": said_in(info, @"BaudeCheckout"),
                                    @"bundled": [b.bundlePath hasSuffix:@".app"] ? @YES : @NO, @"app": name_here(), @"target": target,
                                    @"idle": @(NSProcessInfo.processInfo.environment[@"BAUDE_IDLE_S"].longLongValue * 1000) } mutableCopy];
     // (what the start before this one went for, said once, within a day)

@@ -65,8 +65,11 @@ pub fn header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>
                 }
                 v.row("drops", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: DROPS, pad: ui.Insets { left: if h.has_fast { 1.0 } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => for d in drops { drop(s, at, d, tall, mut v) } }
                 let (tint, tip) = views.signal.button_look(s, at)
-                kit.button(l, k, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: tall, w: SIGNAL, on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
-                pops(mut v, at, "signal", 310.0)
+                v.stack("signal-at", ui.Box { w: .Fixed(SIGNAL), h: .Fixed(tall) }) { mut v =>
+                    views.signal.button_mark(s, at, mut v, SIGNAL, tall)
+                    kit.button(l, k, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: tall, w: SIGNAL, on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
+                    pops(mut v, at, "signal", 310.0)
+                }
                 kit.button(l, k, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.right.shown, tip: words.side_panel.toggle_tip(), keys: "Ctrl+Alt+B" }, msg(at, .Right))
                 kit.menu_button(l, k, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Frame, "main"))
             }
@@ -92,12 +95,12 @@ priv fn here(s: views.Model, there: Vec<kit.Someone>, said: str, mut v: ui.View<
     kit.tip(l, s.kit, mut v, said)
 }
 
-/// `sheet`: its list comes over the page, as a phone's do.
-priv fn drop(s: views.Model, at: views.At, d: Drop, h: f32, mut v: ui.View<views.Msg>, sheet: bool = false) {
+/// Keep the list anchored to its control on phones as well as wide windows.
+priv fn drop(s: views.Model, at: views.At, d: Drop, h: f32, mut v: ui.View<views.Msg>) {
     let l = s.head
     let given = d.w - (d.full(l) - l.wide(d.words, kit.TEXT))
     let b = kit.Button { label: kit.cut(l, mut v, d.words, kit.TEXT, given), icon: d.icon.clone(), kind: .Flat, h, part: .Some(.HeadDrop), lit: .Some(.HeadDropOn), caret: d.caret, w: d.w, pad: d.pad, gap: 6.0, disabled: !d.live, tip: d.tip.clone() }
-    if sheet { kit.button(l, s.kit, mut v, d.what, b, msg(at, .Sheet(d.what.clone()))) } else { kit.menu_button(l, s.kit, mut v, d.what, b, views.menu(at, .Frame, d.what)) }
+    kit.menu_button(l, s.kit, mut v, d.what, b, views.menu(at, .Frame, d.what))
 }
 
 /// Record's: the notebooks' button, whose notebooks they are, the notebook's name, the right bar's button and ☰.
@@ -278,7 +281,7 @@ priv fn fit(l: look.Look, mut drops: Vec<Drop>, all: f32) {
 fn Runs.wide(r: Runs) -> f32 { let w: f32 = if r.fast { BUTTON + 2.0 } else { 0.0 }; for d in r.drops { w += d.w + 2.0 }; w }
 
 priv fn runs_in(s: views.Model, at: views.At, r: Runs, h: f32, mut v: ui.View<views.Msg>) {
-    for d in r.drops { drop(s, at, d, h, mut v, true) }
+    for d in r.drops { drop(s, at, d, h, mut v) }
     if r.fast { kit.button(s.look, s.kit, mut v, "fast", kit.Button { icon: .Fast, kind: .Flat, small: true, tint: if r.on { .Some(s.look.c.warning_color) } else { .None }, disabled: !r.may, tip: r.tip.clone() }, msg(at, .Fast(!r.on))) }
 }
 

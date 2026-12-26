@@ -346,6 +346,8 @@ def bookmarks_page(p):
     p.see(f"Bookmarked on {who[1]}'s Bookmarks page", 5)
     p.go_to(who[1])
     p.key("ctrl+opt+b")
+    p.see("Memory", 4, inside=Rect(p.box.rect.right, 0, 2000, 130))
+    p.settle(0.3, 4)  # The tabs move as the side panel opens.
     p.press(p.see("Memory", 4, inside=Rect(p.box.rect.right, 0, 2000, 130)))
     if not p.now.has("mind the frost"):
         if not p.now.find("=Bookmarks"):
@@ -356,7 +358,8 @@ def bookmarks_page(p):
         p.settle(0.3, 5)
     p.show("mind the frost", 5)
     p.press(p.see(title, 5, kind="text", inside=Rect(p.box.rect.right + 14, 130, 2000, 2000)))
-    p.until(lambda f: p.pane and f.has(quote, p.pane), "the chat it's from", 6)
+    # With Memory beside it the chat rewraps and the passage may be above the viewport.
+    p.chat_shown(title, 6, "the chat it's from")
 
 
 @check("6-234", own=True, s=60, web=True)

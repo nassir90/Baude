@@ -5,14 +5,28 @@ namespace views.frame
 @derive(Eq)
 struct Whose { host: str, program: str, id: str }
 
-/// What a host said of a subscription's limits.
-struct Spent { whose: Whose, read: Option<client.UsageRead> = .None, stale: bool = true, asked: u64 = 0 }
+/// What a host last said of a subscription's limits, and what it's called.
+struct Spent { whose: Whose, name: str = "", read: Option<client.UsageRead> = .None, stale: bool = true, asked: u64 = 0 }
 
 /// Read again once it's this old.
 const USAGE_MS: u64 = 30000
 
-/// What the row shows: `lines` `.None` till its limits are known.
+/// What the row shows: `lines` `.None` till its host has listed its subscriptions, if it never has before.
 struct Usage { name: str, lines: Option<client.LimitLines> = .None, stale: bool = false }
+
+/// What ☰'s row shows in the place it's open in. It's the newest there is, but for the time the pointer's on a row under it that would
+/// move: then it stays as it was till it's off it.
+struct Told { at: views.At, is: Option<Usage> = .None }
+
+/// Each subscription's limits as they were last, in a file of the app's own: ☰ is as tall at once as it was.
+const LIMITS: str = "limits.json"
+const LIMITS_MOST: u64 = 64
+@derive(std.Json)
+struct Limits { all: Vec<Known> = [] }
+@derive(std.Json)
+struct Known { host: str = "", program: str = "", id: str = "", name: str = "", limits: Vec<Limit> = [], cost: Option<f64> = .None, as_of: f64 = 0.0, said: str = "" }
+@derive(std.Json)
+struct Limit { name: str = "", key: str = "", resets: f64 = 0.0, percent: f64 = 0.0 }
 
 /// The subscription the chat there runs under: Claude's for a model that's on none.
 fn whose(s: views.Model, at: views.At) -> Option<Whose> {
@@ -25,8 +39,19 @@ fn whose(s: views.Model, at: views.At) -> Option<Whose> {
 }
 
 fn usage(s: views.Model, at: views.At) -> Option<Usage> {
+    if s.areas.frame.told is .Some(t) { if t.at == at { return t.is.clone() } }
+    usage_now(s, at)
+}
+
+priv fn usage_now(s: views.Model, at: views.At) -> Option<Usage> {
     let w = whose(s, at)?
+    let spent = s.areas.frame.spent.find_index(|x| x.whose == w)
     let u = Usage { name: words.subscriptions.checking(), stale: true }
+    if spent is .Some(i) {
+        let x = s.areas.frame.spent[i]
+        if x.name != "" { u.name = x.name.clone() }
+        if x.read is .Some(_) { u.stale = x.stale; u.lines = .Some(lines_of(s, x.read)) }
+    }
     let .Some(all) = s.areas.frame.accounts.get_view_str(w.host) else { return .Some(u) }
     u.name = words.subscriptions.cli_default()
     let found = false
@@ -34,17 +59,24 @@ fn usage(s: views.Model, at: views.At) -> Option<Usage> {
     // A host with no such subscription has no such row.
     let cli = match w.program { "claude" => all.claude_cli ?? true, "antigravity" => all.antigravity_cli, _ => all.codex_usage }
     if !found && !cli { return .None }
-    let spent = s.areas.frame.spent
-    if !(spent is .Some(x) && x.whose == w) { return .Some(u) }
-    if spent is .Some(x) { let of = lines_of(s, x); u.stale = of.stale; u.lines = move of.lines }
+    // (never read by this app: as its host has them; else it says it's being read, and no limits are made up)
+    if u.lines is .None { u.lines = .Some(lines_of(s, client.usage_last(all, w.program, w.id))) }
     .Some(u)
 }
 
-priv fn lines_of(s: views.Model, x: Spent) -> Usage {
-    let u = Usage { name: "", stale: x.stale }
-    if x.read is .Some(_) { u.lines = .Some(client.menu_lines(x.read, s.now().to_f64() / 1000.0, s.app.zone)) }
-    u
+priv fn lines_of(s: views.Model, read: Option<client.UsageRead>) -> client.LimitLines { client.menu_lines(read, s.now().to_f64() / 1000.0, s.app.zone) }
+
+/// After anything that may change what ☰ says: the newest is shown, unless a row the pointer's on would move from under it.
+pub fn usage_settle(mut s: views.Model) {
+    let .Some(t) = s.areas.frame.told else { return }
+    let at = t.at
+    let was = usage_tall(s, t.is)
+    let now = usage_now(s, at)
+    if usage_tall(s, now) != was && views.lit_under(s, "usage") { return }
+    s.areas.frame.told = .Some(Told { at, is: move now })
 }
+
+priv fn usage_tall(s: views.Model, u: Option<Usage>) -> f32 { if u is .Some(x) { x.tall(s.look) } else { 0.0 } }
 
 const LIMIT_GAP: f32 = 8.0
 /// Between two beside each other.
@@ -54,11 +86,10 @@ const METER: f32 = 16.0
 fn Usage.tall(u: Usage, l: look.Look) -> f32 {
     let line = l.line(kit.TEXT)
     let one = line + 4.0 + METER
-    // (two till they're known)
-    let inside = 2.0 * one + LIMIT_GAP
+    let inside: f32 = 0.0
     if u.lines is .Some(x) {
-        inside = 0.0
-        if x.said != "" { inside = line }
+        inside = 6.0
+        if x.said != "" { inside += line }
         else {
             for g in x.groups {
                 if g.heading != "" { inside += line + LIMIT_GAP }
@@ -67,36 +98,95 @@ fn Usage.tall(u: Usage, l: look.Look) -> f32 {
             inside += x.notes.len().to_f32() * (line + LIMIT_GAP) - LIMIT_GAP
         }
     }
-    12.0 + line + 6.0 + inside
+    12.0 + line + inside
 }
 
 /// ☰ opened: its subscription's limits, asked of its host unless they were just now.
 fn ask_usage(mut s: views.Model, at: views.At) {
-    let .Some(w) = whose(s, at) else { return }
+    if whose(s, at) is .Some(w) { ask_limits(mut s, w) }
+    let is = usage_now(s, at)
+    s.areas.frame.told = .Some(Told { at, is: move is })
+}
+
+priv fn ask_limits(mut s: views.Model, w: Whose) {
     if s.areas.frame.accounts.get_view_str(w.host) is .None { ask_accounts(mut s, w.host) }
     let now = s.now()
-    // (another's: as tall as the last was, the likeliest till it's told)
-    let last = if s.areas.frame.spent is .Some(x) && x.whose != w && x.read is .Some(_) { lines_of(s, x).tall(s.look) } else { 0.0 }
-    s.areas.frame.held = last
-    if s.areas.frame.spent is .Some(x) { if x.whose == w && now < x.asked + USAGE_MS { return } }
-    let same = if s.areas.frame.spent is .Some(x) { x.whose == w } else { false }
-    if same { if let_spent(mut s) is .Some(x) { s.areas.frame.spent = .Some(Spent { asked: now, stale: true, ..x }) } }
-    else { s.areas.frame.spent = .Some(Spent { whose: w.clone(), asked: now }) }
+    let i = if s.areas.frame.spent.find_index(|x| x.whose == w) is .Some(i) { i } else { s.areas.frame.spent.push(Spent { whose: w.clone() }); s.areas.frame.spent.len() - 1 }
+    if s.areas.frame.spent[i].asked != 0 && now < s.areas.frame.spent[i].asked + USAGE_MS { return }
+    s.areas.frame.spent[i].asked = std.num.max<u64>(now, 1)
+    s.areas.frame.spent[i].stale = true
     let provider: wire.AccountsProvider = match w.program { "codex" => .Codex, "antigravity" => .Antigravity, _ => .Claude }
     let _ = s.app.ask(w.host, .Frame, "usage ${w.program} ${w.id}", wire.Accounts { what: .Usage, provider, id: .Some(w.id.clone()) }.write())
 }
 
-priv fn let_spent(mut s: views.Model) -> Option<Spent> { std.mem.replace(mut s.areas.frame.spent, .None) }
+/// The subscription of the chat that's in front is read once ahead, if nothing's known of it: ☰ opened for the first time has its size.
+fn foresee_usage(mut s: views.Model) {
+    for n in 0..s.windows.len() {
+        let at = views.At { window: s.windows[n].id }
+        let page = s.here(at)
+        if page.id != "" && chat_of(s, at) is .None { continue }
+        let .Some(w) = whose(s, at) else { continue }
+        if !s.areas.frame.limits_read || s.areas.frame.spent.any(|x| x.whose == w) { continue }
+        let known = if s.areas.frame.accounts.get_view_str(w.host) is .Some(all) { client.usage_last(all, w.program, w.id) is .Some(_) } else { true }
+        if !known && usage_now(s, at) is .Some(_) { ask_limits(mut s, w) }
+    }
+}
 
 fn usage_answered(mut s: views.Model, r: client.Reply) {
     let parts = r.tag.splitn(" ", 3)
     if parts.len() < 3 { return }
-    let mine = if s.areas.frame.spent is .Some(x) { x.whose.host == r.host && x.whose.program == parts[1] && x.whose.id == parts[2] } else { false }
-    // Another chat's by now: dropped.
-    if !mine { return }
-    let .Some(x) = let_spent(mut s) else { return }
-    s.areas.frame.held = std.num.max<f32>(s.areas.frame.held, lines_of(s, x).tall(s.look))
-    s.areas.frame.spent = .Some(Spent { read: .Some(client.usage_in(r)), stale: false, ..x })
+    let .Some(i) = s.areas.frame.spent.find_index(|x| x.whose.host == r.host && x.whose.program == parts[1] && x.whose.id == parts[2]) else { return }
+    let read = client.usage_in(r)
+    let keeps = !read.failed
+    s.areas.frame.spent[i].read = .Some(move read)
+    s.areas.frame.spent[i].stale = false
+    if s.areas.frame.accounts.get_view_str(r.host) is .Some(all) {
+        let name = words.subscriptions.cli_default()
+        for a in all.accounts { if a.id == parts[2] { name = a.name.clone() } }
+        s.areas.frame.spent[i].name = move name
+    }
+    usage_settle(mut s)
+    if keeps && s.areas.frame.limits_read { keep_limits(mut s) }
+}
+
+/// Asked for once, as the first of its hosts is there.
+fn read_limits(mut s: views.Model) {
+    if s.areas.frame.limits_asked { return }
+    s.areas.frame.limits_asked = true
+    s.app.call(.Frame, "limits", .Kept, client.ShellFile { name: LIMITS }.text())
+}
+
+fn limits_came(mut s: views.Model, r: client.Reply) {
+    s.areas.frame.limits_read = true
+    let fresh = s.areas.frame.spent.any(|x| x.read is .Some(_))
+    let kept = if r.error == "" { try { std.json.decode<Limits>(client.ShellFile.read(r.body))? } catch { _ => Limits {} } } else { Limits {} }
+    for k in kept.all {
+        let whose = Whose { host: k.host.clone(), program: k.program.clone(), id: k.id.clone() }
+        let limits = [wire.UsageLimit { name: x.name.clone(), key: x.key.clone(), resets: x.resets, percent: x.percent } for x in k.limits]
+        let read: Option<client.UsageRead> = .Some(client.UsageRead { limits: move limits, cost: k.cost, as_of: k.as_of, said: k.said.clone() })
+        // (asked already, and not answered: as it was, meanwhile)
+        if s.areas.frame.spent.find_index(|x| x.whose == whose) is .Some(i) {
+            if s.areas.frame.spent[i].read is .None { s.areas.frame.spent[i].read = move read; s.areas.frame.spent[i].name = k.name.clone() }
+        } else { s.areas.frame.spent.push(Spent { whose, name: k.name.clone(), read: move read }) }
+    }
+    if fresh { keep_limits(mut s) }
+    usage_settle(mut s)
+    foresee_usage(mut s)
+}
+
+priv fn keep_limits(mut s: views.Model) {
+    let out = Limits {}
+    // (what couldn't be read isn't what it was)
+    for x in s.areas.frame.spent {
+        let .Some(u) = x.read else { continue }
+        if u.failed { continue }
+        out.all.push(Known {
+            host: x.whose.host.clone(), program: x.whose.program.clone(), id: x.whose.id.clone(), name: x.name.clone(), cost: u.cost, as_of: u.as_of, said: u.said.clone()
+            limits: [Limit { name: l.name.clone(), key: l.key.clone(), resets: l.resets, percent: l.percent } for l in u.limits]
+        })
+    }
+    while out.all.len() > LIMITS_MOST { let _ = out.all.try_remove(0) }
+    s.app.call(.Frame, "limits kept", .Keep, client.ShellFile { name: LIMITS, text: .Some(std.json.encode<Limits>(out)) }.text())
 }
 
 /// `wide`: its limits' lines.
@@ -105,10 +195,7 @@ fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
     let faint = v.style(ui.Style { opacity: if u.stale { kit.faded(l, 0.5) } else { 1.0 } })
     v.col("usage", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets { left: 24.0, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
         kit.text(l, mut v, "name", first(u.name, 34), kit.TEXT, kit.ink(l), look.SANS_BOLD)
-        let .Some(x) = u.lines else {
-            v.col("limits", ui.Box { gap: LIMIT_GAP, style: faint }) { mut v => for i in 0u64..2u64 { limit(l, i, if i == 0 { words.subscriptions.week() } else { words.subscriptions.five_hour() }, "", .None, wide, false, mut v) } }
-            return
-        }
+        let .Some(x) = u.lines else { return }
         if x.said != "" { kit.text(l, mut v, "said", x.said, kit.TEXT, kit.dim(l)); return }
         v.col("limits", ui.Box { gap: LIMIT_GAP, style: faint }) { mut v =>
             let each = std.f32.floor((wide - LIMIT_APART * (x.columns - 1).to_f32()) / x.columns.to_f32())

@@ -326,3 +326,71 @@ def search_hosts(p):
         p.until(lambda f: pills(f) == {name}, f"only {name}'s hits, each with its name", 20)
         p.press(pill)
         p.settle(0.4, 10)
+
+
+@check(ways=BOTH, web=True)
+def names_folder_tip(p):
+    "The dim line in ⌘K shows the full folder on hover"
+    h = p.rig.host()
+    try:
+        folder = h.chats()[p.rig.ids["scratch"]]["cwd"]
+    finally:
+        h.close()
+    opened(p)
+    p.type("repaint")
+    p.until(lambda f: f.find("1 out of", kind="text") and rows(f), "the matching chat", 6)
+    p.settle(0.3, 5)
+    about = next(t for t in p.now.texts if "ago" in t.text and "clock" in t.text)
+    p.shot(f"names-before-{p.light}.png")
+    p.hover(about)
+    p.cursor("hand", 3)
+    p.rest(1.5)
+    p.shot(f"names-over-{p.light}.png")
+    p.see("/".join(folder.split("/")[-2:]), 3, kind="text", inside=Rect(0, about.rect.y - 80, p.now.size[0], 160))
+
+
+@check("P501-1", own=True, s=90)
+def host_pill_one(p):
+    "A host's name in a pill is the same small one everywhere: as tall, in the same letters of the same size, and its corners as square, under the message box, in a search, by what's running and by a subscription"
+    from .inbox import tell, inbox, reach, right
+    from .accounts import subscriptions
+    seen = {}
+    def take(where, inside, names=("local", "Attic", "Workshop")):
+        p.settle(0.3, 6)
+        p.move((p.edge + 30, 12)); p.rest(0.2)
+        f, get = p.now, p.pixels()
+        found = []
+        for t in f.texts:
+            if t.text not in names or not inside.holds(t.rect.cx, t.rect.cy): continue
+            box = min((Rect(*x[:4]) for x in f.raw["fill"] if Rect(*x[:4]).holds(t.rect.cx, t.rect.cy) and x[2] < t.rect.w + 30 and x[3] < 30 and x[8][6:] != "00"), key=lambda r: r.w * r.h, default=None)
+            if box is None: continue
+            # (how far along its top edge its own colour begins; it may stand on a half of a pixel)
+            apart = lambda a, b: sum(abs(x - y) for x, y in zip(a, b))
+            top = next(box.y + d for d in (0.25, 0.75, 1.25) if apart(get(box.x + box.w / 2, box.y + d), get(box.x - 2, box.y + d)) > 12)
+            middle = get(box.x + box.w / 2, top)
+            inset = next(i / 2 for i in range(20) if sum(abs(a - b) for a, b in zip(get(box.x + 0.25 + i / 2, top), middle)) <= 6)
+            found.append((round(box.h * 2) / 2, round(t.size, 1), t.face, inset))
+        p.shot(f"host-pill-{where.split()[-1]}.png")
+        expect(found, f"no host in a pill {where}")
+        seen[where] = found[0]
+    for c in ("Juniper", "Fern", "Moss", "Order bulbs for spring"): tell(p, c, "STEPS 200 0.5")
+    take("under the box", Rect(p.edge, p.box.rect.bottom, 4000, 200))
+    searching(p, "the")
+    field = p.now.field.rect
+    take("in a search", Rect(field.x, field.bottom + 45, field.w, 400))
+    p.key("esc"); p.rest(0.4)
+    inbox(p)
+    reach(p, "Order bulbs", kind="text")
+    p.rest(1)
+    take("by what's running", right(p))
+    p.go_to(p.spare())                          # (what's behind the dialog is drawn too: nothing with a host's name)
+    subscriptions(p)
+    p.press(p.see("=Provider", 4)); p.rest(0.4)
+    p.press("Hosts: local")                     # (a row says its host where there's more than one)
+    box = p.see("Search hosts", 3).rect
+    p.press(p.see("=Attic", 3, kind="text", inside=Rect(box.x - 40, box.bottom, 320, 240)), mods="shift")
+    p.key("esc"); p.gone("Search hosts", 3); p.settle(0.4, 5)
+    dialog = p.see("Group By", 3).rect
+    take("by a subscription", Rect(dialog.x, dialog.bottom + 10, 800, 450))    # (under the dialog the message box's own is drawn)
+    first = seen["under the box"]
+    expect(all(x[:3] == first[:3] and abs(x[3] - first[3]) <= 1 for x in seen.values()), f"(tall, letters, face, corners) {seen}")

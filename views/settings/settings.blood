@@ -74,6 +74,7 @@ pub struct State {
     slide: Slide = Slide {}
     /// Whether the system's dark: a theme light in both is drawn light all the same.
     pub system: Option<bool> = .None
+    system_accent: Option<ui.Color> = .None
     font: str = ""
     /// The theme's package.
     pack: Pack = Pack {}
@@ -158,6 +159,17 @@ fn ask_themes(mut s: views.Model) {
     let _ = s.app.ask(host, .Settings, "themes", "{\"op\":\"themes\"}")
 }
 
+/// Android sends the system accent alongside night mode. Either may change on its own.
+pub fn appearance(mut s: views.Model, dark: bool, accent: str) {
+    let now = look.hex(accent)
+    if now != s.areas.settings.system_accent {
+        s.areas.settings.system_accent = now
+        s.areas.settings.dressed = ""
+        s.areas.settings.system = .Some(dark)
+        dress(mut s)
+    } else { s.set_dark(dark) }
+}
+
 /// Puts what's picked on the look, whenever that or light and dark has changed: the sizes, the accent, the theme, the fonts.
 pub fn dress(mut s: views.Model) {
     if s.areas.settings.system is .None { s.areas.settings.system = .Some(s.look.dark) }
@@ -202,10 +214,18 @@ pub fn dress(mut s: views.Model) {
     if same && accent == s.areas.settings.accent { return }
     s.areas.settings.accent = accent.clone()
     s.areas.settings.dressed = move made
+    // The system is the base. A theme can supply its own, and an explicit choice wins over both.
+    if s.areas.settings.system_accent is .Some(bg) {
+        light.accent_bg_color = bg
+        night.accent_bg_color = bg
+        light.accent_color = standalone(bg, false)
+        night.accent_color = standalone(bg, true)
+    }
     if on is .Some(t) { light.takes(t.light); night.takes(t.dark) }
     let shown = look.shown_dark(light.frame, night.frame, dark)
     let c = if shown { move night } else { move light }
     c.accented(accent, shown)
+    if s.look.touch && c.accent(accent) is .Some(bg) { c.accent_color = standalone(bg, shown) }
     let (skin, art) = look.Skin.of(c, if on is .Some(t) { "${t.css}${more}" } else { "" }, s.areas.settings.pack.skin)
     // (what's lit and pressed is in the theme's own button colour, unless the person picked an accent)
     if accent != "" { skin.primary = .None } else if skin.primary is .Some(p) { c.accent_bg_color = p.fill; c.accent_fg_color = p.ink }
@@ -350,3 +370,27 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
 pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
 pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
 pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }
+
+/// Kotlin Settings.standalone, libadwaita's accent as text. The input and result are linear RGB.
+/// Clamp only Oklab lightness, preserving the accent's hue and chroma until gamut clipping.
+priv fn standalone(bg: ui.Color, dark: bool) -> ui.Color {
+    let (r, g, b) = (bg.r, bg.g, bg.b)
+    let x = std.f32.pow(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b, 1.0 / 3.0)
+    let y = std.f32.pow(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b, 1.0 / 3.0)
+    let z = std.f32.pow(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b, 1.0 / 3.0)
+    let light = 0.2104542553 * x + 0.7936177850 * y - 0.0040720468 * z
+    let a = 1.9779984951 * x - 2.4285922050 * y + 0.4505937099 * z
+    let c = 0.0259040371 * x + 0.7827717662 * y - 0.8086757660 * z
+    let value = if dark { std.num.max<f32>(light, 0.85) } else { std.num.min<f32>(light, 0.5) }
+    let l = cubed(value + 0.3963377774 * a + 0.2158037573 * c)
+    let m = cubed(value - 0.1055613458 * a - 0.0638541728 * c)
+    let s = cubed(value - 0.0894841775 * a - 1.2914855480 * c)
+    ui.Color {
+        r: std.num.clamp<f32>(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, 0.0, 1.0)
+        g: std.num.clamp<f32>(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, 0.0, 1.0)
+        b: std.num.clamp<f32>(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s, 0.0, 1.0)
+        a: 1.0
+    }
+}
+
+priv fn cubed(x: f32) -> f32 { x * x * x }

@@ -28,8 +28,7 @@ fn follows(s: views.Model) -> bool { s.app.updates.here && !s.look.native && s.a
 pub fn updates_tick(mut s: views.Model) {
     if !s.app.updates.here { return }
     let raw = s.app.prefs.raw("update_feed")
-    let c = std.json.Cursor.new(raw)
-    s.app.updates.from(client.text_at(c, "url"), client.text_at(c, "key"))
+    s.app.updates.told_where(raw)
     let metered = s.app.prefs.flag(.MeteredUpdates)
     // (turned on, a newer one is looked for at once; off, the phone's hourly look hears of it)
     let turned = metered != s.app.updates.metered

@@ -78,7 +78,7 @@ const TIP_WAIT: u64 = 500000000
 const TIP_NEXT: u64 = 300000000
 
 /// The one under the pointer: shown once `due` has passed.
-struct Tip { id: ui.Id = ui.NO_KEY, window: u64 = 0, words: str = "", keys: str = "", at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0), x: f32 = 0.0, y: f32 = 0.0, due: u64 = 0, shown: bool = false, pressed: bool = false }
+struct Tip { id: ui.Id = ui.NO_KEY, window: u64 = 0, words: str = "", keys: str = "", preview: str = "", at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0), x: f32 = 0.0, y: f32 = 0.0, due: u64 = 0, shown: bool = false, pressed: bool = false }
 
 /// After NOTE, that it's a tip: nothing a screen reader would say either.
 const TIP: str = "\u{2064}"
@@ -86,9 +86,13 @@ const TIP: str = "\u{2064}"
 /// `tip` where there's no State at hand.
 pub fn tip_of<Msg>(mut v: ui.View<Msg>, words: str) { v.describe(0, "${NOTE}${TIP}${words}${NOTE}") }
 
+/// A tip drawn only by a pointer hit, so its node first appears after the move.
+pub fn pointed_tip<Msg>(mut v: ui.View<Msg>, words: str) { v.describe(0, "${NOTE}${NOTE}${words}${NOTE}") }
+
 /// What the node just drawn is for, shown when the pointer rests on it.
-pub fn tip<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, words: str, keys: str = "") {
+pub fn tip<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, words: str, keys: str = "", preview: str = "") {
     if words == "" && keys == "" { return }
+    if preview != "" { v.describe(0, "${NOTE}${TIP}${words}${NOTE}${TIP}${preview}"); return }
     v.describe(0, "${NOTE}${TIP}${words}${NOTE}${if keys == "" { "" } else { accel(l, keys) }}")
 }
 
@@ -156,7 +160,7 @@ priv fn State.hand_over<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now:
     let .Some(id) = k.owes.lookup(window) else { return }
     if k.awaits() { return }
     let menu = id == ui.NO_KEY
-    let to = if !menu { id } else if k.open.len() == 0 { ui.NO_KEY } else if k.open[0].search.len() > 0 { k.box } else { k.menu_id(window) }
+    let to = if !menu { id } else { k.menu_focus(window) }
     // Not a menu's that has closed since, nor back from under one that has opened since.
     if menu != (k.open.len() > 0) || to != ui.NO_KEY && scene.focused() == to { let _ = k.owes.remove(window); return }
     // (asleep under a dialog that what was picked opened, it can't have them: asked for again with every frame, they'd be taken from the dialog)
@@ -193,7 +197,7 @@ priv fn State.tip_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: 
     if mine && !scene.pressed().is_none() && k.tip.id != ui.NO_KEY { k.quiet = k.tip.id }
     if !(scene.eph.pointer is .Hovers) || scene.is_dragging() { return if mine { k.untip(now) } else { false } }
     let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
-    let (id, node) = under(scene, x, y)
+    let (id, node, pointed) = under(scene, x, y)
     let still = k.rested == window && x == k.rest_x && y == k.rest_y
     k.rested = window
     k.rest_x = x
@@ -204,7 +208,7 @@ priv fn State.tip_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: 
     if id == ui.NO_KEY || id == k.quiet { return if mine { k.untip(now) } else { false } }
     if !mine || k.tip.id != id {
         // What came under a pointer that rests, a row that moved up or a page that opened, says nothing till the pointer moves.
-        if still { return if mine { k.untip(now) } else { false } }
+        if still && !pointed { return if mine { k.untip(now) } else { false } }
         let was = k.tip.shown
         let _ = k.untip(now)
         let soon = now < k.tipped + TIP_NEXT
@@ -214,18 +218,18 @@ priv fn State.tip_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: 
     }
     // Pressed, it's gone till the pointer has been elsewhere.
     if !scene.pressed().is_none() { k.quiet = id; k.tip.pressed = true; let was = k.tip.shown; k.tip.shown = false; return was }
-    let (words, keys) = said(scene, id)
+    let (words, keys, preview) = said(scene, id)
     if k.tip.shown {
         // What it says may change under it.
-        if words == k.tip.words && keys == k.tip.keys { return false }
+        if words == k.tip.words && keys == k.tip.keys && preview == k.tip.preview { return false }
         k.tip.words = words
-        k.tip.keys = keys
+        k.tip.keys = keys; k.tip.preview = preview
         return true
     }
     if k.tip.pressed || now < k.tip.due { return false }
     k.tip.shown = true
     k.tip.words = words
-    k.tip.keys = keys
+    k.tip.keys = keys; k.tip.preview = preview
     k.tip.x = x
     k.tip.y = y
     k.tip.at = scene.slab.shown.presented[node]
@@ -241,9 +245,10 @@ priv fn State.untip(mut k: State, now: u64) -> bool {
 }
 
 /// The last thing drawn there with a tip, and nothing over it that covers it (`cover`, an open menu).
-priv fn under<Msg>(scene: ui.Scene<Msg>, x: f32, y: f32) -> (ui.Id, u64) {
+priv fn under<Msg>(scene: ui.Scene<Msg>, x: f32, y: f32) -> (ui.Id, u64, bool) {
     let decl = scene.slab.v.decl
     let shown = scene.slab.shown
+    let pointed = false
     let over: u64 = 0
     let (id, at): (ui.Id, u64) = (ui.NO_KEY, 0)
     for m in decl.marks {
@@ -254,12 +259,16 @@ priv fn under<Msg>(scene: ui.Scene<Msg>, x: f32, y: f32) -> (ui.Id, u64) {
         let n = m.node.to_u64()
         if n >= shown.presented.len() || shown.id[n] != decl.id[n] { continue }
         if !inside(shown.presented[n], x, y) || !(shown.clip[n].w <= 0.0 && shown.clip[n].h <= 0.0 || inside(shown.clip[n], x, y)) { continue }
-        if b[3] != 0xe2 { if n > over { over = n } } else if n >= at { id = decl.id[n]; at = n }
+        if b[3] != 0xe2 { if n > over { over = n } } else if n >= at {
+            id = decl.id[n]; at = n
+            // NOTE followed by NOTE marks a node made for the link the pointer just hit.
+            pointed = m.value_len >= 6 && decl.bytes.view_of()[from + 5] == 0xa3
+        }
     }
-    if at < over { (ui.NO_KEY, 0) } else { (id, at) }
+    if at < over { (ui.NO_KEY, 0, false) } else { (id, at, pointed) }
 }
 
-priv fn said<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (str, str) {
+priv fn said<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (str, str, str) {
     let decl = scene.slab.v.decl
     for m in decl.marks {
         if m.value_len < 6 || decl.id[m.node.to_u64()] != id { continue }
@@ -267,9 +276,11 @@ priv fn said<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (str, str) {
         if decl.bytes.view_of()[from] != 0xe2 || decl.bytes.view_of()[from + 3] != 0xe2 { continue }
         let all = std.text.from_utf8_lossy(decl.bytes.view_of()[from + 6..from + m.value_len.to_u64()])
         let cut = std.text.find_sub_in(all, 0, all.len, NOTE) ?? all.len
-        return (all[0..cut].clone(), if cut < all.len { all[cut + 3..all.len].clone() } else { "" })
+        let tail = if cut < all.len { all[cut + 3..all.len].clone() } else { "" }
+        if tail.starts_with(TIP) { return (all[0..cut].clone(), "", tail[3..tail.len].clone()) }
+        return (all[0..cut].clone(), tail, "")
     }
-    ("", "")
+    ("", "", "")
 }
 
 /// Put on what covers the window while it's there, a dialog's shade: what's under it has no tips.
@@ -289,7 +300,14 @@ pub fn tips<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>) {
     let wide: f32 = 0.0
     for part in t.words.split("\n") { broken(l, mut v, part, size, most - keys, mut lines) }
     for s in lines { wide = std.num.max<f32>(wide, std.f32.ceil(l.width(mut v, s, size))) }
-    let (w, h) = (wide + keys + 12.0, line * lines.len().to_f32() + 3.0)
+    let text_h = line * lines.len().to_f32() + 3.0
+    let (pw, ph): (f32, f32) = (0.0, 0.0)
+    if t.preview != "" && k.pictures.size(t.preview) is .Some(z) && z.w > 0.0 && z.h > 0.0 {
+        let space = std.num.max<f32>(t.at.y, room.h - t.at.y - t.at.h) - text_h - 15.0
+        let scale = std.num.min<f32>(1.0, std.num.min<f32>(std.num.min<f32>(240.0, most) / z.w, std.num.min<f32>(240.0, space) / z.h))
+        if scale > 0.0 { pw = z.w * scale; ph = z.h * scale; wide = std.num.max<f32>(wide, pw) }
+    }
+    let (w, h) = (wide + keys + 12.0, text_h + if ph > 0.0 { ph + 6.0 } else { 0.0 })
     // Beside what it's for, never over it: under it, else over it.
     let tall = t.at.h > 60.0
     let y = if tall { t.y + 14.0 } else { t.at.y + t.at.h + 5.0 }
@@ -304,7 +322,13 @@ pub fn tips<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>) {
     v.stack("kit-tip", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over, pad: pads(x, y, 0.0, 0.0) }) { mut v =>
         shadow(l, mut v, w, h, 6.0, false)
         v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: ui.Insets.xy(6.0, 1.5) }) { mut v =>
-            v.col("words", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => for i in 0..lines.len() { v.text_box("${i}", lines[i], .Fixed(wide), .Fixed(line), ink) } }
+            v.col("words", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                if ph > 0.0 {
+                    picture(k.pictures, mut v, "preview", t.preview, pw, ph)
+                    v.rect("gap", ui.Box { h: .Fixed(6.0) })
+                }
+                for i in 0..lines.len() { v.text_box("${i}", lines[i], .Fixed(wide), .Fixed(line), ink) }
+            }
             if keys > 0.0 { v.text_box("keys", t.keys, .Fixed(w - 12.0), .Fixed(line), dim) }
         }
     }

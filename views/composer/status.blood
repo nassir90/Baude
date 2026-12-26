@@ -4,6 +4,7 @@ namespace views.composer
 
 /// Rust's small text on a desktop, under the box and over it: the tokens' 12.5 as 12 is to their body's 15.
 const CAPTION: f32 = look.FONT_CAPTION * 0.8
+fn caption(l: look.Look) -> f32 { if l.touch { kit.PHONE_CAPTION } else { CAPTION } }
 const STEP_MS: u64 = views.STEP
 /// Nothing said for so long, and nothing of its running: the dots stand still.
 const ACTIVE_MS: u64 = 15000
@@ -151,10 +152,10 @@ fn share(room: f32, want: Foot) -> Foot {
 priv fn room_of(l: look.Look, text: str, size: f32, face: u8, more: f32) -> f32 { if text == "" { 0.0 } else { std.f32.ceil(l.wide(text, size, face)) + more } }
 
 /// How tall the line is: a line of words for each thing said of its mode.
-fn status_h(l: look.Look, lines: u64) -> f32 { std.num.max<f32>(STATUS, l.line(CAPTION) * std.num.max<u64>(lines, 1).to_f32()) }
+fn status_h(l: look.Look, lines: u64) -> f32 { std.num.max<f32>(STATUS, l.line(caption(l)) * std.num.max<u64>(lines, 1).to_f32()) }
 
 /// A part's button is as tall as the header's, whatever its words are.
-priv fn press_h(l: look.Look) -> f32 { std.num.max<f32>(24.0, l.line(CAPTION)) }
+priv fn press_h(l: look.Look) -> f32 { std.num.max<f32>(24.0, l.line(caption(l))) }
 
 /// What the host's plate says when it's pointed at: where that is, and the subscription the chat runs under.
 priv fn host_tip(s: views.Model, c: Seat) -> str {
@@ -181,7 +182,7 @@ priv fn tasks_tip(s: views.Model, c: Seat, said: str) -> str {
 fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
     let c = s.seats[s.seat(at)].composer
-    let dim = if l.skin.status == "accent" { l.c.accent_color } else { faded(l, if l.skin.status == "quiet" { 0.25 } else { l.quiet(0.55) }) }
+    let dim = if l.skin.status == "accent" { l.c.accent_color } else { faded(l, if l.skin.status == "quiet" { 0.25 } else { l.quiet(if l.touch { 0.75 } else { 0.55 }) }) }
     let model = views.frame.runs(s, at).model
     let (h, usage, cost) = {
         if chat_at(s, c.host, c.chat) is .Some((h, j)) { (Option.Some(h), s.app.hosts[h].sessions[j].context.clone(), spent(s, c.host, c.chat)) }
@@ -197,18 +198,18 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
     let folder = folder_of(s, c)
     // (after three spaces, in what room the folder leaves)
     let last = if s.app.talk_at(c.host, c.chat) is .Some(i) { s.app.talks[i].talk.last_turn.clone() } else { "" }
-    let path_w = room_of(l, folder, CAPTION, look.SANS, 13.0)
-    let apart = if last == "" { 0.0 } else { l.wide("   ", CAPTION) }
+    let path_w = room_of(l, folder, caption(l), look.SANS, 13.0)
+    let apart = if last == "" { 0.0 } else { l.wide("   ", caption(l)) }
     let tasks = behind(s, c)
     let notes = views.frame.mode_lines(s, c.host, c.chat)
-    let small = CAPTION * 0.85
+    let small = caption(l) * 0.8
     let said: f32 = 0.0
-    for n in notes { said = std.num.max<f32>(said, room_of(l, n.0, CAPTION, look.SANS, 1.0)) }
+    for n in notes { said = std.num.max<f32>(said, room_of(l, n.0, caption(l), look.SANS, 1.0)) }
     let f = share(width - 4.0, Foot {
-        host: room_of(l, host, small, look.MONO, 11.0), folder: path_w + apart + room_of(l, last, CAPTION, look.SANS, 1.0), tasks: room_of(l, tasks, CAPTION * 0.9, look.SANS_BOLD, 13.0), notes: said
-        price: room_of(l, price, CAPTION, look.SANS, 1.0), meter: if meter.bar { std.num.max<f32>(METER, room_of(l, meter.said, small, look.SANS, 12.0)) } else { room_of(l, meter.said, CAPTION, look.SANS, 1.0) }
+        host: if host == "" { 0.0 } else { kit.tag_w(l, host, 100000.0) }, folder: path_w + apart + room_of(l, last, caption(l), look.SANS, 1.0), tasks: room_of(l, tasks, caption(l) * 0.9, look.SANS_BOLD, 13.0), notes: said
+        price: room_of(l, price, caption(l), look.SANS, 1.0), meter: if meter.bar { std.num.max<f32>(METER, room_of(l, meter.said, small, look.SANS, 12.0)) } else { room_of(l, meter.said, caption(l), look.SANS, 1.0) }
     })
-    let line = l.line(CAPTION)
+    let line = l.line(caption(l))
     let press = press_h(l)
     let pill = v.style(ui.Style { hover_bg: .Some(faded(l, 0.08)), radius: press / 2.0 })
     v.row("status", ui.Box { h: .Fixed(status_h(l, notes.len())), align: .Center, pad: ui.Insets.xy(SIDE + 2.0, 0.0) }) { mut v =>
@@ -218,11 +219,11 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
         let asking = now is .Asking
         if f.dots > 0.0 {
             v.row("dots", ui.Box { w: .Fixed(f.dots), h: .Fixed(line) }) { mut v =>
-                let on = v.style(ui.Style { color: .Some(if asking { l.c.warning_color } else if now is .Quiet { faded(l, 0.33) } else { dim }), font: l.font(CAPTION) })
+                let on = v.style(ui.Style { color: .Some(if asking { l.c.warning_color } else if now is .Quiet { faded(l, 0.33) } else { dim }), font: l.font(caption(l)) })
                 let steps = s.look.beats && now is .Working(_)
                 let marked = now is .Working(_) && kit.working_mark(l, s.kit, mut v, "mark", 13.0 / l.icons * l.text, s.now())
                 if lit > 0 && !marked { v.text_box("lit", if asking { "●" } else if steps { "•••" } else { "•••"[0..lit * 3] }, .Fixed(f.dots), .Fixed(line), on) }
-                if steps && !marked && s.areas.composer.beats.find(|b| b.host == c.host && b.chat == c.chat) is .Some(b) { views.stepping(mut v, b.since, l.wide("•", CAPTION)) }
+                if steps && !marked && s.areas.composer.beats.find(|b| b.host == c.host && b.chat == c.chat) is .Some(b) { views.stepping(mut v, b.since, l.wide("•", caption(l))) }
             }
             if lit > 0 {
                 let what = if asking { words.status_bar.needs_you() } else { words.common.working() }
@@ -233,8 +234,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
         }
         if f.host > 0.0 {
             if f.dots > 0.0 { v.spacer("g0", .Fixed(f.gap), .Fixed(1.0)) }
-            let plate = v.style(ui.Style { bg: .Some(faded(l, 0.08)), radius: look.RADIUS_STATUS })
-            v.row("host", ui.Box { w: .Fixed(f.host), h: .Fixed(l.line(small)), align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: plate }) { mut v => words_of(l, mut v, "name", cut_to(l, host, small, f.host - 10.0, look.MONO), small, dim, f.host - 10.0, look.MONO) }
+            kit.tag(l, mut v, "host", host, f.host)
             kit.tip(l, s.kit, mut v, host_tip(s, c))
         }
         if f.folder > 0.0 {
@@ -244,11 +244,11 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             v.row("folder", ui.Box { w: .Fixed(f.folder), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if mine { pill } else { v.style(ui.Style {}) } }) { mut v =>
                 if mine { v.on_click(.In(at, .Composer(.Folder))) }
                 let path = std.num.min<f32>(f.folder, path_w) - 12.0
-                words_of(l, mut v, "path", cut_to(l, folder, CAPTION, path), CAPTION, dim, path)
+                words_of(l, mut v, "path", cut_to(l, folder, caption(l), path), caption(l), dim, path)
                 let left = f.folder - path_w - apart
                 if last != "" && left >= PART_LEAST {
                     v.spacer("apart", .Fixed(apart), .Fixed(1.0))
-                    words_of(l, mut v, "last", cut_to(l, last, CAPTION, left), CAPTION, dim, left)
+                    words_of(l, mut v, "last", cut_to(l, last, caption(l), left), caption(l), dim, left)
                 }
             }
             kit.tip(l, s.kit, mut v, if mine { "${folder}\n${words.sidebar.open_folder_tip()}" } else { folder.clone() })
@@ -262,7 +262,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             before = true
             v.row("tasks", ui.Box { w: .Fixed(f.tasks), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(faded(l, 0.08)), radius: l.control() }) }) { mut v =>
                 v.on_click(.In(at, .Composer(.Tasks)))
-                words_of(l, mut v, "said", cut_to(l, tasks, CAPTION * 0.9, f.tasks - 12.0, look.SANS_BOLD), CAPTION * 0.9, dim, f.tasks - 12.0, look.SANS_BOLD)
+                words_of(l, mut v, "said", cut_to(l, tasks, caption(l) * 0.9, f.tasks - 12.0, look.SANS_BOLD), caption(l) * 0.9, dim, f.tasks - 12.0, look.SANS_BOLD)
             }
             kit.tip(l, s.kit, mut v, tasks_tip(s, c, tasks))
             v.describe(0u8, tasks)
@@ -272,7 +272,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             before = true
             v.col("notes", ui.Box { w: .Fixed(f.notes), justify: .Center }) { mut v =>
                 for n in 0..notes.len() {
-                    words_of(l, mut v, "note${n}", cut_to(l, notes[n].0, CAPTION, f.notes), CAPTION, if notes[n].1 { l.c.error_color } else { dim }, f.notes)
+                    words_of(l, mut v, "note${n}", cut_to(l, notes[n].0, caption(l), f.notes), caption(l), if notes[n].1 { l.c.error_color } else { dim }, f.notes)
                     kit.tip(l, s.kit, mut v, notes[n].0)
                 }
             }
@@ -280,11 +280,11 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
         if f.price > 0.0 {
             if before { v.spacer("g4", .Fixed(f.gap), .Fixed(1.0)) }
             before = true
-            words_of(l, mut v, "cost", price, CAPTION, dim, f.price)
+            words_of(l, mut v, "cost", price, caption(l), dim, f.price)
             kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())
         }
         if before { v.spacer("g5", .Fixed(f.gap), .Fixed(1.0)) }
-        if meter.bar { bar(l, mut v, meter, dim, f.meter) } else { words_of(l, mut v, "meter", cut_to(l, meter.said, CAPTION, f.meter), CAPTION, dim, f.meter) }
+        if meter.bar { bar(l, mut v, meter, dim, f.meter) } else { words_of(l, mut v, "meter", cut_to(l, meter.said, caption(l), f.meter), caption(l), dim, f.meter) }
         kit.tip(l, s.kit, mut v, meter.tip)
         v.describe(0u8, meter.tip)
     }
@@ -294,16 +294,16 @@ pub const METER: f32 = 110.0
 
 /// The context meter: the count in the bar, dark over what's full and light over the rest.
 pub fn bar(l: look.Look, mut v: ui.View<views.Msg>, m: client.ContextMeter, dim: ui.Color, w: f32) {
-    let (h, r): (f32, f32) = (std.num.max<f32>(15.0, l.line(CAPTION * 0.85)), look.RADIUS_CONTEXT_METER)
-    let ground = l.c.view_bg_color
-    let full = match m.fullness() { .Full => l.c.destructive_color, .High => l.c.warning_color, .Fine => look.mix(l.c.accent_bg_color, ui.Color.srgb(0, 0, 0, 1.0), 0.2) }
+    let (h, r): (f32, f32) = (std.num.max<f32>(look.GAP_CONTEXT_METER_H, l.line(caption(l) * 0.8)), look.RADIUS_CONTEXT_METER)
+    let ground = l.c.window_bg_color
+    let full = match m.fullness() { .Full => l.c.destructive_color, .High => l.c.warning_color, .Fine => l.c.accent_bg_color }
     let trough = v.style(ui.Style { bg: .Some(faded(l, 0.1)), radius: r, clip_children: true })
-    let fill = v.style(ui.Style { bg: .Some(full), radius: r, clip_children: true })
-    let size = CAPTION * 0.85
+    let fill = v.style(ui.Style { bg: .Some(full), clip_children: true })
+    let size = caption(l) * 0.8
     let to = std.f32.round(w * m.fill.to_f32() * 2.0) / 2.0
     let line = l.line(size)
     let over = v.style(ui.Style { color: .Some(ground), font: l.font(size), text_align: .Some(.Center) })
-    let under = v.style(ui.Style { color: .Some(dim), font: l.font(size), text_align: .Some(.Center) })
+    let under = v.style(ui.Style { color: .Some(if l.touch { kit.ink(l) } else { dim }), font: l.font(size), text_align: .Some(.Center) })
     v.stack("meter", ui.Box { w: .Fixed(w), h: .Fixed(h), style: trough }) { mut v =>
         v.col("rest", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center }) { mut v => v.text_box("n", m.said, .Fixed(w), .Fixed(line), under) }
         if to > 0.0 {

@@ -292,6 +292,8 @@ pub struct Stream {
     got_err: std.bytes.Bytes = std.bytes.Bytes.new()
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     sent: u64 = 0
+    /// When output first waited or last made progress, independent of incoming pings.
+    sending: u64 = 0
     /// Written to it once what was written on the disk just before is there.
     held: Vec<(Waits, Vec<u8>)> = []
     paused: bool = false
@@ -625,6 +627,7 @@ pub fn Host.write(mut h: Host, id: u64, bytes: [u8]) {
         if waits is .None && h.streams[i].held.len() > 0 { waits = .Some(Waits { from: h.disk.asked, upto: h.disk.asked }) }
         if waits is .Some(w) { h.streams[i].held.push((Waits { from: w.from, upto: w.upto, since: w.since }, bytes.to_vec())); return }
     }
+    if h.streams[i].out.len() == h.streams[i].sent { h.streams[i].sending = h.mono }
     h.streams[i].out.push_bytes(bytes)
 }
 

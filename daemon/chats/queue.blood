@@ -351,6 +351,6 @@ pub fn interrupt(mut h: daemon.Host, id: str) needs { daemon.Here } {
     let .Some(i) = h.chats.at(id) else { return }
     if !h.chats.all[i].runs() { return }
     refuse_asks(mut h, id)
-    if h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.now) }
+    if h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.mono) }
     to_agent(mut h, id, "{\"type\":\"control_request\",\"request_id\":\"srv_${h.token()}\",\"request\":{\"subtype\":\"interrupt\"}}")
 }

@@ -47,7 +47,7 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
             let by = to - scene.scroll_of(b.id)
             if by != 0.0 && scene.eph.scroll_by(b.id, by, b.most, now) { scene.invalidate() }
         }
-    } else if scene.eph.pointer is .Hovers && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) {
+    } else if !(scene.eph.pointer is .Away) && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) {
         let id = ui.Id { bits: r.key }
         let at = scene.scroll_of(id)
         let moved = at != (b.seen.lookup(r.key) ?? 0.0)
@@ -207,3 +207,5 @@ priv fn shaded_by(c: ui.Color, k: f32) -> ui.Color {
     let more = if most - least > 0.001 { std.num.min<f32>(strong * k, 1.0) * (1.0 - std.f32.abs(2.0 * to - 1.0)) / (most - least) } else { 0.0 }
     ui.Color.srgb(part_of(to + (r - was) * more), part_of(to + (g - was) * more), part_of(to + (b - was) * more), 1.0)
 }
+
+pub fn State.holds_thumb(k: State) -> bool { k.bar.held }

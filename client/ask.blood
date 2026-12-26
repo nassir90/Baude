@@ -54,8 +54,11 @@ priv fn App.piece_came(mut a: App, host: str, x: Asked, move w: Whole, line: str
     let whole = w.data.len == 0
     // (it changed as it was read, or is larger than was asked for)
     if f.size > w.most || f.truncated && (f.data == "" || f.data.ends_with("=")) { return .Some(if whole { line.clone() } else { file_line(w.path, f.size, "", true) }) }
+    // A continuation must advance the offset and leave some of the file to read.
+    let bytes = (f.data.len / 4 * 3).to_i64()
+    if f.truncated && (f.data.len % 4 != 0 || w.bytes + bytes >= f.size) { return .Some(file_line(w.path, f.size, "", true)) }
     w.data.push(f.data)
-    w.bytes += (f.data.len / 4 * 3).to_i64()
+    w.bytes += bytes
     if !f.truncated { return .Some(file_line(w.path, f.size, w.data, false)) }
     a.ask_piece(host, x.area, x.tag, move w)
     .None
@@ -97,7 +100,7 @@ pub fn App.called_back(mut a: App, id: str, body: str, error: str = "") {
 /// True when the line answered something asked with `ask`.
 fn App.answered_ask(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str) -> bool {
     if req == 0 { return false }
-    let .Some(i) = a.asked.find_index(|x| x.req == req) else { return false }
+    let .Some(i) = a.asked.find_index(|x| x.req == req && x.host == host) else { return false }
     let w = a.asked[i].clone()
     // (a host's refusal is an "error"; "err" is what whoever asked is told)
     let wrong = op == "error"

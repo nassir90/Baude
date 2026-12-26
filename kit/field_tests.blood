@@ -1,0 +1,12 @@
+namespace kit
+
+test "a form field is visible by its fill on both grounds" {
+    for dark in [false, true] {
+        let l = look.Look.of(dark)
+        let ink = l.c.window_fg_color.with_alpha(1.0)
+        assert field_style(l, l.c.frame, false).border is .None
+        assert field_style(l, l.c.frame, true).border_w > 0.0
+        assert field_style(l, l.c.frame, false, true).border == .Some(l.c.destructive_color)
+        assert field_shape(l, 140.0).ground == .Some(look.mix(l.c.dialog_bg_color, ink, 0.08))
+    }
+}

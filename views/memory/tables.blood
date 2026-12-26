@@ -263,3 +263,19 @@ fn Sheet.table_out(t: Sheet, i: u64, mut v: ui.View<views.Msg>, l: look.Look, gr
 }
 
 fn table_ev(i: u64, off: f32, move ev: ui.InputEvent) -> SheetEv { ev.y += off; .Table(i, move ev) }
+
+/// A drawn cell has its own text layout. Keep the point in page coordinates for the card.
+pub fn Sheet.table_name(t: Sheet, l: look.Look, i: u64, x: f32, y: f32) -> (Option<str>, f32, f32) {
+    if i >= t.tables.len() { return (.None, x, y) }
+    let g = t.tables[i]
+    let p = g.prose
+    if !(p.hit(l, paper(t.laid.ground), x, y) is .Words { .. }) { return (.None, x, y) }
+    let spot = p.place_at(l, x, y)
+    let b = p.blocks[spot.block.to_u64()]
+    if b.flows.len() == 0 { return (.None, x, y) }
+    let (k, at) = b.flow_at(spot.at.to_u64())
+    let f = b.flows[k]
+    let (fx, fy) = (x - b.x + b.over_x - f.x, y - b.y + b.over_y - f.y)
+    if fx < 0.0 || fx >= f.laid.w || fy < 0.0 || fy >= f.laid.h { return (.None, x, y) }
+    (name_at(f.rich.text, at), x + t.e.shape.pad_x, y + g.y)
+}

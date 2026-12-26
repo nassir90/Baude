@@ -67,7 +67,7 @@ final class Updates {
 
     private JSONObject mine() throws Exception {
         PackageInfo p = in.getPackageManager().getPackageInfo(in.getPackageName(), 0);
-        JSONObject o = new JSONObject().put("code", p.getLongVersionCode()).put("name", p.versionName).put("release", true).put("bundled", true).put("installs", true)
+        JSONObject o = new JSONObject().put("code", p.getLongVersionCode()).put("name", p.versionName).put("release", true).put("given", given()).put("bundled", true).put("installs", true)
                 .put("app", in.getPackageName()).put("target", "android-arm64").put("runs", "Android " + Build.VERSION.RELEASE + " (" + Build.MODEL + ")");
         if (kept.contains("to")) {
             o.put("went", new JSONObject().put("code", kept.getLong("code", 0)).put("to", kept.getString("to", "")));
@@ -77,14 +77,31 @@ final class Updates {
         return o;
     }
 
+    /** One made to be given out (android/build.sh, GIVEN=1): it knows where to look of itself. */
+    private boolean given() { try (InputStream x = in.getAssets().open("given")) { return true; } catch (IOException none) { return false; } }
+
+    /** Where it's sent on to is asked too (a release's files lie elsewhere than their address), five times at most. */
     private static HttpURLConnection open(String url) throws IOException {
+        for (int sent = 0; ; sent++) {
+            HttpURLConnection c = ask(url);
+            int code = c.getResponseCode();
+            if (code == 200) return c;
+            String to = code == 301 || code == 302 || code == 303 || code == 307 || code == 308 ? c.getHeaderField("Location") : null;
+            c.disconnect();
+            if (to == null || sent == 5) throw new IOException("the site answered " + code);
+            String next = new URL(new URL(url), to).toString();
+            // (only https, or this computer itself, is ever asked for; and from https never back to http)
+            if (!Release.mayFetch(next) || url.startsWith("https:") && !next.startsWith("https:")) throw new IOException("sent on to an address that isn't asked");
+            url = next;
+        }
+    }
+
+    private static HttpURLConnection ask(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection)new URL(url).openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(30000);
-        // (only https, or this computer itself, is ever asked for: another address isn't gone to because one of those says so)
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Cache-Control", "no-cache");
-        if (c.getResponseCode() != 200) { int code = c.getResponseCode(); c.disconnect(); throw new IOException("the site answered " + code); }
         return c;
     }
 
@@ -165,10 +182,30 @@ final class Updates {
     private static Set<Signature> signers(PackageInfo p) { return new HashSet<>(Arrays.asList(p.signingInfo.getApkContentsSigners())); }
 
     /** Handed to Android, which ends the app and puts the new one in its place. The first time, its person allows installs from this app on Android's own page. */
+    /** A link pressed in a chat: only an upgrade of this app by its signer. Android always asks before installing. */
+    JSONObject fromChat(byte[] bytes) throws Exception {
+        File file = File.createTempFile("update-", ".apk", in.getCacheDir());
+        try {
+            java.nio.file.Files.write(file.toPath(), bytes);
+            PackageManager pm = in.getPackageManager();
+            PackageInfo it = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
+            PackageInfo mine = pm.getPackageInfo(in.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (it == null || it.signingInfo == null || !mine.packageName.equals(it.packageName)
+                    || it.getLongVersionCode() <= mine.getLongVersionCode() || !signers(mine).equals(signers(it)))
+                throw new IOException("Not a newer version of Baude signed with the same key");
+            JSONObject version = new JSONObject().put("code", it.getLongVersionCode()).put("to", it.versionName);
+            return install(file, version, true);
+        } finally { file.delete(); }
+    }
+
     private JSONObject place(JSONObject o) throws Exception {
         File apk = waiting;
         if (apk == null || !apk.exists()) throw new IOException("it's gone");
-        if (!in.getPackageManager().canRequestPackageInstalls()) {
+        return install(apk, o, false);
+    }
+
+    private JSONObject install(File apk, JSONObject o, boolean chat) throws Exception {
+        if (!chat && !in.getPackageManager().canRequestPackageInstalls()) {
             allowing = System.currentTimeMillis();
             in.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + in.getPackageName())));
             return new JSONObject();
@@ -178,7 +215,7 @@ final class Updates {
         how.setAppPackageName(in.getPackageName());
         how.setSize(apk.length());
         // (its person has just pressed Update: Android needn't ask them again)
-        if (Build.VERSION.SDK_INT >= 31) how.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        if (Build.VERSION.SDK_INT >= 31) how.setRequireUserAction(chat ? PackageInstaller.SessionParams.USER_ACTION_REQUIRED : PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         int id = installer.createSession(how);
         try (PackageInstaller.Session s = installer.openSession(id)) {
             try (OutputStream out = s.openWrite("baude.apk", 0, apk.length()); InputStream from = new FileInputStream(apk)) {

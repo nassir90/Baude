@@ -994,6 +994,32 @@ def told_of(t):
     t.eq("no longer waited on", *(_file(side, s).get("waits_on") for side in t.sides))
 
 
+def cut_told_once(t):
+    "chats a restart cut short are told of to the one that waits on them in one message; one that has been written to since isn't"
+    # (ours alone: the Rust host says each in a turn of its own, whatever's come of that chat since)
+    s, cut, gone_on = t.id("clock"), [t.id("scratch"), t.id("voices")], t.id("juniper-0")
+    side = t.sides[1]
+
+    def leave(data):
+        def change(id, **more):
+            p = data / f"sessions/{id}.json"
+            p.write_text(json.dumps({**json.loads(p.read_text()), **more}))
+        for id in cut: change(id, cut=time.time())
+        change(gone_on, cut=None)
+        said = lambda n, id: {"writer": "Host", "id": f"4444444{n}-2222-4333-8444-555555555555", "text": "Interrupted: its host restarted as it worked.", "at": time.time(),
+                              "sender": {"kind": "chat", "name": f"Child {n}", "session": id, "over": "stopped"}}
+        change(s, reports=[said(n, id) for n, id in enumerate([gone_on, *cut])])
+
+    c = _again(side, leave)
+    c.ask({"op": "attach", "session": s, "live": True})
+    rig.wait(lambda: not _file(side, s).get("reports"), "all of them told", 30)
+    time.sleep(3)
+    rows = [json.loads(l) for p in side.root.rglob(f"{s}.jsonl") if "projects" in p.parts for l in p.read_text().splitlines()]
+    texts = [r["message"]["content"] for r in rows if r.get("type") == "user" and "Interrupted: its host" in json.dumps(r["message"]["content"])]
+    t.eq("messages that say so", 1, len(texts))
+    t.eq("whom they name", [False, True, True], [f"Child {n}" in json.dumps(texts) for n in range(3)])
+
+
 def _worktree(side, name, branch=None, keep=False):
     """A worktree of a repository in the copy's home, removed as Claude Desktop does: its folder."""
     repo = side.root / "home/lamps"

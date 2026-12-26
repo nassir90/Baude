@@ -232,7 +232,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Pick(item) => if client.live_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.pick(a) }
         .Chat(item) => { s.show(at, views.Page.chat(item.host, item.id)); return }
         .Browser(item) => { s.show(at, views.Page.chat(item.host, item.id)); s.show_side(at, views.Page.of(.Browser)); return }
-        .Press(item, i) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.press(h, item, i) }) }
+        .Press(item, i) => { views.voice.let_go(mut s, .Reply(reply_key(item))); let phone = s.app.phone.here; did = with(mut s, { mut x, h => x.press(h, item, i, phone) }) }
         .Dismiss(item, quiet) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.dismiss(h, item, quiet) }) }
         .Remove(item) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.remove(h, item) }) }
         .Version(item, k) => if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.pick_version(a, k); s.areas.inbox.i.picked.retain(|x| x != item) }

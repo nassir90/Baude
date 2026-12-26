@@ -77,3 +77,28 @@ test "an answer's head keeps what a client goes by" {
     assert answer_head(std.json.Cursor.new(c), true, false, "", 1) == "HTTP/1.1 206 Partial Content\r\nconnection: close\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nContent-Range: bytes 0-6/9\r\n\r\n"
     assert answer_head(std.json.Cursor.new("{\"status\":\"x\"}"), false, true, "", 1) == "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n"
 }
+
+test "the proxy drops a stalled reader before queuing more model bytes" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        let id = h.dial(.Mesh, "proxy", "", true)
+        h.mesh.proxy.asks.push(AskOn { stream: id, at: .Rest, got: std.bytes.Bytes.new(), by: 100 })
+        let line = "{\"op\":\"infer_data\",\"data\":\"YQ==\"}"
+        ask_line(mut h, 0, line)
+        assert h.pending(id) == 6
+        h.write(id, "x".repeat(16_777_216))
+        ask_line(mut h, 0, line)
+        assert h.mesh.proxy.asks.len() == 0
+    }
+}
+
+test "a header over the limit is refused even when its end comes in the same read" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        let id = h.dial(.Mesh, "proxy", "", true)
+        let got = bytes_of("GET / HTTP/1.1\r\nX: ${"x".repeat(ASK_HEAD_MAX)}\r\n\r\n")
+        h.mesh.proxy.asks.push(AskOn { stream: id, got: move got, by: 100 })
+        ask_read(mut h, id)
+        assert h.pending(id) == refusal_page(400, "the request's headers are too big").len
+    }
+}

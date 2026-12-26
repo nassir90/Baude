@@ -87,7 +87,10 @@ def says_and_sends(p):
     p.rest(1)
     expect(p.host_has(one) == 0, "a pause sent it")
     p.speak(two + " as well")
-    box_has(p, f"{one} please {two}")
+    # The recogniser gives everything except "well" in its partial.
+    # A frame can include " as" too. Send before the final word arrives.
+    p.until(lambda f: p.box.value.startswith(f"{one} please {two}") and not p.box.value.endswith(" as well"),
+            "the second phrase before its final word", 4)
     p.shot("voice-listens.png")
     p.keep_down("enter", 0.9)
     p.until(lambda f: p.box.value == "", "the box empty", 1)

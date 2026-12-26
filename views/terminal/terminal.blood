@@ -707,10 +707,18 @@ fn finger(s: views.Model, at: views.At, n: u64, w: f32, h: f32, mut v: ui.View<v
     let l = s.look
     let ctrl = s.seats[s.seat(at)].terminal.ctrl
     v.row("keys", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
-        let each = std.num.min<f32>((w - 32.0) / 7.0, 72.0)
-        kit.button(l, s.kit, mut v, "esc", kit.Button { label: words.multiplex.key_esc(), kind: .Flat, w: each, pad: 2.0 }, msg(at, .Key(n, .Escape)))
-        kit.button(l, s.kit, mut v, "tab", kit.Button { label: words.multiplex.key_tab(), kind: .Flat, w: each, pad: 2.0 }, msg(at, .Key(n, .Tab)))
-        kit.button(l, s.kit, mut v, "ctrl", kit.Button { label: words.multiplex.key_ctrl(), kind: .Flat, w: each, pad: 2.0, on: ctrl }, msg(at, .Ctrl))
+        // Share the row equally until larger text needs some of the arrows' spare room.
+        let room = w - 32.0
+        let each = std.num.min<f32>(room / 7.0, 72.0)
+        let labels = [words.multiplex.key_esc(), words.multiplex.key_tab(), words.multiplex.key_ctrl()]
+        let widest = 1.0f32
+        for label in labels { widest = std.num.max<f32>(widest, l.width(mut v, label, kit.TEXT)) }
+        let wide = std.num.clamp<f32>(widest + 8.0, each, (room - 4.0 * std.num.min<f32>(each, 36.0)) / 3.0)
+        let text = kit.TEXT * std.num.min<f32>(1.0, (wide - 7.0) / widest)
+        each = std.num.min<f32>(each, (room - 3.0 * wide) / 4.0)
+        kit.button(l, s.kit, mut v, "esc", kit.Button { label: words.multiplex.key_esc(), kind: .Flat, w: wide, text, pad: 2.0 }, msg(at, .Key(n, .Escape)))
+        kit.button(l, s.kit, mut v, "tab", kit.Button { label: words.multiplex.key_tab(), kind: .Flat, w: wide, text, pad: 2.0 }, msg(at, .Key(n, .Tab)))
+        kit.button(l, s.kit, mut v, "ctrl", kit.Button { label: words.multiplex.key_ctrl(), kind: .Flat, w: wide, text, pad: 2.0, on: ctrl }, msg(at, .Ctrl))
         kit.button(l, s.kit, mut v, "left", kit.Button { icon: .GoPrevious, kind: .Flat, w: each, tip: words.multiplex.key_left() }, msg(at, .Key(n, .Left)))
         kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, w: each, tip: words.multiplex.key_up() }, msg(at, .Key(n, .Up)))
         kit.button(l, s.kit, mut v, "down", kit.Button { icon: .GoDown, kind: .Flat, w: each, tip: words.multiplex.key_down() }, msg(at, .Key(n, .Down)))

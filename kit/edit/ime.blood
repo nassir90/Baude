@@ -110,6 +110,8 @@ pub fn boxes<Msg>(scene: ui.Scene<Msg>) -> Vec<ui.Id> {
 /// A platform's own text field, unseen, holds `Typing.held()` for its keyboard to work on. What came of it since: what to give the box.
 @derive(Eq, Show)
 pub enum Typed {
+    /// A terminal or a streamed browser takes keys, never a kit editor's replacement markup.
+    ReplaceKeys { back: u64, text: str }
     Nothing
     Enter
     Text { text: str }
@@ -140,6 +142,11 @@ pub fn Typing.typed(t: Typing, was: str, from: u64, to: u64, text: str, anchor: 
     let put = text[start..text.len - end].clone()
     let gone = was.len - end
     if start == from && gone == to && put != "" { return if put == "\n" { .Enter } else { .Text { text: move put } } }
+    if t.raw && gone > start {
+        let back: u64 = 0
+        for i in start..gone { if was.is_char_boundary(i) { back += 1 } }
+        return .ReplaceKeys { back, text: move put }
+    }
     if t.masked { return if put != "" { .Text { text: move put } } else { .Text { text: instead(t.base + from - (gone - start), t.base + from, "") } } }
     .Text { text: instead(t.place(start), t.place(gone), put) }
 }

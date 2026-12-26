@@ -174,6 +174,9 @@ void sha1(const void *p, size_t n, uint8_t out[20]);
 // ---- window.c
 uint32_t app_front(void);
 uint64_t shell_of(uint32_t n);
+uint64_t shell_at(int fd, uint32_t *wide);
+uint64_t native_used(uint64_t set);
+uint64_t native_pressed(uint64_t set);
 void app_window(uint64_t shell, uint32_t n);
 void app_forget(uint32_t n);
 void app_looked(bool on);

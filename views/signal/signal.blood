@@ -149,8 +149,7 @@ pub fn button_look(s: views.Model, at: views.At) -> (ui.Color, str) {
     let l = s.head
     let (host, chat) = chat_there(s, at)
     let net = net_of(s, host, chat)
-    // (in a header with an ink of its own, in that, and less of it while it's off: no accent's sure to show there. See-through, for the header may be a picture)
-    let own = s.look.ink_of(.Header, s.look.c.window_fg_color) != s.look.c.window_fg_color
+    let own = one_ink(s)
     let lit = if own { l.c.window_fg_color } else if l.skin.primary is .Some(p) { p.fill } else { l.c.accent_bg_color }
     if x.on {
         let hidden = if x.links { "" } else { "\nIts links are hidden (Show links)" }
@@ -158,9 +157,20 @@ pub fn button_look(s: views.Model, at: views.At) -> (ui.Color, str) {
         let busy = if net is .Some(k) { s.areas.signal.nets[k].g.busy(chat) } else { false }
         return (lit, if busy { "Signal is working: ${said}.${hidden}\nClick to stop it (Activate Signal)" } else { "Signal is on: ${said}.${hidden}\nClick for its switches" })
     }
-    if x.links { return (if own { kit.glaze(l, lit, 0.65) } else { kit.solid(l, lit, 0.5) }, words.signal_menu.tip_links()) }
-    if own { return (kit.glaze(l, lit, 0.5), words.signal_menu.tip_off()) }
-    (kit.ink(l), words.signal_menu.tip_off())
+    if x.links { return (if own { lit } else { kit.solid(l, lit, 0.5) }, words.signal_menu.tip_links()) }
+    (if own { lit } else { kit.ink(l) }, words.signal_menu.tip_off())
+}
+
+/// Whether the header has an ink of its own: no accent's sure to show there, so what Signal does is a mark under its button.
+fn one_ink(s: views.Model) -> bool { s.look.ink_of(.Header, s.look.c.window_fg_color) != s.look.c.window_fg_color }
+
+/// That mark, `w` by `h` with the button: a line while it runs, a dot where only its links are shown.
+pub fn button_mark(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, h: f32) {
+    let x = switches(s, at)
+    if !one_ink(s) || !(x.on || x.links) { return }
+    let (wide, tall): (f32, f32) = if x.on { (w - 16.0, 2.0) } else { (4.0, 4.0) }
+    let ink = v.style(ui.Style { bg: .Some(s.head.c.window_fg_color), radius: if x.on { 0.0 } else { 2.0 } })
+    v.stack("mark", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { left: (w - wide) / 2.0, top: h - 2.0 - tall, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("it", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: ink }) }
 }
 
 /// The inside of a menu, popover or dialog this area opened.

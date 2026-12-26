@@ -4,7 +4,7 @@
     python3 -I test/rig.py up; python3 -I test/linux/window.py [CHECK]…          (on Linux; needs Xvfb, dbus-daemon, libXtst; the app packed by desktop/linux/bundle.sh)
 
 BAUDE_DESKTOP is the program; BAUDE_SOFT a folder with a software Vulkan driver and its icd.json, where the machine's own isn't to be used."""
-import contextlib, ctypes, ctypes.util, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import contextlib, ctypes, ctypes.util, json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 import rig as rigs
@@ -102,6 +102,30 @@ class Screen:
         for p in (self.bus, self.x): p.terminate(); p.wait()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+class Hand:
+    """A pointer in KWin, by its protocol for tests (only one of our own allows it: KWIN_WAYLAND_NO_PERMISSION_CHECKS)."""
+    BUTTON = {1: 0x110, 2: 0x112, 3: 0x111, 8: 0x113, 9: 0x114}
+    def __init__(self, at):
+        self.s = socket.socket(socket.AF_UNIX); self.s.settimeout(5); self.s.connect(at)
+        self.said(1, 1, struct.pack("<I", 2)); self.said(1, 0, struct.pack("<I", 3))
+        got, found = b"", None
+        while found is None:
+            got += self.s.recv(65536)
+            while len(got) >= 8 and len(got) >= (n := struct.unpack("<I", got[4:8])[0] >> 16):
+                of, op = struct.unpack("<II", got[:8]); body, got = got[8:n], got[n:]
+                if of == 2 and op & 0xffff == 0:
+                    name, k = struct.unpack("<II", body[:8])
+                    if body[8:8 + k - 1] == b"org_kde_kwin_fake_input": found = (name, struct.unpack("<I", body[-4:])[0])
+                elif of == 3 and not found: raise Wrong("this KWin takes no test's pointer")
+        self.said(2, 0, struct.pack("<I", found[0]) + self.words("org_kde_kwin_fake_input") + struct.pack("<II", min(found[1], 4), 4))
+        self.said(4, 0, self.words("a test") + self.words("a test"))
+    def words(self, s): b = s.encode() + b"\0"; return struct.pack("<I", len(b)) + b + b"\0" * (-len(b) % 4)
+    def said(self, of, op, body): self.s.sendall(struct.pack("<II", of, (8 + len(body)) << 16 | op) + body)
+    def click(self, x, y, button=1):
+        self.said(4, 9, struct.pack("<ii", int(x * 256), int(y * 256))); time.sleep(0.05)
+        if button in (6, 7): self.said(4, 3, struct.pack("<Ii", 1, (10 if button == 7 else -10) * 256)); return
+        for down in (1, 0): self.said(4, 2, struct.pack("<II", self.BUTTON[button], down)); time.sleep(0.03)
+
 class Windowed(Desktop):
     """The app in a window. What's said of it (see, now, settle…) is Desktop's; what's done to it goes by the screen."""
     def __init__(self, screen, rig=None, name="window", **more):
@@ -116,6 +140,10 @@ class Windowed(Desktop):
             if self.over(): break
             time.sleep(0.05)
         raise Wrong(f"no window: {self.last_words()}")
+    def quit(self, *a, **k):
+        # (what went wrong is seen as it was)
+        if sys.exc_info()[0] and hasattr(self.screen, "picture"): self.screen.picture(TOP / ".tmp/shots/linux-wrong.png")
+        return super().quit(*a, **k)
 
 # (with the app's own places: its chats, its message box)
 Windowed = checks.hand(Windowed)
@@ -177,7 +205,7 @@ def keys(screen, rig):
         w = p.window()[0]
         p.see("Water the seedlings", s=20); screen.focus(w); time.sleep(1)
         screen.click(*at(p, "Water the seedlings"))
-        p.until(lambda f: any("Water the seedlings" in t.text and t.rect.x > 250 for t in f.texts), "the chat it was pressed on, in front", 8)
+        p.until(lambda f: any("Water the seedlings" in t.text and t.rect.y < 45 for t in f.texts), "the chat it was pressed on, in front", 8)
         ok("the pointer opens a chat", True)
         screen.key("ctrl+b"); p.until(lambda f: not f.has("Search sessions"), "the left bar gone", 4)
         screen.key("ctrl+b"); p.see("Search sessions", s=4)
@@ -203,6 +231,51 @@ def keys(screen, rig):
         ok("closing its last window ends the app, well", p.p.wait(8) == 0, p.last_words())
     finally:
         if not p.over(): p.quit()
+
+def menus(screen, rig):
+    """A menu where the pointer is, by the pointer and by the keys."""
+    p = Windowed(screen, rig, name="menus")
+    try:
+        w = p.window()[0]
+        p.see("Water the seedlings", s=20); screen.focus(w); time.sleep(1)
+        there = at(p, "Water the seedlings")
+        screen.click(*there, button=3); p.see("Rename", s=4)
+        time.sleep(0.4); screen.picture(TOP / ".tmp/shots/linux-menu.png")
+        ok("the right button opens a chat's menu", True)
+        screen.key("Escape"); p.until(lambda f: not f.has("Rename"), "the menu gone", 4)
+        ok("Escape closes it", True)
+        screen.click(*there, button=3); p.see("Rename", s=4); time.sleep(0.3)
+        screen.click(*at(p, "Rename")); time.sleep(0.6)
+        p.until(lambda f: f.field and f.field.value == "Water the seedlings", "its name to be changed", 4)
+        ok("what's pressed in it is done", True)
+        screen.key("Escape")
+    finally: p.quit()
+
+def mouse(screen, rig, hand=None, p=None):
+    """What a mouse has besides its first button. `hand` is what moves it, where that isn't X."""
+    hand, mine = hand or screen, p is None
+    p = p or Windowed(screen, rig, name="mouse")
+    try:
+        if mine: w = p.window()[0]; p.see("Water the seedlings", s=20); screen.focus(w)
+        time.sleep(1)
+        top = lambda name: lambda f: any(name in t.text and t.rect.y < 45 for t in f.texts)
+        hand.click(*at(p, "Water the seedlings")); p.until(top("Water the seedlings"), "a chat in front", 8)
+        hand.click(*at(p, "Sweep the attic stairs")); p.until(top("Sweep the attic stairs"), "another in front", 8)
+        hand.click(700, 300, button=8); p.until(top("Water the seedlings"), "the one before", 6)
+        hand.click(700, 300, button=9); p.until(top("Sweep the attic stairs"), "the one after", 6)
+        ok("Back and Forward go back and forward", True)
+        hand.click(*at(p, "Water the seedlings"), button=3); p.see("Rename", s=4); time.sleep(0.3)
+        hand.click(700, 640); p.until(lambda f: not f.has("Rename"), "the menu gone", 4)
+        ok("the right button opens a menu, a press elsewhere closes it", True)
+        p.mine(); p.say("TABLE 40 6"); p.done(); time.sleep(1)
+        # (a cell in the middle: where it is says how far the table's gone)
+        one = p.see("r3c5", s=10)
+        there = one.rect.x
+        for _ in range(3): hand.click(there + 4, one.rect.y + 4, button=7); time.sleep(0.05)
+        p.until(lambda f: not any(t.text == one.text and abs(t.rect.x - there) < 40 and abs(t.rect.y - one.rect.y) < 3 for t in f.texts), "the table gone sideways", 4)
+        ok("a wheel to the side moves a wide table", True)
+    finally:
+        if mine: p.quit()
 
 def tells(screen, rig):
     """Its notifications, to a stand-in for the desktop's (shell.py)."""
@@ -361,7 +434,9 @@ def wayland(screen, rig):
     """The same under Wayland: KDE's compositor drawing to nowhere. (Its keys aren't pressed: nobody but the compositor may there; the app's own are.)"""
     import types, parts
     at = types.SimpleNamespace(at=pathlib.Path(tempfile.mkdtemp(prefix="bb-wl-")))
-    (at.at / "home").mkdir()
+    # (its window without a frame, at the corner: where a thing's drawn is where it's pressed)
+    (at.at / "home/.config").mkdir(parents=True)
+    (at.at / "home/.config/kwinrulesrc").write_text("[General]\ncount=1\nrules=1\n\n[1]\nDescription=all\nposition=0,0\npositionrule=2\nnoborder=true\nnoborderrule=2\n")
     x, more = parts.wayland(at)
     # (what the app is started in takes that folder's name from it: the whole path does without)
     env = {**screen.env(), "WAYLAND_DISPLAY": more["XDG_RUNTIME_DIR"] + "/bb"}
@@ -373,6 +448,7 @@ def wayland(screen, rig):
         p.see("Water the seedlings", s=25)
         print(f"    drawn after {time.time() - t:.1f} s, {p.now.size}")
         ok("a window with the chat list", True)
+        mouse(None, rig, Hand(more["XDG_RUNTIME_DIR"] + "/bb"), p)
         p.mine()
         p.type("Under Wayland"); p.until(lambda f: p.box.value == "Under Wayland", "what's typed", 4)
         paste = lambda kind, what: (subprocess.run(["wl-copy", "-t", kind], input=what, env={"PATH": "/usr/bin:/bin", "HOME": str(at.at), **more}, timeout=6, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), p.key("cmd+v"))
@@ -382,17 +458,18 @@ def wayland(screen, rig):
         got = subprocess.run(["wl-paste", "-n"], env={"PATH": "/usr/bin:/bin", "HOME": str(at.at), **more}, capture_output=True, timeout=6).stdout
         ok("what's copied is there for another program", got == b"Under Wayland", got)
     finally:
-        if p: p.quit()
-        x.terminate(); x.wait(); shutil.rmtree(at.at, ignore_errors=True)
+        try:
+            if p: p.quit()
+        finally: x.terminate(); x.wait(); shutil.rmtree(at.at, ignore_errors=True)
 
-CHECKS = {"first": first, "keys": keys, "tells": tells, "pastes": pastes, "record": record, "multiplex": multiplex, "windows": windows, "wayland": wayland}
+CHECKS = {"first": first, "keys": keys, "menus": menus, "mouse": mouse, "tells": tells, "pastes": pastes, "record": record, "multiplex": multiplex, "windows": windows, "wayland": wayland}
 def main():
     screen, bad = Screen(), 0
     try:
         for name in sys.argv[1:] or CHECKS:
             print(name)
             try: CHECKS[name](screen, rigs.running())
-            except Exception as e: bad += 1; print("WRONG", name, type(e).__name__, str(e)[:900])
+            except Exception as e: bad += 1; print("WRONG", name, *(f"{type(x).__name__} {str(x)[:700]}" for x in (e.__context__, e) if x), sep="  ")
     finally: screen.end()
     print(f"{done} ok" + (f", {bad} not" if bad else ""))
     return bad

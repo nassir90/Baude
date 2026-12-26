@@ -334,11 +334,7 @@ fn share_from(cols: u64, w: f32, slid: f32) -> u64 {
 fn link(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, size: f32, ground: ui.Color, w: f32, tip: str, move m: views.Msg) {
     let l = s.look
     let ink = l.c.accent_color
-    let wide = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, size)), w)
-    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)) }) { mut v =>
-        kit.line(l, mut v, "text", name, size, ink, wide)
-        v.col("under", ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)), justify: .End }) { mut v => v.rect("rule", ui.Box { w: .Fixed(wide), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }) }) }
-    }
+    kit.link_line(l, mut v, key, name, size, ink, w)
     v.on_click(move m)
     if tip != "" { kit.tip(l, s.kit, mut v, tip) }
 }

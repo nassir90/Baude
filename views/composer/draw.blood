@@ -14,13 +14,15 @@ const INSET: f32 = look.COMPOSER_INSET
 const STATUS: f32 = 26.0
 /// About nine lines, then it scrolls.
 const MOST: f32 = 220.0
+/// So many as they're drawn: large headings make it taller.
+const ROWS: u64 = 10
 
 /// The text's own place in the card: all of it but its edge.
 fn shape(l: look.Look, width: f32, corner: f32) -> kit.edit.Shape {
     let line = letters(l)
     kit.edit.Shape {
         width, size: kit.TEXT, line: LETTERS, signs: .OnLine, chat: true, ground: .Some(card_paper(l)), pad_x: SIDE, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
-        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: MOST
+        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: MOST, rows: ROWS
         corner_w: corner, corner_h: BUTTON + INSET
     }
 }
@@ -103,7 +105,12 @@ fn note_h(l: look.Look) -> f32 { l.line(CAPTION) + 4.0 }
 /// Its button's height: no more than the line's own.
 fn act_h(l: look.Look) -> f32 { std.num.max<f32>(l.line(CAPTION), 15.0) }
 
-fn line_h(l: look.Look, x: client.ChatLine) -> f32 { if x.button == "" { note_h(l) } else { act_h(l) + 4.0 } }
+fn away_w(w: f32) -> f32 { std.num.max<f32>(1.0, w - SIDE * 4.0) }
+
+fn line_h(l: look.Look, x: client.ChatLine, w: f32) -> f32 {
+    if x.kind is .HostAway { return kit.para_h(l, x.text, CAPTION, away_w(w)) + 4.0 }
+    if x.button == "" { note_h(l) } else { act_h(l) + 4.0 }
+}
 
 /// The look the box is drawn in: the scene's own where it's straight over a theme's scene, as in an empty chat.
 fn drawn_in(s: views.Model, at: views.At) -> view look.Look {
@@ -115,10 +122,17 @@ fn drawn_in(s: views.Model, at: views.At) -> view look.Look {
 fn said_line(s: views.Model, at: views.At, x: client.ChatLine, w: f32, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
     let ink = faded(l, l.quiet(0.55))
+    if x.kind is .HostAway {
+        v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x, w)), pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
+            kit.pickable(l, s.kit, mut v, "text", "line ${at.window}.${at.pane}", x.text, CAPTION, ink, away_w(w))
+        }
+        v.describe(0u8, x.text)
+        return
+    }
     let button_w = if x.button == "" { 0.0 } else { std.f32.ceil(l.wide(x.button, 9.0)) + 11.0 }
     let dots_w = if x.waiting { 14.0 } else { 0.0 }
     let said = cut_to(l, x.text, CAPTION, w - SIDE * 2.0 - button_w - dots_w - 16.0)
-    v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x)), align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
+    v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x, w)), align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
         v.row("said", ui.Box { w: .Hug, h: .Fixed(l.line(CAPTION)) }) { mut v =>
             kit.pickable(l, s.kit, mut v, "text", "line ${at.window}.${at.pane}", said, CAPTION, ink, std.f32.ceil(l.wide(said, CAPTION)) + 1.0, look.SANS, false, x.text)
             if x.waiting { words_of(l, mut v, "dots", "..."[0..s.now() / STEP_MS % 3 + 1], CAPTION, ink, dots_w) }
@@ -144,7 +158,7 @@ pub fn height(s: views.Model, at: views.At, width: f32) -> f32 {
     let h = TOP + if read_only(s, c.host, c.chat) { 0.0 } else { text_h(s, at, w - 2.0) + 2.0 + strip_h(s, files_at(s, at), w) + views.inbox.reply_bar_h(s, client.Item.of(c.host, c.chat), files_at(s, at).len() > 0) }
     h += note_h(s.look) * notes_of(s, at).len().to_f32()
     if typed_in(s, c) { h += TYPING_H }
-    if line_of(s, at) is .Some(x) { h += line_h(s.look, x) }
+    if line_of(s, at) is .Some(x) { h += line_h(s.look, x, w) }
     h += views.voice.away_h(s, at)
     h + status_h(s.look, views.frame.mode_lines(s, c.host, c.chat).len())
 }
@@ -221,7 +235,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
                 else if views.voice.chip(s, at) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
                 if x.mic {
                     let on = views.voice.calls(s, at) || views.voice.listens(s, at)
-                    views.voice.mic(s, at, .Chat, box_id(at), paper, true, if on { "Turn microphone off" } else { "Start voice · Hold to choose default" }, mut v)
+                    views.voice.mic(s, at, .Chat, box_id(at), paper, true, if on { "Turn microphone off" } else if views.voice.only_dictates(s, at, .Chat) { "Dictate" } else { "Start voice · Hold to choose default" }, mut v)
                 }
                 if x.send { send_button(s, at, x.stops, !can_send(s, at) || exhausted(s, at) || model_gone(s, at), mut v) }
             }

@@ -763,7 +763,7 @@ def pull_tags(p):
     was = len(p.opened())
     t = tag(p.now, 34)
     p.move((t.rect.cx, t.rect.cy))
-    p.until(lambda f: f.has("#34 The clock, part 34 (merged)"), "its title and state as its tip", 4)
+    p.until(lambda f: f.has("acme/notes#34 · Merged · The clock, part 34"), "its title and state as its tip", 4)
     p.press((t.rect.cx, t.rect.cy))
     p.rest(0.4)
     expect(p.opened()[was:] == [page + "34"], f"a press opened {p.opened()[was:]}")
@@ -1217,6 +1217,9 @@ def said_by_others(p):
     p.show("The oil's come. Two barrels", 4, inside=p.pane)
     link = next(w for w in line_of(p, "Juniper, a Bot").words if "Juniper" in w.text)
     p.press((link.rect.cx, link.rect.cy))
+    # The narrow title is "Juni…". Keep the press narrow, then read the whole title.
+    if p.now.size[0] < 1100:
+        p.resize(1100, p.now.size[1])
     p.until(lambda f: any("Juniper" in l.text for l in f.lines if l.rect.bottom <= 46), "Juniper's own chat", 4)
 
 
@@ -1387,3 +1390,97 @@ def what_a_run_read(p):
     p.gone("Close (Esc)", 3)
     p.press((line.rect.x + 20, line.rect.cy))
     p.until(lambda f: not f.find("+3", kind="text", inside=p.pane), "the run open, without them", 4)
+
+
+@check("6-93")
+def mesh_card_hover(p):
+    "The recipient link underlines on hover."
+    p.go_to("Others asked to help")
+    r = next(w.rect for w in line_of(p, "Juniper").words if "Juniper" in w.text)
+    p.hover((r.x - 8, r.cy))
+    p.rest(.25)
+    p.shot(f"recipient-away-{p.name}.png")
+    before = p.pixels()
+    p.hover((r.cx, r.cy))
+    p.rest(.25)
+    p.shot(f"recipient-over-{p.name}.png")
+    over = p.pixels()
+    expect(any(sum(before(x, y) != over(x, y) for x in range(int(r.x), int(r.right))) > r.w * .7
+               for y in range(int(r.cy), int(r.bottom) + 4)), "no underline under the recipient")
+
+
+@check("D-9")
+def deny_fill(p):
+    "Deny has a solid destructive fill and white lettering."
+    p.go_to("May I list the files?")
+    r = next(w.rect for w in line_of(p, "Deny").words if w.text == "Deny")
+    p.shot(f"deny-{p.name}.png")
+    pixel = p.pixels()
+    red, green, blue = pixel(r.x - 5, r.cy)
+    expect(abs(red - 230) + abs(green - 45) + abs(blue - 66) < 15, f"Deny fill {red,green,blue}")
+    expect(any(min(pixel(x, y)) > 235 for x in range(int(r.x), int(r.right))
+               for y in range(int(r.y), int(r.bottom))), "Deny lettering isn't white")
+
+
+@check("6-93")
+def session_header_tip(p):
+    "The session can be opened from its whole header and names the host on hover."
+    p.go_to("Others asked to help")
+    p.hover(line_of(p, "Repaint the hands"))
+    p.see("Open this chat on Workshop", 3)
+
+
+@check("2-23")
+def compact_tip(p):
+    "The compaction marker explains what happened on hover."
+    p.go_to("Compacted, then stopped")
+    p.move(p.see("Conversation compacted", inside=p.pane, last=True))
+    p.see("Claude Code summarised", 3)
+
+
+@check("4-14")
+def publication_hover(p):
+    "The quiet publication line comes up to full ink under the pointer."
+    p.go_to("Pages it published")
+    r = line_of(p, "Published Harbour rota").rect
+    p.hover((r.right + 15, r.cy))
+    p.rest(.3)
+    before = p.pixels()
+    p.hover((r.cx, r.cy))
+    p.rest(.3)
+    after = p.pixels()
+    # Opacity blends in linear light. Encoded RGB over a dark surface
+    # changes by much less than 40% when 60% ink becomes opaque.
+    def linear(channel):
+        v = channel / 255
+        return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+
+    def contrast(image):
+        base = image(r.x - 3, r.cy)
+        return max(sum(abs(linear(a) - linear(b)) for a, b in zip(base, image(x, y)))
+                   for x in range(int(r.x), int(r.right)) for y in range(int(r.y), int(r.bottom)))
+
+    dim, full = contrast(before), contrast(after)
+    expect(.5 * full < dim < .7 * full, f"publication contrast {dim} to {full}")
+
+
+@check("4-14")
+def publication_menu(p):
+    "The publication line has the web link menu for that page."
+    p.go_to("Pages it published")
+    p.right(line_of(p, "Published Harbour rota"))
+    p.see("Copy Link", 3)
+    p.press("Copy Link")
+    p.gone("Copy Link", 3)
+    expect(p.copied() == "https://claude.ai/artifact/rota-1", p.copied())
+
+
+@check("D-9")
+def plan_in_card(p):
+    "The plan can be read before granting permission and the agent gets the answer."
+    p.mine()
+    p.say("PLAN")
+    p.see("Drop the cached value", 12, inside=p.pane)
+    p.shot(f"plan-ready-{p.name}.png")
+    p.press("=Allow", inside=p.pane)
+    p.see("Starting on it.", 10, inside=p.pane)

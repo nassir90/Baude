@@ -607,6 +607,35 @@ def write(root, small=False, crowd=False):
     chat("named", "Files by their names", "clock", 5.57 * H, named)
     chat("published", "Pages it published", "clock", 5.575 * H, published)
     chat("made", "Pictures, films and sounds by name", "clock", 5.58 * H, lambda c: drawn(c, home))
+    if os.environ.get("BAUDE_BUTTER"):
+        # Our own copy of the prepared rig only. Every file here lives in it.
+        media = home / "projects/clock/reel"
+        media.mkdir(exist_ok=True)
+        for name in ("film.mp4", "moving.gif", "huge.png", "broken.png"):
+            shutil.copyfile(home / "projects/harbour/pictures" / name, media/name)
+        shutil.copyfile(home / "projects/clock/made/bell.wav", media/"bell.wav")
+        for i in range(24):
+            w, h = ((480, 300), (240, 450), (720, 230))[i%3]
+            (media/f"{i}.png").write_bytes(png(w, h, (i*9, 120, 200), (80, 90, 110), 12))
+
+        def bench(c, kind):
+            for i in range(72):
+                c.user(f"Harbour study {i+1}")
+                if kind in ("text", "mixed"):
+                    c.says(prose(c.r, 55))
+                if kind == "mixed":
+                    c.call("Read", {"file_path": "clock.txt"}, f"Frame {i}")
+                    c.says(f"```python\nangle = {i} * 6\n```\n\n| Hand | Angle |\n|---|---|\n| Minute | {6*i} |")
+                if kind in ("pictures", "mixed"):
+                    if i%4 == 2:
+                        c.pictures("Three views", [(media/f"{j%24}.png").read_bytes() for j in range(i,i+3)])
+                    name = {0:"huge.png", 2:"missing.png", 4:"broken.png"}.get(i%8, f"{i%24}.png")
+                    c.says(f"![Plate {i}](reel/{name})")
+                if kind in ("media", "mixed"):
+                    c.says(f"![Clock {i}](reel/film.mp4)\n\n![Motion {i}](reel/moving.gif)\n\nBell {i}: reel/bell.wav")
+
+        for i, kind in enumerate(("text","pictures","media","mixed")):
+            chat("bench-"+kind, "Harbour "+kind, "clock", (0.10+i*0.01)*H, lambda c: bench(c,kind))
     chat("linked", "Eighty plates by name", "clock", 5.585 * H, lambda c: linked(c, home))
     chat("together", "Lanterns for the festival", "harbour", 4.5 * H, together)
     chat("sams", "The light turns slowly", "lantern", 4.6 * H, sams)
@@ -651,6 +680,10 @@ def write(root, small=False, crowd=False):
 
 # What chats asked the person with their own tool: the call's in the transcript, the ask in the Inbox.
 ASKED = {"clock": ("Light it an hour early?", "The boats come at **five** on Sundays.\n\nShall I light it at four?"), "shelves": ("What shall the sign say?", "There's room for about six words.")}
+if os.environ.get("BAUDE_BUTTER"):
+    ASKED["bench-pictures"] = ("Two plates", "![Landscape](0.png) ![Portrait](1.png)")
+    for kind in ("media","mixed"):
+        ASKED["bench-"+kind] = ("Compare these clips", "![Film](film.mp4)\n\n![Loop](moving.gif)")
 UNGIVEN = "?" * 60
 
 
@@ -677,6 +710,13 @@ def settle(hosts, root, crowd=False):
                 f.write_text(text.replace(UNGIVEN + '\\"', asks[key] + '\\"' + " " * (len(UNGIVEN) - len(asks[key]))))
                 os.utime(f, (was.st_atime, was.st_mtime))
 
+    if os.environ.get("BAUDE_BUTTER"):
+        reel = root / "home/projects/clock/reel"
+        for kind in ("media", "mixed", "pictures"):
+            names = ("0.png", "1.png") if kind=="pictures" else ("film.mp4", "moving.gif")
+            key = "bench-"+kind
+            ask(key, key, *ASKED[key], ["Keep"], pictures=[
+                {"name": name, "data": base64.b64encode((reel/name).read_bytes()).decode()} for name in names])
     ask("plain", "clock", *ASKED["clock"], ["Yes, at four", "No"])
     ask("words", "shelves", *ASKED["shelves"], ["Leave it blank"])
     ask("long", "juniper", "Release notes for 2.4", "The notes are drafted. A few things to settle:\n\n" + "\n".join(f"{i}. **{t}.** {prose(random.Random(i), 40)}" for i, t in enumerate(["Headline", "Settings", "Known faults", "Thanks", "Pictures", "Upgrades", "Date", "Price"], 1)) + "\n\nPick a headline, or say what to change.",

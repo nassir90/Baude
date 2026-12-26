@@ -399,3 +399,114 @@ def far_text_at_once(p):
         took.append(round((time.time() - a) * 1000))
     print(f"  far chats' text after {took} ms")
     expect(sorted(took)[2] < 700 and max(took) < 2000, f"their text came after {took} ms")
+
+@finger("6-302", "7-22", own=True, s=90)
+def promote_above_keys(p):
+    "With big text the name and both answers of Promote stay accessible as the keyboard comes up, even sideways"
+    from checks.settings import another_writes
+    h = Finger(p)
+    title = p.spare()
+    h.list()
+    h.hold(p.row(title))
+    h.tap(p.see("=Promote", kind="text"))
+    p.until(lambda f: f.field, "Promote's name", 5)
+    another_writes(p, {"text_scale": 2.0})
+    p.type("Lantern")
+    p.until(lambda f: f.field and "Lantern" in f.field.value, "the typed name", 5)
+    for w, height in ((390, 430), (844, 255), (390, 844)):
+        p.resize(w, height)
+        p.until(lambda f: tuple(f.size) == (w, height) and f.field, "the resized dialog", 6)
+        p.rest(0.5)
+        p.shot(f"promote-{w}-{height}-{p.name}.png")
+        expect(p.now.field and "Lantern" in p.now.field.value, "the name or focus was lost")
+        for control in [p.now.field, *(p.see("="+n, kind="control") for n in ("Cancel", "Promote"))]:
+            r = control.seen
+            expect(r.h >= 28 and r.w >= 40 and r.bottom <= height and r.right <= w, f"{control.name} clipped at {r} in {w} by {height}")
+        if w > height:
+            for _ in range(4):
+                h.stroke(w / 2, p.now.field.seen.y - 22, 0, -70)
+                p.rest(0.35)
+            p.until(lambda f: (c := f.find("=Choose Picture", kind="control")) and c.seen.h >= 28,
+                    "the last control in the scrolled explanation", 5)
+    h.tap("=Cancel")
+    p.gone("=Cancel")
+    expect(h.home, "cancelling Promote left the list")
+
+
+@finger("6-334", own=True, s=90)
+def menu_turns(p):
+    "A group submenu stays reachable after a turn and a lost connection, and Back returns to the list"
+    h = Finger(p)
+    title = p.spare()
+    h.list()
+    from checks.phone import cut, mend
+    try:
+        h.hold(p.row(title))
+        h.tap(p.see("=Move to Group"))
+        p.see("=New Group", kind="text")
+        cut(p)
+        p.resize(844, 390)
+        p.settle(0.5, 6)
+        p.shot(f"group-side-{p.name}.png")
+        h.tap(p.see("=Move to Group", kind="text"))
+        p.see("=Rename", kind="text")
+        h.back()
+        p.gone("=Rename")
+        p.resize(390, 844)
+        p.until(at_home, "back at the list", 5)
+    finally:
+        mend(p)
+
+
+@finger("6-342", own=True, s=90)
+def home_menu_choices(p):
+    "Each reading switch has its own check mark. Back from Search and Browser gets home. Sign out reaches the form"
+    from checks.phone import there_and_back
+    h = Finger(p)
+    h.list()
+    labels = ("Full-width text", "Wrap long lines")
+    def marks():
+        marks = []
+        for name in labels:
+            row = p.see("="+name, kind="text").rect
+            marks.append(any(t.icon and t.rect.x > row.right and abs(t.rect.cy-row.cy) < 9 for t in p.now.texts))
+        return marks
+    h.menu()
+    before = marks()
+    for i, label in enumerate(labels):
+        for _ in range(2):
+            h.tap(p.see("="+label, kind="text"))
+            p.gone("=Kubernetes", kind="text")
+            h.menu()
+            before[i] = not before[i]
+            expect(marks() == before, f"{label} left the marks at {marks()}, expected {before}")
+    h.back()
+    p.gone("=Kubernetes", kind="text")
+    there_and_back(p, ("Search all chats", "Browser"), times=1)
+    from checks.web_page import page, form
+    pick_menu(p, h, "Sign out")
+    page(p, form, "the sign-in form")
+
+
+@finger("6-342", s=65)
+def menu_regains_room(p):
+    "After the screen grows, a scrolled menu fills the space with reachable rows again"
+    h = Finger(p)
+    h.list()
+    h.menu()
+    p.see("=Docker", kind="text")
+    p.resize(390, 345)
+    p.rest(0.7)
+    for _ in range(4):
+        h.stroke(300, 235, 0, -160)
+        p.rest(0.35)
+    p.see("=Changelog", kind="text")
+    p.resize(390, 844)
+    p.rest(0.8)
+    p.shot(f"menu-tall-{p.name}.png")
+    p.see("=Docker", 3, kind="text")
+    h.tap(p.see("=Changelog", kind="text"))
+    p.gone("=Docker", kind="text")
+    p.see("Changelog")
+    h.back()
+    h.list()

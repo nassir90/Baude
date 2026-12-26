@@ -69,10 +69,10 @@ final class Shell {
 
     Shell(Activity in, Wire wire) { this.in = in; this.wire = wire; kept = new Kept(new File(in.getFilesDir(), "kept")); told = new Told(in); speech = new Speech(in, wire); sounds = new Sounds(wire); films = new Films(wire, in.getCacheDir()); phone = new Phone(in, wire); updates = new Updates(in, wire); browser = new PhoneBrowser(in, wire); }
 
-    void front(boolean on) { phone.front(on); }
+    void front(boolean on) { phone.front(on); told.front(on); }
 
     /** Signed in: from now on there may be something to tell. */
-    void signedIn() { main.post(told::ask); }
+    void signedIn() { main.post(told::signedIn); }
 
     /** The phone as it is, said to the app as it opens. */
     void open() { work.execute(phone::read); }
@@ -155,6 +155,7 @@ final class Shell {
 
     /** A picture or a video that's shown, opened in its default app or shared with one that's picked. */
     private JSONObject hand(JSONObject what) throws Exception {
+        if (what.has("apk")) return updates.fromChat(Base64.getDecoder().decode(what.getString("apk")));
         byte[] b = Base64.getDecoder().decode(what.getString("picture"));
         String name = b.length < 12 ? "" : b[0] == (byte)0x89 && b[1] == 'P' ? "given.png" : b[0] == (byte)0xff && b[1] == (byte)0xd8 ? "given.jpg" : b[0] == 'G' && b[1] == 'I' ? "given.gif"
             : b[8] == 'W' && b[9] == 'E' ? "given.webp" : b[4] == 'f' && b[5] == 't' ? "given.mp4" : b[0] == 0x1a && b[1] == 0x45 ? "given.webm" : "";

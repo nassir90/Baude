@@ -526,7 +526,7 @@ def marked_past_the_edge(p):
     p.see("Copy", 3)
 
 
-@finger("5-85", "7-99", "6-343", s=100, light=False)
+@finger("5-85", "7-99", "6-343", s=100)
 def agent_live(p):
     "A subagent opened on the phone shows what it was asked, thought, called and said, more of it as it works, to its last words"
     h = Finger(p)
@@ -805,7 +805,7 @@ def end_by_finger(p):
     p.until(lambda f: not any(l.text.strip() == "End" for l in f.lines), "the strip gone", 3)
 
 
-@finger("P419-1", s=70, light=False)
+@finger("P419-1", s=70)
 def terminal_by_finger(p):
     "A terminal on a phone: ☰ → Terminal is a shell that's typed in, its keys for a phone take a tap, and what it says fits"
     from .terminal import prompt, rows, run
@@ -864,6 +864,25 @@ def meta_by_finger(p):
     h.back()
     p.until(at_home, "Home, by Back", 4)
 
+
+@finger("P366-1", s=60, light=False)
+def meta_pickers_by_finger(p):
+    "Meta's page on a phone has its model, provider and effort in a row under its name, and a model picked there is the one Meta's told to use"
+    h = Finger(p)
+    h.list()
+    h.tap(p.see("=Meta", kind="text"))
+    p.see("=Rotate", 6)
+    button = lambda f, name: next((c for c in f.controls if c.rect.y < 150 and said(c) == name), None)
+    shows = lambda f, name: (b := button(f, name)) and next((t.text for t in f.texts if b.rect.meets(t.rect) and re.search("[a-z]{3}", t.text)), None)
+    old = p.until(lambda f: shows(f, "Model"), "its model, under its name", 4)
+    fits(p, "Meta, with its pickers")
+    expect(button(p.now, "Effort"), "no effort beside the model")
+    h.tap(button(p.now, "Model"))
+    other = "Sonnet" if "Sonnet" not in old else "Haiku"
+    row = p.until(lambda f: next((t for t in f.texts if other in t.text and t.rect.y > 100 and t.rect.y < 740), None), f"{other} in its menu", 4)
+    p.settle(0.3, 4)
+    h.tap(row)
+    p.until(lambda f: other in (shows(f, "Model") or ""), f"{other} under its name, not {old}", 4)
 
 @finger("6-327", s=90, light=False)
 def smooth_by_finger(p):
@@ -942,7 +961,7 @@ def level_memory(p):
     expect(second <= first * 1.03, f"it grew from {first / 1e6:.0f} to {second / 1e6:.0f} MB")
 
 
-@finger("6-344", own=True, s=60, light=False)
+@finger("6-344", own=True, s=60)
 def browser_by_finger(p):
     "A watched browser on a phone: a tap lands where it's made, a stroke scrolls it and stops as the finger lifts, and typing goes to the page"
     from .browser import asked, calls, by_claude, drawn
@@ -971,7 +990,7 @@ def browser_by_finger(p):
     fits(p, "the browser")
 
 
-@finger("P898-1", "P905-1", "P800-1", own=True, s=80, light=False)
+@finger("P898-1", "P905-1", "P800-1", own=True, s=80)
 def browser_at_work_by_finger(p):
     "A watched browser on a phone: a finger held on the page is the page's own right press, its tabs are one strip with no lines, and the page glows inside its edge while Claude's at it"
     from .browser import asked, by_claude, calls, page
@@ -1016,6 +1035,36 @@ def browser_at_work_by_finger(p):
             break
         expect(time.time() < end, f"no glow on the page's sides at {at}: {lit}")
     p.shot("phone-browser-glow.png")
+
+
+@finger("P789-1", own=True, s=80)
+def many_tabs_by_finger(p):
+    "Seven tabs in a phone's browser keep a width a finger can hit and a name can be read in: their row goes sideways under it, and to the one that comes to the front"
+    from .browser import asked, by_claude
+    h = Finger(p)
+    lone(p, h)
+    side(p, h, "Browser")
+    field = p.until(lambda f: next((c for c in f.controls if c.role == "field" and c.rect.y < 200), None), "the address", 6)
+    h.tap(field)
+    p.type("http://127.0.0.1/harbour")
+    p.key("enter")
+    asked(p, "navigate", url="http://127.0.0.1/harbour")
+    for n in range(6):
+        by_claude(p, op="new_tab", url=f"http://127.0.0.1/lamps?{n}")
+    tabs = lambda f: sorted((c for c in f.controls if c.role != "field" and 50 < c.rect.y < 260 and 24 < c.rect.h < 40 and re.search("[Ll]amp|[Hh]arbour", said(c))), key=lambda c: c.rect.x)
+    got = p.until(lambda f: (t := tabs(f)) and len(t) >= 3 and t, "the tabs", 8)
+    p.settle(0.3, 5)
+    got = tabs(p.now)
+    expect(all(c.rect.w >= 110 for c in got), f"tabs {[round(c.rect.w) for c in got]} wide")
+    y = got[0].rect.cy
+    at = [round(c.rect.x) for c in got]
+    for _ in range(4):                              # (to its other end, whichever it is at)
+        h.stroke(100, y, 230, 0, 200)
+        p.rest(0.4)
+    first = p.until(lambda f: next((c for c in tabs(f) if "arbour" in said(c) and c.rect.x >= 0), None), f"the first tab, by a finger along the row; they were at {at}", 4)
+    h.tap(first)
+    p.until(lambda f: any("arbour" in said(c) and c.selected for c in tabs(f)), "the first tab in front", 6)
+    p.shot("phone-tabs.png")
 
 
 @finger("3-123", s=60, light=False)
@@ -1264,3 +1313,385 @@ def narrow_window(p):
         home()
         p.go("Sweep the attic stairs")
     expect(not wrong, " / ".join(wrong))
+
+
+@finger(s=100)
+def questions_by_finger(p):
+    "Ask beside a chat, open the answer, turn the phone, type a follow-up and return without losing it"
+    h = Finger(p)
+    lone(p, h)
+    side(p, h, "Side questions")
+    box = lambda f: max((c for c in f.controls if c.role == "field" and c.rect.w > 220), key=lambda c: c.rect.x, default=None)
+    h.tap(p.until(box, "the question box"))
+    p.type("Which way is north")
+    h.tap(p.see("Ask (", 5))
+    p.see("Side answer", 12)
+    p.shot(f"ask-{p.name}.png")
+    h.tap(p.see("Open this side question", 5))
+    p.see("All side questions", 5)
+    p.resize(844, 390)
+    p.rest(0.8)
+    p.shot(f"turned-{p.name}.png")
+    h.tap(p.until(box, "the follow-up box"))
+    p.type("By night")
+    p.resize(390, 844)
+    p.rest(0.8)
+    p.until(lambda f: box(f) and "By night" in str(box(f).value), "the follow-up after turning", 5)
+    h.back()
+    p.see("Hide this side question", 5)
+    p.until(lambda f: any(c.role == "field" and "By night" in str(c.value) for c in f.controls), "the follow-up back in the list", 5)
+
+
+@finger(own=True, s=90)
+def question_offline_by_finger(p):
+    "A side question tried offline stays in its box through reconnection and can then be asked"
+    h = Finger(p)
+    lone(p, h)
+    side(p, h, "Side questions")
+    box = lambda f: max((c for c in f.controls if c.role == "field" and c.rect.w > 220), key=lambda c: c.rect.x, default=None)
+    h.tap(p.until(box, "the question box"))
+    words = "Which lamp is lit"
+    p.type(words)
+    cut(p)
+    try:
+        p.rest(2)
+        h.tap(p.see("Ask (", 5))
+        p.see("couldn't be asked", 5)
+        expect(box(p.now) and words in str(box(p.now).value), "the question left its box while offline")
+    finally:
+        mend(p)
+    p.until(lambda f: not f.has("No connection") and not f.has("Connecting"), "the host again", 20)
+    p.rest(2)
+    expect(box(p.now) and words in str(box(p.now).value), "the question vanished on reconnection")
+    h.tap(p.see("Ask (", 5))
+    p.see("Side answer", 12)
+
+
+@finger(own=True, s=90)
+def terminal_returns_by_finger(p):
+    "A terminal keeps its shell when the link is lost and the phone turns"
+    from .terminal import prompt, rows, run
+    h = Finger(p)
+    h.list()
+    pick_menu(p, h, "Terminal")
+    prompt(p)
+    run(p, "export PS1='$ '; clear; road=35; echo ready-$((road+1))")
+    p.until(lambda f: "ready-36" in rows(f), "the first command", 8)
+    cut(p)
+    try:
+        p.rest(2)
+        p.resize(844, 390)
+        p.rest(1)
+        expect("ready-36" in rows(p.now), "the terminal went blank offline")
+    finally:
+        mend(p)
+    p.resize(390, 844)
+    prompt(p, 25)
+    h.tap((120, 140))
+    run(p, "echo again-$((road+2))")
+    p.until(lambda f: "again-37" in rows(f), "the same shell after reconnecting", 15)
+
+
+@finger(s=80)
+def process_by_finger(p):
+    "Open one running command by touch, go back, then stop just that command"
+    from checks.tasks import beside
+    h = Finger(p)
+    lone(p, h)
+    send(p, h, "SHELLS")
+    p.see("All five are running", 15)
+    side(p, h, "Processes")
+    area = Rect(0, 50, 390, 740)
+    action = lambda f, name: beside(f, area, name, "Watch the log")
+    h.tap(p.until(lambda f: action(f, "Open this process"), "the command's expand button", 8))
+    p.rest(0.7)
+    p.shot(f"whole-{p.name}.png")
+    p.see("Watch the log", 6)
+    expect(not p.now.has("Run the tests"), "still on the list")
+    h.back()
+    p.see("Run the tests", 5)
+    p.rest(0.8)
+    h.tap(p.until(lambda f: action(f, "Stop this process"), "Stop beside the command"))
+    p.until(lambda f: not action(f, "Stop this process") and beside(f, area, "Stop this process", "Hold the port"), "only the first stopped", 8)
+
+
+@finger(s=80)
+def artifacts_by_finger(p):
+    "Copy the link of one published item by touch"
+    from checks.tasks import beside
+    h = Finger(p)
+    lone(p, h)
+    send(p, h, "PUBLISH 2")
+    side(p, h, "Artifacts")
+    p.see("Harbour rota", 15)
+    p.shot(f"links-{p.name}.png")
+    h.tap(p.until(lambda f: beside(f, Rect(0, 50, 390, 740), "Copy link", "Lamp hours"), "Copy beside Lamp hours"))
+    p.see("Link copied", 5)
+    expect(p.copied().endswith("-0"), "the wrong link was copied")
+
+
+@finger(own=True, s=90)
+def question_rejoins_by_finger(p):
+    "Coming back after a side answer ended offline leaves its thread ready for a follow-up"
+    h = Finger(p)
+    lone(p, h)
+    side(p, h, "Side questions")
+    h.tap(p.until(lambda f: next((c for c in f.controls if c.role == "field" and c.rect.w > 220), None), "the question box"))
+    p.type("Which way SLOW 80")
+    h.tap(p.see("Ask (", 5))
+    p.see("Side answer", 12)
+    stopping = lambda f: any("Stop" in c.name + str(c.value) for c in f.controls)
+    p.until(stopping, "Stop in the thread", 5)
+    cut(p)
+    try:
+        p.rest(9)
+    finally:
+        mend(p)
+    p.until(lambda f: not stopping(f) and f.has("Side answer"), "the end of the answer", 20)
+    h.tap(p.see("Open this side question", 6))
+    p.rest(0.8)
+    h.tap(p.until(lambda f: next((c for c in f.controls if c.role == "field" and c.rect.w > 220), None), "the question box"))
+    p.type("And now")
+    h.tap(p.see("Ask (", 6))
+    p.see("And now", 10, kind="text")
+
+
+@finger(s=80)
+def terminal_large_keys(p):
+    "At twice the text size the terminal still spells out Esc, Tab and Ctrl"
+    from checks.settings import another_writes
+    from checks.terminal import prompt, run, rows
+    h = Finger(p)
+    h.list()
+    pick_menu(p, h, "Terminal")
+    prompt(p)
+    run(p, "export PS1='$ '; clear")
+    p.until(lambda f: rows(f) == ["$"], "the clear screen")
+    def labels(f, minimum):
+        return {t.text for t in f.texts if t.rect.h > minimum and t.rect.y > 770 and t.seen.w >= t.rect.w - 1}
+    before = p.until(lambda f: next((t.rect.h for t in f.texts if t.text == "Esc" and t.rect.y > 770), None), "Esc")
+    another_writes(p, {"text_scale": 2.0})
+    p.until(lambda f: {"Esc", "Tab", "Ctrl"} <= labels(f, before * 1.2), "three larger key labels", 10)
+    p.lack("5-hour limit", 10)
+    p.shot(f"keys-{p.name}.png")
+    fits(p, "the terminal")
+
+
+@finger(own=True, s=90)
+def tree_by_finger(p):
+    "Two long names with the same beginning keep their extensions, open the right text and return to Files"
+    here = p.rig.root / "home/projects/clock"
+    stem = "lengthy-name-for-the-minute-hand-and-the-hours-of-the-day"
+    for ext in ("py", "txt"):
+        (here / (stem + "." + ext)).write_text("hours = 24" if ext == "py" else "plain words")
+    h = Finger(p)
+    h.open("Fix the slow clock")
+    side(p, h, "Files")
+    p.see("lengthy-name", 8, kind="text")
+    p.shot(f"touch-tree-{p.name}.png")
+    names = {t.text: t for t in p.now.texts if t.text.startswith("lengthy-name")}
+    expect(len(names) == 2 and all(any(a.endswith("." + ext) for a in names) for ext in ("py", "txt")), f"file names: {list(names)}")
+    h.tap(next(t.rect for a, t in names.items() if a.endswith(".py")))
+    p.see("hours = 24", 8, kind="text")
+    p.resize(844, 390)
+    p.settle(0.5, 5)
+    p.see("hours = 24", kind="text")
+    p.shot(f"touch-script-{p.name}.png")
+    p.resize(390, 844)
+    p.settle(0.5, 5)
+    h.back()
+    p.see("lengthy-name", 6, kind="text")
+
+
+@finger(own=True, s=120)
+def tree_reconnect(p):
+    "A distant file opened while the link drops arrives when the connection returns"
+    here = p.rig.root / "attic/home/projects/garden"
+    (here / "watering.py").write_text("watering = 37")
+    h = Finger(p)
+    h.open("Sweep the attic stairs")
+    side(p, h, "Files")
+    r = p.see("watering.py", 18, kind="text")
+    cut(p)
+    try:
+        p.rest(1)
+        h.tap(r)
+        p.rest(2)
+        expect(not p.now.has("watering = 37"), "already read without the host")
+        p.shot(f"touch-file-cut-{p.name}.png")
+    finally:
+        mend(p)
+    p.see("watering = 37", 25, kind="text")
+    h.tap("Wrap long lines")
+    p.see("watering = 37", kind="text")
+
+
+@finger(own=True, s=120)
+def git_touch_picker(p):
+    "Read a pull request, search branches by touch and select one on a narrow phone"
+    import git_repo
+    git_repo.make(p.rig.root)
+    p.rig.pulls()
+    h = Finger(p)
+    h.open("Fix the slow clock")
+    side(p, h, "Git")
+    p.see("Oil wheel number", 20, kind="text")
+    p.settle(0.4, 5)
+    p.shot(f"touch-git-{p.name}.png")
+    h.tap(p.see("=14", kind="text"))
+    p.see("The hands went round once", 12, kind="text")
+    p.shot(f"touch-pr-{p.name}.png")
+    h.tap(p.see("slow-clock", kind="text", inside=Rect(0, 40, 390, 95)))
+    p.see("wall-colour", kind="text")
+    p.type("wall")
+    p.gone("quieter-tick", kind="text")
+    p.settle(0.3, 5)
+    p.shot(f"touch-picker-{p.name}.png")
+    h.tap("wall-colour", kind="text")
+    p.see("The wall is green", 12, kind="text")
+    p.resize(844, 390)
+    p.settle(0.5, 6)
+    p.shot(f"touch-git-wide-{p.name}.png")
+
+
+@finger(own=True, s=100)
+def tree_menu_touch(p):
+    "Long press a folder, open its gallery and return to the tree"
+    from .files import folder
+    folder(p, "faces", 3)
+    h = Finger(p)
+    h.open("Fix the slow clock")
+    side(p, h, "Files")
+    h.hold(p.see("=faces", 10, kind="text"))
+    p.see("Copy Path", 5)
+    p.shot(f"touch-tree-menu-{p.name}.png")
+    h.tap("Show as a gallery", kind="text")
+    p.see("Show as a tree", 6)
+    p.shot(f"touch-gallery-{p.name}.png")
+    h.tap("Show as a tree")
+    p.see("=faces", kind="text")
+
+
+@finger(own=True, s=90)
+def tree_back(p):
+    "Back from a file opened in the tree goes back to the same folder"
+    h = Finger(p)
+    h.open("Fix the slow clock")
+    side(p, h, "Files")
+    h.tap(p.see("clock.py", 8, kind="text"))
+    p.see("import time", 8, kind="text")
+    p.settle(0.3, 5)
+    h.back()
+    p.see("Read the folders again", 5)
+    p.see("lamp.py", kind="text")
+
+
+@finger(own=True, s=120)
+def git_reconnect(p):
+    "The log survives losing the connection and the commit tapped offline opens when service returns"
+    import git_repo
+    git_repo.make(p.rig.root)
+    h = Finger(p)
+    h.open("Fix the slow clock")
+    side(p, h, "Git")
+    p.see("The wheels, each in", 15, kind="text")
+    cut(p)
+    try:
+        p.rest(1)
+        h.tap(p.see("The wheels, each in", kind="text"))
+        p.rest(1)
+        p.shot(f"touch-git-cut-{p.name}.png")
+        p.see("Not pushed yet", kind="text")
+    finally:
+        mend(p)
+    p.see("=hands.py", 25, kind="text")
+    h.tap("=hands.py", kind="text")
+    p.until(lambda f: "name.strip().title()" in f.words(), "its diff after reconnecting", 10)
+    h.back()
+    p.see("=hands.py", kind="text")
+
+
+@finger(own=True, s=90)
+def find_on_the_road(p):
+    "Search the chat by touch, turn it and step through the cached text with no link"
+    h = Finger(p)
+    p.rig.link("near", "slow")
+    h.open("Repaint the hands")
+    h.menu("Find in chat")
+    p.see("Find in chat")
+    p.type("the")
+    def count(f):
+        return next((m for l in f.lines if (m := re.search(r"(\d+) of (\d+)", l.text)) and l.rect.y < 150), None)
+    a = p.until(count, "matches in the chat", 8)
+    first, total = map(int, a.groups())
+    expect(total > 1, "too few matches to step")
+    p.shot(f"find-up-{p.name}.png")
+    cut(p)
+    try:
+        h.tap("Next match")
+        p.until(lambda f: (m := count(f)) and int(m[1]) == first % total + 1, "next with the link cut", 5)
+        p.resize(844, 390)
+        p.rest(0.7)
+        h.tap("Previous match")
+        p.until(lambda f: (m := count(f)) and int(m[1]) == first, "previous on its side", 5)
+        p.shot(f"find-side-{p.name}.png")
+        h.tap("Close", inside=Rect(0, 0, 844, 150))
+        p.until(lambda f: not count(f) and not f.has("Next match"), "Find closed", 5)
+    finally:
+        p.rig.link("near", "ok")
+        mend(p)
+    p.resize(390, 844)
+    p.rest(0.7)
+    h.list()
+
+
+@finger(s=45)
+def back_from_find(p):
+    "Back in Find closes just the bar; the next Back goes to the list"
+    h = Finger(p)
+    h.open("Repaint the hands")
+    h.menu("Find in chat")
+    p.see("Find in chat")
+    h.back()
+    p.until(lambda f: not f.has("Find in chat") and not f.has("Next match"), "Find dismissed", 5)
+    p.rest(0.5)
+    expect(not h.home and p.now.has("Repaint the hands"), "Back left the chat as well")
+    h.back()
+    p.until(at_home, "the list after the second Back", 5)
+
+
+@finger(s=45)
+def find_turned(p):
+    "On its side the phone's menu still offers Find in chat and transcript search"
+    h = Finger(p)
+    h.open("Repaint the hands")
+    p.resize(844, 390)
+    p.rest(0.7)
+    h.menu()
+    p.shot(f"find-menu-side-{p.name}.png")
+    p.see("Search all chats", 4)
+    h.tap("Find in chat", s=4)
+    p.see("Next match", 5)
+
+
+@finger(own=True, s=90)
+def copy_code_offline(p):
+    "Copy on a received block takes its whole source by finger with the link down"
+    h = Finger(p)
+    lone(p, h)
+    send(p, h, "CODE rust")
+    p.show("let hands", 25)
+    # Stop can disappear before the streamed source has finished drawing.
+    p.until(lambda f: sum(t.text.strip() == "}" for t in f.texts if t.rect.y > 90) >= 2 and f.has("println!") and not p.is_working(f), "both closing braces of the source", 20)
+    cut(p)
+    try:
+        p.rest(1)
+        first = p.see("fn main", kind="text")
+        button = next((t for t in p.now.texts if t.icon == "edit-copy" and abs(t.rect.cy - first.rect.cy) < 14), None)
+        expect(button, "no Copy beside the first line")
+        p.shot(f"code-offline-{p.name}.png")
+        h.tap(button)
+        p.until(lambda f: p.copied().strip().startswith("fn main()"), "the source copied", 5)
+        expect(p.copied().strip().endswith('println!("{hand:>8}");\n    }\n}'), "lost the end of the source")
+    finally:
+        mend(p)

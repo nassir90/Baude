@@ -956,6 +956,7 @@ def template(small, crowd=False):
     for p in (HERE / "heavy.py", *sorted((HERE / "fixtures").iterdir()), BINS / "baude-daemon", BINS / "baude-server"):
         h.update(p.read_bytes() if p.stat().st_size < 5_000_000 else str(p.stat().st_size).encode())
     key = h.hexdigest()[:12] + ("-small" if small else "-crowd" if crowd else "")
+    if os.environ.get("BAUDE_BUTTER"): key += "-butter"
     at, lock = TEMPLATES / key, TEMPLATES / (key + ".lock")
     TEMPLATES.mkdir(exist_ok=True)
     good = lambda: (at / "template.json").exists() and time.time() - (at / "template.json").stat().st_mtime < FRESH_S

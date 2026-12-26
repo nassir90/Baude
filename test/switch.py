@@ -19,7 +19,7 @@ SAM = "44444444-4444-4444-8444-444444444444"
 # What's of the moment a host was asked, not of what's kept.
 MOMENT = {"req", "state", "disk", "pid", "uptime", "cpu", "rss", "memory", "free", "took", "elapsed", "heads", "load", "server_time", "now", "battery", "idle"}
 # Said by one of the two alone, or told by looking at the machine: test/hosts/ has each, and why.
-APART = {"hello": {"server." + f for f in ("version", "models", "checkout", "behind", "health", "tool_names", "update", "commit", "made", "init", "providers", "telemetry", "front", "usage_alerts", "mesh", "edits", "version", "operator", "can")},
+APART = {"hello": {"server." + f for f in ("version", "models", "checkout", "behind", "health", "tool_names", "update", "commit", "made", "init", "providers", "telemetry", "front", "usage_alerts", "mesh", "edits", "version", "operator", "can", "agent_pages")},
          # (each host's own way of saying who may what: operators' and the one from before)
          "access": {""}}
 # In answers of ours alone, since operators (docs/operators-design.md).
@@ -180,6 +180,10 @@ def at(side, exe):
 
 def do(bad, c, op, **more):
     got = c.ask({"op": op, **more})
+    if op == "bookmark_add" and c.side.name == "Rust" and got.get("error") is not None:
+        # (0.1.247 keeps a Bot's docs by two gits at once now and then, and one finds the other's lock)
+        time.sleep(1)
+        got = c.ask({"op": op, **more})
     if got.get("op") in ("error", "failed", "(no answer)", "(closed)") or got.get("error"):
         bad.append(f"{c.side.name}: {op} {json.dumps(more)[:80]}: {json.dumps(got)[:300]}")
     return got

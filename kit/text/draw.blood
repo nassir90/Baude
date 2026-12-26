@@ -137,7 +137,7 @@ fn Prose.tipped<Msg>(p: Prose, mut v: ui.View<Msg>, l: look.Look, over: Hit) {
                 if boxes.len() == 0 { return }
                 let (x, y) = (b.x + f.x + boxes[0].x - b.over_x, b.y + f.y + boxes[0].y - b.over_y)
                 v.stack("tipped", ui.Box { w: .Fixed { pt: x + boxes[0].w }, h: .Fixed { pt: y + boxes[0].h }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                    v.stack("link ${link}", ui.Box.fixed(boxes[0].w, boxes[0].h)) { mut v => kit.tip_of(mut v, p.links[link.to_u64() - 1].tip) }
+                    v.stack("link ${link}", ui.Box.fixed(boxes[0].w, boxes[0].h)) { mut v => kit.pointed_tip(mut v, p.links[link.to_u64() - 1].tip) }
                 }
                 return
             }
@@ -306,10 +306,11 @@ fn Prose.floating<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: 
         letters_at(mut v, l, look.Icon.EditCopy.glyph(), right - 6.0 * em - icon, mid + l.ruler.drop(icon, look.ICONS), icon, icon / l.text, look.ICONS, if over is .Copy { block: i } { paper.on(l, l.c.view_fg_color) } else { dim }, false)
         if b.name != "" && !paper.nameless {
             let size = 11.0 * em / l.text
-            letters_at(mut v, l, b.name, right - w + 18.0 * em, mid + l.ruler.drop(size * l.text, look.MONO), w, size, look.MONO, dim, false)
+            let label = if !l.dark { look.readable(dim, shade(l, paper), paper.on(l, l.c.view_fg_color), 4.7) } else { dim }
+            letters_at(mut v, l, b.name, right - w + 18.0 * em, mid + l.ruler.drop(size * l.text, look.MONO), w, size, look.MONO, label, false)
         }
     }
-    if b.sort is .Table && (over.on(i) || b.turned || l.touch) {
+    if b.sort is .Table && b.can_wrap && (over.on(i) || b.turned || l.touch) {
         let side = 24.0 * em
         let (x, y) = (bx + std.num.min<f32>(b.w, b.inner_w) - side - 5.0 * em, by + 5.0 * em)
         let ground = paper.on(l, l.c.view_fg_color, if over is .Turn { block: i } { 0.12 } else { 0.0 })

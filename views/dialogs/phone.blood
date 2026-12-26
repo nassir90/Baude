@@ -13,6 +13,7 @@ fn phone_call(mut s: views.Model, ask: client.PhoneAsk) { s.app.call(.Dialogs, "
 fn phone_does(mut s: views.Model, at: views.At, m: PhoneDo) {
     match m {
         .Copy => if s.app.phone.line != "" { s.app.call(.Dialogs, "copy", .Copy, s.app.phone.line); s.toast(at, words.report.copied()) }
+        .Share => if s.app.phone.line != "" { phone_call(mut s, client.PhoneAsk { does: "share" }) }
         .Read => phone_call(mut s, client.PhoneAsk { does: "read" })
         .AskNew => s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "new_key", w: ASK_W })
         .Make => {
@@ -168,6 +169,7 @@ fn key_card(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     v.col("block", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(8.0), style: ground }) { mut v => kit.pickable(l, s.kit, mut v, "line", "phone key", p.line, kit.TEXT, kit.ink(l), w - 16.0, look.MONO) }
     v.row("does", ui.Box { h: .Hug, gap: 6.0 }) { mut v => {
         kit.button(l, s.kit, mut v, "copy", kit.Button { label: words.common.copy() }, to(at, .Phone(.Copy)))
+        kit.button(l, s.kit, mut v, "share", kit.Button { label: words.file_view.share() }, to(at, .Phone(.Share)))
         kit.button(l, s.kit, mut v, "new", kit.Button { label: words.phone_keys.new_key() }, to(at, .Phone(.AskNew)))
     } }
 }

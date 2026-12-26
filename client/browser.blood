@@ -105,6 +105,8 @@ pub struct Pane {
     pub phoned: bool = false
     /// The page is in this app itself, and drawn by the Mac where the pictures of it would be: none are sent for.
     pub native: bool = false
+    /// The browser it shows says it can be: it's one of ours. (A Rust host has the Rust apps' browser for a Bot: that one's shown by its pictures.)
+    pub lends: bool = false
     /// Why it's only watched from here: it's another person's machine, whose own files its pages reach. "" where it can be used.
     pub barred: str = ""
     /// It's started even if it'd be a blank page.
@@ -173,6 +175,7 @@ fn Pane.fresh(mut p: Pane, host: str) {
     p.pointer = PanePointer {}
     p.seen = .None
     p.state = wire.WatchState {}
+    p.lends = false
     p.leaving = ""
     p.owed = false
     p.body = .Blank
@@ -266,10 +269,17 @@ pub fn Pane.heard(mut p: Pane, op: str, body: str, error: str) {
         let f = wire.EmissionFrame.read(c)
         if f.error != "" { p.ended(f.error, true) }
         else if f.jpeg != "" { p.took_frame(f) }
-        else if node_at(c, "state") is .Some(_) { p.took_state(f.state.clone()) }
+        else if node_at(c, "state") is .Some(_) { p.lends = Lends.of(body); p.took_state(f.state.clone()) }
     } else if op == "emission_watch_end" { if wire.EmissionWatchEnd.read(c).idle { p.blank() } else { p.ended("", false) } }
     else if op == "err" || op == "lost" { p.ended(if error == "" { words.bot_browser.host_said_no() } else { error.clone() }, false) }
 }
+
+/// What our own browser says of itself beside the state every one has (apps/emission, `watch`).
+@derive(std.Json)
+struct Lends { state: LendsState = LendsState {} }
+@derive(std.Json)
+struct LendsState { lends: bool = false }
+fn Lends.of(body: str) -> bool { try { std.json.decode<Lends>(body)?.state.lends } catch { _ => false } }
 
 fn Pane.took_frame(mut p: Pane, f: wire.EmissionFrame) {
     // (one that was on its way: seen, as far as who sent it goes)

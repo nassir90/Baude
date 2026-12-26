@@ -1147,3 +1147,20 @@ def folder_gone(p):
     p.rest(1)
     expect(heading(p.now) and not adds(p.now), "its + came back")
     p.shot("folder-gone.png")
+
+
+@check(ways=(DARK, LIGHT))
+def heading_tip(p):
+    "The group arrow tells which way it will fold"
+    p.move(scan(p, "=clock"))
+    p.settle(0.3, 4)
+    h = p.until(lambda f: next((c for c in f.controls if named(c).startswith("Collapse ") and p.side.meets(c.seen) and c.seen.h > 10), None), "a heading's arrow")
+    name = named(h)[len("Collapse "):]
+    p.hover(h)
+    p.cursor("hand")
+    p.see("=Collapse", 3, kind="text")
+    p.shot(f"collapse-{p.name}.png")
+    p.press(h)
+    p.hover(scan(p, "Expand " + name, "control"))
+    p.see("=Expand", 3, kind="text")
+    p.shot(f"expand-{p.name}.png")

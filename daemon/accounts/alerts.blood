@@ -34,16 +34,16 @@ pub fn write_dismissed(all: Vec<Dismissed>) -> str {
 }
 
 /// A subscription's limits: the latest of those read and those its chats' turns said.
-priv fn latest_limits(h: daemon.Host, key: str) -> Vec<Limit> {
+fn latest_limits(h: daemon.Host, key: str) -> Option<(Vec<Limit>, f64)> {
     let read = h.accounts.usage.get_view_str(key)
     let seen = h.accounts.seen.limits(key, h.now)
     if read is .Some(r) {
         if r.limits.len() > 0 {
-            if seen is .Some(s) { if s.0.len() > 0 && s.1 > r.read { return s.0.clone() } }
-            return r.limits.clone()
+            if seen is .Some(s) { if s.0.len() > 0 && s.1 > r.read { return seen } }
+            return .Some((r.limits.clone(), r.read))
         }
     }
-    if seen is .Some(s) { s.0.clone() } else { [] }
+    seen
 }
 
 /// Worked out again: Info's said anew if they've changed.
@@ -62,7 +62,8 @@ pub fn look_at_alerts(mut h: daemon.Host) {
     let out: Vec<str> = []
     for key in keys {
         let provider = h.accounts.store.key_provider(key)
-        for l in latest_limits(h, key) {
+        let .Some(latest) = latest_limits(h, key) else { continue }
+        for l in latest.0 {
             let resets: Option<i64> = if l.resets is .Some(r) { .Some(r.round_ties_even().to_i64()) } else { .None }
             if !whole_window(l.key) || l.used < ALERT_AT { continue }
             if resets is .Some(r) { if r.to_f64() <= h.now { continue } }

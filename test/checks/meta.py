@@ -517,3 +517,39 @@ def meta_context(p):
     p.shot(f"meta-context-{p.name}.png")
     p.hover(said)
     p.see("%", 4)
+
+
+@check(ways=BOTH, web=True)
+def meta_rotate_tip(p):
+    "Rotate explains that the old conversation is kept before starting another"
+    open_meta(p)
+    p.settle(0.3, 5)
+    p.shot(f"rotate-before-{p.light}.png")
+    p.hover(p.see("=Rotate", kind="text"))
+    p.cursor("hand", 3)
+    p.rest(1.5)
+    p.shot(f"rotate-over-{p.light}.png")
+    p.see("A new conversation with Meta", 3, kind="text")
+    p.see("this one's kept", 3, kind="text")
+    y = p.see("=Rotate", kind="text").rect.cy
+    expect(any(t.icon == "models-baude-model-claude" and abs(t.rect.cy - y) < 3 for t in p.now.texts), "no family icon beside Meta's model")
+
+
+@check("6-248", own=True, ways=BOTH)
+def meta_back_to_ask(p):
+    "Ctrl+M from a filtered Inbox returns to the same ask even with a slow second host"
+    from checks.inbox import inbox, raise_, right
+    title, _, _ = raise_(p)
+    inbox(p, title)
+    p.see("First", inside=right(p))
+    p.rig.link("far", "slow")
+    try:
+        open_meta(p)
+        p.type("check the clock")
+        p.until(lambda f: f.field and f.field.value == "check the clock", "the keys in Meta")
+        p.key("ctrl+m")
+        p.gone("=Rotate")
+        p.see(title, inside=right(p), kind="text")
+        p.see("First", inside=right(p))
+    finally:
+        p.rig.link("far", "ok")

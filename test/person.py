@@ -698,7 +698,7 @@ class Person:
         moved = lambda: self.frames[-1].scrolled(at) != was
         with self.news:
             self.news.wait_for(lambda: wheel() or moved(), 5)
-            if not self.news.wait_for(moved, 0.4 * self.slow):       # (taken and nothing moved: it was at its end)
+            if not self.news.wait_for(moved, 0.4 * max(self.slow, rigs.longer())):       # (taken and nothing moved: it was at its end)
                 return False
         # (a page eases a wheel's notch: what's pressed on the way isn't there any more)
         end = time.time() + 8
@@ -855,8 +855,8 @@ class Desktop(Person):
         # (a window of the Mac's: with the web pages over the drawing)
         self.verb("call Shot " + json.dumps({"path": str(path)}) if self.unseen else f"shot {path}")
         with self.news:
-            self.news.wait_for(lambda: len(self.did) > n, 3)
-        for _ in range(400 if self.unseen else 100):
+            self.news.wait_for(lambda: len(self.did) > n, 3 * rigs.longer())
+        for _ in range(int((400 if self.unseen else 100) * rigs.longer())):
             if path.exists() and path.stat().st_size:
                 return
             time.sleep(0.02)
@@ -1064,8 +1064,23 @@ class Phone(Person):
             self.sh(f"am force-stop {self.app}; pm clear {self.app}; am start -W -n {self.app}/.MainActivity")
             for box, text in (("Server address", f"http://10.0.2.2:{self.rig.d['port']}"), ("Name", self.rig.d["account"]), ("Password", self.rig.d["password"])):
                 self.press(box)
+                for _ in range(20 if box == "Server address" else 0):   # (on a slow start Android's own splash is over the page still, and has the first press)
+                    if "mInputShown=true" in self.sh("dumpsys input_method | grep mInputShown"):
+                        break
+                    time.sleep(0.5)
+                else:
+                    if box == "Server address":
+                        self.press(box)
                 self.type(text)
             self.press("Sign in")
+            # (a slow phone may not have all of the password as the button's pressed: typed once more, and said)
+            if self.until(lambda f: "don't match" in f.all and "refused" or not f.find("Sign in") and "in", "an answer to signing in", 40) == "refused":
+                print("          the password hadn't all come: typed again", flush=True)
+                self.press("Password")
+                self.sh("input keyevent 123" + " 67" * 40)
+                self.type(self.rig.d["password"])
+                time.sleep(2)
+                self.press("Sign in")
 
     def adb(self, *a):
         s = 60 * rigs.longer()

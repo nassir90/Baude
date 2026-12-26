@@ -64,7 +64,7 @@ fn secs(s: views.Model) -> f64 { s.app.now.to_f64() / 1000.0 }
 
 /// The hosts there are, as the page's filter lists them, and those it shows.
 fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
-fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked(.Subscriptions, false) }
+fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked_of(.Subscriptions, choices(s)) }
 fn keys(s: views.Model) -> Vec<str> { let p = picked(s); [c.host.clone() for c in choices(s) if p.has(c.key)] }
 
 // ---- what's done

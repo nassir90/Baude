@@ -23,6 +23,13 @@ fn menu_of(name: str) -> Option<(client.Area, At, str, str)> {
 
 fn fill_named(s: Model, name: str, mut m: kit.Menu<Msg>) { if menu_of(name) is .Some((a, at, what, id)) { if s.seated(at) { fill_menu(s, at, a, what, id, mut m) } } }
 
+/// Whether the row that's lit in the open menu is under the area's own row of that name.
+fn lit_under(s: Model, row: str) -> bool {
+    let m = kit.Menu<Msg> {}
+    fill_named(s, s.kit.open_now(), mut m)
+    s.kit.lit_under(m, row)
+}
+
 fn row_named(s: Model, name: str, row: str, mut v: ui.View<Msg>) { if menu_of(name) is .Some((a, at, what, id)) { draw_row(s, at, a, what, id, row, mut v) } }
 
 fn kit_on(mut s: Model, move e: kit.Ev, mut cmds: ui.Cmds<Msg>) {
@@ -44,7 +51,7 @@ fn kit_on(mut s: Model, move e: kit.Ev, mut cmds: ui.Cmds<Msg>) {
     let now = s.kit.open_now()
     // (what's typed right after a pick is for what it opens, if it opens something: held.blood)
     if s.kit.just_chose() && now == "" && !s.look.touch { if s.kit.keeper() is .Some(k) { s.kit.await_pick(); cmds.focus(k) } }
-    if now == was { return }
+    if now == was { if now != "" { views.frame.usage_settle(mut s) }; return }
     if menu_of(now) is .Some((a, at, what, id)) { menu_opened(mut s, at, a, what, id) }
     s.touch(.Frame)
 }

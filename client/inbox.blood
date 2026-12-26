@@ -1225,6 +1225,8 @@ struct Going { act: Act, button: i64 = -1, label: str = "", version: u64, place:
 
 /// Words sent to an ask, shown under it from the moment they're sent.
 pub struct Said {
+    /// A reply made offline while this ask was waiting, as distinct from a later comment.
+    waiting: bool = false
     pub id: str
     pub ask: Item
     pub text: str
@@ -1266,7 +1268,12 @@ pub struct ForwardBot { pub host: str, pub host_id: str, pub host_name: str, pub
 
 /// The Inbox as the person has it. `refreshed` after any news and anything done; `replied` with each answer to what was
 /// asked; `tick` when `wake` says.
+@derive(std.Json)
+struct OfflinePress { host: str, machine: str, ask: str, version: i64, button: u64, label: str, values: Option<str> }
+
 pub struct InboxState {
+    presses: Vec<OfflinePress> = []
+    pub answers_dirty: bool = false
     /// This app's name to hosts, any id made as it starts.
     pub head: str = ""
     /// Its page is on the screen: only then does it look at what running chats' tools do.
@@ -1526,14 +1533,24 @@ pub fn InboxState.can_press(s: InboxState, a: AskRef) -> bool {
 // ---- answers
 
 /// A button pressed: shown answered at once, its tab closed and the next ask opened in its place.
-pub fn InboxState.press(mut s: InboxState, hosts: Vec<Host>, item: Item, button: u64) -> Did {
+pub fn InboxState.press(mut s: InboxState, hosts: Vec<Host>, item: Item, button: u64, offline: bool = false) -> Did {
     let .Some(a) = live_ask(hosts, item) else { return Did.none() }
     let .Some(v) = a.latest() else { return Did.none() }
     if button >= v.buttons.len() || s.answered(item.host, a.ask) || !s.can_press(a) { return Did.none() }
-    if !a.alive { return Did.told(words.sidebar.no_connection()) }
+    if !a.alive && !offline { return Did.told(words.sidebar.no_connection()) }
     let values: Option<str> = if v.form.len() == 0 { .None } else { .Some(form_json(v.form, s.values(a))) }
-    let body = wire.InboxPress { ask: item.id.clone(), button: button.to_i64(), values: move values, version: .Some(v.n) }.write()
     let g = Going { act: .Press, button: button.to_i64(), label: v.buttons[button].label.clone(), version: a.ask.versions.len() }
+    if !a.alive {
+        let .Some(h) = hosts.find_index(|h| h.key == item.host && !h.off && h.id != "") else { return Did.told(words.sidebar.no_connection()) }
+        if s.presses.any(|p| p.host == item.host && p.ask == item.id) { return Did.none() }
+        s.presses.push(OfflinePress { host: item.host.clone(), machine: hosts[h].id.clone(), ask: item.id.clone(), version: v.n, button, label: g.label.clone(), values: move values })
+        s.answers_dirty = true
+        let (place, more) = s.conclude(hosts, item)
+        g.place = move place
+        s.going.insert(item.clone(), move g)
+        return more
+    }
+    let body = wire.InboxPress { ask: item.id.clone(), button: button.to_i64(), values: move values, version: .Some(v.n) }.write()
     s.act(hosts, item, move g, "press:${item.id}", move body)
 }
 
@@ -1719,14 +1736,9 @@ pub fn InboxState.can_say(s: InboxState, item: Item) -> bool { s.box_text(item).
 /// Its box sent: emptied, its words under the ask, from the press on. `id`: a new one (`App.uuid`).
 pub fn InboxState.say(mut s: InboxState, hosts: Vec<Host>, item: Item, id: str, now: f64) -> Did {
     if !s.can_say(item) { return Did.none() }
-    let .Some(h) = joined(hosts, item.host) else { return Did.told(words.sidebar.no_connection()) }
-    let i = s.box_at(item)
-    let text = s.boxes[i].text.trim().clone()
-    s.boxes[i].typed("", true, now, id)
-    s.boxes[i].put += 1
-    let files = s.files.remove(item) ?? []
-    s.said.push(Said { id: id.clone(), ask: item.clone(), text: move text, files: move files, stage: .Ready, chat: .None, at: now })
-    s.pump(hosts, item, now)
+    let text = s.box_text(item)
+    let files = s.lift(item, id, now)
+    s.say_heard(hosts, item, text, move files, id, now)
 }
 
 /// Its box emptied while its last words are still to come: its files, for `say_heard` with all of them.
@@ -1737,17 +1749,11 @@ pub fn InboxState.lift(mut s: InboxState, item: Item, id: str, now: f64) -> Vec<
     s.files.remove(item) ?? []
 }
 
-/// What was lifted, sent; back in its box where its host's gone.
+/// Keep the same id through a lost link. Pump waits for the host's Inbox before sending.
 pub fn InboxState.say_heard(mut s: InboxState, hosts: Vec<Host>, item: Item, text: str, move files: Vec<Attachment>, id: str, now: f64) -> Did {
-    if joined(hosts, item.host) is .None {
-        let i = s.box_at(item)
-        let was = s.boxes[i].text.trim().clone()
-        s.boxes[i].typed(if was == "" { text.clone() } else { "${text}\n\n${was}" }, false, now)
-        s.boxes[i].put += 1
-        for f in files { s.files.push_entry(item.clone(), f.clone()) }
-        return Did.told(words.sidebar.no_connection())
-    }
-    s.said.push(Said { id: id.clone(), ask: item.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .None, at: now })
+    s.answers_dirty = true
+    let waiting = joined(hosts, item.host) is .None && live_ask(hosts, item) is .Some(a) && a.waiting()
+    s.said.push(Said { waiting, id: id.clone(), ask: item.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .None, at: now })
     s.pump(hosts, item, now)
 }
 
@@ -1767,14 +1773,10 @@ pub fn InboxState.replying_in(s: InboxState, chat: Item, files: bool) -> Option<
 /// A chat's box sent to the ask it replies to; refused, its words come back to that box (`Did.back`).
 pub fn InboxState.say_from_chat(mut s: InboxState, hosts: Vec<Host>, text: str, move files: Vec<Attachment>, id: str, now: f64) -> Did {
     let .Some(r) = std.mem.take(mut s.replying) else { return Did.none() }
-    if joined(hosts, r.ask.host) is .None {
-        let did = Did.told(words.sidebar.no_connection())
-        did.back.push(Back { chat: r.chat.clone(), ask: r.ask.clone(), text: text.clone(), files: move files })
-        s.replying = .Some(move r)
-        return did
-    }
     let ask = r.ask.clone()
-    s.said.push(Said { id: id.clone(), ask: r.ask.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .Some(r.chat.clone()), at: now })
+    s.answers_dirty = true
+    let waiting = joined(hosts, r.ask.host) is .None && live_ask(hosts, r.ask) is .Some(a) && a.waiting()
+    s.said.push(Said { waiting, id: id.clone(), ask: r.ask.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .Some(r.chat.clone()), at: now })
     s.pump(hosts, ask, now)
 }
 
@@ -1813,7 +1815,7 @@ pub fn InboxState.handed(mut s: InboxState, hosts: Vec<Host>, h: Handed, now: f6
 /// What's said under words their host hasn't confirmed, and whether it's there: .None while there's nothing to say.
 pub fn InboxState.unconfirmed(s: InboxState, hosts: Vec<Host>, m: Said, now: f64) -> Option<(str, bool)> {
     let late = m.stage is .Going && now - m.at > SLOW_S
-    if !late && !(m.stage is .Lost) { return .None }
+    if !late && !(m.stage is .Lost) && !(m.stage is .Ready && joined(hosts, m.ask.host) is .None) { return .None }
     let i = hosts.find_index(|h| h.key == m.ask.host)
     let there = joined(hosts, m.ask.host) is .Some(_)
     let name = if i is .Some(k) { its_name(hosts[k]) } else { m.ask.host.clone() }
@@ -1998,6 +2000,7 @@ pub fn InboxState.replied(mut s: InboxState, hosts: Vec<Host>, r: Reply, now: f6
 fn InboxState.said_replied(mut s: InboxState, hosts: Vec<Host>, id: str, r: Reply, now: f64) -> Did {
     let .Some(i) = s.said.find_index(|m| m.id == id) else { return Did.none() }
     let ask = s.said[i].ask.clone()
+    s.answers_dirty = true
     let did = Did.none()
     let host = hosts.find_index(|h| h.key == r.host)
     let kept = if host is .Some(k) { hosts[k].info.takes_once } else { false }
@@ -2020,10 +2023,31 @@ fn InboxState.said_replied(mut s: InboxState, hosts: Vec<Host>, id: str, r: Repl
 /// A host's back and has listed its Inbox: words it never confirmed go again under their ids, and boxes' drafts.
 pub fn InboxState.reached(mut s: InboxState, hosts: Vec<Host>, host: str, now: f64) -> Did {
     let did = Did.none()
-    if joined(hosts, host) is .None { return did }
+    let .Some(h) = joined(hosts, host) else { return did }
+    // Only the fresh Inbox can confirm an offline decision is still applicable.
+    for p in move std.mem.take(mut s.presses) {
+        if p.host != host { s.presses.push(move p); continue }
+        s.answers_dirty = true
+        let item = Item.of(p.host, p.ask)
+        let _ = s.going.remove(item)
+        let .Some(a) = live_ask(hosts, item) else { did.tell.push(words.inbox.not_waiting()); continue }
+        if !a.waiting() { did.tell.push(words.inbox.not_waiting()); continue }
+        let .Some(v) = a.latest() else { did.tell.push(words.inbox.changed()); continue }
+        if p.machine != hosts[h].id || p.version != v.n || p.button >= v.buttons.len() || p.label != v.buttons[p.button].label {
+            did.tell.push(words.inbox.changed())
+            continue
+        }
+        let body = wire.InboxPress { ask: p.ask.clone(), button: p.button.to_i64(), values: p.values.clone(), version: .Some(p.version) }.write()
+        let g = Going { act: .Press, button: p.button.to_i64(), label: p.label.clone(), version: a.ask.versions.len() }
+        did.add(s.act(hosts, item, move g, "press:${p.ask}", move body))
+    }
     let to: Vec<Item> = []
     for m in s.said { if m.ask.host == host && !to.contains(m.ask) { to.push(m.ask.clone()) } }
     for ask in to {
+        if !hosts[h].inbox.any(|x| x.id == ask.id && x.status is .Waiting) {
+            if s.said.any(|m| m.ask == ask && m.waiting && m.stage is .Ready | .Lost) { did.tell.push(words.inbox.not_waiting()); s.answers_dirty = true }
+            s.said.retain(|m| m.ask != ask || !m.waiting || !(m.stage is .Ready | .Lost))
+        }
         // (a file that was on its way goes on from what its host has of it)
         for i in 0..s.said.len() { if s.said[i].ask == ask && s.said[i].stage is .Going && s.said[i].files.any(|f| f.given()) { s.said[i].stage = .Ready } }
         if s.said.find_index(|m| m.ask == ask && m.stage is .Lost) is .Some(i) {
@@ -2173,13 +2197,28 @@ pub fn InboxState.kept(s: InboxState) -> str {
         first = false
         o.push_str("{\"to\":${item_json(b.to)},\"text\":${quoted(b.text)},\"epoch\":${b.typed_in},\"base\":${quoted(b.base)}}")
     }
+    o.push_str("],")
+    o.push_str(s.pending_fields())
+    o.push_str("}")
+    o.finish()
+}
+
+/// Android also keeps the replies outside the window snapshot, which a force-stop loses.
+pub fn InboxState.pending_fields(s: InboxState) -> str {
+    let o = std.text.Builder.new()
+    o.push_str("\"presses\":[")
+    for i in 0..s.presses.len() {
+        if i > 0 { o.push_str(",") }
+        o.push_str(std.json.encode<OfflinePress>(s.presses[i]))
+    }
     o.push_str("],\"said\":[")
-    first = true
+    let first = true
     for m in s.said {
         if m.stage is .Gone { continue }
         if !first { o.push_str(",") }
         first = false
         o.push_str("{\"id\":${quoted(m.id)},\"ask\":${item_json(m.ask)},\"text\":${quoted(m.text)}")
+        if m.waiting { o.push_str(",\"waiting\":true") }
         if m.chat is .Some(c) { o.push_str(",\"chat\":${item_json(c)}") }
         o.push_str(",\"files\":[")
         for i in 0..m.files.len() {
@@ -2188,7 +2227,7 @@ pub fn InboxState.kept(s: InboxState) -> str {
         }
         o.push_str("]}")
     }
-    o.push_str("]}")
+    o.push_str("]")
     o.finish()
 }
 
@@ -2222,10 +2261,19 @@ pub fn InboxState.restore(mut s: InboxState, kept: str, now: f64) {
             s.boxes.push(move b)
         }
     }
+    if node_at(c, "presses") is .Some(found) {
+        let list = found
+        while next_of(mut list) is .Some(x) {
+            let p = try { std.json.decode<OfflinePress>(raw_of(x))? } catch { _ => continue }
+            if !s.presses.any(|q| q.host == p.host && q.ask == p.ask) { s.presses.push(move p) }
+        }
+    }
     if node_at(c, "said") is .Some(found) {
         let list = found
         while next_of(mut list) is .Some(x) {
             let .Some(ask) = item_in(x, "ask") else { continue }
+            let id = text_at(x, "id") // (untyped: local saved Inbox reply in drafts and older window files)
+            if s.said.any(|m| m.id == id) { continue }
             let files: Vec<Attachment> = []
             if node_at(x, "files") is .Some(kept_files) {
                 files = files_in(raw_of(kept_files), true)
@@ -2233,7 +2281,7 @@ pub fn InboxState.restore(mut s: InboxState, kept: str, now: f64) {
                 // (as a build before this one kept them)
                 if files.len() == 0 { while next_of(mut fs) is .Some(f) { files.push(Attachment { name: text_at(f, "name"), media_type: text_at(f, "type"), data: text_at(f, "data") }) } }
             }
-            s.said.push(Said { id: text_at(x, "id"), ask: move ask, text: text_at(x, "text"), files: move files, stage: .Lost, chat: item_in(x, "chat"), at: now })
+            s.said.push(Said { waiting: flag_at(x, "waiting"), id: move id, ask: move ask, text: text_at(x, "text"), files: move files, stage: .Lost, chat: item_in(x, "chat"), at: now })
         }
     }
 }

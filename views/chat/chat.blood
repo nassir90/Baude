@@ -46,7 +46,7 @@ pub struct State {
     shapes: Map<str, f32> = Map.new<str, f32>()
     /// How long a film named in a chat is, in seconds, once it's been looked at.
     lengths: Map<str, f64> = Map.new<str, f64>()
-    asks: client.AskState = client.AskState {}
+    pub asks: client.AskState = client.AskState {}
     /// Where chats were left.
     left: Vec<Left> = []
     /// Calls asked to go to the background, till their hosts say so.
@@ -104,6 +104,9 @@ pub struct Seat {
     /// The boxes under questions' Other.
     owns: Vec<Own> = []
     turn: u64 = 0
+    /// What's opening and shutting in it, and the clock of its last frame.
+    folding: Vec<Folding> = []
+    clock: u64 = 0
     /// File names in it that are links, those its host is still to be heard of, and the rows that were looked at for them.
     names: kit.text.Names = kit.text.Names {}
     named: Vec<Named> = []
@@ -181,6 +184,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             // (the press is this page's own: what's round it never hears that the keys are here now)
             if a is .Down { .. } { s.seats[i].chat.pressed = true; if at.pane == 0 || at.pane >= views.work.THREADS { let w = s.window(at); s.windows[w].side_keys = true } else { s.activate(at, at.pane) } }
             let did = s.seats[i].chat.page.on(a, l)
+            if a is .Move { .. } | .Leave {
+                let on = s.seats[i].chat.page.on_link()
+                link_tip(mut s, i, on)
+            }
             if s.look.touch { tapped(mut s.seats[i].chat, a, did is .Nothing | .Menu { .. }) }
             if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), .In(at, .Chat(.Rest))) }
             let hangs = did is .Menu { .. }
@@ -344,13 +351,16 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
     let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
     let me = client.Item.of(host, chat)
     s.seats[i].chat.turn += 1
+    let l = s.areas.chat.look
     match what {
         .Fold | .Input => {
             let by = if cell_of(s, at, key) is .Some(n) { s.seats[i].chat.cells[n].by } else { 0 }
+            begin_fold(mut s.seats[i].chat, key, false, l)
             turn_over(mut s.seats[i].chat, if by == 0 { key } else { SHUT | (key & RUN) | by })
         }
         .File(nth) => file_pressed(mut s, at, key, nth)
         .Output => {
+            begin_fold(mut s.seats[i].chat, key, true, l)
             turn_over(mut s.seats[i].chat, key | OUT)
             if s.app.talk_at(host, chat) is .Some(t) { if key >= s.app.talks[t].talk.first { if s.app.talks[t].talk.call_at(key - s.app.talks[t].talk.first) is .Some(n) { s.app.printed_again(t, n) } } }
         }
@@ -396,6 +406,7 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
                 .Queued => {
                     if k >= s.seats[i].chat.around.queued.len() { return }
                     let id = s.seats[i].chat.around.queued[k].id.clone()
+                    if s.seats[i].chat.cells[n].tail != "" { s.app.cancel_send(id); return }
                     match what { .Drop => s.app.drop_queued(host, chat, id), .SendNow => s.app.send_now(host, chat, id), _ => s.app.take_back(host, chat, id) }
                 }
                 .Held => {
@@ -723,7 +734,7 @@ pub fn follow(mut s: views.Model, at: views.At, area: client.Area, host: str, ch
         s.seats[i].chat.clear = 0.25 + 0.75 * std.num.min<f32>(gone.to_f32() / SOON.to_f32(), 1.0)
     } else { s.seats[i].chat.bare = 0; s.seats[i].chat.clear = 0.0 }
     moved = s.seats[i].chat.clear != was || moved
-    if s.seats[i].chat.page.busy() { w.invalidate() }
+    if s.seats[i].chat.page.busy() || s.seats[i].chat.folding.len() > 0 { w.invalidate() }
     moved
 }
 
@@ -934,3 +945,7 @@ pub fn kept(mut s: views.Model, at: views.At, text: str) {
 }
 
 priv fn a_number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text)?) } catch { _ => .None } }
+
+pub fn holds_thumb(s: views.Model) -> bool {
+    s.kit.holds_thumb() || s.seats.any(|x| x.chat.on && x.chat.page.holds_thumb())
+}

@@ -139,6 +139,8 @@ fn dbs_came(mut s: views.Model, i: u64, seq: u64, what: str, r: client.Reply, ba
     if what == "rows" { if seq == s.areas.resources.frames[i].db.rows_seq { dbs_rows_came(mut s, i, a, wrong) }; return }
     if seq != s.areas.resources.frames[i].seq { return }
     s.areas.resources.frames[i].read()
+    // Retry an interrupted listing on rejoin. Leave database errors for the user.
+    s.areas.resources.frames[i].faulted = r.op == "lost"
     if what == "servers" {
         if a.missing.dep != "" || a.missing.name != "" { s.areas.resources.frames[i].db = Diagram {}; s.areas.resources.frames[i].missing(a.missing, words.window.database_schemas()); return }
         if wrong != "" { s.areas.resources.frames[i].status = wrong; return }

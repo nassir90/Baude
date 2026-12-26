@@ -128,7 +128,7 @@ priv fn page(s: Model, mut v: ui.View<Msg>) {
         kit.text(l, mut v, "did", "did ${s.did}", kit.TEXT, l.c.window_fg_color)
     }
     if s.page == "over" { over_page(s, mut v) }
-    kit.layer(l, s.kit, mut v, |what: str, mut m: kit.Menu<Msg>| menus(s, what, mut m), |move name: str, mut v: ui.View<Msg>| {
+    kit.layer(l, s.kit, mut v, ui.Insets.all(0.0), |what: str, mut m: kit.Menu<Msg>| menus(s, what, mut m), |move name: str, mut v: ui.View<Msg>| {
         if name == "usage" { v.spacer("in", .Fixed(24.0), .Fixed(1.0)); kit.text(l, mut v, "usage", "Usage unavailable for this sign-in", kit.TEXT, kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.55)) }
     })
 }

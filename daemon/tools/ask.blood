@@ -66,15 +66,22 @@ pub fn Answered.shown(a: Answered) -> str {
     daemon.copy.say("held_answer.nothing")
 }
 
+/// A clean exit with no new work after the last result has nothing to add.
+/// Keep an exit in the middle of a partial answer visible.
+fn Answered.clean_exit(a: Answered) -> bool {
+    a.exited == .Some(.Some(0)) && (a.said_so_far ?? "") == "" && !a.lost && a.why.is_none() && a.failed != .Some(true)
+}
+
 /// Whether it says nothing a waiter needs told: it ran out still working, or the turn ended saying nothing.
 pub fn Answered.quiet(a: Answered) -> bool {
-    a.asking.is_none() && a.words().is_none() && a.interrupted.is_none() && a.exited.is_none() && !a.lost && a.reason().is_none() && a.failed != .Some(true)
+    a.asking.is_none() && a.words().is_none() && a.interrupted.is_none() && (a.exited.is_none() || a.clean_exit()) && !a.lost && a.reason().is_none() && a.failed != .Some(true)
 }
 
 /// How the turn it says ended (finished, failed, stopped), or none if it hasn't.
 pub fn Answered.over(a: Answered) -> Option<str> {
     if a.answer is .Some(.Some(_)) { return .Some(if a.why.is_none() && a.failed == .Some(true) { "failed" } else { "finished" }) }
     if a.interrupted.is_some() { return .Some("stopped") }
+    if a.clean_exit() { return .None }
     if a.exited.is_some() || a.lost || a.why.is_some() { return .Some("failed") }
     .None
 }
@@ -194,8 +201,11 @@ fn read_turn(c: Call, mut ch: Channel, mut t: Turn) -> Option<Answered> needs { 
         if std.sys.Clock.now() > t.end { let a = so_far(t.session, t.told()); a.still_working = true; return .Some(a) }
         let of_this = daemon.js.text_in(m, "session") == t.session
         if is_op(m, "exited") && of_this {
+            // A deliberate stop isn't an answer to relay to the parent.
+            let exit = wire.Exited.read(daemon.cursor(m.encode()))
+            if t.followed && exit.stopped { return .Some(Answered { session: t.session.clone(), superseded: true }) }
             let a = so_far(t.session, t.told())
-            a.exited = .Some(daemon.js.opt_int(m, "code"))
+            a.exited = .Some(exit.code)
             return .Some(a)
         }
         if t.req.is_some() && req_of(m) == SAID {

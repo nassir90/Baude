@@ -93,3 +93,12 @@ test "on a phone the microphone moves nothing in the box: what's sent or stopped
     assert words_at(s, CHAT) == "" && views.voice.listens(s, CHAT) && s.app.outbox.sends.len() == 1
 }
 
+
+test "the first host to answer cannot take a restored new session draft" {
+    let s = joined()
+    let saved = "{\"drafts\":[{\"id\":\"new\",\"text\":\"workshop only\",\"target\":\"workshop\",\"folder\":\"/home/sam/lamp\"}]}"
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: "kept", host: "", op: "native", body: "{\"text\":${client.quoted(saved)}}" })
+    assert s.app.new_host == "workshop" && s.app.new_cwd == "/home/sam/lamp" && s.app.first_there == ""
+    views.composer.ending(mut s)
+    assert s.app.out.any(|o| o.kind is .Keep && o.data.contains("workshop") && o.data.contains("/home/sam/lamp"))
+}

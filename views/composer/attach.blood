@@ -271,8 +271,10 @@ pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f3
                         v.on_click(off(i))
                         glyph(l, mut v, .WindowClose, on_view(l, ink))
                     }
+                    kit.tip(l, s.kit, mut v, words.common.remove())
                     v.describe(0u8, "${words.common.remove()} ${f.name}")
                 }
+                if !picture { kit.tip(l, s.kit, mut v, f.name) }
             }
         }
     }

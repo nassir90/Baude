@@ -193,6 +193,29 @@ def _new_ids(g):
     return [i for i in (g.get("ask"), run.get("id"), g.get("id") if "runtime" in g else None, g.get("id") if "status" in g else None) if isinstance(i, str)]
 
 
+def _with_saved_usage(side, subscriptions):
+    """Rust only reports provider reads. Expect its saved windows as well when the cache is empty."""
+    path = side.data / "usage_seen.json"
+    seen = json.loads(path.read_text()) if path.exists() else {}
+    out = []
+    for row in subscriptions:
+        key = row["id"] or ("" if row["provider"] == "claude" else row["provider"])
+        windows = seen.get(key, {})
+        if windows and not row["usage"]:
+            last = round(max(v["seen"] for v in windows.values()))
+            usage = []
+            for name, v in sorted(windows.items()):
+                reset = v.get("resets")
+                over = reset is not None and reset <= time.time()
+                u = {"window": name, "percent": 0 if over else v["percent"], "read": last}
+                if reset and not over:
+                    u["resets"] = reset
+                usage.append(u)
+            row = {**row, "usage": usage}
+        out.append(row)
+    return out
+
+
 def _tools(t, chat, *calls, but=(), what=None, seconds=25):
     """Tools called one after another in a chat on both hosts: each (server, tool, input), its input made for a side where it's a function
     of what that side's earlier calls gave, or a list of each side's. What each gave, for each side; and compared, each ask's id as one."""
@@ -219,6 +242,10 @@ def _tools(t, chat, *calls, but=(), what=None, seconds=25):
             text = json.dumps(g)
             for i, name in asks[k].items(): text = text.replace(i, name)
             same.append(json.loads(text))
+        if tool == "subscriptions" and isinstance(same[0], list) and same[0] and not same[0][0]["error"]:
+            for host in same[0][0]["gave"][0]:
+                if "subscriptions" in host:
+                    host["subscriptions"] = _with_saved_usage(t.sides[0], host["subscriptions"])
         t.eq(f"{what or chat}: {tool} {json.dumps(given)[:60] if isinstance(given, dict) else ''}", *same, but=but)
         out.append(gave)
     return out
@@ -351,6 +378,7 @@ def on_a_subscription(t):
     for side, p, text in zip(t.sides, own, texts): (side.root / "bin/claude").write_text(text)
     seen = _tools(t, "juniper", ("mesh", "subscriptions", {}), but=["[].gave[][].subscriptions[]"])[0]
     plain = [[{k: "Work's" if v == work(side) else v for k, v in y.items() if k != "models"} for y in x[0]["subscriptions"]] for side, x in zip(t.sides, seen)]
+    plain[0] = _with_saved_usage(t.sides[0], plain[0])
     t.eq("subscriptions", *plain, but=["[].usage[].read"])
     if [u["percent"] for u in plain[1][0]["usage"]] != [97.4, 12]: t.bad.append(f"ours: what's used: {plain[1][0]}")
     said = _tools(t, "juniper", ("mesh", "start_session", [{"prompt": "Hello", "title": "Lamps", "account": work(side), "timeout_s": 20} for side in t.sides]), ("mesh", "start_session", {"prompt": "x", "account": "nobody"}))[0]

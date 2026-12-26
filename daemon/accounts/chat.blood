@@ -45,8 +45,8 @@ pub fn account_kept(mut h: daemon.Host, program: str, profile: str, move then: T
 priv fn runs(h: daemon.Host, place: u64) -> bool { if h.chats.all[place].agent is .Some(a) { !a.stopping } else { false } }
 
 /// A subscription's disabled: every chat on it stopped, and listed so.
-pub fn subscription_disabled(mut h: daemon.Host, key: str) needs { daemon.Here } {
-    let stopped: Vec<(str, str, str)> = []
+pub fn subscription_disabled(mut h: daemon.Host, key: str, reset: Option<f64>) needs { daemon.Here } {
+    let stopped: Vec<str> = []
     for i in h.chats.each() {
         if (subscription(h, i) ?? "\n") != key { continue }
         let id = h.chats.all[i].meta.id.clone()
@@ -56,12 +56,26 @@ pub fn subscription_disabled(mut h: daemon.Host, key: str) needs { daemon.Here }
             daemon.chats.save(mut h, id)
         }
         if !runs(h, i) { continue }
+        if reset.is_some() && h.chats.all[i].busy && h.chats.all[i].interrupted.is_none() {
+            let _ = keep_resume(mut h, i, reset)
+        }
         std.sys.Stdio.eprintln("baude-server: ${id}: its subscription's disabled: its agent stopped")
-        if h.chats.all[i].meta.spawned_by is .Some(parent) { stopped.push((id.clone(), title_of(h, i), parent.clone())) }
+        if h.chats.all[i].meta.spawned_by.clone() is .Some(parent) {
+            daemon.chats.stop_notified(mut h, parent, id)
+            if h.chats.all[i].busy && h.chats.all[i].interrupted.is_none() { stopped.push(id.clone()) }
+        }
         daemon.chats.stop(mut h, id)
     }
-    for (id, title, parent) in stopped { tell_parent(mut h, id, title, parent, daemon.copy.say_with("child_stopped.disabled", [("chat", daemon.copy.text(title))])) }
+    if reset.is_some() { resume_look(mut h) }
+    daemon.chats.stopped_children(mut h, stopped, if h.accounts.store.autooff.contains_str(key) { "limit" } else { "disabled" })
     h.changed()
+}
+
+/// The same restart time as the banner at the foot of the child chat.
+pub fn resume_line(at: f64, now: f64) -> str needs { std.sys.Clock } {
+    let day = civil(at, "%Y-%m-%d")
+    let time = civil(at, "%H:%M")
+    if day == civil(now, "%Y-%m-%d") { words.limit_resume.line(time) } else { words.limit_resume.line_day(day, time) }
 }
 
 priv fn title_of(h: daemon.Host, place: u64) -> str { h.chats.all[place].title() ?? words.common.untitled() }
@@ -132,7 +146,7 @@ pub fn claude_message(mut h: daemon.Host, id: str, m: std.json.Cursor) -> bool n
         return true
     }
     if kind == "_limit_reset" { if reset is .Some(at) { limit_said(mut h, i, at) }; return true }
-    if kind == "_codex_exhausted" { exhausted_said(mut h, i, usage_key("codex", daemon.text_at(m, "profile")), reset); return true }
+    if kind == "_codex_exhausted" { let _ = spent_now(mut h, usage_key("codex", daemon.text_at(m, "profile")), reset); return true }
     if kind == "_agy_models" { agy_models(mut h, daemon.text_at(m, "profile"), m); return true }
     // (the host's own: no watcher's told it)
     if kind == "_agy_usage" {
@@ -147,7 +161,7 @@ pub fn claude_message(mut h: daemon.Host, id: str, m: std.json.Cursor) -> bool n
         // (disabled only where its limits say every other family's used up too: chats on another go on)
         let key = usage_key("antigravity", daemon.text_at(m, "profile"))
         let limits: Vec<Limit> = if h.accounts.usage.get_view_str(key) is .Some(r) { r.limits.clone() } else { [] }
-        if all_families_exhausted(limits, daemon.text_at(m, "model")) { exhausted_said(mut h, i, key, reset) }
+        if all_families_exhausted(limits, daemon.text_at(m, "model")) { let _ = spent_now(mut h, key, reset) }
         return true
     }
     if kind == "system" {
@@ -177,7 +191,7 @@ pub fn claude_message(mut h: daemon.Host, id: str, m: std.json.Cursor) -> bool n
             if writes.len() > 0 { change(mut h, move writes, .Nothing) }
         }
     }
-    if claude_limit(m) is .Some(at) { limit_said(mut h, i, at) }
+    let refused_until = claude_limit(m)
     if kind == "rate_limit_event" {
         if daemon.node_at(m, "rate_limit_info") is .Some(info) {
             let key = usage_key("claude", profile)
@@ -186,19 +200,19 @@ pub fn claude_message(mut h: daemon.Host, id: str, m: std.json.Cursor) -> bool n
                 h.accounts.seen.note(key, said.found, h.now)
                 keep_seen(mut h)
             }
-            if said.spent { exhausted_said(mut h, i, key, h.accounts.limit_resets.get_cloned_str(id)) }
+            if said.spent {
+                let till = if refused_until.is_some() { refused_until } else { h.accounts.limit_resets.get_cloned_str(id) }
+                let _ = spent_now(mut h, key, till)
+            }
         }
+    }
+    if refused_until is .Some(at) {
+        // A disabled subscription has already told the parent why and when.
+        if h.accounts.store.disabled(usage_key("claude", profile)) { h.accounts.limit_resets.insert(id.clone(), at) }
+        else { limit_said(mut h, i, at) }
     }
     heard(mut h, id, m)
     false
-}
-
-/// A chat's agent says a subscription's used up. If that disables it: the chat's agent and every other chat's on it
-/// stopped, and this one carried on once the limit resets, as it's what the limit stopped.
-priv fn exhausted_said(mut h: daemon.Host, place: u64, key: str, reset: Option<f64>) needs { daemon.Here } {
-    if !spent_now(mut h, key, reset) { return }
-    if (subscription(h, place) ?? "\n") != key { return }
-    if !resume_keep(mut h, place, reset) && !resume_wanted(h, place) { resume_drop(mut h, place) }
 }
 
 // Onto another account

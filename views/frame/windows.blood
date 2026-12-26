@@ -80,6 +80,8 @@ fn Model.window_for(mut s: Model, n: u32) -> u32 {
 /// Shows what a notification was about, in the window that came to the front (0: whichever's first): a chat, or `area: "inbox"` one of the Inbox's.
 pub fn Model.open_from(mut s: Model, n: u32, area: str, host: str, id: str) {
     let at = At { window: s.window_for(if n != 0 { n } else { s.windows[0].id }) }
+    // (a menu that was open isn't over what's asked for)
+    s.kit.dropped()
     if area == "inbox" { s.show(at, Page { area: .Inbox, host: host.clone(), id: id.clone() }); return }
     // (Record reads a chat in a tab of its own, and Meta's is beside the notes)
     if s.record { if id == s.app.meta.chat { s.show_side(at, Page.of(.Meta)) } else { views.record.read_chat(mut s, at, host, id) }; return }

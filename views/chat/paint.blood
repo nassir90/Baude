@@ -33,7 +33,9 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
     let part: Option<look.Part> = if l.skin.on { part_of(c.kind) } else { .None }
     let worn = if part is .Some(p) { kit.grounded(l, p) } else { false }
     let top = seat.page.top_of(i)
-    for b in c.bits {
+    for j in 0..c.bits.len() {
+        if c.sects.any(|x| x.bits.any(|k| k == j)) { continue }
+        let b = c.bits[j]
         if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 {
             if b.at == c.box && worn { if part is .Some(p) { if l.worn(p) is .Some(d) { ground = d.rest.on(ground) } } }
             else if b.at == c.box && b.fill.a > 0.0 { ground = look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) }
@@ -51,8 +53,24 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
             _ => {}
         }
     }
-    for k in 0..seat.page.rows[i].parts.len() { seat.page.part(mut v, l, i, k) }
-    written(s, at, seat, i, l, ground, mut v)
+    for k in 0..seat.page.rows[i].parts.len() { if !c.sects.any(|x| x.parts.any(|j| j == k)) { seat.page.part(mut v, l, i, k) } }
+    if c.sects.len() == 0 { written(s, at, seat, i, l, ground, mut v) }
+    // What's coming out or going in, cut where it's got to.
+    for n in 0..c.sects.len() {
+        if c.sects[n].shown <= 0.0 { continue }
+        let cut = v.style(ui.Style { clip_children: true })
+        v.stack_at("fold", n, ui.Box { w: .Fixed(seat.page.w), h: .Fixed(c.sects[n].y0 + c.sects[n].shown), style: cut }) { mut v =>
+            v.stack("whole", ui.Box { w: .Fixed(seat.page.w), h: .Fixed(c.sects[n].y1) }) { mut v =>
+                for j in c.sects[n].bits {
+                    let b = c.bits[j]
+                    if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 { continue }
+                    if b.what is .Box { let _ = v.paint_rect(ui.PaintRect { at: b.at, fill: look.mix(ground, b.fill.with_alpha(1.0), b.fill.a), radius: if b.radius >= 8.0 { l.card(b.radius) } else { b.radius }, border_w: if b.border.a > 0.0 { 1.0 } else { 0.0 }, border_color: look.mix(ground, b.border.with_alpha(1.0), b.border.a) }) }
+                    else if b.what is .Words { write(mut v, l, b, b.at, look.mix(ground, b.color.with_alpha(1.0), b.color.a)) }
+                }
+                for k in c.sects[n].parts { seat.page.part(mut v, l, i, k) }
+            }
+        }
+    }
     // (a finger's over nothing: what it tapped)
     let over = if l.touch { seat.tapped == key } else { seat.page.under_pointer() is .Some(r) && r == i }
     for k in 0..c.bits.len() {
@@ -62,9 +80,13 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
             .Button => {
                 // (one that's only there under the pointer comes and goes by degrees, and is pressed only while it's meant to be there)
                 let there = if !b.shy { 1.0 } else { v.spring("shy ${k}", if over { 1.0 } else { 0.0 }, COMES) }
-                if there > 0.01 { press(s, mut v, l, at, key, k, b, ground, (b.act is .Fold | .Input) && c.open || b.act is .Output && c.open_out, there, !b.shy || over) }
+                if there > 0.01 { press(s, mut v, l, at, key, k, b, c.about, ground, (b.act is .Fold | .Input) && c.open && !c.shuts || b.act is .Output && c.open_out && !c.shuts_out, there, !b.shy || over) }
             }
             .Face => place(mut v, k, b.at) { mut v => if b.color.a > 0.0 { kit.person(l, s.kit, mut v, "face", b.text, b.color, b.at.w, b.tip) } else { kit.face(l, s.kit, mut v, "face", b.text, b.at.w, b.tip) } }
+            .Hint => place(mut v, k, b.at) { mut v =>
+                v.rect("hint", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h) })
+                kit.tip(l, s.kit, mut v, b.tip)
+            }
             .Spin => place(mut v, k, b.at) { mut v => if !kit.working_mark(l, s.kit, mut v, "turning", b.at.w / l.icons, s.now()) { kit.spinner(l, s.kit, mut v, "turning", b.at.w / l.icons, look.mix(ground, b.color.with_alpha(1.0), b.color.a)) } }
             .Picture => if b.act is .Picture(m) {
                 if m < c.shows.len() && c.shows[m].path != "" { place(mut v, k, b.at) { mut v => tile(s, mut v, l, at, c.shows[m], seat.host, b, key, m, ground) } }
@@ -75,8 +97,7 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
             .Field => if b.act is .Code {
                 place(mut v, 100000, b.at) { mut v =>
                     let style = v.style(ui.Style {
-                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(if seat.code == "" { look.mix(ground, l.c.view_fg_color, 0.55) } else { l.c.view_fg_color }), radius: b.radius, border_w: 1.0
-                        border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a)), pad: ui.Insets.xy(8.0, (b.at.h - l.line(BODY)) / 2.0)
+                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(if seat.code == "" { look.mix(ground, l.c.view_fg_color, 0.55) } else { l.c.view_fg_color }), radius: b.radius, pad: ui.Insets.xy(8.0, (b.at.h - l.line(BODY)) / 2.0)
                     })
                     v.field("own", b.tip, seat.code, ui.FieldSpec { h: .Fixed(b.at.h), font: .Some(l.font(BODY)), style }, { move t => .In(at, .Chat(.Coded(move t))) })
                     v.on_key(.Enter, ui.Mods {}, .In(at, .Chat(.Do(key, .CodeGo))))
@@ -84,8 +105,7 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
             } else if b.act is .Other { question } {
                 place(mut v, 100000 + question, b.at) { mut v =>
                     let style = v.style(ui.Style {
-                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(l.c.view_fg_color), radius: b.radius, border_w: 1.0
-                        border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a))
+                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(l.c.view_fg_color), radius: b.radius
                     })
                     v.stack("around", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h), style }) { mut v =>
                         if own_at(seat, key, question) is .Some(n) { seat.owns[n].e.draw(mut v, l, "own", words.asks.own_answer(), { move e => .In(at, .Chat(.Own(key, question, move e))) }) }
@@ -152,7 +172,7 @@ fn place(mut v: ui.View<views.Msg>, k: u64, at: ui.Rect, body: |mut ui.View<view
 
 const COMES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.15, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.15, bounce: 0.0 } }
 
-fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, key: u64, k: u64, b: Bit, ground: ui.Color, open: bool, there: f32 = 1.0, takes: bool = true) {
+fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, key: u64, k: u64, b: Bit, about: str, ground: ui.Color, open: bool, there: f32 = 1.0, takes: bool = true) {
     let hover = b.hover
     // (nothing typed for Continue to send yet)
     let off = b.off || b.act is .CodeGo && s.seats[s.seat(at)].chat.code.trim() == ""
@@ -169,7 +189,14 @@ fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, 
             if !bare {
                 let w = l.wide(b.text, b.size, b.face)
                 let r = ui.Rect.new((b.at.w - w) / 2.0, 0.0, w, b.at.h)
-                write(mut v, l, b, r, ink)
+                let on = b.tells is .LinedOver | .Lit | .LinedLit && !off && !l.touch && v.hover_within(v.scope_id())
+                let shade = if b.tells is .Lit | .LinedLit && on { look.mix(ground, b.color.with_alpha(1.0), 1.0) } else { ink }
+                write(mut v, l, b, r, shade)
+                if b.tells is .Lined | .LinedLit || b.tells is .LinedOver && on {
+                    // (where prose has the line under a link)
+                    let y = std.f32.round((b.at.h / 2.0 + b.size * l.text * 0.52) * 2.0) / 2.0
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, y, w, 1.0), fill: shade })
+                }
             }
             let name = if b.face == look.ICONS || bare { b.tip.clone() } else { b.text.clone() }
             v.describe(if open { ui.EXPANDED } else { 0u8 }, name)
@@ -177,6 +204,7 @@ fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, 
             if off { kit.unlit(mut v, name) }
         }
         // (what a node hears itself is said once it's closed)
+        if b.act is .Link { kit.opens(s.kit, mut v, views.frame.link(at, about), .Pointer) }
         if b.act is .Circumvent && !b.off { kit.opens(s.kit, mut v, views.menu(at, .Chat, HAND, "${key}"), .Button) }
     }
 }

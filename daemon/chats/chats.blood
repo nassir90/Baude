@@ -259,13 +259,21 @@ pub fn keeps(h: daemon.Host) -> bool { false }
 
 /// The host's ending: what it runs is told to end.
 pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    let stopped: Vec<str> = []
     for id in h.chats.ids() {
         let .Some(i) = h.chats.at(id) else { continue }
         if h.chats.all[i].agent is .None { continue }
         if h.chats.all[i].busy || h.chats.all[i].asks.len() > 0 { h.chats.all[i].meta.cut = .Some(h.now) }
+        if h.chats.all[i].runs() && h.chats.all[i].busy && h.chats.all[i].interrupted.is_none() {
+            if h.chats.all[i].meta.spawned_by.clone() is .Some(parent) {
+                stop_notified(mut h, parent, id)
+                stopped.push(id.clone())
+            }
+        }
         end_agent(mut h, id, true, false)
         save(mut h, id)
     }
+    stopped_children(mut h, stopped, "restart")
 }
 
 /// Whose a chat is, and whom it's shared with.

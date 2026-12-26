@@ -358,10 +358,22 @@ def held_menus(p):
         expect(named(p, new), "Cancel trashed it")
     with each("P351-1 a group"):
         h.list()
-        p.row("Release 2.4")
-        p.settle(0.4, 5)
-        h.hold(p.row("Release 2.4"))
-        p.see("Rename", 4)
+        # (one made here: a host's own can't be renamed. The groups are in their own list, not headings among the chats)
+        shelf = p.fresh("Shelf")
+        h.hold(p.row(p.spare()))
+        h.tap(p.see("=Move to Group", 4, kind="text"))
+        h.tap(p.see("=New Group", 4, kind="text"))
+        p.until(lambda f: f.field, "a box for its name", 5)
+        p.type(shelf)
+        h.tap(p.see("=Create", kind="control"))
+        p.gone("=Create", 4)
+        h.tap(p.see("=All groups", 5))
+        p.see("Search groups", 5)
+        p.settle(0.3, 4)
+        p.type(shelf)
+        h.hold(p.until(lambda f: next((l for l in reversed(f.lines) if tidy(l.text) == shelf and l.rect.x < 200 and not (f.field and l.rect.meets(f.field.rect))), None), "it in the groups", 5))
+        p.see("=Rename Group", 4, kind="text")
+        p.see("=Delete Group", 1, kind="text")
         h.back()
     each.end()
 
@@ -1234,3 +1246,137 @@ def meta_rotated_by_finger(p):
     expect(first not in p.now.all, "the one before is still on the page")
     a, b = told(first), told(second)
     expect(len(a) == 1 and len(b) == 1 and a != b, f"its host has the first in {a}, the second in {b}")
+
+
+@finger("4-76", own=True, s=90)
+def forward_while_away(p):
+    "On a phone, a note to a Bot whose host goes away stays in Forward for another try"
+    from checks.proven import attic_lost, attic_back
+    from checks.inbox import willow_told
+    h = Finger(p)
+    title, ask, _ = raise_(p)
+    in_inbox(p, h, title)
+    h.tap("Forward…")
+    h.tap(p.see("Search Bots", role="field"))
+    p.type("Willow")
+    p.settle(0.3, 5)
+    h.tap(p.see("=Willow", kind="text", last=True))
+    h.tap(p.see("Add a message", role="field"))
+    note = p.fresh("Bring the lamps")
+    p.type(note)
+    p.see(note)
+    attic_lost(p)
+    try:
+        p.rest(4)
+        h.tap(p.see("=Forward", kind="control"))
+        p.rest(0.8)
+        expect(any(c.role == "field" and note in str(c.value) for c in p.now.controls), "the unsent note disappeared")
+    finally:
+        attic_back(p)
+    p.rest(5)
+    h.tap(p.see("=Forward", kind="control"))
+    willow_told(p, ask, title, note)
+
+
+@finger("6-185", own=True, s=90)
+def phone_reply_cut(p):
+    "An answer sent offline stays visible and goes once when the connection returns, without another tap"
+    from checks.phone import cut, mend
+    from checks.inbox import said_once
+    h = Finger(p)
+    title, ask, _ = raise_(p)
+    in_inbox(p, h, title)
+    h.tap(p.see("Answer this in words", role="field"))
+    p.type("Before")
+    cut(p)
+    try:
+        p.rest(2)
+        p.type(" and after")
+        words = p.see("Before and after", kind="text")
+        send = next(c for c in p.now.controls if c.role == "button" and c.rect.x > 320 and abs(c.rect.cy - words.rect.cy) < 12)
+        h.tap(send)
+        p.rest(1)
+        p.shot(f"ask-offline-{p.name}.png")
+        p.see("Before and after")
+        expect(not any(c.role == "field" and "Before and after" in str(c.value) for c in p.now.controls),
+               "Send left the offline answer in the field")
+    finally:
+        mend(p)
+    said_once(p, ask, "Before and after", 30)
+
+
+@finger("3-73", own=True, s=80)
+def phone_task_switch(p):
+    "A task can be opened, changed and returned to on a phone over a slow link"
+    from checks.tasks import made
+    h = Finger(p)
+    h.open("Juniper")
+    p.key_of_chat = "juniper"
+    name = made(p)
+    p.rig.link("near", "slow")
+    try:
+        side(p, h, "=Tasks")
+        h.tap(p.see(name, 10, kind="text"))
+        p.see("Triggers", 8)
+        p.settle(0.4, 5)
+        fits(p, "the task")
+        p.shot(f"task-phone-{p.name}.png")
+        h.tap(p.see("Notify on failure", kind="control"))
+        with contextlib.closing(p.rig.host()) as host:
+            def saved(f):
+                return any(t["name"] == name and t.get("notify_failure") is False
+                           for t in host.ask("tasks", session=p.rig.ids["juniper"])["tasks"])
+            p.until(saved, "the switch saved", 10)
+        h.back()
+        p.until(lambda f: f.has(name) and not f.has("Triggers"), "back to the task list", 6)
+    finally:
+        p.rig.link("near", "ok")
+
+
+@finger("5-76", own=True, s=90)
+def notebook_offline(p):
+    "An edit made in Memory during a cut stays on the page and reaches the Bot once after reconnecting"
+    from checks.memory import on_disk
+    from checks.phone import cut, mend
+    h = Finger(p)
+    h.open("Juniper")
+    side(p, h, "=Memory")
+    p.see("I look after the lamps", 8, kind="text")
+    p.settle(0.4, 5)
+    h.tap(p.see("I look after the lamps", kind="text"))
+    p.key("end")
+    cut(p)
+    words = p.fresh("Trim them")
+    try:
+        p.rest(2)
+        p.type(" " + words)
+        p.rest(2)
+        p.see(words)
+        p.shot(f"notebook-offline-{p.name}.png")
+    finally:
+        mend(p)
+    on_disk(p, lambda t: t.count(words) == 1, "the offline change didn't reach the notebook once", 25)
+    p.see(words)
+
+
+@finger(own=True, s=90)
+def ask_rotated(p):
+    "An opened ask keeps its reply visible with the keyboard up, sideways and back at double text size"
+    from checks.settings import another_writes
+    h = Finger(p)
+    title, ask, _ = raise_(p)
+    in_inbox(p, h, title)
+    h.tap(p.see(title, 5, kind="text", inside=Rect(0, 190, 390, 500)))
+    p.until(lambda f: not f.find("Search the Inbox", role="field"), "its own page", 5)
+    another_writes(p, {"text_scale": 2.0})
+    p.rest(1)
+    h.tap(p.see("Answer this in words", role="field"))
+    p.type("Both lamps")
+    for w, height in ((390, 440), (844, 390), (390, 844)):
+        p.resize(w, height)
+        p.rest(0.7)
+        p.shot(f"ask-{w}-{height}-{p.name}.png")
+        field = p.until(lambda f: next((c for c in f.controls if c.role == "field" and "Both lamps" in str(c.value)), None), "the unsent reply")
+        expect(field.rect.bottom <= height and field.seen.h >= field.rect.h - 1, f"reply clipped at {w} by {height}: {field}")
+    h.back()
+    p.see("Search the Inbox", 6, role="field")

@@ -103,10 +103,11 @@ pub struct State {
     modes: Vec<ModeAsked> = []
     refused: Vec<ModeRefused> = []
     serial: u64 = 0
-    /// What ☰ says of the subscription it's about.
-    spent: Option<Spent> = .None
-    /// The least its row is tall while ☰ is open: no row under it moves from beneath a pointer as the answer comes.
-    held: f32 = 0.0
+    /// Each subscription's limits as they were last read, whether what's kept of them is asked for and has come, and what ☰ says of its own.
+    spent: Vec<Spent> = []
+    limits_asked: bool = false
+    limits_read: bool = false
+    told: Option<Told> = .None
     /// The hosts that are to restart, each said once (restarts.blood).
     waits: Vec<Wait> = []
 }
@@ -305,7 +306,12 @@ fn home(mut s: views.Model, at: views.At) {
         let pane = views.At { window: at.window }
         let page = s.side_page(pane)
         if views.offer(mut s, pane, page, .Back) { return }
-    } else if !s.windows[w].at_home && !(s.here(views.At { window: at.window, pane: s.windows[w].now() }).area is .Chat) && s.press(at, .Back) { return }
+    } else if !s.windows[w].at_home {
+        let pane = views.At { window: at.window, pane: s.windows[w].now() }
+        if s.here(pane).area is .Chat {
+            if s.seated(pane) && views.palette.find_height(s, pane) > 0.0 { views.palette.shut_find(mut s, pane); return }
+        } else if s.press(at, .Back) { return }
+    }
     let before = s.sight(w)
     if s.windows[w].at_side() { s.windows[w].in_side = false } else { s.windows[w].at_home = true }
     s.seen_after(w, before)
@@ -507,9 +513,12 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if s.app.wedge_said(r) { s.touch(.Composer); return }
     if r.tag.starts_with("set ") { set_answered(mut s, r) }
     else if r.tag.starts_with("usage ") { usage_answered(mut s, r) }
+    else if r.tag == "limits" { limits_came(mut s, r) }
     else if r.tag == "accounts" {
         // A host that knows of none has none to pick.
         if r.op != "lost" { s.areas.frame.accounts.insert(r.host.clone(), if r.error == "" { wire.AccountsReply.read(std.json.Cursor.new(r.body)) } else { wire.AccountsReply {} }) }
+        usage_settle(mut s)
+        foresee_usage(mut s)
     } else if r.tag.starts_with("account ") {
         let parts = r.tag.splitn(" ", 3)
         if parts.len() < 3 { return }
@@ -531,7 +540,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     match h.op {
         // (what the hosts had when they were last here)
         "recalled" => learn_models(mut s)
-        "joined" => { learn_models(mut s); ask_accounts(mut s, h.host) }
+        "joined" => { read_limits(mut s); learn_models(mut s); ask_accounts(mut s, h.host) }
         "sessions" => {
             if client.node_at(std.json.Cursor.new(h.body), "server") is .Some(_) { learn_models(mut s) }
             listed(mut s, h.host)

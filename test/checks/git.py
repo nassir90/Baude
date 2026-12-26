@@ -49,9 +49,22 @@ def branches_picked(p):
     expect(y("=main") < y("slow-clock") < y("wall-colour"), "the chat's own aren't first")
     p.type("wall")
     p.until(lambda f: f.find("wall-colour", kind="text", inside=at) and not f.find("quieter-tick", kind="text", inside=at), "only what was typed", 3)
+    p.settle(0.25, 3)  # The filtered row has moved up to the top of the menu.
     tap(p, at, "wall-colour")
-    p.key("esc")
+    p.gone("Search branches", kind="text", inside=at)
     p.until(lambda f: f.find("wall-colour", kind="text", inside=head) and not f.find("Not pushed yet", kind="text", inside=at), "that branch alone", 6)
+    p.press(p.see("wall-colour", kind="text", inside=head).rect)
+    menu = Rect(at.x, head.bottom, at.w, at.bottom - head.bottom)
+    def branch(name, where):
+        return p.until(lambda f: next((t.rect for t in f.texts if t.text.startswith(name) and t.rect.meets(where)), None), name, 6)
+    p.press(branch("slow-clock", menu), mods="shift")
+    branch("+1", head)
+    p.see("slow-clock", 6, kind="text", inside=head)
+    p.shot(f"git-branches-{'light' if p.light else 'dark'}.png")
+    p.settle(0.25, 3)
+    p.press(branch("slow-clock", menu), mods="cmd")
+    p.until(lambda f: f.find("wall-colour", kind="text", inside=head) and not f.find("+1", kind="text", inside=head), "only the first branch again", 6)
+    p.key("esc")
 
 
 @check("1-90", ways=(DARK,), own=True, s=70, web=True)
@@ -264,7 +277,9 @@ def pulls_listed(p):
     p.see("Couldn't fetch", 15)
     p.settle(0.5, 6)
     expect(first(p.now) == was, f"the list moved over a refresh: {was} is {first(p.now)}")
-    p.press(tag_of(p.now, 40, at)[-1].rect)
+    # The same number can be repeated on a row clipped by the dock divider.
+    tip = p.see("Not pushed yet", kind="text", inside=at).rect
+    p.press(next(t.rect for t in tag_of(p.now, 40, at) if 0 < tip.y - t.rect.y < 40))
     p.until(lambda f: "Six degrees a minute." in f.words(at), "what it says", 6)
 
 

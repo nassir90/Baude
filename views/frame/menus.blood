@@ -129,7 +129,7 @@ priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     m.main = true
     m.hang = .Middle
     // (a phone has no keys for these)
-    if s.look.touch && w.room.w < NARROW && chat {
+    if s.look.touch && chat {
         m.item(words.find.placeholder(), msg(at, .Key(.Find)))
         m.item(words.transcript_search.title(), msg(at, .Key(.Transcripts)))
         m.line()
@@ -220,7 +220,7 @@ priv fn usage_wide(s: views.Model, at: views.At) -> f32 { std.num.min<f32>(300.0
 
 /// The usage row's height: the subscription's name, and its limits' lines and bars; 0 where there's none to show.
 fn usage_h(s: views.Model, at: views.At) -> f32 {
-    if usage(s, at) is .Some(u) { std.num.max<f32>(u.tall(s.look), s.areas.frame.held) } else { 0.0 }
+    if usage(s, at) is .Some(u) { u.tall(s.look) } else { 0.0 }
 }
 
 /// A row the frame draws in a menu itself.

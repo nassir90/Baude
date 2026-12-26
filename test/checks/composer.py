@@ -1262,3 +1262,54 @@ def model_gone(p):
         p.until(lambda f: p.box.value == "", "it sent", 5)
     finally:
         web.shutdown()
+
+
+@check("6-24", "6-25", web=True)
+def names_after_spaces(p):
+    "A nonbreaking space or an ideographic space also starts a word"
+    p.mine()
+    p.press(p.box)
+    p.type("see\u00a0@lamp.p")
+    p.see("=lamp.py", 6, kind="control")
+    p.key("tab")
+    reads(p, "see\u00a0@lamp.py ")
+    p.type("then\u3000/comp")
+    p.see("/compact", kind="control")
+    p.key("tab")
+    reads(p, "see\u00a0@lamp.py then\u3000/compact ")
+
+
+@check("6-22", ways=(DARK, LIGHT))
+def chip_tips(p):
+    "A shortened attachment name shows in full on hover and its cross says Remove"
+    p.mine()
+    TMP.mkdir(parents=True, exist_ok=True)
+    note = TMP / "blueprints for the workshop lamp.pdf"
+    note.write_bytes(b"%PDF-1.4\n%made up\n")
+    p.press(p.box)
+    p.verb(f"dropfiles Message <- {note}")
+    cross = p.see("Remove " + note.name, 5)
+    p.hover(cross)
+    p.see("=Remove", 4, kind="text")
+    p.hover((cross.rect.x - 25, cross.rect.cy))
+    p.show(note.name, 4)
+
+
+@check("6-25", "6-27", web=True)
+def chat_and_bot_names(p):
+    "Pick a Bot and a chat with spaces, then send both names intact"
+    p.mine()
+    p.press(p.box)
+    tag = p.fresh("ask")
+    p.type(tag + " @junip")
+    p.see("=Juniper", 6, kind="control", inside=p.pane)
+    p.shot(f"bot-list-{p.name}.png")
+    p.key("tab")
+    reads(p, tag + " @Juniper ")
+    p.type("about @repaint the hands")
+    p.see("=Repaint the hands", 6, kind="control", inside=p.pane)
+    p.key("tab")
+    message = tag + " @Juniper about @{Repaint the hands}"
+    reads(p, message + " ")
+    p.key("cmd+enter")
+    p.until(lambda f: p.host_has(message) == 1, "both names in the same message", 12)

@@ -839,3 +839,30 @@ test "three stars are bold and slanted, and none of them is left to be seen" {
     for m in kit.edit.marks(t, lines[0]) { match m.kind { .Bold => out.push("b:${t[m.from..m.to]} "), .Italic => out.push("i:${t[m.from..m.to]} "), _ => {} } }
     assert out == "b:***both of it*** i:***both of it*** b:**one** i:*two* "
 }
+
+/// How tall a message box of ten rows is with `text` in it.
+fn ten_rows(text: str) -> f32 {
+    let e = box("", CHAT)
+    e.shape.chat = true
+    e.shape.signs = .OnLine
+    e.shape.most = 220.0
+    e.shape.rows = 10
+    e.set(text)
+    e.fit(l())
+    e.laid.height
+}
+
+test "a message box shows ten rows as tall as they're drawn before it scrolls: headings make it taller, plain lines don't" {
+    let (plain, heads) = ("a\n".repeat(30), "# Large\n".repeat(30))
+    let ten = ten_rows("${"a\n".repeat(9)}a")
+    assert (ten_rows(plain) - ten).abs() < 1.0 && ten_rows("${"a\n".repeat(8)}a") < ten - 10.0
+    assert ten_rows(heads) > ten_rows(plain) * 1.15 && ten_rows(heads) <= 440.0
+}
+
+test "Android Backspace in a terminal never types a box's replacement command" {
+    let r = ui.Rect.new(0.0, 0.0, 1.0, 20.0)
+    let t = kit.Typing { id: ui.Id.root(), at: r, other: r, rev: 0, size: 0, base: 0, text: "", from: 0, to: 0, mark_from: 0, mark_to: 0, spell: false, masked: true, raw: true, lines: false }
+    assert t.typed("ax", 2, 2, "a", 1, 1) == .ReplaceKeys { back: 1, text: "" }
+    assert t.typed("aéx", 4, 4, "ab", 2, 2) == .ReplaceKeys { back: 2, text: "b" }
+    assert t.typed("a", 1, 1, "ab", 2, 2) == .Text { text: "b" }
+}

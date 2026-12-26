@@ -159,7 +159,6 @@ fn Disk.wrote(mut d: Disk, bad: Vec<(u64, str)>) -> Vec<u64> {
         for m in d.flying[b.0].musts { out.push(m.0); d.failed.push((m.0, m.1.replace(ITS_WORDS, said[1..said.len - 1]))) }
     }
     d.flying.clear()
-    while d.failed.len() > 256 { let _ = d.failed.try_remove(0) }
     out
 }
 
@@ -204,7 +203,7 @@ fn put_line(path: str, line: str, mut w: Written) -> str needs { Away } {
     if !later {
         try { std.sys.Fs.make_dir_all(parent(path))?; add_line(path, line)?; return "" } catch { e => {
             if !full(e) { return unwritten(path, e) }
-            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not added to (kept in memory)") }
+            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not added to (${no_room(e, path)}; kept in memory)") }
         } }
     }
     w.short.push(Short { path: path.clone(), bytes: std.bytes.of_str(line).view_of().to_vec(), line: true })

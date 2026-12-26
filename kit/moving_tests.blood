@@ -1,0 +1,30 @@
+namespace kit
+
+@derive(Copy, Eq)
+enum FilmTest { Done }
+
+test "uploading unseen frames cannot keep a movie alive" {
+    let p = Pictures { plays: true }
+    let scene = ui.Scene.open<FilmTest>(64, 160.0, 100.0)
+    let window = scene.slab.v.window
+    p.put("movie", [0, 0, 0, 0, 102, 116, 121, 112, 0, 0, 0, 0])
+    p.sought("1|1|true|movie", window)
+    let starts = p.to_begin()
+    assert starts.len() == 1
+    let n = starts[0].slot
+    let bytes: Vec<u8> = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 20, 30, 255]
+    bytes[0] = (n & 255).to_u8()
+    bytes[1] = ((n >> 8) & 255).to_u8()
+    bytes[2] = ((n >> 16) & 255).to_u8()
+    bytes[3] = (n >> 24).to_u8()
+    for t in [1u64, 1000000001u64, 2000000001u64] {
+        p.frame(bytes.view_of())
+        assert p.moved_up(scene, t, |_old: ui.ImageId, _rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { ui.ImageId { raw: 7 } })
+        if t < 2000000001 { assert p.to_stop().len() == 0 }
+    }
+    let stops = p.to_stop()
+    assert stops.len() == 1 && stops[0] == n
+    assert p.to_stop().len() == 0
+    p.frame(bytes.view_of())
+    assert p.made.len() == 0
+}

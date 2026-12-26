@@ -86,6 +86,19 @@ priv fn on_waits(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     h.reply_line(who, answer("waits_on", id).finish())
 }
 
+/// The host is telling this parent why its child stopped. Its notification
+/// wait mustn't also report the resulting process exit as a failure.
+pub fn stop_notified(mut h: daemon.Host, parent: str, child: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(parent) else { return }
+    let here = h.id.clone()
+    let waits = [w.clone() for w in h.chats.all[i].meta.waits_on if w.notify && w.chat == child && (w.host ?? here) == here]
+    for w in waits {
+        let _ = unfollow(mut h, parent, w)
+        h.chats.all[i].meta.waits_on.retain(|x| !x.same(w))
+    }
+    if waits.len() > 0 { save(mut h, parent) }
+}
+
 /// Not followed any more; whether it was.
 priv fn unfollow(mut h: daemon.Host, id: str, w: Wait) -> bool {
     let .Some(at) = h.chats.following.find_index(|f| f.chat == id && f.wait.same(w)) else { return false }

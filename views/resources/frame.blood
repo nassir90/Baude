@@ -55,6 +55,7 @@ pub enum Ev {
     Lines(kit.lines.Act)
     /// A tab of the dock, by number.
     Tab(u64)
+    Strip(f32, f32, f32)
     TabShut(u64)
     Follow
     Wrap
@@ -138,6 +139,7 @@ pub struct Frame {
     extra: str = ""
     details: Option<Details> = .None
     dock: Vec<DockTab> = []
+    strip_start: Option<f32> = .None
     on: u64 = 0
     /// A read's number: an older one's answer is dropped.
     seq: u64 = 0
@@ -285,6 +287,7 @@ fn shut_tab(mut s: views.Model, i: u64, n: u64) {
     let .Some(k) = s.areas.resources.frames[i].dock.find_index(|t| t.n == n) else { return }
     let .Some(t) = s.areas.resources.frames[i].dock.try_remove(k) else { return }
     if t.shell == 0 { s.app.end_alone("log${t.n}") } else { views.terminal.stop(mut s, t.shell) }
+    s.areas.resources.frames[i].strip_start = .None
     let left = s.areas.resources.frames[i].dock.len()
     if s.areas.resources.frames[i].on == n && left > 0 { s.areas.resources.frames[i].on = s.areas.resources.frames[i].dock[if k > 0 { std.num.min<u64>(k - 1, left - 1) } else { 0 }].n }
     // (Escape still reaches it)
@@ -300,6 +303,7 @@ fn dock(mut s: views.Model, i: u64, key: str, title: str, tip: str, shell: u64, 
     s.areas.resources.made += 1
     let n = s.areas.resources.made
     s.areas.resources.frames[i].dock.push(DockTab { n, key: key.clone(), title: title.clone(), tip: tip.clone(), state: state.clone(), shell })
+    s.areas.resources.frames[i].strip_start = .None
     s.areas.resources.frames[i].on = n
     n
 }
@@ -514,7 +518,7 @@ priv fn measured(mut s: views.Model, i: u64, mut w: ui.Scene<views.Msg>, t_ns: u
     if w.rect_of(rows) is .Some(r) {
         let y = w.scroll_of(rows)
         if s.areas.resources.frames[i].to_top { s.areas.resources.frames[i].to_top = false; if y > 0.0 { let _ = w.eph.scroll_by(rows, 0.0 - y, y, t_ns); w.invalidate(); y = 0.0; news = true } }
-        if (y - s.areas.resources.frames[i].top).abs() > ROW * 5.0 || r.h != s.areas.resources.frames[i].high { s.areas.resources.frames[i].top = y; s.areas.resources.frames[i].high = r.h; news = true }
+        if (y - s.areas.resources.frames[i].top).abs() > row_height(s.look) * 5.0 || r.h != s.areas.resources.frames[i].high { s.areas.resources.frames[i].top = y; s.areas.resources.frames[i].high = r.h; news = true }
     }
     if s.areas.resources.frames[i].show_row {
         s.areas.resources.frames[i].show_row = false
@@ -522,8 +526,8 @@ priv fn measured(mut s: views.Model, i: u64, mut w: ui.Scene<views.Msg>, t_ns: u
         let at = t.shown.find_index(|x| t.rows[x].id == t.selected)
         if at is .Some(k) { if w.rect_of(rows) is .Some(r) {
             let y = w.scroll_of(rows)
-            let want = std.num.clamp<f32>(k.to_f32() * ROW - r.h / 2.0, 0.0, std.num.max<f32>(t.shown.len().to_f32() * ROW - r.h, 0.0))
-            if k.to_f32() * ROW < y || (k + 1).to_f32() * ROW > y + r.h { let _ = w.eph.scroll_by(rows, want - y, std.num.max<f32>(t.shown.len().to_f32() * ROW - r.h, y), t_ns); w.invalidate(); s.areas.resources.frames[i].top = want; news = true }
+            let want = std.num.clamp<f32>(k.to_f32() * row_height(s.look) - r.h / 2.0, 0.0, std.num.max<f32>(t.shown.len().to_f32() * row_height(s.look) - r.h, 0.0))
+            if k.to_f32() * row_height(s.look) < y || (k + 1).to_f32() * row_height(s.look) > y + r.h { let _ = w.eph.scroll_by(rows, want - y, std.num.max<f32>(t.shown.len().to_f32() * row_height(s.look) - r.h, y), t_ns); w.invalidate(); s.areas.resources.frames[i].top = want; news = true }
         } }
     }
     if s.areas.resources.frames[i].details is .Some(d) { if d.lines.busy() { s.wake_at(s.now() + 1); news = true } }
@@ -587,6 +591,16 @@ fn log_rows(g: client.Log, cols: u64, n: u64) -> u64 {
 
 // ---- keys
 
+/// Back closes just the shell tab. An actual Escape key still belongs to the shell.
+pub fn shell_back(s: views.Model, what: str) -> Option<views.BackTo> {
+    for f in s.areas.resources.frames {
+        if f.live && f.at.window == views.FIRST && f.at.pane == 0 && f.which.word() == what && !f.paging {
+            if f.tab() is .Some(k) && f.dock[k].shell != 0 { return .Some(.Dock(f.n, f.on)) }
+        }
+    }
+    .None
+}
+
 /// A key for the view that's over a window, before the window has it. Escape closes the tab that's docked, then what's beside the table,
 /// then the view.
 pub fn took(mut s: views.Model, at: views.At, p: views.Press) -> bool {
@@ -603,6 +617,11 @@ fn key(mut s: views.Model, i: u64, p: views.Press) -> bool {
     let f = s.areas.resources.frames[i].clone()
     match p {
         .Escape => {
+            if f.which is .Databases && f.db.rows is .Some(_) {
+                dbs_does(mut s, i, .RowsShut)
+                s.touch(.Resources)
+                return true
+            }
             if f.paging { s.areas.resources.frames[i].paging = false; s.touch(.Resources); return true }
             if f.dock.len() > 0 { shut_tab(mut s, i, f.on); s.touch(.Resources); return true }
             if f.details is .Some(_) { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = ""; s.touch(.Resources); return true }
@@ -703,7 +722,11 @@ fn does(mut s: views.Model, n: u64, move e: Ev, mut cmds: ui.Cmds<views.Msg>) {
                 if hit is .Some(k) { kube_linked(mut s, i, k) }
             }
         }
+        .Strip(start, by, last) => {
+            s.areas.resources.frames[i].strip_start = .Some(std.num.clamp<f32>(start + by, 0.0, last))
+        }
         .Tab(t) => {
+            s.areas.resources.frames[i].strip_start = .None
             s.areas.resources.frames[i].on = t
             if s.areas.resources.frames[i].tab() is .Some(k) { if s.areas.resources.frames[i].dock[k].shell != 0 { s.focus(at.window, term_id(s, s.areas.resources.frames[i])) } }
         }

@@ -1,0 +1,76 @@
+/// ButterBench. Advance from the display clock, sample only after layout.
+namespace views.chat
+
+pub struct Butter {
+    pub profile: str = ""
+    pub ready: u64 = 0
+    start: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    input: f32 = 0.0
+    lines: Vec<str> = []
+    pub csv: str = ""
+}
+
+priv fn position(name: str, t: f32) -> Option<f32> {
+    if name == "varying" {
+        if t >= 9.0 { return .None }
+        let w = 6.283185307f32 / 3.0
+        return .Some(2500.0 / w * (std.f32.cos(w * t) - 1.0))
+    }
+    if name == "fling" {
+        if t >= 8.4 { return .None }
+        let x = 0.0f32
+        for i in 0..6 {
+            let since = t - i.to_f32() * 1.4
+            if since < 0.0 { break }
+            let d = 1625.0 * (1.0 - std.f32.exp(-std.num.min<f32>(since, 1.4) / 0.325))
+            if i < 3 { x -= d } else { x += d }
+        }
+        return .Some(x)
+    }
+    let half = if name == "fast" { 2.0f32 } else if name == "steady" { 4.0f32 } else { 3.0f32 }
+    if t >= half * 2.0 { return .None }
+    let up = std.num.min<f32>(half, t)
+    let down = t - up
+    if name == "wheel" { return .Some(80.0 * (std.f32.floor(down * 10.0) - std.f32.floor(up * 10.0))) }
+    let speed = if name == "fast" { 4000.0f32 } else if name == "steady" { 1500.0f32 } else { 300.0f32 }
+    .Some(speed * (down - up))
+}
+
+pub fn Butter.advance(mut b: Butter, mut s: views.Model, ns: u64) -> bool {
+    if b.profile == "" || s.seats.len() == 0 { return false }
+    let i = s.seat(views.At { pane: 1 })
+    if !s.seats[i].chat.on || s.seats[i].chat.page.rows.len() == 0 { return false }
+    if b.ready == 0 { b.ready = ns + 300000000 }
+    if ns < b.ready { return true }
+    if b.start == 0 { b.start = ns }
+    let .Some(x) = position(b.profile, (ns - b.start).to_f32() / 1000000000.0) else {
+        let out = std.text.Builder.new()
+        out.push_str("kind,t_ms,dt_ms,input_px,value,upper,page,start/total,layout_ms,paint_ms\n")
+        for line in b.lines { out.push_str(line) }
+        b.csv = out.finish()
+        b.profile = ""
+        return false
+    }
+    s.seats[i].chat.page.scroll(x - b.input)
+    b.input = x
+    true
+}
+
+pub fn Butter.sample(mut b: Butter, s: views.Model, now: u64, scale: f32, passes: u32, layout: u64 = 0, paint: u64 = 0, upload: u64 = 0) {
+    if b.profile == "" || b.start == 0 || s.seats.len() == 0 { return }
+    let p = s.seats[s.seat(views.At { pane: 1 })].chat.page
+    if b.first == 0 { b.first = now; b.last = now }
+    let t = (now - b.first).to_f64() / 1000000.0
+    let dt = (now - b.last).to_f64() / 1000000.0
+    b.last = now
+    b.lines.push("# passes=${passes} upload_ns=${upload} pictures=${s.kit.pictures.count_all()} decode_ns=${s.kit.pictures.decode_ns} decoded=${s.kit.pictures.decoded} film=${s.kit.pictures.movie_frames} gif=${s.kit.pictures.gif_frames} stopped=${s.kit.pictures.stopped}\n")
+    b.lines.push("F,${t},${dt},${b.input * scale},${p.offset() * scale.to_f64()},${p.tall() * scale.to_f64()},${p.h * scale},0/${p.rows.len()},${layout.to_f64() / 1000000.0},${paint.to_f64() / 1000000.0}\n")
+    let i = p.row_at(0.0) ?? 0
+    while i < p.rows.len() && p.top_of(i) < p.h {
+        let r = p.rows[i]
+        b.lines.push("R,${t},${r.key},${p.top_of(i) * scale},${r.h * scale}\n")
+        i += 1
+    }
+}

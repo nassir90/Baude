@@ -203,12 +203,18 @@ fn tip_for(s: views.Model, i: u64, host: str, chat: str, url: str) -> str {
     if kit.text.pull_of(url) is .Some((repo, number)) {
         for p in s.areas.chat.pulls {
             if p.repo.lower() != repo.lower() { continue }
-            for x in p.all { if "${x.number}" == number { return "#${number} ${x.title} (${x.state})" } }
+            for x in p.all { if "${x.number}" == number { return client.pull_title(x, repo) } }
         }
-        return ""
+        return "${repo}#${number}"
     }
     if client.artifact_of(url) is .Some(_) { return url.clone() }
     if linked(s, host, chat, url) is .Some(f) { f.path } else { "" }
+}
+
+/// Set the tip on the move itself, before the kit sees a resting pointer. Refresh when host answers arrive too.
+fn link_tip(mut s: views.Model, i: u64, on: str) {
+    let tip = tip_for(s, i, s.seats[i].chat.host, s.seats[i].chat.chat, on)
+    if s.seats[i].chat.page.tip != tip { s.seats[i].chat.page.tip = move tip; s.touch(.Chat) }
 }
 
 /// What `names_near` made anew has how pull requests stand.
@@ -222,8 +228,7 @@ fn names_near(mut s: views.Model, i: u64) {
     views.signal.reading(mut s, host, chat)
     let (at, on) = (s.seats[i].at, s.seats[i].chat.page.on_link())
     views.signal.pointed(mut s, at, on)
-    let tip = tip_for(s, i, host, chat, on)
-    if s.seats[i].chat.page.tip != tip { s.seats[i].chat.page.tip = move tip; s.touch(.Chat) }
+    link_tip(mut s, i, on)
     let signals = views.signal.links_of(s, host, chat).rev
     let shown = s.app.prefs.signal(chat).links
     let (reds, looked): (Vec<str>, u64) = if s.record { views.record.reds_of(mut s, host, chat) } else { ([], 0) }
@@ -280,6 +285,10 @@ fn open_file(mut s: views.Model, at: views.At, f: Linked) {
         return
     }
     if known(s, f.host, f.path).1 && !ends_in(f.path, [".app"]) { views.files.show_in_files(mut s, at, f.path, true); return }
+    if s.look.native && ends_in(f.path, [".apk"]) {
+        s.app.ask_file(f.host, .Chat, at.tag("file ${f.path}"), f.path, s.seats[s.seat(at)].chat.chat.clone(), 64000000)
+        return
+    }
     if !f.is_html() && !f.is_media() && client.file_kind(f.path) is .Text && !ends_in(f.path, [".app"]) {
         // (settings.json's "code_viewer": false: this computer's in the person's editor; a Markdown file is still rendered)
         let own = f.host == client.HERE && s.look.mac && !(s.app.signed is .In) && !s.app.prefs.flag(.CodeViewer)
@@ -305,12 +314,19 @@ fn open_here(mut s: views.Model, at: views.At, f: Linked) {
     if f.runs() && !known(s, f.host, f.path).1 || ends_in(f.path, [".app"]) { s.app.call(.Chat, at.tag("url"), .Reveal, f.path) } else { s.app.call(.Chat, at.tag("url"), .Url, client.file_url(f.path)) }
 }
 
+@derive(std.Json)
+struct AndroidPackage { apk: str }
+
 /// A file of another host's has come, to be kept here.
 fn file_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
     let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File {} }
     let why = if r.error != "" { r.error.clone() } else if f.error != "" { f.error.clone() } else if f.truncated { words.images.too_large() } else { "" }
     let name = views.files.name_of(path)
     if why != "" { s.toast(at, words.linked_media.not_fetched(name, why)); return }
+    if s.look.native && ends_in(name, [".apk"]) {
+        s.app.call(.Chat, at.tag("url"), .Url, std.json.encode<AndroidPackage>(AndroidPackage { apk: f.data.clone() }))
+        return
+    }
     let shown = Linked { host: r.host.clone(), path: path.clone(), line: "" }
     if s.look.mac && !(s.app.signed is .In) && (shown.is_html() || shown.is_media()) {
         s.app.call(.Chat, at.tag("url"), .Url, "{\"name\":${client.quoted(name)},\"data\":${client.quoted(f.data)}}")     // (untyped: said to the shell, no host)

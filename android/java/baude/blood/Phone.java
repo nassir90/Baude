@@ -1,6 +1,7 @@
 package baude.blood;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.provider.Settings;
@@ -40,6 +41,12 @@ final class Phone {
     JSONObject take(JSONObject asked) throws JSONException, java.io.IOException {
         switch (asked.getString("do")) {
             case "read": read(); break;
+            case "share":
+                if (!line.isEmpty()) {
+                    Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line);
+                    in.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+                break;
             case "make":
                 unread = unmade = "";
                 try { line = PhoneKey.make().line(); } catch (Exception e) { unmade = why(e); }

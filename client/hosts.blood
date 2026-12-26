@@ -116,7 +116,7 @@ pub fn Host.note(h: Host, now: u64) -> HostNote {
 /// Reached now through the mesh's other members, by name; "" for one linked to this computer, or reached its own way.
 pub fn App.through(a: App, i: u64) -> str {
     if a.hosts[i].on is .Some(w) { if !(a.hosts[i].ways[w].via is .Mesh) { return "" } }
-    let .Some(here) = a.host_at(HERE) else { return "" }
+    let .Some(here) = a.carrier(i) else { return "" }
     for m in a.hosts[here].info.mesh.members { if m.id == a.hosts[i].id { return m.through.clone() } }
     ""
 }
@@ -130,6 +130,17 @@ fn App.way_at(a: App, conn: str) -> Option<(u64, u64)> {
 
 fn App.here_joined(a: App) -> bool { if a.host_at(HERE) is .Some(i) { a.hosts[i].link is .Joined } else { false } }
 
+/// The host that passes on what's said to this one by the mesh.
+fn App.carrier(a: App, i: u64) -> Option<u64> { a.host_at(if a.hosts[i].over == "" { HERE } else { a.hosts[i].over }) }
+
+/// It's there to be asked: this computer's own, or one reached by the phone's own ssh (another channel on that).
+fn App.carries(a: App, i: u64) -> bool {
+    let .Some(c) = a.carrier(i) else { return false }
+    if a.hosts[i].over == "" { a.hosts[c].link is .Joined } else { a.hosts[c].by_ssh() }
+}
+
+fn Host.by_ssh(h: Host) -> bool { if h.on is .Some(w) { h.ways[w].via is .Own && h.key != PHONE } else { false } }
+
 /// What a way needs to be tried at all. The mesh is the way to a host with one of its own only while that's down.
 fn App.wants(a: App, i: u64, w: u64, now: u64) -> bool {
     let h = a.hosts[i]
@@ -138,7 +149,7 @@ fn App.wants(a: App, i: u64, w: u64, now: u64) -> bool {
         .Here | .Own => true
         .Server => h.online
         .Mesh => {
-            if !h.online || !a.here_joined() { return false }
+            if !h.online || !a.carries(i) { return false }
             let .Some(own) = h.way(.Own) else { return true }
             !(h.ways[own].link is .Joined) && now >= h.mesh_from
         }
@@ -147,7 +158,7 @@ fn App.wants(a: App, i: u64, w: u64, now: u64) -> bool {
 
 /// How it's said to be: not "connecting" each time one that's away is tried again.
 fn App.say_link(mut a: App, i: u64) {
-    let here = if a.host_at(HERE) is .Some(x) { a.hosts[x].link } else { Link.Away }
+    let here = if a.carrier(i) is .Some(x) { a.hosts[x].link } else { Link.Away }
     let h = a.hosts[i]
     // (one kept from before, through a server that hasn't said yet which there are: nobody has tried it, so it isn't away)
     let untried = a.lists_kept && h.way(.Server) is .Some(_) && !(a.listing is .Joined) && a.listing_tries == 0 && !(a.signed is .Out)
@@ -159,9 +170,11 @@ fn App.say_link(mut a: App, i: u64) {
 
 // ---- connections
 
-priv fn wait_ms(tries: u64, via: Via) -> u64 {
+priv fn wait_ms(tries: u64, via: Via, far: bool) -> u64 {
     // (this computer's, and what's asked of it, cost nothing to try: they're there again within 2 s of being back)
     if via is .Here { return 1000 }
+    // (a phone's go over its network, and cost it battery)
+    if via is .Mesh && far { return longer(1500, tries) }
     if via is .Mesh { return if tries == 0 { 1000 } else { 1500 } }
     longer(3000, tries)
 }
@@ -179,9 +192,11 @@ fn longer(first: u64, tries: u64) -> u64 {
 /// Somewhere in the later half of it: apps cut off together don't all come back at one moment.
 fn App.spread(mut a: App, ms: u64) -> u64 { ms - a.random() % (ms / 2 + 1) }
 
-/// Where the shell connects to: nothing for the one place it knows (this computer's host, or the server's way to it).
+/// Where the shell connects to: nothing for the one place it knows (this computer's host, or the server's way to it). What's carried by a
+/// host the phone reaches by ssh goes where that one's does, on its connection.
 fn App.place_data(a: App, i: u64, w: u64) -> str {
     if a.hosts[i].ways[w].via is .Own { if a.hosts[i].place is .Some(p) { return p.write() } }
+    if a.hosts[i].ways[w].via is .Mesh && a.hosts[i].over != "" { if a.carrier(i) is .Some(c) { if a.hosts[c].place is .Some(p) { return p.write() } } }
     ""
 }
 
@@ -250,7 +265,7 @@ fn App.met(mut a: App, conn: str, s: Option<std.json.Cursor>) {
         return
     }
     a.take_way(i, w)
-    if a.hosts[i].key == HERE { a.meshed(i) }
+    if a.hosts[i].key == HERE { a.meshed(i) } else { a.carried() }
 }
 
 /// A host given by where it is, known by its id from now on. One already known by it has this way too. `.None` when it
@@ -344,7 +359,7 @@ pub fn App.closed(mut a: App, key: str, why: str) {
     let was = a.hosts[i].ways[w].link
     a.hosts[i].ways[w].link = .Away
     a.hosts[i].ways[w].doubt = 0
-    let wait = wait_ms(a.hosts[i].ways[w].tries, a.hosts[i].ways[w].via)
+    let wait = wait_ms(a.hosts[i].ways[w].tries, a.hosts[i].ways[w].via, a.hosts[i].over != "")
     a.hosts[i].ways[w].retry = a.now + if a.hosts[i].ways[w].via is .Own { a.spread(wait) } else { wait }
     a.hosts[i].ways[w].tries += 1
     if was is .Joining { a.hosts[i].ways[w].failed = a.hosts[i].key != HERE || a.hosts[i].been || a.hosts[i].ways[w].tries >= LOOKS || why == words.hosts.not_a_host(); if a.hosts[i].on is .None { a.hosts[i].dropped = false } }
@@ -434,7 +449,11 @@ pub fn App.next_tick(a: App) -> u64 {
         }
         if a.hosts[i].move_by != 0 { due = first_of(due, a.now + 250) }
     }
-    for x in a.lone { due = first_of(due, first_of(std.num.max<u64>(x.heard + SILENT_MS, x.spared) + 1, x.pinged + PING_MS)) }
+    for x in a.lone {
+        due = first_of(due, std.num.max<u64>(x.heard + SILENT_MS, x.spared) + 1)
+        // lone_tick can only ping (or finish) after hello.
+        if x.joined { due = first_of(due, x.pinged + PING_MS) }
+    }
     if a.signed is .In && a.listing is .Away { due = first_of(due, a.listing_retry + 1) }
     if a.hosts_due != 0 { due = first_of(due, a.hosts_due) }
     first_of(due, a.wedge_due())
@@ -490,6 +509,11 @@ fn App.ask_after(mut a: App, i: u64, w: u64) {
 
 /// Bytes of a long line are coming on this connection: it isn't silent.
 pub fn App.hearing(mut a: App, conn: str) {
+    if a.lone.find_index(|x| x.key == conn) is .Some(i) {
+        a.lone[i].heard = a.now
+        a.lone[i].spared = 0
+        return
+    }
     if a.way_at(conn) is .Some(at) { a.hosts[at.0].ways[at.1].spoke(a.now); if !(a.hosts[at.0].ways[at.1].link is .Joined) { a.hosts[at.0].ways[at.1].asked = a.now } }
 }
 
@@ -582,6 +606,9 @@ pub fn App.remove_host(mut a: App, key: str) {
     }
     for k in [key.clone(), move id] { if k != "" && !a.removed.contains(k) { a.removed.push(k.clone()) } }
     a.forget_host(key)
+    // (what only it had goes with it; what another has too is back at once)
+    for h in a.hosts.clone() { if h.over == key && h.way(.Own) is .None && h.way(.Server) is .None { a.forget_host(h.key) } }
+    a.carried()
     a.save_hosts()
 }
 
@@ -590,6 +617,7 @@ fn App.forget_host(mut a: App, key: str) {
     for w in 0..a.hosts[i].ways.len() { a.let_go(i, w) }
     if a.hosts[i].on is .Some(_) { a.hosts[i].on = .None; a.gone_from(i) }
     a.lost_asks(key)
+    a.close_watches(key)
     a.outbox_forget(key)
     let _ = a.hosts.try_remove(i)
     a.listings += 1
@@ -612,6 +640,8 @@ fn App.turn(mut a: App, i: u64, off: bool) {
     a.hosts[i].off = off
     a.listings += 1
     if off {
+        let key = a.hosts[i].key.clone()
+        a.close_watches(key)
         for w in 0..a.hosts[i].ways.len() { a.let_go(i, w) }
         if a.hosts[i].on is .Some(_) { a.hosts[i].on = .None; a.gone_from(i) }
         a.hosts[i].move_by = 0
@@ -718,6 +748,59 @@ fn App.meshed(mut a: App, here: u64) {
     for h in 0..a.hosts.len() { a.say_link(h) }
 }
 
+/// On a phone with no host beside it: each member of the mesh of a host it reaches by its own ssh is reached through that one, by the fewest
+/// steps where several have it. One reached another way already keeps it, and one that none lists now stays as it was last seen.
+fn App.carried(mut a: App) {
+    if a.host_at(HERE) is .Some(_) { return }
+    let me = if a.host_at(PHONE) is .Some(p) { a.hosts[p].id.clone() } else { "" }
+    let best: Vec<(wire.Member, str)> = []
+    let any = false
+    for h in a.hosts {
+        if h.off || !h.by_ssh() { continue }
+        any = true
+        for m in h.info.mesh.members {
+            if !is_host_id(m.id) || m.id == me || m.id == h.id || a.removed.contains(m.id) { continue }
+            if best.find_index(|b| b.0.id == m.id) is .Some(b) { if m.hops < best[b].0.hops { best[b] = (m.clone(), h.key.clone()) } } else { best.push((m.clone(), h.key.clone())) }
+        }
+    }
+    if !any { return }
+    for i in 0..a.hosts.len() {
+        if a.hosts[i].over == "" || best.any(|b| b.0.id == a.hosts[i].id) { continue }
+        if a.hosts[i].online { a.hosts[i].online = false; a.listings += 1 }
+    }
+    for b in best {
+        let (m, over) = b
+        let phone = m.dial == .Some(false)
+        let at = a.host_at(m.id) ?? a.hosts.len()
+        if at == a.hosts.len() {
+            if phone { continue }
+            let h = Host.new("mesh:${m.id}", .Mesh)
+            h.key = m.id.clone()
+            h.id = m.id.clone()
+            h.info = wire.Info { id: m.id.clone(), name: m.name.clone(), group: m.group.clone(), host: m.host.clone() }
+            h.names()
+            a.hosts.push(move h)
+            a.listings += 1
+        } else if a.hosts[at].way(.Server) is .Some(_) { continue }
+        a.hosts[at].phone = phone
+        a.hosts[at].hops = m.hops
+        let w = a.hosts[at].way(.Mesh) ?? a.hosts[at].ways.len()
+        if w == a.hosts[at].ways.len() { a.hosts[at].ways.push(Way { key: "mesh:${m.id}", via: .Mesh }) }
+        let x = a.hosts[at].ways[w].clone()
+        let back = !a.hosts[at].online || a.hosts[at].over != over
+        a.hosts[at].online = true
+        // (one that's there stays on the connection it's on)
+        if !(x.link is .Away) { continue }
+        a.hosts[at].over = over.clone()
+        if back { a.hosts[at].ways[w].tries = 0 }
+        if back || a.now > x.asked + PING_MS {
+            a.hosts[at].ways[w].retry = a.now
+            if a.wants(at, w, a.now) { a.join(at, w) }
+        }
+    }
+    for i in 0..a.hosts.len() { a.say_link(i) }
+}
+
 // ---- the server
 
 fn App.server_hosts(mut a: App, c: std.json.Cursor) {
@@ -798,6 +881,7 @@ pub fn App.hosts_kept(a: App) -> str {
         if h.off { o.push(",\"off\":true") }
         if h.untold { o.push(",\"untold\":true") }
         if h.place is .Some(p) { o.push(",\"where\":"); o.push(p.write()) }
+        word_kept(mut o, "over", h.over)
         if h.offers != "" { o.push(",\"offers\":"); o.push(h.offers) }
         o.push(",\"sessions\":[")
         for i in 0..h.sessions.len() { if i > 0 { o.push(",") }; session_kept(mut o, h.sessions[i]) }
@@ -891,18 +975,22 @@ fn App.host_came(mut a: App, x: std.json.Cursor) {
     if key == "" || a.removed.contains(key) || a.removed.contains(id) { return }
     if !by_hand && !off && key != HERE && a.now.to_f64() / 1000.0 - seen.to_f64() / 1000.0 > FORGET_S { return }
     if place is .Some(p) { if !(p.via is .Unix) && !is_ssh_dest(goes_to(p)) { return } }
+    let over = if a.lists_kept { text_at(x, "over") } else { "" } // (untyped: read beside the rest of what the app keeps of a host)
     let there = a.host_at(key) is .Some(_)
     // (an app that reaches hosts through a server keeps none; one that has this computer's has it from the start)
     if !there {
         // (through a server: one it has already listed without is gone from it)
-        if key == HERE || key == PHONE || (a.lists_kept && (a.listing is .Joined || a.signed is .Out) && place is .None) { return }
+        if key == HERE || key == PHONE || (a.lists_kept && (a.listing is .Joined || a.signed is .Out) && place is .None && over == "") { return }
         let h = Host.new(key, if a.lists_kept { .Server } else { .Mesh })
         h.online = false
         if place is .Some(_) { h.ways = [Way { key: "ssh:${if place is .Some(p) { goes_to(p) } else { "" }}", via: .Own }] }
+        // (carried by another: looked for as soon as that one's there)
+        if over != "" && place is .None { h.ways = [Way { key: "mesh:$key", via: .Mesh }]; h.over = over.clone(); h.online = true }
         h.id = id.clone()
         a.hosts.push(move h)
         // (a phone with hosts of its own opens on them, signed in to a server or not)
-        if a.phone.here && a.signed is .Out && place is .Some(_) && a.sign_error == "" { a.serverless = true }
+        // The phone's details can arrive last. goes_apart checks phone.here when the page is drawn.
+        if a.signed is .Out && (place is .Some(_) || over != "") && a.sign_error == "" { a.serverless = true }
     }
     let .Some(i) = a.host_at(key) else { return }
     if there && place is .Some(p) && a.hosts[i].way(.Own) is .None { a.hosts[i].ways.push(Way { key: "ssh:${goes_to(p)}", via: .Own }) }

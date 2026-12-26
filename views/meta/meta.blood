@@ -315,7 +315,9 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
 pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
     let _ = page.id.len
     if w.rect_of(box_id(s, at)) is .Some(r) {
-        let want = shape(s.look, r.w, corner_w(s, at))
+        let limit = MOST * 2.0
+        if page.what != "shell" && w.rect_of(views.place(at, .Meta)) is .Some(room) { limit = box_limit(s, at, room.h) }
+        let want = shape(s.look, r.w, corner_w(s, at), limit)
         if s.areas.meta.edit.shape != want { s.areas.meta.edit.shape = want; s.areas.meta.edit.fit(s.look) }
     }
     let (host, chat, from) = (s.app.meta.host.clone(), s.app.meta.chat.clone(), s.app.meta.from.clone())

@@ -73,8 +73,20 @@ final class Told {
 
     private boolean may() { return android.os.Build.VERSION.SDK_INT < 33 || in.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED; }
 
-    /** Android's own question, once it's signed in; Android itself stops asking somebody who has said no. */
-    void ask() { if (!may() && !in.isFinishing()) in.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, ASKED); }
+    /** The first server sign-in or SSH connection, including one made while the activity was away. */
+    private boolean connected, front;
+
+    void signedIn() { connected = true; ask(); }
+    void front(boolean on) { front = on; if (on) ask(); }
+
+    private void ask() {
+        if (!front || !connected || in.isFinishing() || in.isDestroyed() || android.os.Build.VERSION.SDK_INT < 33) return;
+        android.content.SharedPreferences prefs = in.getSharedPreferences("notifications", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("asked", false)) return;
+        prefs.edit().putBoolean("asked", true).apply();
+        if (!may() && !in.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+            in.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, ASKED);
+    }
 
     JSONObject tell(JSONObject o) throws JSONException, IOException {
         if (!may() || !all.areNotificationsEnabled()) throw new IOException("notifications aren't allowed for Baude on this phone");

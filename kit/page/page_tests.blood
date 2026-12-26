@@ -13,9 +13,13 @@ fn filled(n: u64) -> kit.page.Page {
 }
 
 fn step(mut p: kit.page.Page, w: f32 = 400.0, h: f32 = 500.0) {
+    let _ = layout(mut p, w, h)
+}
+
+fn layout(mut p: kit.page.Page, w: f32, h: f32) -> bool {
     let look = l()
     let names = kit.text.Names {}
-    let _ = p.fit(w, h, look, |mut r, w| {
+    p.fit(w, h, look, |mut r, w| {
         let y: f32 = 0.0
         for k in 0..r.parts.len() { r.parts[k].y = y; y += r.parts[k].fit(w, look, names) }
         r.h = (if r.parts.len() == 0 { 80.0 } else { y }) + 10.0
@@ -386,4 +390,32 @@ test "a part in a box of its own scrolls inside it, then the page does" {
     let _ = p.on(.Wheel { x: 20.0, y, dx: 0.0, dy: 40.0 }, look)
     let _ = p.fit(400.0, 500.0, look, |mut r, w| { let _ = r.parts[0].fit(w, look, names); r.h = 60.0 })
     assert (p.rows[0].parts[0].over - most).abs() < 0.5 && p.offset() == at + 40.0
+}
+
+test "one layout consumes the scroll, the pass after drawing needs no redraw" {
+    let p = filled(80)
+    step(mut p)
+    for _ in 0..24 {
+        let start = p.offset()
+        p.scroll(-11.25)
+        assert layout(mut p, 400.0, 500.0)
+        assert p.offset() < start
+        assert !layout(mut p, 400.0, 500.0)
+    }
+}
+
+test "a vertical finger drag keeps the same point on the scrollbar" {
+    let p = filled(80)
+    let hand = l()
+    hand.touch = true
+    step(mut p)
+    let _ = p.on(.Move { x: 395.0, y: 490.0 }, hand)
+    let _ = p.on(.Down { x: 395.0, y: 490.0, clicks: 1, shift: false, right: false, add: false, ns: 1 }, hand)
+    assert p.holds_thumb()
+    let _ = p.on(.Move { x: 395.0, y: 230.0 }, hand)
+    step(mut p)
+    let expected: f64 = 208.0 / 468.0
+    assert (p.offset() / (p.tall() - 500.0) - expected).abs() < 0.02
+    let _ = p.on(.Cancel, hand)
+    assert !p.holds_thumb()
 }

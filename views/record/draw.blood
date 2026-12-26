@@ -102,8 +102,7 @@ fn list(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) 
         v.row("books-head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 2.0, pad: ui.Insets { left: SIDE, top: SIDE + SPACE, right: SIDE + PAD, bottom: 0.0 } }) { mut v =>
             let fold = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(l, 0.08)) })
             v.row("fold", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: fold }) { mut v => kit.icon(l, mut v, "icon", if st.store.books_folded { .PanEnd } else { .PanDown }, 16.0, ink(l, 0.65)) }
-            v.describe(if st.store.books_folded { 0u8 } else { ui.EXPANDED }, if st.store.books_folded { words.common.expand() } else { words.common.collapse() })
-            v.on_click(msg(at, .Fold))
+            views.sidebar.fold_action(mut v, st.store.books_folded, "", msg(at, .Fold))
             v.row("tab", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center }) { mut v => named(l, mut v, "name", "Notebooks", !on_bots) }
             v.describe(if on_bots { 0u8 } else { ui.SELECTED }, "Notebooks")
             v.on_click(msg(at, .Tab("notebooks")))

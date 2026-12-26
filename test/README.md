@@ -27,3 +27,13 @@ A check is a function in `test/checks/`, given a person at an app:
 
 `person.py` has what a person can do and see, `fake_claude.py` what the words sent to it make it do (`SLOW 80`, `ASK`, `QUESTION`, `FAIL`…), `heavy.py` the made-up chats.
 The numbers beside a check's name are of a list that isn't kept here.
+
+## ButterBench
+
+Build a separate debuggable APK with `BUTTERBENCH=1 sh android/build.sh` for the emulator. Keep this option off for distribution.
+Run `python3 -I test/butterbench.py phone` with the test rig above and ffmpeg installed. Set `BUTTER_AVD` to choose an emulator.
+The rig makes the chats and media. The benchmark writes its measurements to `.tmp/butterbench`.
+Use `REPORT_ONLY=1` to score existing results. The scorer in `test/butter_judge.py` comes from Baude's earlier public ButterBench.
+
+The separate `test/finger_scroll` package reproduces a hover issue in Blood UI 0.0.22. To run it, add it to the workspace members
+in a test checkout and run `./sandboxed-blood test finger_scroll`. On the stock UI the mouse case passes and the touch case fails.

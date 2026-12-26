@@ -174,3 +174,13 @@ test "one that's signed for another app on the phone is refused and says so" {
     let _ = u.told("unpack", "", "other key")
     assert u.status() == words.updates.other_key()
 }
+
+test "one that's given out knows where to look, a computer's own build doesn't, and the setting goes before" {
+    let mine = "{\"code\":10,\"release\":true,\"given\":true,\"bundled\":true,\"app\":\"baude-blood\",\"target\":\"aarch64-apple-darwin\"}"
+    for (given, raw, on) in [(true, "", true), (true, "null", true), (true, "false", false), (true, "{\"url\":\"$FEED\",\"key\":\"\"}", false), (false, "", false), (false, "{\"url\":\"$FEED\",\"key\":\"${key()}\"}", true)] {
+        let u = client.Updates {}
+        let _ = u.told("mine", if given { mine.clone() } else { std.text.replace(mine, "\"given\":true", "\"given\":false") }, "")
+        u.told_where(raw)
+        assert u.on() == on
+    }
+}

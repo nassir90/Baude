@@ -2,6 +2,9 @@
 /// and a picture large.
 namespace views.inbox
 
+const PICK_ROW: f32 = 32.0
+const PICK_GAP: f32 = 9.0
+
 /// What's in one of its menus.
 pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
     if what == "many-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true))); return }
@@ -31,7 +34,7 @@ fn forward_button(s: views.Model, at: views.At, on: Option<look.Card>, item: cli
     let l = s.on_card(on)
     let name = name_of(item)
     let open = s.is_open(at, .Inbox, "forward", name)
-    let box = v.style(ui.Style { radius: l.control(8.0), hover_bg: .Some(ink(l, 0.08)), bg: if open { .Some(ink(l, 0.08)) } else { .None }, transition: .Snap })
+    let box = v.style(ui.Style { radius: l.control(8.0), caret_ink: kit.shape(.Pointer), hover_bg: .Some(ink(l, 0.08)), bg: if open { .Some(ink(l, 0.08)) } else { .None }, transition: .Snap })
     v.row("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 4.0, align: .Center, justify: .Center, style: box }) { mut v =>
         kit.text(l, mut v, "said", words.inbox.forward_menu(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
         kit.icon(l, mut v, "more", .PanDown, 14.0, kit.ink(l))
@@ -48,7 +51,7 @@ fn pop(mut s: views.Model, at: views.At, what: str, id: str, from: ui.Rect, w: f
     ready(mut s, k, "find", "", w - 16.0 - 2.0 - 22.0)
     if what == "forward" { ready(mut s, k, "note", "", w - 16.0 - 2.0) }
     // (under the button where there's room for it, else over it)
-    let rows = if what == "forward" { client.forward_bots(s.app.hosts).len().to_f32() * 34.0 } else { 320.0 }
+    let rows = if what == "forward" { client.forward_bots(s.app.hosts).len().to_f32() * PICK_ROW } else { 320.0 }
     let tall = std.num.min<f32>(rows, 320.0) + (if what == "forward" { 160.0 } else { 70.0 })
     let under = s.windows[s.window(at)].room.h - from.y - from.h - 17.0
     let lift = under < tall && from.y - 15.0 > under
@@ -94,6 +97,9 @@ fn choices(s: views.Model, at: views.At) -> Vec<Choice> {
     first
 }
 
+/// Where the separator goes, or zero when there is only one group.
+fn divider(all: Vec<Choice>) -> u64 { all.find_index(|c| !c.on) ?? 0 }
+
 fn first_lit(s: views.Model, at: views.At) -> str { let all = choices(s, at); if all.len() > 0 { all[0].key.clone() } else { "" } }
 
 /// The one lit moves by that many, and stops at the list's ends.
@@ -103,7 +109,7 @@ fn step(mut s: views.Model, at: views.At, by: i64) {
     let k = s.seat(at)
     let to = match all.find_index(|c| c.key == s.seats[k].inbox.lit) { .Some(i) => std.num.clamp<i64>(i.to_i64() + by, 0, all.len().to_i64() - 1).to_u64(), .None => 0 }
     s.seats[k].inbox.lit = all[to].key.clone()
-    // (the row it's at, brought into sight: 34 a row)
+    // (the row it's at, brought into sight)
     s.seats[k].inbox.reveal = .Some(to)
 }
 
@@ -114,11 +120,10 @@ fn held_over(mut s: views.Model, at: views.At, x: f32, y: f32, up: bool, mut cmd
     let what = over_now(s, at).0
     if !s.seats[k].inbox.rows.contains(x, y) { return }
     let all = choices(s, at)
-    let picked: u64 = 0
-    for c in all { if c.on { picked += 1 } }
-    let line = if picked > 0 && picked < all.len() { picked.to_f32() * 34.0 } else { 1000000.0 }
+    let picked = divider(all)
+    let line = if picked > 0 { picked.to_f32() * PICK_ROW } else { 1000000.0 }
     let down = y - s.seats[k].inbox.rows.y + s.seats[k].inbox.rolled
-    let n = std.num.max<f32>(std.f32.floor((if down > line { std.num.max<f32>(down - 7.0, line) } else { down }) / 34.0), 0.0).to_u64()
+    let n = std.num.max<f32>(std.f32.floor((if down > line { std.num.max<f32>(down - PICK_GAP, line) } else { down }) / PICK_ROW), 0.0).to_u64()
     if n >= all.len() { return }
     let key = all[n].key.clone()
     if up {
@@ -138,10 +143,13 @@ fn revealed(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: 
     s.seats[k].inbox.rolled = top
     let .Some(n) = s.seats[k].inbox.reveal else { return false }
     s.seats[k].inbox.reveal = .None
-    let y = n.to_f32() * 34.0
-    let to = if y < top { y } else if y + 34.0 > top + box.h { y + 34.0 - box.h } else { top }
+    let all = choices(s, at)
+    let picked = divider(all)
+    let gap: f32 = if picked > 0 { PICK_GAP } else { 0.0 }
+    let y = n.to_f32() * PICK_ROW + if n >= picked { gap } else { 0.0 }
+    let to = if y < top { y } else if y + PICK_ROW > top + box.h { y + PICK_ROW - box.h } else { top }
     if to == top { return false }
-    let moved = w.eph.scroll_by(list, to - top, std.num.max<f32>(choices(s, at).len().to_f32() * 34.0 - box.h, 0.0), t_ns)
+    let moved = w.eph.scroll_by(list, to - top, std.num.max<f32>(all.len().to_f32() * PICK_ROW + gap - box.h, 0.0), t_ns)
     if moved { w.invalidate() }
     moved
 }
@@ -164,8 +172,10 @@ fn forward(mut s: views.Model, at: views.At) -> client.Did {
     let bot_ = bot.clone()
     let note = if box_at(s, k, "note") is .Some(i) { s.seats[k].inbox.boxes[i].e.value() } else { "" }
     let mid = s.app.uuid()
-    let _ = s.shut(at)
-    with(mut s, { mut x, h => x.forward(h, named(id), bot_, note, mid) })
+    let did = with(mut s, { mut x, h => x.forward(h, named(id), bot_, note, mid) })
+    // When either host is away, keep the note and the selected Bot for another try.
+    if did.ask.len() > 0 { let _ = s.shut(at) }
+    did
 }
 
 /// The inside of what this area opened.
@@ -185,27 +195,26 @@ fn listed(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg
     let lit = s.seats[s.seat(at)].inbox.lit
     v.col("pop", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
         v.row("find", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => entry(s, at, mut v, "find", w, false, if o.what == "hosts" { words.subscriptions.search_hosts() } else { words.inbox.search_bots() }, .SystemSearch) }
-        if all.len() == 0 { v.row("none", ui.Box { w: .Fixed(w), h: .Fixed(34.0), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "it", if o.what == "hosts" || s.areas.inbox.bots.len() > 0 { words.find.no_matches() } else { words.inbox.no_bots() }, kit.TEXT, kit.dim(l)) } }
-        let most = std.num.max<f32>(std.num.min<f32>(320.0, room.h - (if forwards { 160.0 } else { 70.0 })), 68.0)
+        if all.len() == 0 { v.row("none", ui.Box { w: .Fixed(w), h: .Fixed(PICK_ROW), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "it", if o.what == "hosts" || s.areas.inbox.bots.len() > 0 { words.find.no_matches() } else { words.inbox.no_bots() }, kit.TEXT, kit.dim(l)) } }
+        let most = std.num.max<f32>(std.num.min<f32>(320.0, room.h - (if forwards { 160.0 } else { 70.0 })), 2.0 * PICK_ROW)
         // (a line between what's picked and the rest)
-        let picked: u64 = 0
-        for c in all { if c.on { picked += 1 } }
-        let ruled = picked > 0 && picked < all.len()
-        let tall = all.len().to_f32() * 34.0 + (if ruled { 7.0 } else { 0.0 })
+        let picked = divider(all)
+        let ruled = picked > 0
+        let tall = all.len().to_f32() * PICK_ROW + (if ruled { PICK_GAP } else { 0.0 })
         if all.len() > 0 {
             v.scroll("rows", ui.Box { w: .Fixed(w), h: .Fixed(std.num.min<f32>(tall, most)) }) { mut v =>
                 for n in 0..all.len() {
                     let c = all[n]
                     let on = c.key == lit
-                    if ruled && n == picked { v.row("rule", ui.Box { w: .Fixed(w), h: .Fixed(7.0), align: .Center }) { mut v => v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.c.borders) }) }) } }
-                    let box = v.style(ui.Style { radius: l.control(), bg: if on { .Some(ink(l, 0.1)) } else { .None }, hover_bg: .Some(ink(l, 0.07)) })
-                    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(34.0), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    if ruled && n == picked { v.row("rule", ui.Box { w: .Fixed(w), h: .Fixed(PICK_GAP), align: .Center }) { mut v => v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.c.borders) }) }) } }
+                    let box = v.style(ui.Style { radius: l.control(), bg: if on { .Some(ink(l, 0.1)) } else { .None }, caret_ink: kit.shape(.Pointer), hover_bg: if on { .None } else { .Some(ink(l, 0.06)) } })
+                    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(PICK_ROW), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                         if c.bot { kit.face(l, s.kit, mut v, "face", c.name, if forwards { 24.0 } else { 18.0 }, c.picture) } else { kit.icon(l, mut v, "icon", if c.here { .Computer } else { .NetworkServer }, 16.0, kit.ink(l)) }
                         let tw = if c.tail != "" { l.wide(c.tail, kit.TEXT) + 8.0 } else { 0.0 }
                         kit.line(l, mut v, "name", c.name, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 16.0 - 32.0 - 24.0 - tw, 40.0))
                         v.space()
                         if c.tail != "" { kit.text(l, mut v, "tail", c.tail, kit.TEXT, kit.dim(l)) }
-                        if c.on { kit.icon(l, mut v, "on", .ObjectSelect, 14.0, kit.ink(l)) }
+                        if c.on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, kit.ink(l)) }
                     }
                     let (key, what) = (c.key.clone(), o.what.clone())
                     v.on_input { move e: ui.InputEvent => match e.kind {

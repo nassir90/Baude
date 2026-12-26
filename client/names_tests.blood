@@ -43,6 +43,7 @@ test "what's typed is lit" {
     let s = client.lit_spans("Relay gen job", typed, true)
     assert s.len() == 3 && s[0].0 == 0 && s[0].1 == 1 && s[2].0 == 10 && s[2].1 == 13
     assert client.mention_text("a name") == "@{a name}" && client.mention_text("lamp.py") == "@lamp.py"
+    assert client.mention_text("Moon\u{a0}light") == "@{Moon\u{a0}light}"
 }
 
 
@@ -88,4 +89,10 @@ test "# lists a folder's issues and pull requests, the newest first" {
 test "a # asks for an issue, and a heading's doesn't" {
     assert asks("#", 0) == "" && asks("#12", 0) == "12" && asks("see #cra sh", 4) == "cra sh" && asks("(#7", 1) == "7" && asks("- [ ] #7", 6) == "7"
     assert asks("# ", 0) == "-" && asks("##", 0) == "-" && asks("a#1", 1) == "-" && asks("#12 is", 0) == "-" && asks("## Title #1", 9) == "-"
+}
+
+test "fuzzy name matches never split letters with a common UTF-8 lead byte" {
+    let spans = client.lit_spans("àéax", ["éx"], true)
+    assert spans.len() == 2 && spans[0].0 == 2 && spans[0].1 == 4 && spans[1].0 == 5 && spans[1].1 == 6
+    assert client.lit_spans("àĩ", ["é"], true).len() == 0
 }

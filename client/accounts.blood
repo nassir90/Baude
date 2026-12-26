@@ -59,6 +59,14 @@ pub fn usage_in(r: Reply) -> UsageRead {
     UsageRead { said: if !tracked && a.api_key { words.subscriptions.no_limits() } else if !tracked && a.after_turn { words.subscriptions.after_turn() } else { words.subscriptions.usage_unavailable() } }
 }
 
+/// A subscription's limits as its host last had them, in its list of them; .None where it has had none.
+pub fn usage_last(all: wire.AccountsReply, program: str, id: str) -> Option<UsageRead> {
+    let key = usage_key(program, id)
+    let i = all.last_usage.find_index(|u| u.0 == key)?
+    if all.last_usage[i].1.usage.len() == 0 { return .None }
+    .Some(UsageRead { limits: all.last_usage[i].1.usage.clone() })
+}
+
 /// Which window a limit's of: 5h, the week, or another.
 @derive(Copy, Eq) enum Window { Week, Hours, Other }
 

@@ -188,7 +188,7 @@ priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move
             k.roll = .Some(Rolled { x, y, dx: dx + sx, dy: dy + sy, window })
         }
         .KeysTo { id, window } => {
-            let to = if id != ui.NO_KEY { id } else if k.open.len() > 0 && k.open[0].search.len() > 0 { k.box } else { k.menu_id(window) }
+            let to = if id != ui.NO_KEY { id } else { k.menu_focus(window) }
             // Not a menu's that has closed since, nor back from under one that has opened since.
             if (id == ui.NO_KEY) == (k.open.len() == 0) { return }
             if id != ui.NO_KEY && (k.going.lookup(window) ?? ui.NO_KEY) != id { return }
@@ -244,6 +244,10 @@ priv fn back(from: f32, to: f32, k: f32) -> f32 { std.num.clamp<f32>((to - from 
 
 /// Text at Baude's own size on a Mac, Global Scale 1.
 pub const TEXT: f32 = 12.0
+/// Android's UiFont.SCALE, applied before the person's text scale.
+pub const PHONE_FONT: f32 = 13.0 / 15.0
+pub const PHONE_BODY: f32 = look.FONT_BODY * PHONE_FONT
+pub const PHONE_CAPTION: f32 = look.FONT_CAPTION * PHONE_FONT
 pub const SMALL: f32 = 10.5
 /// A button's height, and a small one's.
 pub const TALL: f32 = 34.0

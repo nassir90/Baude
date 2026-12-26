@@ -207,7 +207,7 @@ fn names_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_n
     let .Some(n) = s.seats[k].record.names.clone() else { return false }
     // (the keys went elsewhere, not to a row being pressed)
     if !n.stays(w.focused(), text_id(at), names_id(at)) && s.windows[s.window(at)].wanted is .None { shut_names(mut s, k); return true }
-    let moved = n.show_lit(mut w, names_id(at), t_ns)
+    let moved = n.show_lit(s.look, mut w, names_id(at), t_ns)
     s.seats[k].record.names = .Some(move n)
     moved
 }

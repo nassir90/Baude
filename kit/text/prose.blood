@@ -73,6 +73,7 @@ pub struct Block {
     pub rows: Vec<f32> = []
     /// Whether the person turned this table's wrapping round.
     pub turned: bool = false
+    can_wrap: bool = false
     /// How wide and tall what's inside is, where that's more than the block shows, and how far it's scrolled.
     pub inner_w: f32 = 0.0
     /// Code's, under a finger: kept free at its right for its corner, which is always there then.

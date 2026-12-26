@@ -1,0 +1,104 @@
+/// What's opened in a row (a call's Input and Output, a thought's or a summary's words) comes out from under its line and goes back there: the row
+/// is laid whole, and what's under the part that moves stands as far up as that isn't out yet. The line that was pressed never moves.
+namespace views.chat
+
+/// A part of a row on its way: `out` its Output, else its own fold.
+struct Folding { key: u64, out: bool, opening: bool, from: f32, since: u64 }
+
+/// That part, as it's laid: between which heights, all of it, and how much of it's out.
+struct Sect { out: bool, y0: f32, y1: f32, shown: f32 = 0.0, bits: Vec<u64> = [], parts: Vec<u64> = [] }
+
+const FOLDS: ui.motion.Spring = ui.motion.Spring { duration: 0.26, bounce: 0.0 }
+
+/// How far out it is, 0 to 1.
+fn Folding.at(f: Folding, now: u64) -> f32 {
+    let to: f32 = if f.opening { 1.0 } else { 0.0 }
+    if f.since == 0 { return f.from }
+    let t = std.num.clamp<f32>(ui.motion.sample(FOLDS, f.from, 0.0, to, now.saturating_sub(f.since).to_f32() / 1000000000.0).x, 0.0, 1.0)
+    if t < 0.004 { 0.0 } else if t > 0.996 { 1.0 } else { t }
+}
+fn Folding.over(f: Folding, now: u64) -> bool { f.since != 0 && f.at(now) == (if f.opening { 1.0f32 } else { 0.0f32 }) }
+
+fn Seat.folds(c: Seat, key: u64, out: bool) -> Option<u64> { c.folding.find_index(|f| f.key == key && f.out == out) }
+
+/// A row's part was opened or shut by a press.
+fn begin_fold(mut c: Seat, key: u64, out: bool, l: look.Look) {
+    let .Some(n) = c.cells.find_index(|x| x.key == key) else { return }
+    // (a run's calls are rows of their own)
+    if l.still || c.cells[n].kind is .Run | .Said | .From | .Told | .Ask { return }
+    let i = c.folds(key, out)
+    let was = if i is .Some(k) { c.folding[k].opening } else if out { c.cells[n].open_out } else { c.cells[n].open }
+    let from = if i is .Some(k) { c.folding[k].at(c.clock) } else if was { 1.0f32 } else { 0.0f32 }
+    let f = Folding { key, out, opening: !was, from, since: 0 }
+    if i is .Some(k) { c.folding[k] = move f } else { c.folding.push(move f) }
+}
+
+/// What's going shut is still there till it is.
+fn still_open(seat: Seat, mut want: Vec<Cell>) {
+    if seat.folding.len() == 0 { return }
+    for f in seat.folding {
+        if f.opening { continue }
+        if want.find_index(|x| x.key == f.key) is .Some(n) {
+            if f.out { want[n].open_out = true; want[n].shuts_out = true } else { want[n].open = true; want[n].shuts = true }
+            want[n].stamp = mixed(want[n].stamp, if f.out { 11 } else { 13 })
+        }
+    }
+}
+
+/// Before the rows are laid, a frame: those with a part on its way are laid anew. True if one's there by now, and what a row holds may have changed.
+fn fold_on(mut c: Seat, now: u64) -> bool {
+    c.clock = now
+    if c.folding.len() == 0 { return false }
+    for f in mut c.folding { if f.since == 0 { f.since = std.num.max<u64>(now, 1) } }
+    for f in c.folding { if c.page.find_row(f.key) is .Some(i) { c.page.changed(i) } }
+    let had = c.folding.len()
+    c.folding.retain(|f| !f.over(now))
+    // (nor is it followed to the page's end, nor drawn down as it's shorter)
+    c.page.stay()
+    c.folding.len() != had
+}
+
+/// Laid whole: what's under a part that's on its way goes up by as much as isn't out.
+fn drawn_in(seat: Seat, mut c: Cell, mut r: kit.page.Row) {
+    if seat.folding.len() == 0 { c.sects.clear(); return }
+    // Record membership before shifting anything. An open Output can move
+    // into the old bounds of a closing Command and must stay visible.
+    let open: f32 = 0.0
+    let count: u64 = 0
+    for n in 0..c.sects.len() {
+        let span = if c.sects[n].out { c.outputs } else { c.inputs }
+        if span.from > 0 && span.to >= span.from { count += span.to - span.from + 1 }
+        let .Some(k) = seat.folds(c.key, c.sects[n].out) else { open = 1.0; continue }
+        open = std.num.max<f32>(open, seat.folding[k].at(seat.clock))
+        let (lo, hi) = (c.sects[n].y0, c.sects[n].y1 - 0.5)
+        for j in 0..c.bits.len() { if c.bits[j].at.y >= lo && c.bits[j].at.y < hi { c.sects[n].bits.push(j) } }
+        for j in 0..r.parts.len() { if r.parts[j].y >= lo && r.parts[j].y < hi { c.sects[n].parts.push(j) } }
+    }
+    // The last part takes the extra bottom padding with it.
+    if c.kind is .Card && count > 0 && count == c.items.len() {
+        let by = halved((CARD_H - CARD_V) * (1.0 - open))
+        for b in mut c.bits { if b.at == c.box { b.at.h -= by } }
+        c.box.h -= by
+        r.h -= by
+    }
+    let gone: f32 = 0.0
+    for n in 0..c.sects.len() {
+        let .Some(k) = seat.folds(c.key, c.sects[n].out) else { c.sects[n].shown = c.sects[n].y1 - c.sects[n].y0; continue }
+        c.sects[n].y0 -= gone
+        c.sects[n].y1 -= gone
+        let (y0, y1) = (c.sects[n].y0, c.sects[n].y1)
+        let shown = halved((y1 - y0) * seat.folding[k].at(seat.clock))
+        c.sects[n].shown = shown
+        let by = y1 - y0 - shown
+        for b in mut c.bits { if b.at.y >= y1 - 0.5 { b.at.y -= by } else if b.at.y < y0 && b.at.y + b.at.h >= y1 { b.at.h -= by } }
+        for p in mut r.parts { if p.y >= y1 - 0.5 { p.y -= by } }
+        if c.box.h > 0.0 { c.box.h -= by }
+        r.h -= by
+        gone += by
+    }
+    c.sects.retain(|x| x.shown < x.y1 - x.y0)
+}
+
+/// The things in a row that are one part of it: the first and the last, counted from 1; none, with nothing in it.
+@derive(Copy)
+struct Span { from: u64 = 0, to: u64 = 0 }

@@ -34,6 +34,8 @@ pub struct Host {
     pub listed: bool = false
     /// Its ways, and the one it's reached by now (hosts.blood).
     pub ways: Vec<Way> = []
+    /// Whose connection carries its `.Mesh` way, by that host's key: "" is this computer's own host. On a phone it's one reached by ssh.
+    over: str = ""
     pub on: Option<u64> = .None
     /// Where ssh goes to it, for one given by hand.
     pub place: Option<wire.Where> = .None
@@ -242,22 +244,34 @@ pub fn App.signed_in(mut a: App, name: str) {
     a.out.push(Out { kind: .Open, host: LISTING.clone() })
 }
 
+/// Don't show the sign-in form while the phone is finding its own hosts.
+pub fn App.reading_lists(a: App) -> bool { a.phone.here && a.lists_kept && !a.hosts_read }
+
 pub fn App.signed_out(mut a: App, why: str) {
-    let own = a.phone_keeps()
-    for h in a.hosts { a.out.push(Out { kind: .Close, host: h.key.clone() }) }
-    for x in a.lone { a.out.push(Out { kind: .Close, host: x.key.clone() }) }
-    a.lone.clear()
+    let starting = a.signed is .Checking
+    // (hosts the phone reaches by its own ssh, and what those carry, have nothing of the account's: they stay as they are)
+    let stay = a.phone_owns()
+    let own = [h.clone() for h in a.phone_keeps() if !stay.any(|k| k.0 == h.ways[0].key)]
+    for i in 0..a.hosts.len() {
+        let key = a.hosts[i].key.clone()
+        if stay.any(|k| k.1 == key) { continue }
+        for w in 0..a.hosts[i].ways.len() { a.let_go(i, w) }
+        a.lost_asks(key)
+        a.outbox_lost(key)
+        a.close_watches(key)
+    }
     a.out.push(Out { kind: .Close, host: LISTING.clone() })
-    a.hosts = move own
+    a.hosts.retain(|h| stay.any(|k| k.1 == h.key))
+    for h in own { a.hosts.push(h.clone()) }
     if why == "" && a.hosts.len() > 0 { a.serverless = true }
-    a.talks.clear()
-    a.mirrors.clear()
-    a.wanted.clear()
+    a.talks.retain(|t| stay.any(|k| k.1 == t.host))
+    a.mirrors.retain(|t| stay.any(|k| k.1 == t.host))
+    a.wanted.retain(|t| stay.any(|k| k.1 == t.host))
     a.listing = .Away
     a.signed = .Out
     a.sign_error = why.clone()
     // (whoever signs in next isn't shown the last one's chats)
-    if a.lists_kept { a.save_hosts() }
+    if a.lists_kept && !starting { a.save_hosts() }
 }
 
 pub fn App.sign_out(mut a: App) {
@@ -303,9 +317,15 @@ pub fn App.line(mut a: App, key: str, line: str) {
             let whose = a.hosts[i].info.operator.clone()
             a.info(i, s)
             if a.hosts[i].info.operator != whose { a.ask_level(i) }
-            if key == HERE { a.meshed(i) }
+            if key == HERE { a.meshed(i) } else { a.carried() }
         }
+        // Adding a host already saved its address. Keep its first chats promptly too,
+        // including a member reached later or a placeholder read from the last start.
+        let empty = a.hosts[i].sessions.is_empty()
         a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_))
+        if a.lists_kept && empty && !a.hosts[i].sessions.is_empty() {
+            a.hosts_due = first_of(a.hosts_due, a.now + FIRST_KEEP_MS)
+        }
         a.call_chats(key)
         a.newest_folder(i)
         a.chats_gone(key)

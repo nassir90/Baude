@@ -18,7 +18,7 @@ pub fn told(mut s: Model, what: u32, split: u32, data: [u8]) -> bool {
         }
         4 => s.app.signed_out(text)
         5 => s.app.sign_in(host, text)
-        6 => s.set_dark(text == "dark")
+        6 => views.settings.appearance(mut s, text == "dark", host)
         7 => s.server = move text
         8 => s.app.called_back(host, text)
         9 => s.app.called_back(host, "", text)

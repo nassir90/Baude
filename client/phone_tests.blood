@@ -98,12 +98,225 @@ test "a phone's own hosts are reached with no server: kept as somebody signs out
     assert a.host_at("h2") is .Some(_) && a.host_at("h7") is .Some(_)
     a.signed_out("")
     a.tick(1700)
-    assert a.goes_apart() && a.host_at("h2") is .None && a.host_at("ssh:sam@attic") is .Some(_)
+    // (its own hosts are as they were: nothing of them was the server's)
+    assert a.goes_apart() && a.host_at("h2") is .None && a.hosts.any(|h| h.key == "h7" && h.link is .Joined)
     a.out.clear()
-    a.remove_host("ssh:sam@attic")
+    a.remove_host("h7")
     assert a.out.any(|o| o.kind is .Phone && o.data == "{\"do\":\"forget\",\"key\":\"ssh:sam@attic\"}")
     // (a sign-in that failed says why on its page)
     a.serverless = false
     a.signed_out("wrong")
     assert !a.goes_apart()
+}
+
+fn cache_says(op: str, members: str) -> str {
+    "{\"op\":\"${op}\",\"server\":{\"id\":\"cache\",\"name\":\"cache\",\"mesh\":{\"members\":[{\"id\":\"cache\",\"name\":\"cache\"}${members}]}}${if op == "sessions" { ",\"sessions\":[]" } else { "" }}}"
+}
+
+fn member(id: str, hops: u64 = 1, more: str = "") -> str { ",{\"id\":\"${id}\",\"name\":\"${id} box\",\"hops\":${hops}${more}}" }
+
+const CACHE: str = "ssh:sam@cache"
+
+/// A phone with one host by ssh, there, and these members of its mesh.
+fn with_cache(members: str) -> client.App {
+    let a = client.App.new(1, true)
+    a.keep_lists()
+    a.tick(1000000)
+    a.shell_says("phone", "{\"name\":\"Hall\"}")
+    a.signed_out("")
+    a.go_apart()
+    let _ = a.add_host("sam@cache")
+    a.opened(CACHE)
+    a.line(CACHE, cache_says("hello", members))
+    a
+}
+
+fn joined(mut a: client.App, id: str) {
+    a.opened("mesh:${id}")
+    a.line("mesh:${id}", "{\"op\":\"relayed\",\"req\":0}")
+    a.line("mesh:${id}", "{\"op\":\"hello\",\"server\":{\"id\":\"${id}\",\"name\":\"${id} box\"}}")
+}
+
+fn there(a: client.App, id: str) -> bool { a.hosts.any(|h| h.key == id && h.link is .Joined) }
+
+fn did(a: client.App, kind: client.Do, conn: str, word: str) -> bool { a.out.any(|o| o.kind == kind && o.host == conn && o.data.contains(word)) }
+
+test "one host by ssh brings every member of its mesh, each by a channel of its own on that ssh; the phone in it and one that can't be dialled aren't hosts" {
+    let a = with_cache("${member("desk")}${member("attic", 2)}${member("pocket", 1, ",\"dial\":false")}")
+    assert there(a, "cache") && a.host_at("pocket") is .None
+    for id in ["desk", "attic"] { assert did(a, .Open, "mesh:${id}", "\"dest\":\"sam@cache\"") }
+    joined(mut a, "desk")
+    assert did(a, .Send, "mesh:desk", "\"op\":\"relay\",\"req\":0,\"to\":\"desk\"") && did(a, .Send, "mesh:desk", "\"subscribe\"")
+    // (one that doesn't answer holds up nobody)
+    assert there(a, "desk") && !there(a, "attic") && there(a, "cache")
+    a.closed("mesh:attic", "attic isn't there")
+    assert there(a, "desk") && a.hosts.any(|h| h.key == "attic" && h.link is .Away)
+    // (what's asked on a connection of its own goes there too)
+    a.out.clear()
+    a.ask_alone("desk", .Settings, "sign", "{\"op\":\"login\"}")
+    assert a.out.any(|o| o.kind is .Open && o.host.starts_with("desk ") && o.data.contains("sam@cache"))
+}
+
+test "a member that comes later is reached, one that's gone from the mesh isn't tried and stays listed, and is at once as it's back" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    a.out.clear()
+    a.line(CACHE, cache_says("sessions", "${member("desk")}${member("attic")}"))
+    assert did(a, .Open, "mesh:attic", "sam@cache") && !did(a, .Open, "mesh:desk", "") && there(a, "desk")
+    joined(mut a, "attic")
+    a.closed("mesh:attic", "gone")
+    a.line(CACHE, cache_says("sessions", member("desk")))
+    a.out.clear()
+    a.tick(1004000)
+    assert !did(a, .Open, "mesh:attic", "") && a.hosts.any(|h| h.key == "attic" && h.link is .Away)
+    a.line(CACHE, cache_says("sessions", "${member("desk")}${member("attic")}"))
+    assert did(a, .Open, "mesh:attic", "sam@cache")
+}
+
+test "the host they go through lost, its members wait for it and are all tried as it's back; a silent one alone is opened again" {
+    let a = with_cache("${member("desk")}${member("attic")}")
+    joined(mut a, "desk")
+    joined(mut a, "attic")
+    a.closed(CACHE, "gone")
+    a.closed("mesh:desk", "")
+    a.closed("mesh:attic", "")
+    a.out.clear()
+    a.tick(1002000)
+    assert !did(a, .Open, "mesh:desk", "")
+    a.tick(1010000)
+    assert did(a, .Open, CACHE, "")
+    a.opened(CACHE)
+    a.line(CACHE, cache_says("hello", "${member("desk")}${member("attic")}"))
+    assert did(a, .Open, "mesh:desk", "sam@cache") && did(a, .Open, "mesh:attic", "sam@cache")
+    joined(mut a, "desk")
+    joined(mut a, "attic")
+    let now: u64 = 1010000
+    while now < 1032000 {
+        now += 1000
+        a.tick(now)
+        a.line(CACHE, "{\"op\":\"ping\"}")
+        a.line("mesh:attic", "{\"op\":\"ping\"}")
+        if !there(a, "desk") { a.out.clear(); break }
+    }
+    assert !there(a, "desk") && there(a, "attic") && there(a, "cache")
+    a.tick(now + 2500)
+    assert did(a, .Open, "mesh:desk", "sam@cache")
+}
+
+test "opened with no network, a phone shows the chats of its host and of every member, signed in to no server; back, each is there again; removed, they go with it" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    a.line("mesh:desk", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Wind the clock\",\"cwd\":\"/w\"}]}")
+    let kept = a.hosts_kept()
+    let b = client.App.new(2, true)
+    b.keep_lists()
+    b.tick(1005000)
+    b.hosts_came("{\"text\":${wire.quoted(kept)}}", "")
+    b.signed_out("")
+    b.tick(1005100)
+    assert b.serverless && b.hosts.any(|h| h.key == "desk" && h.sessions.len() == 1 && h.sessions[0].title == "Wind the clock")
+    b.closed(CACHE, "no network")
+    assert b.hosts.any(|h| h.key == "desk" && h.sessions.len() == 1)
+    b.tick(1040000)
+    b.opened(CACHE)
+    b.line(CACHE, cache_says("hello", member("desk")))
+    assert did(b, .Open, "mesh:desk", "sam@cache")
+    joined(mut b, "desk")
+    assert there(b, "desk")
+    b.remove_host("cache")
+    assert b.host_at("desk") is .None && b.host_at("cache") is .None
+}
+
+test "a member without an operator still tells the phone when the machine it came through needs access" {
+    let a = with_cache(member("desk", 2))
+    joined(mut a, "desk")
+    let req: u64 = 0
+    for o in a.out {
+        if o.host == "mesh:desk" && o.kind is .Send && o.data.contains("\"op\":\"access\"") {
+            req = client.size_at(std.json.Cursor.new(o.data), "req")
+        }
+    }
+    assert req != 0
+    a.line("mesh:desk", "{\"op\":\"error\",\"code\":\"access_denied\",\"req\":${req}}")
+    assert a.toasts.any(|t| t.contains("Baude Read") && t.contains("desk"))
+}
+
+test "the phone opens on its kept chats in every order of server, files and phone details" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    a.line("mesh:desk", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Wind the clock\",\"cwd\":\"/w\"}]}")
+    let kept = "{\"text\":${wire.quoted(a.hosts_kept())}}"
+    for order in ["shp", "sph", "psh", "phs", "hsp", "hps"] {
+        let b = client.App.new(2, true)
+        b.keep_lists()
+        b.tick(1005000)
+        for i in 0..3 {
+            let step = order[i..i+1]
+            if step == "s" { b.signed_out("") }
+            if step == "h" { b.hosts_came(kept, "") }
+            if step == "p" { b.shell_says("phone", "{\"name\":\"Hall\"}") }
+            b.tick(1005100 + i)
+        }
+        assert b.goes_apart()
+        assert b.hosts_kept().contains("Wind the clock")
+        assert !b.out.any(|o| o.kind is .Keep && o.data.contains("hosts.json") && !o.data.contains("Wind the clock"))
+    }
+}
+
+test "the first list of each phone host is kept promptly over a placeholder, and backgrounding flushes a later change" {
+    let a = with_cache(member("desk"))
+    a.hosts_came("", "")
+    joined(mut a, "desk")
+    a.save_hosts()
+    a.out.clear()
+    a.line(CACHE, "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Winter clock\"}]}")
+    a.tick(1000100)
+    a.tick(1002100)
+    assert a.out.any(|o| o.kind is .Keep && o.data.contains("Winter clock"))
+    a.out.clear()
+    a.line("mesh:desk", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"title\":\"Autumn clock\"}]}")
+    a.tick(1002200)
+    a.tick(1004200)
+    assert a.out.any(|o| o.kind is .Keep && o.data.contains("Winter clock") && o.data.contains("Autumn clock"))
+    a.out.clear()
+    a.line(CACHE, "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Summer clock\"}]}")
+    a.tick(1004300)
+    assert !a.out.any(|o| o.kind is .Keep && o.data.contains("Summer clock"))
+    a.leaving()
+    assert a.out.any(|o| o.kind is .Keep && o.data.contains("Summer clock") && o.data.contains("Autumn clock"))
+}
+
+test "a phone started offline can queue another message in each kept chat across two kills" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    for key in [CACHE, "mesh:desk"] {
+        a.line(key, "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Clock\"}]}")
+    }
+    let kept = "{\"text\":${wire.quoted(a.hosts_kept())}}"
+    for host in ["cache", "desk"] {
+        let b = client.App.new(2, true)
+        b.keep_lists()
+        b.tick(1005000)
+        b.signed_out("")
+        b.hosts_came(kept, "")
+        assert b.can_send(host, "s1")
+        let one = b.send_to(host, "s1", "first", [])
+        let c = client.App.new(3, true)
+        c.keep_lists()
+        c.tick(1006000)
+        c.hosts_came(kept, "")
+        c.signed_out("")
+        c.resend(b.unsent())
+        assert c.can_send(host, "s1")
+        let two = c.send_to(host, "s1", "second", [])
+        let d = client.App.new(4, true)
+        d.keep_lists()
+        d.tick(1007000)
+        d.signed_out("")
+        d.hosts_came(kept, "")
+        d.resend(c.unsent())
+        assert d.outbox.sends.len() == 2 && d.outbox.sends[0].id == one && d.outbox.sends[1].id == two
+        d.activate_host(host, false)
+        assert !d.can_send(host, "s1")
+    }
 }

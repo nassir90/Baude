@@ -32,6 +32,14 @@ void wake(void) { uint64_t s = atomic_load(&g_first_shell); if (s) blood_ui_post
 
 static Seat *seat(uint32_t n) { for (int i = 0; i < g_count; i++) if (g_seats[i].n == n) return &g_seats[i]; return NULL; }
 uint64_t shell_of(uint32_t n) { Seat *s = seat(n); return s ? s->shell : atomic_load(&g_first_shell); }
+// The one whose own connection to the display this is; how many points wide it was last drawn.
+uint64_t shell_at(int fd, uint32_t *wide) {
+    pthread_mutex_lock(&g_mu);
+    uint64_t shell = 0;
+    for (int i = 0; i < g_count && fd >= 0; i++) if (g_seats[i].fd == fd) { shell = g_seats[i].shell; if (wide) *wide = g_seats[i].w; }
+    pthread_mutex_unlock(&g_mu);
+    return shell;
+}
 uint32_t app_front(void) { return g_front ? g_front : g_count ? g_seats[0].n : 0; }
 
 static uint32_t g_early;

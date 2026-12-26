@@ -627,6 +627,15 @@ static bool vk_srgb_blend_supported(const BloodAndroidRenderer *r, VkFormat srgb
     return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0u;
 }
 
+static thread_local const char *setup_issue;
+
+const char *blood_vk_issue(const BloodAndroidRenderer *r) {
+    if (!r) return setup_issue;
+    if (r->device_lost) return "The Vulkan device or its display surface stopped responding.";
+    if (r->text_disabled) return "The Vulkan driver could not draw text.";
+    return NULL;
+}
+
 static bool vk_choose_format(BloodAndroidRenderer *r, VkChosenFormat *out) {
     uint32_t n = 0u;
     VkResult res = r->vk.GetPhysicalDeviceSurfaceFormatsKHR(r->phys_device, r->surface, &n, NULL);
@@ -645,6 +654,7 @@ static bool vk_choose_format(BloodAndroidRenderer *r, VkChosenFormat *out) {
     for (uint32_t i = 0u; i < n; i++) {
         if (fmts[i].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) continue;
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_SRGB || fmts[i].format == VK_FORMAT_B8G8R8A8_SRGB) {
+            if (!vk_srgb_blend_supported(r, fmts[i].format)) continue;
             *out = (VkChosenFormat){ fmts[i].format, fmts[i].format, fmts[i].colorSpace, false };
             free(fmts);
             return true;
@@ -771,11 +781,13 @@ static bool vk_recreate_swapchain(BloodAndroidRenderer *r) {
     VkResult rc = r->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(r->phys_device, r->surface, &caps);
     if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto fail; }
     if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0u) {
+        setup_issue = "The Vulkan surface does not support color attachments.";
         r->surface_lost = true;
         goto fail;
     }
     VkSurfaceTransformFlagBitsKHR pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     if (!vk_pick_pre_transform(&caps, &pre_transform)) {
+        setup_issue = "The Vulkan surface does not support this display rotation.";
         r->surface_lost = true;
         goto fail;
     }
@@ -786,11 +798,21 @@ static bool vk_recreate_swapchain(BloodAndroidRenderer *r) {
     }
     VkChosenFormat fmt;
     VkCompositeAlphaFlagBitsKHR alpha;
-    if (!vk_choose_format(r, &fmt) || !vk_choose_alpha(caps.supportedCompositeAlpha, &alpha)) {
+    if (!vk_choose_format(r, &fmt)) {
+        setup_issue = "Vulkan needs a blendable RGBA or BGRA sRGB surface, directly or through a mutable UNORM view.";
+        if (!r->device_lost) r->surface_lost = true;
+        goto fail;
+    }
+    if (!vk_choose_alpha(caps.supportedCompositeAlpha, &alpha)) {
+        setup_issue = "The Vulkan surface has no supported alpha mode.";
         if (!r->device_lost) r->surface_lost = true;
         goto fail;
     }
 
+    if (extent.width > r->max_image_dim_2d || extent.height > r->max_image_dim_2d) {
+        setup_issue = "The display exceeds the Vulkan driver maximum image size.";
+        goto fail;
+    }
     uint32_t req_imgs = caps.minImageCount == UINT32_MAX ? UINT32_MAX : caps.minImageCount + 1u;
     if (caps.maxImageCount > 0u && req_imgs > caps.maxImageCount) req_imgs = caps.maxImageCount;
     if (req_imgs == 0u) {
@@ -1321,6 +1343,7 @@ static void blood_vk_destroy(BloodAndroidRenderer *r) {
 }
 
 static BloodAndroidRenderer *blood_vk_create(ANativeWindow *window, uint32_t w_px, uint32_t h_px, float scale) {
+    setup_issue = "Android could not allocate a drawing surface.";
     if (window == NULL || w_px == 0u || h_px == 0u || !isfinite(scale) || scale <= 0.0f) return NULL;
     BloodAndroidRenderer *r = calloc(1u, sizeof(*r));
     if (r == NULL) return NULL;
@@ -1329,8 +1352,32 @@ static BloodAndroidRenderer *blood_vk_create(ANativeWindow *window, uint32_t w_p
     r->pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     r->queue_family = UINT32_MAX;
 
-    if (!vk_load_global(r) || !vk_create_instance(r) || !vk_load_instance(r) ||
-        vk_create_surface(r) != VK_SUCCESS || !vk_pick_physical_device(r)) goto fail;
+    setup_issue = "Vulkan 1.1 with KHR_surface and KHR_android_surface is required.";
+    if (!vk_load_global(r) || !vk_create_instance(r) || !vk_load_instance(r)) goto fail;
+    setup_issue = "Vulkan could not open this Android window.";
+    if (vk_create_surface(r) != VK_SUCCESS) goto fail;
+    setup_issue = "No Vulkan 1.1 graphics queue can present here with KHR_swapchain.";
+    if (!vk_pick_physical_device(r)) goto fail;
+    VkPhysicalDeviceProperties props;
+    r->vk.GetPhysicalDeviceProperties(r->phys_device, &props);
+    const VkPhysicalDeviceLimits *limits = &props.limits;
+    setup_issue = "Vulkan needs 9 vertex attributes, a 144-byte stride and a 16 MiB image buffer.";
+    if (limits->maxVertexInputAttributes < 9 || limits->maxVertexInputBindingStride < sizeof(VkQuadGpu)
+        || limits->maxStorageBufferRange < ANDROID_IMAGE_BYTES) goto fail;
+    setup_issue = "The Vulkan driver cannot fit the text atlas or shader constants.";
+    if (limits->maxImageDimension2D < BLOOD_ANDROID_ATLAS_MIN_DIM ||
+        limits->maxPushConstantsSize < sizeof(VkQuadPushConstants) ||
+        limits->maxPushConstantsSize < sizeof(BloodVkTextPush)) goto fail;
+    setup_issue = "Vulkan needs linear filtering for R8 and RGBA8 text and icon textures.";
+    const VkFormat atlas[] = { VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
+    const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    for (unsigned i = 0; i < 2; i++) {
+        VkFormatProperties format;
+        r->vk.GetPhysicalDeviceFormatProperties(r->phys_device, atlas[i], &format);
+        if ((format.optimalTilingFeatures & needed) != needed) goto fail;
+    }
+    setup_issue = "The driver could not create the Vulkan graphics device, buffers or shader layout.";
 
     const float prio = 1.0f;
     static const char *const k_dev_exts[3] = {
@@ -1354,7 +1401,11 @@ static BloodAndroidRenderer *blood_vk_create(ANativeWindow *window, uint32_t w_p
     VkPipelineLayout layout_tmp = VK_NULL_HANDLE;
     if (r->vk.CreatePipelineLayout(r->device, &lci, NULL, &layout_tmp) != VK_SUCCESS) goto fail;
     r->pipeline_layout = layout_tmp;
+    // FIFO presentation is mandatory. Extent and image count are clamped to
+    // surface limits. The text atlas uses maxImageDimension2D.
+    setup_issue = "Vulkan could not create the display buffers or graphics pipeline.";
     if (!vk_recreate_swapchain(r)) goto fail;
+    setup_issue = "Vulkan could not initialize the font atlas and text pipeline.";
     JavaVM *vm = vk_copy_jvm();
     if (vm != NULL) {
         BloodVkTextVk tvk = { .device = r->device, .mem_props = r->mem_props };
@@ -1371,10 +1422,14 @@ static BloodAndroidRenderer *blood_vk_create(ANativeWindow *window, uint32_t w_p
 #if defined(__ANDROID__)
         if (r->text_pass == NULL) {
             __android_log_print(ANDROID_LOG_WARN, BLOOD_VK_LOG_TAG,
-                "failed to initialize Vulkan text pass; continuing in geometry-only mode");
+                "failed to initialize Vulkan text pass");
         }
 #endif
     }
+#ifdef BLOOD_ANDROID_VIEW
+    if (!r->text_pass) goto fail;
+#endif
+    setup_issue = NULL;
     return r;
 fail:
     blood_vk_destroy(r);

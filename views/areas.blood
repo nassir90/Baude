@@ -149,6 +149,7 @@ pub fn settle(mut s: Model) {
         views.voice.heard(mut s, h)
         views.dialogs.heard(mut s, h)
     }
+    views.composer.save_answers(mut s)
     views.settings.dress(mut s)
     views.frame.deal(mut s)
     views.frame.restarts(mut s)
@@ -338,6 +339,8 @@ fn tell_closed(mut s: Model, o: Over) {
 
 /// Asks a page to give its box the keys.
 fn give_keys(mut s: Model, at: At, page: Page) {
+    // (by a finger a page is opened to be read: its box, pressed, brings the keyboard, which covers half of it. A terminal's to be typed in)
+    if s.look.touch && !(page.area is .Terminal | .Resources) { return }
     match page.area {
         .Frame => views.frame.focused(mut s, at, page)
         .Sidebar => views.sidebar.focused(mut s, at, page)

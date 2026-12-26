@@ -112,7 +112,10 @@ const HOST_NAME: f32 = 120.0
 /// The host a new session is made on. Its list opens as it goes down; held or pressed with the right button, its menu.
 fn host_button(s: views.Model, at: views.At, most: f32, mut v: ui.View<views.Msg>) {
     let l = s.side
-    let name = if host_named(s, at) is .Some(h) { h.1.clone() } else { words.senders.local() }
+    // (none there yet: on a phone, which has none of its own, the first of those kept; there it'll be the same)
+    let kept = client.host_list(s.app.hosts, set_of(s, at), true)
+    kept.retain(|c| c.host != client.PHONE)
+    let name = if host_named(s, at) is .Some(h) { h.1.clone() } else if s.look.native && kept.len() > 0 { kept[0].name.clone() } else { words.senders.local() }
     flat(l, mut v, "host", middle(l, name, if l.touch { std.num.min<f32>(most, HOST_NAME) } else { most }), kit.TEXT, kit.ink(l), if l.roomy() { TOUCH_ROW } else { 28.0 }, 6.0, s.is_open(at, .Sidebar, "host") || s.kit.shows(views.menu(at, .Sidebar, "host", "")))
     kit.tip(l, s.kit, mut v, words.sidebar.host_picker_tip())
     let window = v.window

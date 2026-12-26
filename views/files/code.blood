@@ -10,6 +10,7 @@ pub struct Code {
     line: u64 = 0
     /// Not here yet; and why it won't be.
     reading: bool = false
+    from_tree: bool = false
     why: str = ""
     lost: bool = false
     text: client.CodeText = client.CodeText {}
@@ -28,6 +29,7 @@ pub struct Code {
     h: f32 = 0.0
     /// Ctrl with the wheel: what isn't a whole step yet.
     turned: f32 = 0.0
+    wheel_ns: u64 = 0
     data: str = ""
 }
 
@@ -202,7 +204,16 @@ fn code_did(mut s: views.Model, at: views.At, move d: CodeDo, mut cmds: ui.Cmds<
         .Rest => {}
         .Lines(a) => {
             // (pressing in the text with finding open shuts it: what's under the pointer stays where it was)
-            if a is .Down { x, y, clicks, shift } {
+            if a is .Zoom { dy, precise, ns } {
+                let total = s.seats[i].files.code.turned
+                if !precise || ns > s.seats[i].files.code.wheel_ns + 400000000 || total * dy < 0.0 { total = 0.0 }
+                // A wheel notch, or 50 points of trackpad movement, is one step.
+                total += if precise { dy / 50.0 } else if dy < 0.0 { -1.0 } else if dy > 0.0 { 1.0 } else { 0.0 }
+                let steps = total.to_i32()
+                s.seats[i].files.code.turned = total - steps.to_f32()
+                s.seats[i].files.code.wheel_ns = ns
+                if steps != 0 { code_zoom(mut s, s.app.prefs.code_zoom() - steps.to_f64() * 0.1) }
+            } else if a is .Down { x, y, clicks, shift } {
                 if s.seats[i].files.code.finding && !(s.look.touch) {
                     s.seats[i].files.code.finding = false
                     s.seats[i].files.code.find = client.CodeFind {}
@@ -268,6 +279,14 @@ fn edit_file(mut s: views.Model, at: views.At, path: str, line: u64) {
 /// Keys of the page's: true if it took one.
 fn code_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
     let i = s.seat(at)
+    // Back also works during a slow read and on an error page.
+    if p is .Back && s.windows[s.window(at)].narrow() {
+        if s.seats[i].files.code.finding { shut_find(mut s, at); s.touch(.Files); return true }
+        let tree = s.seats[i].files.code.from_tree
+        if !s.close(at) { return false }
+        if tree { s.show_side(at, views.Page.of(.Files)) }
+        return true
+    }
     if s.seats[i].files.code.lines.lines.len() == 0 { return false }
     match p {
         .Find => open_find(mut s, at)
@@ -403,7 +422,7 @@ fn draw_code(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
         }
         code_head(s, at, room.w, mut v)
         if c.finding { find_bar(s, at, room.w, mut v) }
-        v.col("well", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => c.lines.draw(mut v, "lines", l, code_ground(l), |a| code_msg(at, .Lines(a))) }
+        v.col("well", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => c.lines.draw(mut v, "lines", l, code_ground(l), |a| code_msg(at, .Lines(a)), !l.touch) }
     }
 }
 
@@ -458,7 +477,7 @@ fn code_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
                 exact(l, mut v, "stem", stem, small, kit.ink(l))
                 for n in 0..c.crumbs.len() {
                     exact(l, mut v, "sep ${n}", "›", small, dim)
-                    v.row("crumb ${n}", ui.Box { w: .Hug, h: .Fixed(line), align: .Center, style: hover, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", "${c.crumbs[n].kind} ${c.crumbs[n].name}", small, l.c.link(l.dark)) }
+                    kit.link_line(l, mut v, "crumb ${n}", "${c.crumbs[n].kind} ${c.crumbs[n].name}", small, l.c.link(l.dark), w - 20.0)
                     v.on_click(code_msg(at, .Go(c.crumbs[n].line)))
                 }
             }
@@ -500,6 +519,9 @@ fn find_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let c = s.seats[s.seat(at)].files.code
     let ground = v.style(ui.Style { radius: l.control(), bg: .Some(code_faint(l, 0.08)) })
+    let next: ui.KeyIn = .Char { ch: "g".byte(0).to_u32() }
+    v.key(next, l.main(), code_msg(at, .Step(true)))
+    v.key(next, ui.Mods { shift: true, ..l.main() }, code_msg(at, .Step(false)))
     v.row("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_BAR), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.row("box", ui.Box { w: .Fixed(c.box.shape.width), h: .Fixed(28.0), style: ground }) { mut v => c.box.draw(mut v, l, "words", words.code_view.find(), { move ev => code_msg(at, .Box(move ev)) }) }
         v.row("count", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => exact(l, mut v, "words", c.find.label(), kit.SMALL, code_faint(l, 0.55)) }

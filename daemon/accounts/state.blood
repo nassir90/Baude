@@ -162,7 +162,7 @@ priv fn and_then(mut h: daemon.Host, move t: Then) needs { daemon.Here } {
     match move t {
         .Nothing => {}
         .Answer { a, said } => finish(mut h, a, said),
-        .Disabled { a, key } => { subscription_disabled(mut h, key); finish(mut h, a, Answered {}) }
+        .Disabled { a, key } => { subscription_disabled(mut h, key, .None); finish(mut h, a, Answered {}) }
         .Switched { a } => { switched(mut h); finish(mut h, a, Answered {}) }
         .Token { a } => {
             login_well(mut h, a.id, chat_of(h, a.who.conn, a.session))

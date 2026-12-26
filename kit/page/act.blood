@@ -617,7 +617,7 @@ pub fn Page.part<Msg>(p: Page, mut v: ui.View<Msg>, l: look.Look, i: u64, k: u64
             // Its line, so the tip's under it; drawn before the words, which take the pointer.
             let r = q.prose.rect_of(l, q.prose.place_at(l, p.mouse.0 - q.x, p.mouse.1 - y + q.over))
             v.stack("tip", ui.Box { w: .Fixed { pt: q.prose.w }, h: .Fixed { pt: tall }, pad: ui.Insets { left: 0.0, top: std.num.max<f32>(r.y - q.over, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                v.stack_ix(link.to_u64(), ui.Box { w: .Fixed { pt: q.prose.w }, h: .Fixed { pt: r.h } }) { mut v => kit.tip_of(mut v, p.tip) }
+                v.stack_ix(link.to_u64(), ui.Box { w: .Fixed { pt: q.prose.w }, h: .Fixed { pt: r.h } }) { mut v => kit.pointed_tip(mut v, p.tip) }
             }
         }
         if tall < q.prose.h {
@@ -637,3 +637,6 @@ pub fn Page.part<Msg>(p: Page, mut v: ui.View<Msg>, l: look.Look, i: u64, k: u64
         } else { q.prose.draw(mut v, "prose", l, q.paper, p.marks(i, k, l), -y, p.h - y, over) }
     }
 }
+
+/// A held scrollbar needs pointer positions even for a vertical touch drag.
+pub fn Page.holds_thumb(p: Page) -> bool { p.grip is .Bar { .. } }

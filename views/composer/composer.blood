@@ -292,7 +292,17 @@ pub fn ending(mut s: views.Model) {
 
 const KEPT: str = "drafts.json"
 
-fn keep_all(mut s: views.Model) {
+/// The phone can be killed before an offline decision reaches the host.
+pub fn save_answers(mut s: views.Model) {
+    if !s.app.phone.here || !s.areas.composer.knows { return }
+    if !s.areas.chat.asks.dirty && !s.areas.inbox.asks.dirty && !s.areas.inbox.i.answers_dirty { return }
+    s.areas.chat.asks.dirty = false
+    s.areas.inbox.asks.dirty = false
+    s.areas.inbox.i.answers_dirty = false
+    keep_all(mut s)
+}
+
+fn keep_all(mut s: views.Model, tag: str = "keep") {
     // (what was written isn't known yet: writing now would lose it)
     if !s.areas.composer.knows { return }
     let o = std.text.Builder.new()
@@ -305,23 +315,37 @@ fn keep_all(mut s: views.Model) {
         n += 1
         if one == "" { one = "{\"host\":${client.quoted(h.draft.to.host)},\"id\":${client.quoted(h.draft.to.id)}}" }
         o.push_str(one[0..one.len - 1])
+        // The blank box has no chat address. Keep its destination with the draft:
+        // after a restart the first host to answer is often the phone itself.
+        if h.draft.to.id == NEW && s.app.new_host != "" && (h.draft.text.trim() != "" || h.files.len() > 0) {
+            o.push_str(",\"target\":${client.quoted(s.app.new_host)},\"folder\":${client.quoted(s.app.new_cwd)}")
+        }
         o.push_str(",\"files\":")
         o.push_str(if h.files.len() == 0 { "[]" } else { client.content_of("", h.files) })
         o.push_str("}")
     }
     o.push_str("],\"unsent\":")
     o.push_str(s.app.unsent())
+    if s.app.phone.here {
+        o.push_str(",\"chat_answers\":")
+        o.push_str(s.areas.chat.asks.pending())
+        o.push_str(",\"inbox_answers\":")
+        o.push_str(s.areas.inbox.asks.pending())
+        o.push_str(",\"replies\":{")
+        o.push_str(s.areas.inbox.i.pending_fields())
+        o.push_str("}")
+    }
     o.push_str(",\"windows\":")
     o.push_str(s.areas.composer.windows.write())
     o.push_str("}")
     let text = o.finish()
     if text == s.areas.composer.written { return }
     s.areas.composer.written = text.clone()
-    s.app.call(.Composer, "keep", .Keep, "{\"name\":\"${KEPT}\",\"text\":${client.quoted(text)}}")
+    s.app.call(.Composer, tag, .Keep, "{\"name\":\"${KEPT}\",\"text\":${client.quoted(text)}}")
 }
 
 /// Asked for as the first box is shown.
-fn ask_kept(mut s: views.Model) {
+pub fn ask_kept(mut s: views.Model) {
     if s.areas.composer.asked_kept { return }
     s.areas.composer.asked_kept = true
     s.app.call(.Composer, "kept", .Kept, "{\"name\":\"${KEPT}\"}")
@@ -340,6 +364,14 @@ fn kept_came(mut s: views.Model, body: str) {
             let k = held(mut s, client.text_at(x, "host"), if id == NEW { "" } else { id })
             // (something's been typed there already: that stays)
             if s.areas.composer.held[k].draft.dirty || s.areas.composer.held[k].draft.is_open() { continue }
+            if id == NEW {
+                let target = client.text_at(x, "target")  // (untyped: optional local draft destination)
+                if target != "" {
+                    s.app.new_host = target
+                    s.app.new_cwd = client.text_at(x, "folder")  // (untyped: local draft folder)
+                    s.app.first_there = ""
+                }
+            }
             s.areas.composer.held[k].draft = client.BoxDraft.back(x, s.areas.composer.head)
             if client.node_at(x, "files") is .Some(f) {
                 s.areas.composer.held[k].files = client.files_in(client.raw_of(f), true)
@@ -347,6 +379,11 @@ fn kept_came(mut s: views.Model, body: str) {
             }
             put_text(mut s, k)
         }
+    }
+    if s.app.phone.here {
+        if client.node_at(c, "replies") is .Some(u) { s.areas.inbox.i.restore(client.raw_of(u), s.now().to_f64() / 1000.0) }
+        if client.node_at(c, "chat_answers") is .Some(u) { s.areas.chat.asks.resume_answers(u) }
+        if client.node_at(c, "inbox_answers") is .Some(u) { s.areas.inbox.asks.resume_answers(u) }
     }
     if client.node_at(c, "unsent") is .Some(u) { s.app.resend(client.raw_of(u)) }
     if client.node_at(c, "windows") is .Some(w) { s.areas.composer.windows = client.Windows.read(client.raw_of(w)); learn_windows(mut s) }
@@ -567,20 +604,22 @@ fn send(mut s: views.Model, at: views.At, now: bool, spoken: bool = false) {
     }
     if chat != "" && views.inbox.say_from_chat(mut s, at, client.Item.of(host, chat), text, files.clone()) { s.areas.composer.held[k].files.clear(); empty_box(mut s, i, ""); return }
     if !can_send(s, at) || exhausted(s, at) || model_gone(s, at) { return }
-    let id = if chat == "" { start(mut s, at, text, files, hearing) } else { s.app.send_to(host, chat, text, files.clone(), now, hearing, asleep(s, host, chat)) }
+    let save_first = chat == "" && !hearing && s.areas.composer.knows
+    let id = if chat == "" { start(mut s, at, text, files, hearing, save_first) } else { s.app.send_to(host, chat, text, files.clone(), now, hearing, asleep(s, host, chat)) }
     s.areas.composer.held[k].files.clear()
     if hearing { let _ = views.voice.leaves(mut s, id, text) }
     empty_box(mut s, i, id)
+    if save_first { keep_all(mut s, "begin:${id}") }
     // (sent by speaking, the chat stays where it's scrolled to)
     if !spoken { views.chat.to_end(mut s, at) }
 }
 
 /// The new session's first message, from the box there.
-fn start(mut s: views.Model, at: views.At, text: str, files: Vec<client.Attachment>, hearing: bool) -> str {
+fn start(mut s: views.Model, at: views.At, text: str, files: Vec<client.Attachment>, hearing: bool, save_first: bool = false) -> str {
     let i = s.seat(at)
     let from = s.seats[i].composer.opening.clone()
     if from == "" || !s.app.starting_from(from) { from = "${NEW} ${s.app.token()}"; s.seats[i].composer.opening = from.clone() }
-    s.app.start_chat(s.app.new_host.clone(), from, wire.Start { group: .Some(views.sidebar.new_group(mut s, at)), ..start_of(s, at) }, text, files.clone(), hearing)
+    s.app.start_chat(s.app.new_host.clone(), from, wire.Start { group: .Some(views.sidebar.new_group(mut s, at)), ..start_of(s, at) }, text, files.clone(), hearing, save_first)
 }
 
 // ---- spoken into (views/voice)
@@ -765,7 +804,12 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("cwd:") { folder_answered(mut s, r); return }
     if r.tag.starts_with("names:") { names_came(mut s, r); return }
     // (what wasn't written is again with the next that's typed)
-    if r.tag == "keep" { if r.error != "" { s.areas.composer.written = "" }; s.app.was_written(r.error); return }
+    if r.tag == "keep" || r.tag.starts_with("begin:") {
+        if r.error != "" { s.areas.composer.written = "" }
+        s.app.was_written(r.error)
+        if r.tag.starts_with("begin:") { s.app.start_saved(r.tag[6..r.tag.len], r.error) }
+        return
+    }
     if r.tag == "kept" { kept_came(mut s, r.body); s.areas.composer.knows = true; return }
     if r.tag.starts_with("draft:") {
         let rest = r.tag[6..r.tag.len].clone()

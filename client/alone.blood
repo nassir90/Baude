@@ -118,6 +118,15 @@ fn App.lone_line(mut a: App, key: str, line: str) -> bool {
     true
 }
 
+/// A host turned off or forgotten takes its watches with it. Empty host means signing out.
+fn App.close_watches(mut a: App, host: str) {
+    let keys = [x.key.clone() for x in a.lone if host == "" || x.host == host]
+    for key in keys {
+        a.out.push(Out { kind: .Close, host: key.clone() })
+        let _ = a.lone_closed(key)
+    }
+}
+
 fn App.lone_tick(mut a: App, late: bool) {
     let gone: Vec<str> = []
     for i in 0..a.lone.len() {

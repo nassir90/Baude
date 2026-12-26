@@ -34,7 +34,7 @@ pub fn Prose.hugged(p: Prose) -> f32 {
     std.num.min<f32>(p.wide, p.w)
 }
 
-fn Prose.breadth(p: Prose, i: u64) -> f32 { let b = p.blocks[i]; b.x + (if b.sort is .Rule | .Table { p.w - b.x } else { b.inner_w }) }
+fn Prose.breadth(p: Prose, i: u64) -> f32 { let b = p.blocks[i]; b.x + (if b.sort is .Rule { p.w - b.x } else if b.sort is .Table { std.num.min<f32>(b.w, b.inner_w) } else { b.inner_w }) }
 
 /// A flow laid, from the line on that has what's new, when that's only put on its end. Gives back the bytes it went over, as
 /// all of these do.
@@ -54,7 +54,7 @@ fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: V
     let room = std.num.max<f32>(width - b.x, 24.0)
     let same = b.w == room
     b.w = room
-    let line = paper.size * LEAD
+    let line = paper.size * (if l.touch { look.FONT_BODY_LINE / look.FONT_BODY } else { LEAD })
     match b.sort {
         .Words | .Head => {
             if b.flows.len() == 0 { b.h = 0.0; return 0 }
@@ -199,7 +199,9 @@ fn table(mut b: Block, room: f32, em: f32, l: look.Look, paper: Paper, links: Ve
         want[c] = std.num.max<f32>(want[c], least[c])
         sum += want[c]; low += least[c]; weight += grow[c]
     }
-    let inside = room - 2.0
+    // Short tables keep their natural width. Only columns with long cells share extra room.
+    let long = grow.any(|n| n > MOST.to_f32())
+    let inside = if whole || !long { std.num.min<f32>(sum, room - 2.0) } else { room - 2.0 }
     let turned: Vec<bool> = Vec.filled<bool>(cols, !same)
     let moved = !same || b.rows.len() == 0
     for c in 0..cols {
@@ -235,6 +237,8 @@ fn table(mut b: Block, room: f32, em: f32, l: look.Look, paper: Paper, links: Ve
         i += cols
     }
     b.rows.push(y)
+    // A wrap switch would cover the last heading on a small table where it does nothing.
+    b.can_wrap = b.turned || long || sum > room - 2.0
     b.inner_w = std.num.max<f32>(low, inside) + 2.0
     b.inner_h = y
     b.h = y + (if b.inner_w > room + 0.5 { RAIL } else { 0.0 })

@@ -335,6 +335,14 @@ final class PhoneHost {
     /** A new agent: its folder made, a Bot if it's named, its prompt sent. A fork has a copy of a conversation; one that's `ephemeral`, a side question, is kept nowhere. */
     private void start(Head head, JSONObject msg) throws Exception {
         if (!str(msg, "adopt").isEmpty()) { head.send(wrong(msg, "a chat on " + name + " can't take up a conversation it doesn't have").put("plain", true)); return; }
+        // A lost "started" reply is retried with the same key, even after a restart.
+        String key = str(msg, "start_key");
+        if (isId(key)) synchronized (lock) {
+            for (PhoneSession s : sessions.values()) if (key.equals(str(s.meta, "start_key"))) {
+                head.send(answer(msg, "started").put("session", listing(s)).put("forked", !str(s.meta, "fork_from").isEmpty()));
+                return;
+            }
+        }
         boolean brief = msg.optBoolean("ephemeral");
         String model = str(msg, "model"), from = str(msg, "fork_from");
         PhoneSession src = from.isEmpty() ? null : session(from);

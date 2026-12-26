@@ -5,6 +5,8 @@ namespace views.browser
 const ADDRESS: f32 = 74.0
 const GAP: f32 = 4.0
 const TAB: f32 = 30.0
+/// A tab's no narrower: a row they don't fit in goes sideways, and to the one in front.
+const TAB_LEAST: f32 = 120.0
 
 /// Back, forward, reload, new tab and read-only, with a host to pick where there's more than one, and a window's menu or the way to one.
 fn buttons(k: Seat) -> f32 { (5.0 + (if k.picks { 1.0 } else { 0.0 }) + (if k.parts || k.p.window { 1.0 } else { 0.0 }) + (if k.streams { 1.0 } else { 0.0 })) * (kit.TALL + 2.0) }
@@ -171,31 +173,46 @@ priv fn draw_tabs(s: views.Model, at: views.At, p: client.Pane, tabs: Vec<client
     let l = s.look
     let on = p.drives()
     let n = tabs.len().to_f32()
-    let each = (w - 12.0 - 2.0 * (n - 1.0)) / n
+    let room = w - 12.0
+    let each = std.num.max<f32>((room - 2.0 * (n - 1.0)) / n, TAB_LEAST)
+    let most = std.num.max<f32>((each + 2.0) * n - 2.0 - room, 0.0)
+    let front = tabs.find_index(|t| t.front) ?? 0
+    let k = s.seats[s.seat(at)].browser
+    let slid = std.num.clamp<f32>(k.slid, 0.0, most)
+    if k.slid_on != front + 1 {
+        let left = front.to_f32() * (each + 2.0)
+        slid = std.num.clamp<f32>(slid, std.num.max<f32>(left + each - room, 0.0), left)
+    }
     let faded = v.style(ui.Style { opacity: if on { 1.0 } else { kit.faded(l, 0.5) } })
-    v.row("tabs", ui.Box { w: .Fixed(w), h: .Fixed(TAB + 6.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 3.0), style: faded }) { mut v =>
-        for i in 0..tabs.len() {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("tabs", ui.Box { w: .Fixed(w), h: .Fixed(TAB + 6.0), pad: ui.Insets.xy(6.0, 3.0), style: faded }) { mut v =>
+        v.stack("strip", ui.Box { w: .Fixed(room), h: .Fixed(TAB), style: clip }) { mut v => for i in 0..tabs.len() {
             let t = tabs[i]
-            let accent = l.c.accent_bg_color
-            let ground = v.style(ui.Style {
-                radius: l.control(), bg: if t.acting { .Some(kit.glaze(l, accent, 0.12)) } else if t.front { .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) } else { .None }
-                hover_bg: if t.front || t.acting || !on { .None } else { .Some(kit.glaze(l, l.c.window_fg_color, 0.05)) }
-                border_w: if t.acting { 1.0 } else { 0.0 }, border: .Some(kit.glaze(l, accent, 0.45))
-            })
-            v.row_ix(i, ui.Box { w: .Fixed(each), h: .Fixed(TAB), gap: 4.0, align: .Center, justify: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                let room = each - 16.0 - (if t.loading { 16.0 } else { 0.0 }) - (if t.front { 24.0 } else { 0.0 })
-                if t.loading { kit.spinner(l, s.kit, mut v, "busy", 12.0, kit.ink(l)) }
-                let face = if t.front { look.SANS_SEMIBOLD } else { look.SANS }
-                let short = kit.cut(l, mut v, t.title, kit.SMALL, std.num.max<f32>(room, 10.0), face)
-                kit.text(l, mut v, "name", short, kit.SMALL, kit.ink(l), face)
-                if t.front {
-                    if on { kit.cross(l, mut v, "close", 20.0, msg(at, .CloseTab(t.id.clone()))); kit.tip(l, s.kit, mut v, words.bot_browser.close_tab()) }
+            let x = i.to_f32() * (each + 2.0) - slid
+            if x + each <= 0.0 || x >= room { continue }
+            v.row("at ${i}", ui.Box { w: .Fixed(x + each), h: .Fixed(TAB), justify: if x < 0.0 { .End } else { .Start }, pad: ui.Insets { left: std.num.max<f32>(x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let accent = l.c.accent_bg_color
+                let ground = v.style(ui.Style {
+                    radius: l.control(), bg: if t.acting { .Some(kit.glaze(l, accent, 0.12)) } else if t.front { .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) } else { .None }
+                    hover_bg: if t.front || t.acting || !on { .None } else { .Some(kit.glaze(l, l.c.window_fg_color, 0.05)) }
+                    border_w: if t.acting { 1.0 } else { 0.0 }, border: .Some(kit.glaze(l, accent, 0.45))
+                })
+                v.row_ix(i, ui.Box { w: .Fixed(each), h: .Fixed(TAB), gap: 4.0, align: .Center, justify: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    let wide = each - 16.0 - (if t.loading { 16.0 } else { 0.0 }) - (if t.front { 24.0 } else { 0.0 })
+                    if t.loading { kit.spinner(l, s.kit, mut v, "busy", 12.0, kit.ink(l)) }
+                    let face = if t.front { look.SANS_SEMIBOLD } else { look.SANS }
+                    let short = kit.cut(l, mut v, t.title, kit.SMALL, std.num.max<f32>(wide, 10.0), face)
+                    kit.text(l, mut v, "name", short, kit.SMALL, kit.ink(l), face)
+                    if t.front {
+                        if on { kit.cross(l, mut v, "close", 20.0, msg(at, .CloseTab(t.id.clone()))); kit.tip(l, s.kit, mut v, words.bot_browser.close_tab()) }
+                    }
                 }
+                v.describe(if t.front { ui.SELECTED } else { 0u8 }, t.title)
+                if on { v.on_click(msg(at, .Tab(t.id.clone()))) }
+                kit.tip(l, s.kit, mut v, t.title)
             }
-            v.describe(if t.front { ui.SELECTED } else { 0u8 }, t.title)
-            if on { v.on_click(msg(at, .Tab(t.id.clone()))) }
-            kit.tip(l, s.kit, mut v, t.title)
-        }
+        } }
+        if most > 0.0 { v.on_input { move e: ui.InputEvent => if e.kind is .Wheel { dx, dy, .. } { .Send(msg(at, .Slide(if std.f32.abs(dx) >= std.f32.abs(dy) { dx } else { dy }, slid, most, front + 1))) } else { .Pass } } }
     }
 }
 

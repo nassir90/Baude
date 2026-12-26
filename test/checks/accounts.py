@@ -655,6 +655,66 @@ def usage_of_this_chat(p):
     p.key("esc")
 
 
+def under_limits(f):
+    """The gap between the last limit's bar in ☰ (its percentage stands in it) and the first row under it; its percentages."""
+    below = f.find("=Settings", kind="text") or f.find("=Settings…", kind="text")
+    if not below:
+        return None, []
+    bars = [t for t in f.texts if re.fullmatch(r"[\d.]+%", tidy(t.text)) and t.rect.y < below.rect.y and abs(t.rect.x - below.rect.x) < 320]
+    return (below.rect.y - max(t.rect.bottom for t in bars) if bars else None), [tidy(t.text) for t in bars]
+
+
+@check("P501-2", own=True, ways=(DARK,), s=120)
+def usage_fits(p):
+    "☰'s subscription takes the room of its limits, one, two or three, never more; opened again, and after a restart, it's as tall from its first frame, and no row under it moves"
+    import os, signal
+    week, hours, opus = ("seven_day", (43, 60)), ("five_hour", (21, 3)), ("seven_day_opus", (12, 60))
+    for n, x in (("Single", [week]), ("Double", [week, hours]), ("Triple", [week, hours, opus])):
+        with_folder(p, n, dict(x))
+    for n in ("Single", "Double", "Triple"):       # (the made-up Claude says a week and five hours of its own: only what's given here)
+        (p.rig.root / f"{n.lower()}-claude" / "only_limits").write_text("true")
+    chat = p.mine()
+    head = Rect(p.edge, 0, 2000, 48)
+    gaps, rows = {}, lambda f: [round(f.find(n, kind="text").rect.y) for n in ("Send Feedback", "Mesh") if f.find(n, kind="text")]
+    def opened():
+        w = p.watch()
+        p.press(p.any("open-menu", "=Menu", "Main menu"))
+        p.see("Send Feedback", 4)
+        return w
+    def shut():
+        p.key("esc"); p.gone("Send Feedback", 3)
+    for name, n in (("Double", 2), ("Single", 1), ("Triple", 3)):
+        p.press(p.see("Subscription this chat runs on", 5, inside=head))
+        p.settle(0.3, 3)
+        p.press(p.see("=" + name, 3, kind="text", inside=Rect(p.edge, 48, 2000, 500)))
+        p.see(name, 8, inside=head, kind="text")
+        opened()
+        p.until(lambda f: len(under_limits(f)[1]) == n and f.find("=" + name, kind="text", last=True), f"{name}'s {n} limits", 10)
+        p.settle(0.4, 4)
+        p.shot(f"usage-fits-{n}.png")
+        gaps[n] = round(under_limits(p.now)[0])
+        shut()
+    expect(max(gaps.values()) - min(gaps.values()) <= 1, f"the room under the last bar, by how many there are: {gaps}")
+    # (its host says nothing for a while: as it was, from the first frame, and it stays there)
+    for n in (3, None):
+        if n is None:
+            p.rest(1); p.again(); p.go_to(chat)
+            p.see("Triple", 10, inside=head, kind="text")
+        pid = p.rig.d["pids"]["workshop"][0]
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            w = opened()
+            p.rest(0.6)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        p.rest(1.5)
+        frames = [f for f in w.stop().frames if len(rows(f)) == 2]
+        expect(frames and len(under_limits(frames[0])[1]) == 3, f"its first frame has {under_limits(frames[0])[1] if frames else None}")
+        places = {tuple(rows(f)) for f in frames[len(frames) // 4:]}
+        expect(len(places) == 1, f"rows moved{' after a restart' if n is None else ''}: {places}")
+        shut()
+
+
 @check("3-111", own=True, ways=(DARK, LIGHT_NARROW), s=120)
 def codex_either_way(p):
     "Codex signs in through a page the browser opens, with nothing to paste; or by a device code, large, with Copy, and a link that can be pressed"

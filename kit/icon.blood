@@ -72,3 +72,12 @@ pub fn one<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f
 pub fn text_mid<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, h: f32, face: u8 = look.SANS) {
     v.text_box(key, words, .Fixed(w), .Fixed(h), v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_align: .Some(.Center) }))
 }
+
+/// A line underlined while the pointer is over it. Register its click on the stack.
+pub fn link_line<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Color, w: f32) {
+    let wide = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, size)), w)
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)) }) { mut v =>
+        line(l, mut v, "text", name, size, ink, wide)
+        v.col("under", ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)), justify: .End }) { mut v => v.rect("rule", ui.Box { w: .Fixed(wide), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }) }) }
+    }
+}

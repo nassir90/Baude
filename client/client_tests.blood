@@ -260,3 +260,14 @@ test "an older page sent on past where what's held begins brings none of that ag
     let said = [x.text.clone() for x in a.talks[0].talk.pieces]
     assert said == ["First", "Why is it slow?"]
 }
+
+test "a host repeating a truncated piece cannot keep a file read going beyond its size" {
+    let a = joined()
+    a.replies.clear()
+    a.ask_file("here", .Chat, "it", "/a.pdf", "", 6)
+    a.line("here", piece(req_of(last(a)), 6, true, "AAAA"))
+    a.line("here", piece(req_of(last(a)), 6, true, "AAAA"))
+    assert a.replies.len() == 1 && a.wholes.len() == 0
+    let f = wire.File.read(std.json.Cursor.new(a.replies[0].body))
+    assert f.truncated && f.data == ""
+}

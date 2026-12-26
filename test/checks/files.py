@@ -82,6 +82,10 @@ def code_in_a_tab(p):
     p.rest(0.4)
     p.type("spoke_39")
     p.until(lambda f: re.search(r"\b1 of 11\b", f.words(here)), "the first of 11 matches", 5)
+    p.key("cmd+g")
+    p.until(lambda f: re.search(r"\b2 of 11\b", f.words(here)), "next match by key", 4)
+    p.key("cmd+shift+g")
+    p.until(lambda f: re.search(r"\b1 of 11\b", f.words(here)), "previous match by key", 4)
     p.key("esc")
     p.scroll((here.cx, here.cy), -90000)
     line = lambda f: f.find("import os", kind="text", inside=here)
@@ -93,7 +97,10 @@ def code_in_a_tab(p):
     after = lambda f: f.find("def spoke_0", kind="text", inside=here).rect.y
     was = after(p.now)
     p.press("Wrap long lines")
-    p.until(lambda f: after(f) > was + 10, "the long line wrapped", 4)
+    # Wrap is remembered. The first press may unwrap the line.
+    p.until(lambda f: abs(after(f) - was) > tall * 2, "the long line changed by several rows", 4)
+    p.press("Wrap long lines")
+    p.until(lambda f: abs(after(f) - was) < 1, "the original wrapping restored", 4)
 
 
 @check("B-13", ways=(DARK,), web="only")
@@ -347,3 +354,97 @@ def follows_the_disk(p):
     p.until(lambda f: row(f, "scheme.md"), "the tree again", 4)
     (on / "last.txt").write_text("last\n")
     p.until(lambda f: row(f, "last.txt"), "one added after that", 5)
+
+
+@check(ways=(DARK, LIGHT))
+def tree_picture_tip(p):
+    "Resting on a picture in the tree shows a preview above its path"
+    at = files(p, "preview-shelf", 1)
+    tap(p, at, "preview-shelf")
+    r = p.see("=p-000.png", kind="text", inside=at).rect
+    p.hover(r)
+    path = p.see("preview-shelf/p-000.png", kind="text", s=6).rect
+    tag = "light" if p.light else "dark"
+    p.shot(f"tree-preview-{tag}.png")
+
+    def green(f):
+        sample = p.pixels()
+        return sum(1 for x in range(int(path.x), int(path.right), 4)
+                   if (c := sample(x, path.y - 30))[2] < 60 and c[1] > c[0] + 30) >= 12
+    p.until(green, "a green preview wider than the tree icon above the path", 5)
+    p.hover((at.x - 20, at.cy))
+    p.gone("preview-shelf/p-000.png", kind="text")
+
+
+@check(ways=(DARK, LIGHT))
+def tree_hover(p):
+    "All tree rows have the same shade under the pointer, even the open file"
+    at = files(p, "hover-shelf")
+    tap(p, at, "hover-shelf")
+    tap(p, at, "wheels.py")
+    p.see("import os", kind="text", inside=main(p, at))
+    def shade(name):
+        r = p.see("=" + name, kind="text", inside=at).rect
+        p.hover(r)
+        p.rest(0.25)
+        return p.pixels()(at.right - 45, r.cy)
+    other = shade("plan.md")
+    picked = shade("wheels.py")
+    expect(other == picked, f"hover over another file {other}, selected {picked}")
+
+
+@check(ways=(DARK, LIGHT), own=True, s=90)
+def far_tree(p):
+    "Opening a file over a slow link keeps the folder open and shows the other host's text"
+    folder = p.rig.root / "attic/home/projects/garden/seedlings"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "pots.py").write_text("sprouts = 17\n")
+    p.go_to("Sweep the attic stairs")
+    p.rig.link("far", "slow")
+    try:
+        at = panel(p, "Files")
+        tap(p, at, "seedlings", 15)
+        tap(p, at, "pots.py", 15)
+        p.see("sprouts = 17", 15, kind="text", inside=main(p, at))
+        p.see("=pots.py", kind="text", inside=at)
+        p.shot(f"far-tree-{'light' if p.light else 'dark'}.png")
+    finally:
+        p.rig.link("far", "ok")
+
+
+@check(ways=(DARK, LIGHT))
+def code_wheel(p):
+    "Ctrl-wheel over code sizes the text by a step per notch in either direction"
+    at = files(p, "wheel-shelf")
+    tap(p, at, "wheel-shelf")
+    tap(p, at, "wheels.py")
+    here = main(p, at)
+    first = p.see("import os", kind="text", inside=here).rect.h
+    def height(f):
+        row = f.find("import os", kind="text", inside=here)
+        return row.rect.h if row else 0
+    with p.held("ctrl"):
+        p.scroll((here.cx, here.cy), -110)
+    p.until(lambda f: height(f) > first + 0.5, "larger code by wheel", 4)
+    with p.held("ctrl"):
+        p.scroll((here.cx, here.cy), 100)
+    p.until(lambda f: abs(height(f) - first) < 1, "the first size again", 4)
+
+
+@check(ways=(DARK, LIGHT))
+def code_crumb(p):
+    "The definition above a linked line is underlined only while pointed at"
+    p.go_to(CHAT)
+    p.settle(0.4, 4)
+    to_top(p)
+    p.see("clock.py:3", kind="text")
+    p.press(word_at(p, "clock.py"))
+    r = p.until(lambda f: next((t.rect for t in f.texts if t.text == "def now"), None), "the definition link", 6)
+    def under(f):
+        return any(abs(x - r.x) <= 2 and abs(w - r.w) <= 3 and h == 1 and abs(y - r.bottom) <= 5
+                   for x, y, w, h, *rest in f.raw["fill"] if rest[4][-2:] != "00")
+    p.hover(r)
+    p.until(under, "an underline beneath the definition", 3)
+    p.shot(f"code-crumb-{'light' if p.light else 'dark'}.png")
+    p.hover((r.cx, r.bottom + 50))
+    p.until(lambda f: not under(f), "the underline gone", 3)

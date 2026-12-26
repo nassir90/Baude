@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds android/baude.apk, signed with a local debug key.
+# Builds android/baude.apk.
 #   ./android/build.sh              CODE=n (else how many landings there are) and NAME=x: its version
 #   CODE=n ./android/build.sh --again FILE    what's built already, under another version, in FILE (test/phone.py updates)
 #   LTO=off sh android/build.sh    for trying things: the library is linked in seconds, not optimized as a whole by the linker for minutes (as big)
@@ -13,7 +13,9 @@ SSH="$PWD/libs/jsch-0.2.16.jar"
 BT="$SDK/build-tools/35.0.0"; JAR="$SDK/platforms/android-35/android.jar"
 CODE=${CODE:-$(git rev-list --count HEAD 2>/dev/null || echo 1)} NAME=${NAME:-1.0}
 AS="--version-code $CODE --version-name $NAME --replace-version"
-sign() { "$BT/apksigner" sign --v4-signing-enabled false --ks debug.keystore --ks-pass pass:android --out "$1" "$2"; }
+sign() {
+  "$BT/apksigner" sign --v4-signing-enabled false --ks debug.keystore --ks-key-alias debug --ks-pass pass:android --out "$1" "$2"
+}
 if [ "${1-}" = --again ]; then
   "$BT/aapt2" link $AS -A out/assets -I "$JAR" --manifest AndroidManifest.xml -o out/again.apk out/res.zip
   (cd out/apk && zip -q ../again.apk classes.dex && zip -q -0 ../again.apk lib/arm64-v8a/libapp.so)
@@ -21,8 +23,15 @@ if [ "${1-}" = --again ]; then
   sign "$2" out/again-aligned.apk; rm -f out/again.apk out/again-aligned.apk
   exit
 fi
+if [ "${BUTTERBENCH:-0}" = 1 ]; then AS="$AS --debug-mode"; fi
 rm -rf out; mkdir -p out/gen out/classes out/apk/lib/arm64-v8a
-(cd .. && ./sandboxed-blood build android --emit cdylib --target android-arm64 -o android/out/apk/lib/arm64-v8a/libapp.so)
+(
+  cd ..
+  # Blood 0.0.22 uses the build's worker count for ThinLTO too. Keep the
+  # ordinary limit for trial builds and honour an explicit JOBSET.
+  if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-4}; fi
+  ./sandboxed-blood build android --emit cdylib --target android-arm64 -o android/out/apk/lib/arm64-v8a/libapp.so
+)
 mkdir -p out/assets/fonts
 cp fonts/inter.ttf fonts/inter-italic.ttf ../look/icons.ttf out/assets/fonts/
 code() { cp "../desktop/fonts/$2" "out/assets/fonts/$1.ttf"; }
@@ -37,6 +46,8 @@ cp "../desktop/fonts/JetBrainsMono/JetBrainsMono-Italic[wght].ttf" out/assets/fo
 cp ../desktop/fonts/NerdFontsSymbols/SymbolsNerdFontMono-Regular.ttf out/assets/fonts/signs.ttf
 # (the pages' scripts are Emission's own, taken from where it has them)
 mkdir -p out/assets/emission
+# (one made to be given out looks for newer ones of itself: client/update.blood)
+if [ "${GIVEN:-0}" = 1 ]; then : > out/assets/given; fi
 cp emission/fill-password.js out/assets/emission/
 python3 -I - ../apps/emission/scripts.blood out/assets/emission <<'END'
 import re, sys

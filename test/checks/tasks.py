@@ -136,11 +136,12 @@ def told_as_flipped(p):
     boxes = [c for c in p.now.controls if c.role == "field" and name in str(c.value)]
     expect(boxes, "Change has no box with its name")
     p.key("cmd+a")
-    p.type(name + " again")
+    renamed = p.fresh("Oil")  # The title beside the three buttons truncates long names.
+    p.type(renamed)
     p.key("enter")
-    p.until(lambda f: f.has(name + " again", at) and not any(c.role == "field" and name in str(c.value) for c in f.controls), "its new name on its page", 4)
+    p.until(lambda f: f.has(renamed, at) and not any(c.role == "field" and renamed in str(c.value) for c in f.controls), "its new name on its page", 4)
     p.press(p.need("Tasks", inside=at))
-    p.until(lambda f: f.has(name + " again", at) and not f.has("Triggers", at), "its new name in the list", 4)
+    p.until(lambda f: f.has(renamed, at) and not f.has("Triggers", at), "its new name in the list", 4)
 
 
 @check("3-74", "3-75", ways=(DARK,), s=60, web=True)

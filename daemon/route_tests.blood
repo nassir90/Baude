@@ -78,3 +78,85 @@ test "rules from before operators become a grant for each machine they were abou
     assert (daemon.core.grants_in(daemon.core.grants_json(grants)) ?? []).len() == grants.len()
     assert daemon.core.grants_in(was) is .None
 }
+
+test "even the first reply of a large failed batch is refused" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = with(.None)
+        for i in 0..300 {
+            h.disk.begin()
+            let _ = h.must_put(.Whole { path: "one", bytes: [], mode: 0, strict: true }, refusal("full"))
+            h.reply_line(Who { conn: 5, req: "$i" }, "{\"op\":\"ok\"}")
+        }
+        let _ = h.disk.next()
+        written(mut h, [(0, "full")])
+        for i in 0..300 {
+            assert (next_line(mut h, 0) ?? "") == with_req(refusal("full"), "$i")
+        }
+    }
+}
+
+test "incoming pings cannot keep a socket that stopped taking replies alive" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = with(.None)
+        let id = h.stream(.Core, "", .Socket, true)
+        h.conns[0].stream = id
+        h.mono = 100
+        h.write(id, "answer")
+        h.mono += SILENT_MS - 1
+        h.streams[0].heard = h.mono
+        overdue(mut h)
+        assert h.conns.len() == 1
+        h.write(id, "another")
+        h.mono += 2
+        overdue(mut h)
+        assert h.conns.len() == 0
+    }
+}
+
+test "the five seconds for an interrupted turn are independent of wall clock changes" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = Host.blank()
+        let c = daemon.chats.Chat { agent: .Some(daemon.chats.Agent { child: 7 }), busy: true }
+        c.meta.id = "turn"
+        let i = h.chats.put(move c)
+        h.now = 7000.0
+        h.mono = 100
+        daemon.chats.interrupt(mut h, "turn")
+        h.now += 3600.0
+        h.mono += 4999
+        daemon.chats.look(mut h)
+        assert h.chats.all[i].runs()
+        h.now -= 7200.0
+        h.mono += 1
+        daemon.chats.look(mut h)
+        assert !h.chats.all[i].runs()
+    }
+}
+
+test "the final actions send their writes before waiting for the writer" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = Host.blank()
+        h.halt(false)
+        let poll = std.sys.Poll.open()?
+        let jobs = std.sync.Channel.new<Job>(0)
+        let streams = std.sync.Channel.new<Job>(0)
+        let puts = std.sync.Channel.new<Vec<Put>>(0)
+        let back = std.sync.Channel.new<Back>(0)
+        let unwanted = std.sync.Shared.new_mutex<Unwanted>(Unwanted {})
+        let asking: Vec<u64> = []
+        // A closed reply channel makes a wait with no work sent observable without hanging the check.
+        back.close()
+        write_out(mut h, mut poll, jobs, streams, puts, back, unwanted, mut asking)
+        let sent = puts.try_recv() is .Ok(batch) && batch.len() > 0
+        jobs.close()
+        streams.close()
+        puts.close()
+        jobs.release()
+        streams.release()
+        puts.release()
+        back.release()
+        std.sync.Shared.release_mutex<Unwanted>(move unwanted)
+        std.sys.Poll.close(mut poll)?
+        assert sent
+    }
+}

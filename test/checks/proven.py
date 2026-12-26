@@ -1188,7 +1188,7 @@ def one_line_over(p):
     expect(not two, f"two at once: {two and said(two[0])}")
     seen = {t for f in frames for t in said(f)}
     print(seen)
-    expect(any("onnection" in t for t in seen) and all("Workshop" in t or "host" in t.lower() for t in seen), f"it said {seen}")
+    expect(any("onnection" in t for t in seen) and all("Workshop" in t or "daemon" in t or "host" in t.lower() for t in seen), f"it said {seen}")
     p.until(lambda f: p.host_has("kept meanwhile") == 1, "it sent once the host's back", 25)
 
 
@@ -2477,7 +2477,7 @@ def side_rows_level(p):
     p.say("AGENTS 2 60")
     p.press(p.need("Subagents", inside=Rect(at.x, 0, 2000, 130)))
     p.until(lambda f: f.words(at).count("Reading part") >= 2, "what each is at", 20)
-    p.settle(0.4, 5)
+    p.rest(0.6)                             # (what runs turns its wheel: it's never still)
     agents = rows()
     expect(len(agents) == 1 and abs(agents[0][1] - sizes[0][1]) < 1 and agents[0][0] == sizes[0][0], f"subagents' rows are {agents}, processes' {sizes}")
     # (cut off with their host: the stand-in's go on over a turn that's stopped)

@@ -200,9 +200,7 @@ fn side_replied(mut s: views.Model, r: client.Reply) {
 
 /// A side question's agent said something, or its host was reached again.
 fn side_heard(mut s: views.Model, h: client.Heard) {
-    if h.op == "hello" { let _ = s.areas.work.reached.insert(h.host.clone()); return }
-    if h.op == "sessions" {
-        if !s.areas.work.reached.remove(h.host) { return }
+    if h.op == "joined" {
         let did = s.areas.work.side.reached(h.host)
         for r in move did.ask { let _ = s.app.ask(r.host, .Work, r.tag, r.body) }
         return
@@ -258,7 +256,12 @@ fn side_follow(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_n
     let shapes: Vec<(u64, f32)> = []
     let open: Vec<(u64, bool)> = []
     if s.areas.work.side.of(me) is .Some(c) {
-        for q in c.list { if c.full == .Some(q.key) || q.expanded && c.full is .None { open.push((q.key, c.full == .Some(q.key))) } }
+        for q in c.list {
+            // Keep the transcript laid out until the last frame of the closing fold.
+            if c.full == .Some(q.key) || c.full is .None && (q.expanded || w.rect_of(side_frame(at, q.key, false)).is_some()) {
+                open.push((q.key, c.full == .Some(q.key)))
+            }
+        }
     }
     let room = ui.Size { w: s.seats[i].work.w, h: s.seats[i].work.h }
     if id != "" && room.w > 0.0 {
@@ -376,25 +379,18 @@ fn side_card(s: views.Model, at: views.At, key: u64, e: kit.Edit, busy: bool, mu
     let ground = if key == 0 { pill_ground(l) } else { l.c.inside }
     let tall = e.height()
     let edge = look.mix(ground, l.c.rule, l.c.rule.a)
-    let st = v.style(ui.Style { bg: .Some(ground), radius: if key == 0 { CARD } else { look.RADIUS_COMPOSER }, border_w: 1.0, border: .Some(edge) })
+    let st = v.style(ui.Style { bg: .Some(ground), radius: l.boxed(), border_w: 1.0, border: .Some(edge) })
     let last = e.rect_of(l, e.text.len)
     let y = std.num.clamp<f32>(last.y + last.h / 2.0 - ROUND / 2.0, ROUND_IN, tall - ROUND - ROUND_IN)
     v.stack("box", ui.Box { w: .Fixed(e.shape.width + 2.0), h: .Fixed(tall + 2.0), pad: ui.Insets.all(1.0), style: st }) { mut v =>
         e.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { msg(at, .Side(.Edit(key, move ev))) })
         v.row("corner", ui.Box { w: .Fixed(e.shape.width), h: .Fixed(tall), justify: .End, pad: ui.Insets { left: 0.0, top: y, right: ROUND_IN, bottom: 0.0 } }) { mut v =>
             let off = !busy && e.value().trim() == ""
-            let ink = if busy { l.c.destructive_color } else { l.c.view_fg_color }
-            let (calm, over): (f32, f32) = if busy { (0.22, 0.32) } else { (0.1, if off { 0.1 } else { 0.15 }) }
-            let solid = ui.Color { a: 1.0, ..ink }
-            let b = v.style(ui.Style { bg: .Some(look.mix(ground, solid, calm)), hover_bg: .Some(look.mix(ground, solid, over)), radius: 8.0, opacity: if off { kit.faded(l, 0.4) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } })
-            v.row("send", ui.Box { w: .Fixed(ROUND), h: .Fixed(ROUND), align: .Center, justify: .Center, style: b }) { mut v =>
-                v.on_click(msg(at, .Side(if busy { .Stop(key) } else { .Send(key) })))
-                kit.icon(l, mut v, "icon", if busy { .MediaPlaybackStop } else { .Return }, 16.0, ink)
-            }
             let tip = if busy { words.composer.stop() } else { words.side_questions.ask_tip(if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() }) }
-            v.describe(0u8, if busy { "Stop" } else { "Send" })
-            kit.tip(l, s.kit, mut v, tip)
-            if off { kit.unlit(mut v, "Send") }
+            kit.button(l, s.kit, mut v, "send", kit.Button {
+                icon: if busy { .MediaPlaybackStop } else { .Return }, kind: if busy { .Destructive } else { .Plain }
+                small: true, h: ROUND, w: ROUND, disabled: off, tip
+            }, msg(at, .Side(if busy { .Stop(key) } else { .Send(key) })))
         }
     }
 }
@@ -408,7 +404,7 @@ fn side_box(s: views.Model, at: views.At, me: client.Item, key: u64) -> ui.Id {
 /// What a question's thread and its box are in.
 fn side_frame(at: views.At, key: u64, full: bool) -> ui.Id {
     let page = views.place(at, .Work).child("questions")
-    if full { page.child("square").child("frame") } else { page.child("list").child("rows").child("q ${key}").child("inset").child("frame") }
+    if full { page.child("square").child("frame") } else { page.child("list").child("rows").child("q ${key}").child("fold").child("whole").child("inset").child("frame") }
 }
 
 /// How wide a row's question is, and how tall that makes its line.
@@ -484,17 +480,25 @@ fn side_row(s: views.Model, at: views.At, host: str, id: str, q: client.SideQues
                 small(s, mut v, "full", .WindowMaximize, OPEN, msg(at, .Side(.Full(q.key))))
             }
         }
-        if q.expanded {
-            v.row("inset", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
-                v.col("frame", ui.Box { style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
-                    let tall = talk_tall(s, at, q)
-                    let wide = w - 8.0
-                    if find_tall(s, at, q.key) > 0.0 { views.palette.draw_find(s, thread_at(at, q.key), wide, mut v) }
-                    if tall > 0.0 { v.col("talk", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v => if s.seated(thread_at(at, q.key)) { views.chat.transcript(s, thread_at(at, q.key), host, thread_name(id, q.key), ui.Size { w: wide, h: tall }, mut v) } } }
-                    v.col("own", ui.Box { h: .Hug, pad: ui.Insets.all(10.0) }) { mut v => side_card(s, at, q.key, boxed(s, host, id, q.key, box_wide(room, false)), q.busy, mut v) }
-                }
+        let t = kit.moving(l, mut v, "thread ${id}", q.expanded, .Fold)
+        if t > 0.0 {
+            kit.reveal(l, mut v, "fold", t, w, inset_tall(s, at, host, id, q, room)) { mut v =>
+                side_inset(s, at, host, id, q, room, w, mut v)
             }
+        }
+    }
+}
+
+fn side_inset(s: views.Model, at: views.At, host: str, id: str, q: client.SideQuestion, room: ui.Size, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    v.row("inset", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
+        v.col("frame", ui.Box { style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+            let tall = talk_tall(s, at, q)
+            let wide = w - 8.0
+            if find_tall(s, at, q.key) > 0.0 { views.palette.draw_find(s, thread_at(at, q.key), wide, mut v) }
+            if tall > 0.0 { v.col("talk", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v => if s.seated(thread_at(at, q.key)) { views.chat.transcript(s, thread_at(at, q.key), host, thread_name(id, q.key), ui.Size { w: wide, h: tall }, mut v) } } }
+            v.col("own", ui.Box { h: .Hug, pad: ui.Insets.all(10.0) }) { mut v => side_card(s, at, q.key, boxed(s, host, id, q.key, box_wide(room, false)), q.busy, mut v) }
         }
     }
 }

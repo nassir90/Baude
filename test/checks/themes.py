@@ -5,7 +5,7 @@ import collections, json, re, time
 from checks.record import books
 from checks import *
 from checks import databases, docker, kube, meta
-from checks.inbox import raise_
+from checks.inbox import inbox, raise_
 from checks import browser
 from checks.terminal import OWN
 from checks.settings import apart, general, package, put_on
@@ -110,12 +110,23 @@ def edged(p, r, what):
         expect(sorted(steps)[2] >= 6, f"{what} has no edge on its {side}: steps of {steps} out of 255, {r}")
 
 
+def small_label(p, prefix):
+    """Measure the label while its own page is visible, before another page covers it."""
+    quiet(p)
+    label = p.until(lambda f: next((t for t in f.texts if t.text.startswith(prefix) and t.seen.w > 10 and t.seen.h > 8 and p.pane.holds(t.seen.cx, t.seen.cy)), None), prefix, 5)
+    on = ground(p.pixels(), label.seen)
+    ratio = apart(seen_ink(label.ink, on), on)
+    expect(ratio >= 4.5, f"{prefix}: {label.ink} on {on} gives {ratio:.2f}:1")
+
+
 @each("1-109", s=80)
 def theme_chat(p, theme):
     "a reply's words, code, table and list are read in the chat, in Meta and in a file, on one ground"
     p.mine()
     p.say("LONG 1")
     p.done()
+    if theme == "Claude" and p.light:
+        small_label(p, "python")
     readable(p, f"{theme}-chat", inside=p.pane)
     chat = p.now.fill(p.pane.x + 6, p.pane.cy)
     p.say("CODE")
@@ -168,7 +179,10 @@ def theme_dialogs(p, theme):
     p.key("esc")
     p.gone("Accent Colour", 4)
     p.press(p.any("open-menu", "=Menu"))
-    p.press(p.any("Send Feedback…", "Send Feedback"))
+    top = p.see("Copy Transcript")
+    if not p.now.find("Send Feedback"):
+        p.scroll(top, 2000)
+    p.press(p.see("Send Feedback"))
     p.settle(0.5, 6)
     w, save = p.see("Feedback", 5, kind="text", last=True), p.see("=Save", 5, kind="text", last=True)
     r = box_of(p.now, (w.rect.x - 1, w.rect.cy), (save.rect.cx, save.rect.cy))
@@ -181,12 +195,15 @@ def theme_dialogs(p, theme):
 def theme_pages(p, theme):
     "Kubernetes, Docker and Databases are read, and nothing of the chat behind shows"
     p.go_to("Fix the slow clock")
+    if theme == "Claude" and p.light:
+        small_label(p, "Answer this in words")
+    chat = p.now
     over = Rect(p.pane.x, 48, p.now.size[0] - p.pane.x - 8, p.now.size[1] - 60)
     def one(what):
         # (what's there fades while it's read again, and a notice lies over it till it goes)
         p.until(lambda f: not noticed(f) and not any(t.text.startswith("Reading ") for t in f.texts), f"{what} read", 20)
         p.settle(0.6, 8)
-        readable(p, f"{theme}-{what}", inside=over)
+        readable(p, f"{theme}-{what}", inside=over, under=chat)
         expect(p.now.fill(over.cx, over.bottom - 3), f"{what} lets what's behind through")
     def shut(name):
         p.key("esc")
@@ -203,8 +220,8 @@ def theme_pages(p, theme):
 def theme_ask(p, theme):
     "an ask's link, check box, field and table are read on its card"
     title, _, _ = raise_(p, "Read [the rules](https://example.com/rules) first.\n\n- [ ] Trim the wick\n- [x] Fill the lamp\n\n| Lamp | Oil |\n|---|---|\n| North | 3 |\n")
-    p.press(p.see("=Inbox"))
-    p.see(title, 10, kind="text")
+    inbox(p, title)
+    p.see("Trim the wick", 10, kind="text")
     readable(p, f"{theme}-ask", inside=p.pane)
     f, get = p.now, p.pixels()
     box = next((Rect(*q[:4]) for q in f.raw["fill"] if 8 < q[2] < 20 and 8 < q[3] < 20 and abs(q[1] + q[3] / 2 - f.find("Trim the wick", kind="text").rect.cy) < 6), None)
@@ -501,6 +518,46 @@ def theme_parts(p, theme):
         expect(b.x >= card.x and b.right <= card.right + 0.5 and b.y >= card.y and b.bottom <= card.bottom + 0.5 and b.right <= 360, f"{name[1:]} is out of its card: {b} in {card}")
     # (Baude's own accent under white is the Rust app's: 3.8, and its host's chip in light: 2.8)
     readable(p, f"{theme}-permission", but=("Allow", "local") if theme == "Default" else ())
+
+
+@each(over=("XP", "IceWM"), s=60)
+def theme_signal(p, theme):
+    "Signal's button in the header looks one way while it runs, another where only its links are shown, and another off"
+    p.mine()
+    signal = lambda: p.any("Signal shows its links", "Signal is", "Signal, for this chat")
+    r = signal().rect
+    def drawn():
+        p.key("esc")
+        p.move((p.pane.cx, p.pane.cy))
+        p.settle(0.5, 6)
+        get = p.pixels()
+        return [get(r.x + x / 2, r.y + y / 2) for y in range(int(r.h * 2)) for x in range(int(r.w * 2))]
+    looks = [drawn()]
+    for turned in ("Show links", "Activate Signal"):
+        p.press(signal())
+        p.press(p.see("=" + turned, 4))
+        p.rest(0.3)
+        looks.append(drawn())
+    for a, b, which in ((0, 1, "links shown and off"), (1, 2, "off and on"), (0, 2, "links shown and on")):
+        n = sum(max(abs(x - y) for x, y in zip(q, w)) >= 60 for q, w in zip(looks[a], looks[b]))
+        expect(n >= 20, f"{which} look the same: {n} points of it differ")
+    p.shot(f"themes-{theme}-signal-{'light' if p.light else 'dark'}.png")
+
+
+@each(s=60)
+def theme_narrow(p, theme):
+    "However narrow the window, the header's menu button is whole in it, and no part of the header lies over another"
+    p.mine()
+    for w in (1100, 820, 700, 600, 520):
+        p.resize(w, 760)
+        p.settle(0.4, 5)
+        f = p.now
+        menu = f.find("=Menu") or f.find("open-menu")
+        expect(menu and menu.rect.right <= w and menu.rect.w >= 16, f"at {w} the menu button is at {menu and menu.rect}")
+        bar = sorted((c.rect for c in f.controls if c.rect.cy < 46 and c.rect.h < 46 and 16 < c.rect.w < w / 2), key=lambda r: r.x)
+        over = [(a, b) for a, b in zip(bar, bar[1:]) if b.x < a.right - 1 and b.right > a.right]
+        expect(not over, f"at {w} one lies over another: {over[:2]}")
+        p.shot(f"themes-{theme}-narrow-{w}.png")
 
 
 @check("6-324", ways=(DARK, LIGHT), s=80)
@@ -911,3 +968,59 @@ def theme_bubbles(p):
         top, low = get(r.cx - 11, r.y + 24), get(r.cx, r.y + 37)
         expect(top[2] > top[0] + 20 or low[2] > low[0] + 20, f"{name} has no orb: {top}, {low}")
     readable(p, "orbs", inside=Rect(min(r.x for r in cells.values()), 48, 2000, 70))
+
+
+def damaged(p):
+    """The theme that's picked is a file nothing can be read from, and one that's only half there; the app's started again on each."""
+    package(p, "Torn", {"cards": {}})
+    for at in (p.rig.root / "data", p.rig.root / "attic/data"):
+        yield at / "baude/themes/Torn/package.baudetheme"
+
+
+@check(ways=(DARK,), own=True, record=books, settings={"theme": "Torn"}, s=90)
+def torn_theme_in_record(p):
+    "Record started with a damaged theme picked opens all the same, in Default, and its page is read"
+    files = list(damaged(p))
+    whole = files[0].read_bytes()
+    for bad in (b"not a theme at all", whole[:len(whole) // 2], b""):
+        for f in files: f.write_bytes(bad)
+        p.quit()
+        p.start()
+        p.show("Lighthouse", 15)            # (it comes back on the page it was left on)
+        p.press("=Boats", inside=Rect(0, 60, 240, 400))
+        p.show("Two of them.", 6)
+    p.shot("torn-record.png")
+
+
+@check(ways=(DARK,), own=True, settings={"theme": "Torn"}, s=90)
+def torn_theme_in_baude(p):
+    "Baude started with a damaged theme picked opens all the same, in Default"
+    files = list(damaged(p))
+    for f in files: f.write_bytes(b"not a theme at all")
+    p.quit()
+    p.start()
+    p.see("=New session", 15)
+    p.see("Juniper", 15)
+    p.shot("torn-baude.png")
+
+
+@check("5-101", ways=(DARK, LIGHT), settings={"theme": "Claude"})
+def switch_contrast(p):
+    "The knob stays visible on both ends of a Settings switch, including Claude's pale accent"
+    general(p)
+    name = "Wrap long lines"
+    label = p.see("=" + name, kind="text").rect
+    for i in range(2):
+        p.settle(0.4, 5)
+        c = next(c for c in p.now.controls if name in (c.name, c.value) and 40 < c.rect.w < 60)
+        r, get = c.rect, p.pixels()
+        left, right = get(r.x + 13, r.cy), get(r.right - 13, r.cy)
+        p.shot(f"switch-{p.name}-{i}.png")
+        # The off track is a 15% wash. The knob is white except on the light accent.
+        knob, track = (right, left) if c.on else (left, right)
+        if c.on and not p.light:
+            expect(max(knob) < 100 and min(track) > 200, f"expected dark knob on pale accent, got {knob} on {track}")
+        else:
+            expect(min(knob) >= 250 and min(track) < 235, f"expected white knob on darker track, got {knob} on {track}")
+        p.press((label.cx, label.cy))
+        p.until(lambda f: any(name in (x.name, x.value) and 40 < x.rect.w < 60 and x.on != c.on for x in f.controls), "switch toggled", 3)

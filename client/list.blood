@@ -304,11 +304,12 @@ pub fn hosts_to_start(hosts: Vec<Host>, s: ListState) -> Vec<HostChoice> {
     out
 }
 
-/// The host New session starts on: the one picked, else this machine, else the first there is.
+/// The host New session starts on: the one picked, else this machine, else the first there is. (Never the phone it's asked on unless picked: its own is there before any other as the app comes back.)
 pub fn chosen_host(choices: Vec<HostChoice>, p: Prefs) -> Option<HostChoice> {
     let key = if p.new_host() is .Some(k) { k.0 } else { "local" }
     for c in choices { if c.key == key { return .Some(c.clone()) } }
-    if choices.is_empty() { .None } else { .Some(choices[0].clone()) }
+    for c in choices { if c.host != PHONE { return .Some(c.clone()) } }
+    .None
 }
 
 /// A page's hosts filter. Never picked, it's the host picked beside New session, or every one with `every`.
@@ -318,6 +319,12 @@ pub fn Prefs.picked(p: Prefs, page: HostsPage, every: bool) -> Picked {
         .Some(.All) => .All
         .None => if every { .All } else { .Keys([if p.new_host() is .Some(k) { k.0 } else { "local" }]) }
     }
+}
+
+/// The same where one host is the start: never picked, it's the one New session starts on of those listed. (A phone is none of them: it has no "local".)
+pub fn Prefs.picked_of(p: Prefs, page: HostsPage, choices: Vec<HostChoice>) -> Picked {
+    if p.hosts_for(page) is .None { if chosen_host(choices, p) is .Some(c) { return .Keys([c.key.clone()]) } else if choices.any(|c| c.host == PHONE) { return .All } }
+    p.picked(page, false)
 }
 
 pub fn Picked.has(p: Picked, key: str) -> bool { match p { .All => true, .Keys(keys) => keys.contains(key) } }

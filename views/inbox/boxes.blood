@@ -32,7 +32,11 @@ fn dress(l: look.Look, key: str, w: f32, on: Mode, corner: f32) -> kit.edit.Shap
     if key.starts_with("reply ") {
         return kit.edit.Shape { corner_w: corner, corner_h: LINE, width: w, size: kit.TEXT, signs: .OnLine, chat: true, pad_x: 12.0, pad_y: std.num.max<f32>(std.f32.round((LINE - line) / 2.0), 2.0), least: LINE, most: line * 10.0 + 8.0, ground: .Some(paper(l, on)) }
     }
-    let on = if key == "search" { look.mix(l.c.frame, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) } else { l.field ?? l.c.frame }
+    if l.touch && key.starts_with("field ") {
+        let h = entry_height(l)
+        return kit.edit.Shape { width: w, size: kit.PHONE_BODY, pad_x: 0.0, pad_y: 1.0, least: h, most: h, ground: .Some(form_ground(l)) }
+    }
+    let on = if key == "search" { look.mix(l.c.frame, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }
     kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(std.f32.round((ENTRY - line) / 2.0), 2.0), least: ENTRY, most: ENTRY, ground: .Some(on) }
 }
 
@@ -90,7 +94,9 @@ fn reply_ready(mut s: views.Model, k: u64, a: client.AskRef, w: f32) {
 }
 
 /// A form's typed fields ready.
-fn fields_ready(mut s: views.Model, k: u64, a: client.AskRef) {
+fn fields_ready(mut s: views.Model, k: u64, a: client.AskRef, w: f32, mode: Mode) {
+    let (left, right) = sides(mode, paper_of(s, a, mode))
+    let width = if s.look.touch { entry_width(s.look, w - left - right) } else { views.FORM_ENTRY - 2.0 }
     let .Some(v) = a.latest() else { return }
     if v.form.len() == 0 { return }
     let had = s.areas.inbox.i.values(a)
@@ -98,7 +104,7 @@ fn fields_ready(mut s: views.Model, k: u64, a: client.AskRef) {
         if v.form[n].r#type is .Bool | .Choice || n >= had.len() { continue }
         let said = if had[n] is .Text(t) { t.clone() } else { "" }
         let key = "field ${n} ${name_of(a.item())}"
-        ready(mut s, k, key, said, 148.0)
+        ready(mut s, k, key, said, width)
         // A model's answer fills it in while nobody's typing there.
         if box_at(s, k, key) is .Some(i) {
             s.seats[k].inbox.boxes[i].e.name = client.field_title(v.form[n])
@@ -164,7 +170,7 @@ fn entry(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f
     let live = if which is .Some(i) { s.seats[k].inbox.boxes[i].e.focused } else { false }
     let find = key == "search"
     let edge = if bad { l.c.error_color } else if live { l.c.accent_bg_color } else { kit.solid(l, l.c.borders) }
-    let box = v.style(ui.Style { bg: .Some(if find { ink(l, 0.08) } else { l.field ?? l.c.frame }), radius: l.control(), border_w: if find { 0.0 } else { 1.0 }, border: .Some(edge) })
+    let box = v.style(ui.Style { bg: .Some(if find { ink(l, 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }), radius: l.control(), border_w: if !find && (bad || live) { 1.0 } else { 0.0 }, border: .Some(edge) })
     v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(ENTRY + 2.0), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
         if !(icon is .None) { v.spacer("in", .Fixed(8.0), .Fixed(1.0)); kit.icon(l, mut v, "icon", icon, 14.0, kit.dim(l)) }
         if which is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", hint, { move e => msg(at, .Box(key.clone(), move e)) }) }

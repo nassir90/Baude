@@ -32,6 +32,9 @@ test "a wait that ran out or heard nothing tells nothing" {
     assert Answered { session: "s", answer: .Some(.Some("  ")) }.quiet()
     assert !Answered { session: "s", answer: .Some(.Some("Done.")) }.quiet()
     assert !Answered { session: "s", asking: .Some("Bash") }.quiet()
+    let clean = Answered { session: "s", exited: .Some(.Some(0)) }
+    assert clean.quiet() && clean.over().is_none()
+    assert !Answered { session: "s", exited: .Some(.Some(0)), said_so_far: .Some("partial") }.quiet()
     assert !Answered { session: "s", exited: .Some(.Some(1)) }.quiet()
     assert !Answered { session: "s", lost: true }.quiet()
     assert !Answered { session: "s", interrupted: .Some("cut") }.quiet()

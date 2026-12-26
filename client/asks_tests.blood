@@ -152,3 +152,30 @@ test "questions half answered are so again after a restart, though the ask's own
     let _ = gone.listed(asking_host(), "h")
     assert gone.kept() == ""
 }
+
+test "offline permission replies survive two restarts but only reach the same pending request once" {
+    let hosts = asking_host()
+    hosts[0].link = .Away
+    let s = client.AskState {}
+    assert s.press(hosts, it("s1"), ask_now(hosts), .Allow).ask.is_empty()
+    let a = client.AskState {}
+    a.resume_answers(cursor(s.pending()))
+    let b = client.AskState {}
+    b.resume_answers(cursor(a.pending()))
+    hosts[0].link = .Joined
+    let d = b.listed(hosts, "h")
+    assert d.ask.len() == 1 && d.ask[0].body.contains("\"behavior\":\"allow\"")
+    assert b.listed(hosts, "h").ask.is_empty()
+    for change in ["gone", "tool", "input", "machine"] {
+        let c = client.AskState {}
+        c.resume_answers(cursor(s.pending()))
+        let now = asking_host()
+        if change == "tool" { now[0].sessions[0].asks[0].tool = "Write" }
+        if change == "input" { now[0].sessions[0].asks[0].input = "{}" }
+        if change == "machine" { now[0].id = "elsewhere" }
+        if change == "gone" { now[0].sessions[0].asks.clear() }
+        let dropped = c.listed(now, "h")
+        assert dropped.ask.is_empty() && dropped.tell == [words.circumvent.no_permission()] && c.pending() == "[]"
+        assert c.listed(hosts, "h").ask.is_empty()
+    }
+}

@@ -81,7 +81,8 @@ def stop_said_once(p):
     expect(text.count("API Error") == 1 and text.count("Overloaded") == 1 and "[Request" not in text, f"the error and the stop: {text[-300:]!r}")
 
 
-@check("6-64", web=True)
+# With wrapping on, "fn" is the entire first line and the corner never overlaps it.
+@check("6-64", web=True, settings={"code_wrap": False})
 def code_corner(p):
     "A block's first line reads whole to its end; pointed at, its language and Copy come in the corner on the block's own colour, and Copy gives the block, all of it and nothing else"
     first = "fn " + "_".join(f"wick{i}" for i in range(40)) + "() {}"
@@ -94,11 +95,13 @@ def code_corner(p):
     there = lambda f: [l.text for l in p.read(f, inside=block) if "wick" not in l.text and "oil" not in l.text and l.rect.meets(block)]
     expect(not there(p.now), f"over its first line: {there(p.now)}")
     p.move((p.pane.cx, line.rect.cy + 16))
-    corner = Rect(p.pane.right - 60, line.rect.y - 12, 60, 36)
+    # The code column is centred in a wide pane. Mirror its left inset.
+    right = 2 * p.pane.cx - line.rect.x
+    corner = Rect(right - 30, line.rect.y - 12, 42, 36)
     copy = p.until(lambda f: next((t for t in f.texts if t.icon and t.rect.meets(corner) and t.ink[6:] != "00"), None), "Copy in its corner", 3)
     p.rest(0.4)
     p.shot(f"code-corner-{p.name}.png")
-    expect(copy.rect.right > p.pane.right - 60, f"Copy is at {copy.rect}")
+    expect(abs(copy.rect.right - right) < 12, f"Copy is at {copy.rect}")
     expect(any("rust" in t.lower() for t in there(p.now)), f"its language isn't said: {there(p.now)}")
     get = p.pixels()
     own, there_ = get(p.pane.cx, line.rect.bottom + 3), get(copy.rect.x - 3, copy.rect.y - 2)
@@ -570,7 +573,8 @@ def handed_and_back(p):
     p.done()
     p.rest(0.6)
     p.shot(f"handed-back-{p.name}.png")
-    p.until(lambda f: re.search(r"from “", said(p, f)), "its answer, from it", 6)
+    # ("from" and the name it came by are two words of one line)
+    p.until(lambda f: any(a.text.strip() == "from" and b.text.startswith("“Claude: ") and abs(a.rect.y - b.rect.y) < 3 for a in f.lines for b in f.lines if a.seen.meets(p.pane)), "its answer, from it", 6)
 
 
 @check("7-40", web=True, own=True, s=60)
@@ -924,3 +928,118 @@ def access_refused(p):
     p.show(need, 6)
     p.until(lambda f: any(answer in (c.value or "") for c in f.controls), "the answer still in its box", 4)
     p.shot(f"access-refused-inbox-{p.name}.png")
+
+
+@check("1-20", own=True, s=90)
+def folds_glide(p):
+    "A call's Input, Output and Diff come out from under its line and go back there over several frames: the line pressed stays where it is, what's below goes one way with no jump; pressed again midway it turns round; none of it is off while a reply is written"
+    code = "\n".join(f"lamp_{i} = {i}" for i in range(12))
+    def fill(c):
+        c.user("Light them.")
+        c.call("Bash", {"command": "for i in 1 2 3; do\n  echo lamp $i\ndone", "description": "Light the lamps"}, "\n".join(f"lamp {i} is lit" for i in range(9)))
+        c.says("Now the list.")
+        c.call("Edit", {"file_path": f"{c.cwd}/lamps.py", "old_string": code, "new_string": code.replace("= 5", "= 50")}, "The file was updated.")
+        c.says("All of them are lit.")
+    wrote(p, fill)
+    p.show("All of them are lit.", 5, inside=p.pane)
+    p.settle(0.3, 4)
+    def at(f, words):
+        l = next((l for l in f.lines if words in l.text and p.pane.holds(l.rect.cx, l.rect.cy)), None)
+        return l and l.rect.y
+    def moves(line, name, below, way, what):
+        """That button pressed: how what's under it went."""
+        b = beside(p, line_of(p, line))
+        expect(name in b, f"{line} has {list(b)}")
+        w = p.watch()
+        p.press(b[name])
+        p.rest(0.7)
+        fs = w.stop().frames
+        lines = [at(f, line) for f in fs]
+        expect(None not in lines and max(lines) - min(lines) <= 0.6, f"{what}: the line pressed went from {min(x for x in lines if x)} to {max(x for x in lines if x)}")
+        ys = [y for y in (at(f, below) for f in fs) if y is not None]
+        when = [(f.ms - fs[0].ms, f.us, at(f, below)) for f in fs]
+        steps = [(b - a) * way for a, b in zip(ys, ys[1:])]
+        whole = (ys[-1] - ys[0]) * way
+        expect(whole > 20, f"{what}: what's under it went {whole:.0f}")
+        expect(min(steps) > -0.6, f"{what}: what's under it went back by {-min(steps):.1f}")
+        expect(len([s for s in steps if s > 0.4]) >= 4 and max(steps) < whole * 0.75, f"{what}: it jumped: {[round(s) for s in steps if s > 0.4]} of {whole:.0f}, {when}")
+    end = "All of them are lit."
+    for line, name, below in (("Light the lamps", "Command", end), ("Light the lamps", "Output", end), ("lamps.py", "Diff", end)):
+        moves(line, name, below, 1, f"{name} opened")
+        p.shot(f"fold-{name.lower()}-{p.name}.png")
+        moves(line, name, below, -1, f"{name} shut")
+    # Output moves up with Command and is never clipped by it.
+    line = "Light the lamps"
+    moves(line, "Output", "Now the list.", 1, "Output alone")
+    moves(line, "Command", "Now the list.", 1, "Command above Output")
+    w = p.watch()
+    p.press(beside(p, line_of(p, line))["Command"])
+    p.rest(0.7)
+    expect(all(at(f, "lamp 0 is lit") is not None for f in w.stop().frames), "Output disappeared as Command shut")
+    moves(line, "Output", "Now the list.", -1, "Output alone shut")
+    # (turned round midway: back where it was, without going to either end first)
+    b = beside(p, line_of(p, "Light the lamps"))["Output"]
+    was = at(p.now, end)
+    w = p.watch()
+    p.press(b)
+    p.until(lambda f: (at(f, end) or was) > was + 12, "it to open", 3)
+    p.press(b)
+    p.rest(0.7)
+    ys = [y for y in (at(f, end) for f in w.stop().frames) if y is not None]
+    top = ys.index(max(ys))
+    expect(abs(ys[-1] - was) < 0.6, f"turned round, it's at {ys[-1]}, was at {was}")
+    expect(all(b - a > -0.6 for a, b in zip(ys[:top + 1], ys[1:top + 1])) and all(b - a < 0.6 for a, b in zip(ys[top:], ys[top + 1:])), f"turned round, it went {[round(y) for y in ys]}")
+    # (with words coming in under it)
+    p.say("SLOW 40")
+    p.until(p.is_working, "working", 8)
+    p.rest(1)
+    mine = "SLOW 40"
+    moves("Light the lamps", "Output", mine, 1, "Output opened while it writes")
+    moves("Light the lamps", "Output", mine, -1, "Output shut while it writes")
+
+
+@check("1-20", own=True, s=90)
+def says_its_a_link(p):
+    "Under the pointer the name in “from X” over a message, and in “to X” over one sent, has a line under it, and none without; what was published is paler till then; a picture's path has its line always; Command is as strong under the pointer open or shut"
+    host = p.rig.host()
+    other = p.rig.ids["bulbs"]
+    me = next(iter(host.chats().values())).get("host") or ""
+    def fill(c):
+        c.user("Tell them.")
+        c.call("mcp__mesh__message_chat", {"session": other, "text": "The oil has come.", "wait": False}, json.dumps({"session": other, "host_name": "Workshop", "sent": True}))
+        c.call("Bash", {"command": "echo lit", "description": "Light the lamps"}, "lit")
+        c.call("Artifact", {"file_path": f"{c.cwd}/rota.html", "title": "Harbour rota", "description": "Who minds the lamp"}, f"Published {c.cwd}/rota.html at https://claude.ai/artifact/rota-1 (Version 1, version id v1)")
+        c.says("Told.")
+        c.user(f"<baude-sender kind=\"chat\" name=\"Order bulbs for spring\" host=\"{me}\" host_name=\"Workshop\" session=\"{other}\">A message from it, not from your user</baude-sender>\n\nThe bulbs are in.").says("Good.")
+    wrote(p, fill)
+    p.show("Good.", 5, inside=p.pane)
+    p.settle(0.3, 4)
+    away = (p.pane.x + 6, p.pane.bottom - 6)
+    def lines(r):
+        return [x for x in p.now.raw["fill"] if x[3] <= 1.6 and abs(x[0] - r.x) < 2 and abs(x[2] - r.w) < 5 and r.y < x[1] <= r.bottom + 2]
+    names = [t for t in p.now.texts if "Order bulbs for spring" in t.text and p.pane.holds(t.rect.cx, t.rect.cy)]
+    expect(len(names) == 2, f"its name is there {len(names)} times")
+    wrong = []
+    for c, which in zip(sorted(names, key=lambda c: c.rect.y), ("to", "from")):
+        p.move(away); p.rest(0.3)
+        before = lines(c.rect)
+        p.move(c.rect); p.rest(0.3)
+        p.shot(f"link-{which}-{p.name}.png")
+        after = lines(c.rect)
+        if before or len(after) != 1: wrong.append(f"“{which} X” has {len(before)} lines, {len(after)} under the pointer")
+    p.move(away); p.rest(0.3)
+    put = line_of(p, "Harbour rota")
+    pale = bright(put.words[0].ink)
+    p.move(put.rect); p.rest(0.3)
+    p.shot(f"link-published-{p.name}.png")
+    full = bright(line_of(p, "Harbour rota").words[0].ink)
+    if full < pale * 1.2: wrong.append(f"what was published is {pale:.0f} strong, and {full:.0f} under the pointer")
+    def shade(open_):
+        b = beside(p, line_of(p, "Light the lamps"))["Command"].rect
+        p.move(b); p.rest(0.4)
+        return p.pixels()(b.x + 4, b.cy)
+    shut = shade(False)
+    p.press(beside(p, line_of(p, "Light the lamps"))["Command"]); p.rest(0.6)
+    opened = shade(True)
+    if max(abs(a - b) for a, b in zip(shut, opened)) > 3: wrong.append(f"Command under the pointer is {shut} shut and {opened} open")
+    expect(not wrong, "; ".join(wrong))

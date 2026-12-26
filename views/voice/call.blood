@@ -351,8 +351,10 @@ fn picker(s: views.Model, at: views.At, to: Into, mut m: kit.Menu<views.Msg>) {
     }
     m.head("Output Model")
     if on_codex(s, at, to) { m.add(kit.Item<views.Msg> { label: "Codex Realtime", icon: .ModelsBaudeModelOpenai, words: "Output Model Codex Realtime", checked: .Some(c.output is .Codex), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Output(.Codex))))) }) }
-    m.add(kit.Item<views.Msg> { label: "CPU / Pocket TTS", icon: .AudioXGeneric, words: "Output Model CPU / Pocket TTS", checked: .Some(c.output is .Pocket), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Output(.Pocket))))) })
-    if c.output is .Codex { codex_rows(s, at, to, mut m); return }
+    // (the rest runs on a computer)
+    if !s.look.native { m.add(kit.Item<views.Msg> { label: "CPU / Pocket TTS", icon: .AudioXGeneric, words: "Output Model CPU / Pocket TTS", checked: .Some(c.output is .Pocket), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Output(.Pocket))))) }) }
+    if c.output is .Codex { codex_rows(s, at, to, mut m) }
+    if c.output is .Codex || s.look.native { return }
     m.head("Input Model")
     for i in client.voice_inputs() {
         let also = match i { .ParakeetV2 => " nvidia english", .ParakeetV3 => " nvidia multilingual english", _ => "" }

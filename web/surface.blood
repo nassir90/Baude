@@ -355,10 +355,12 @@ pub fn step(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     let w = s.model.windows[0]
-    if !w.narrow() { return w.step.to_u32() }
+    if !w.narrow() && !s.model.look.touch { return w.step.to_u32() }
     // (what's open over a page is a Back of its own: without one, Back would leave the app)
     let over: u32 = if s.model.kit.open_now() != "" { 1 } else { 0 }
     for o in w.over { if !o.going { over += 1 } }
+    // A turn to landscape must not spend the Back that closes a phone's menu.
+    if !w.narrow() { return w.step.to_u32() + over }
     over + (if w.at_home { 0u32 } else if w.in_side { 2 } else { 1 })
 }
 
@@ -370,9 +372,11 @@ pub fn go(handle: u64, on: bool) -> u32 {
     defer { std.hot.box_put<State>(handle, move s) }
     let narrow = s.model.windows[0].narrow()
     // (what's open over the page takes it, at any width: never the page under it)
-    if s.model.back_to() is .Shut { return 1u32 }
+    let back = s.model.back_to()
+    if back is .Shut { return 1u32 }
+    if back is .Dock(_, _) { s.model.go_back(mut s.surface.win); return 0u32 }
     if narrow && on { return 2u32 }
-    let msg: views.frame.Msg = if narrow && s.model.back_to() is .Close { .Key(.Shut) } else if narrow { .Home } else { .Key(if on { .Forward } else { .Back }) }
+    let msg: views.frame.Msg = if narrow && back is .Close { .Key(.Shut) } else if narrow { .Home } else { .Key(if on { .Forward } else { .Back }) }
     s.surface.win.later.push(ui.engine.Later<views.Msg> { due_ns: s.surface.win.now_ns, msg: .In(views.At {}, .Frame(move msg)) })
     s.surface.win.invalidate()
     0u32

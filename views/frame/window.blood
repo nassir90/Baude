@@ -241,6 +241,7 @@ fn Model.seen_after(mut s: Model, w: u64, before: Vec<(u32, Page)>) {
     // (after its chat's back in sight, or it'd be let go of and read anew)
     if under.len() == 0 { s.app.covered([]) }
     if s.record { views.record.tabs_are(mut s, w) }
+    views.frame.foresee_usage(mut s)
     s.touch(.Frame)
 }
 

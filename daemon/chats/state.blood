@@ -74,8 +74,8 @@ pub struct Chat {
     pub tools_changed: bool = false
     pub busy: bool = false
     pub turn_began: Option<f64> = .None
-    /// When the turn going on was interrupted, till it ends.
-    pub interrupted: Option<f64> = .None
+    /// When the turn was interrupted, in monotonic milliseconds.
+    pub interrupted: Option<u64> = .None
     /// By their keys, in order.
     pub asks: Vec<Ask> = []
     /// Connections that answer its asks for people who aren't there.

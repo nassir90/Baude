@@ -405,3 +405,15 @@ def terminals_name_their_host(p):
     p.until(lambda f: "Attic" in " ".join(head(f)), "its bar with the host of the one in front", 5)
     p.key("ctrl+pageup")
     p.until(lambda f: "Workshop" in " ".join(head(f)) and "Attic" not in " ".join(head(f)), "the other's host, its tab in front", 5)
+
+@check("6-133", own=True, app="multiplex")
+def multiplex_tip(p):
+    "New tab's tip stays in the window, disappears on leave and doesn't open a tab"
+    b = p.any("=New tab", "tab-new", inside=Rect(0, 0, 200, 46)).rect
+    p.move((b.cx, b.cy))
+    tip = p.see("New tab", kind="text", s=4).rect
+    w, h = p.now.size
+    expect(tip.x >= 0 and tip.right <= w and tip.bottom <= h and tip.y >= 0 and not b.meets(tip), f"New tab {b}, tip {tip}")
+    p.move((w/2, h/2))
+    p.until(lambda f: not f.find("New tab", kind="text"), "tip dismissed", 3)
+    expect(not strip(p.now), "hovering opened a tab")

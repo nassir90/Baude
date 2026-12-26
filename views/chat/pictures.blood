@@ -133,6 +133,7 @@ const ROOM_FOR_ONE: f32 = 240.0
 /// Reads what's near what's in sight, a step's worth. True when there's more to do.
 fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
     let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let posts: Vec<client.Item> = []
     let near: Vec<str> = []
     // Those written in the text, and how far down the view each is.
     let written: Vec<(str, f32)> = []
@@ -147,6 +148,11 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
         while n > 0 && up < c.page.h / 2.0 { n -= 1; up += c.page.rows[n].h }
         while n < c.page.rows.len() && c.page.top_of(n) < c.page.h * 1.5 {
             let k = c.page.rows[n].sort.to_u64()
+            if k < c.cells.len() && c.cells[k].kind is .Post {
+                posts.push(client.Item.of(host, c.cells[k].post))
+                n += 1
+                continue
+            }
             if k < c.cells.len() { for b in c.cells[k].bits { if b.what is .Picture { if b.act is .Picture(m) { if m < c.cells[k].shows.len() { let x = c.cells[k].shows[m]; if x.path == "" { near.push(x.key.clone()) } else if x.sort is .Picture { named.push(x.path.clone()) } else if shown_small(s, host, x.sort) || x.sort is .Video && views.files.faced(s, host) { faces.push(x.path.clone()) } } } } } }
             // (of a long reply only the ones there)
             for p in c.page.rows[n].parts {
@@ -156,6 +162,7 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
             n += 1
         }
     }
+    if posts.len() > 0 { views.inbox.chat_pictures(mut s, at, posts) }
     // Those seen large, and the ones beside it.
     for key in views.files.looked_at(s, at.window) { near.push(key.clone()) }
     let read: u64 = 0

@@ -325,3 +325,22 @@ test "tasks never read from a host that's away: it says so, and not while it's o
     let did = s.listed(hosts, "h", 1002.0)
     assert did.ask.len() == 1 && page_now(s).failed == ""
 }
+
+test "a side answer that finished out of reach releases its box, without resending the question" {
+    let (s, hosts) = side_asked()
+    let key = side_first(s).key
+    let old = s.reached("h")
+    s.typed_in(it("s1"), key, "and?")
+    let _ = s.follow_up(hosts, it("s1"), key, "u2")
+    let idle = r#"{"session":{"id":"q1","state":"idle"}}"#
+    let _ = s.replied(answer(old.ask[0].tag, "attached", idle))
+    assert side_first(s).busy
+    let back = s.reached("h")
+    let _ = s.replied(answer(back.ask[0].tag, "attached", r#"{"session":{"id":"q1","state":"working"}}"#))
+    assert side_first(s).busy
+    s.typed_in(it("s1"), key, "another")
+    let done = s.replied(answer(back.ask[0].tag, "attached", idle))
+    assert done.ask.len() == 0 && !side_first(s).busy && side_first(s).failed
+    assert side_first(s).draft == "another"
+    assert s.follow_up(hosts, it("s1"), key, "u3").ask.len() == 1
+}

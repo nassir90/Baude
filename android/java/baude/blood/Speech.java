@@ -102,9 +102,10 @@ final class Speech {
         if (ears == null || stopping) return;
         stopping = true;
         long to = heard;
+        SpeechRecognizer ending = ears;
         try { ears.stopListening(); } catch (RuntimeException e) { done(to); return; }
         // (some recognisers never say they've ended)
-        main.postDelayed(() -> { if (stopping && heard == to) done(to); }, 1500);
+        main.postDelayed(() -> { if (stopping && ears == ending && heard == to) done(to); }, 1500);
     }
 
     /** Put away: Android gives such an app no sound, so what was on is over, and says so. */
@@ -178,22 +179,23 @@ final class Speech {
     private String last = "";
 
     private final class Heard implements RecognitionListener {
+        private final SpeechRecognizer owner = ears;
         private String words(Bundle b) {
             ArrayList<String> all = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             return all == null || all.isEmpty() || all.get(0) == null ? "" : all.get(0).trim();
         }
         private void began() { if (!begun) { begun = true; says(heard, "onset", ""); } }
-        @Override public void onReadyForSpeech(Bundle b) { busy = 0; if (ears != null) turns("receiving", true); }
-        @Override public void onBeginningOfSpeech() { if (ears != null) began(); }
+        @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) { busy = 0; turns("receiving", true); } }
+        @Override public void onBeginningOfSpeech() { if (ears == owner) began(); }
         @Override public void onPartialResults(Bundle b) {
             String s = words(b);
-            if (ears == null || s.isEmpty()) return;
+            if (ears != owner || s.isEmpty()) return;
             began();
             last = s;
             says(heard, "partial", s);
         }
         @Override public void onResults(Bundle b) {
-            if (ears == null) return;
+            if (ears != owner) return;
             String s = words(b);
             if (begun || !s.isEmpty()) { began(); says(heard, "said", s.isEmpty() ? last : s); }
             begun = false;
@@ -201,7 +203,7 @@ final class Speech {
             if (stopping) done(heard); else listen();
         }
         @Override public void onError(int e) {
-            if (ears == null) return;
+            if (ears != owner) return;
             if (begun) { says(heard, "said", last); begun = false; }
             last = "";
             if (stopping) { done(heard); return; }
@@ -254,6 +256,7 @@ final class Speech {
         private AudioTrack out;
         private MediaCodec packs, opens;
         private volatile boolean over;
+        private boolean recording;
         private boolean speaking;
         private long until, at;
         private int written;
@@ -281,6 +284,7 @@ final class Speech {
             plays = new Handler(thread.getLooper());
             mic.startRecording();
             new Thread(this::hear, "microphone").start();
+            recording = true;
         }
 
         /** The microphone's sound, a packet for every 20 ms of it. */
@@ -397,7 +401,13 @@ final class Speech {
             boolean was = speaking;
             over = true;
             in.getSystemService(AudioManager.class).setMode(AudioManager.MODE_NORMAL);
-            if (plays != null) plays.post(() -> { opens.release(); out.release(); thread.quitSafely(); }); else { if (opens != null) opens.release(); if (out != null) out.release(); if (mic != null) mic.release(); if (packs != null) packs.release(); }
+            // startRecording can fail after playback started, before hear owns these.
+            if (!recording) {
+                if (mic != null) mic.release();
+                if (packs != null) packs.release();
+            }
+            if (plays != null) plays.post(() -> { opens.release(); out.release(); thread.quitSafely(); });
+            else { if (opens != null) opens.release(); if (out != null) out.release(); }
             turns("receiving", false);
             if (was) turns("speaking", false);
         }

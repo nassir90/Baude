@@ -1141,7 +1141,7 @@ def lists_by_drag(p):
     row = p.see("Juniper", 4, kind="text", inside=Rect(find.x - 30, find.bottom, 330, 400))
     p.move(row, steps=8)
     p.rest(0.3)
-    ground = lambda f: [r for r in (Rect(*x[:4]) for x in f.raw["fill"]) if abs(r.h - 34) < 0.6 and r.holds(row.rect.cx, row.rect.cy) and 250 < r.w < 320]
+    ground = lambda f: [r for r in (Rect(*x[:4]) for x in f.raw["fill"]) if abs(r.h - 32) < 0.6 and r.holds(row.rect.cx, row.rect.cy) and 250 < r.w < 320]
     expect(ground(p.now), "the row under the held pointer isn't lit")
     p.drop()
     p.rest(0.3)
@@ -1194,7 +1194,7 @@ def forward_keys(p):
     p.settle(0.2, 4)
     top = p.now.field.rect.bottom
     # (a row that's lit has a ground of its own over the list's)
-    lit = lambda f: next((r for r in (Rect(*x[:4]) for x in f.raw["fill"]) if abs(r.h - 34) < 0.6 and r.y >= top - 1 and 250 < r.w < 320), None)
+    lit = lambda f: next((r for r in (Rect(*x[:4]) for x in f.raw["fill"]) if abs(r.h - 32) < 0.6 and r.y >= top - 1 and 250 < r.w < 320), None)
     first = p.until(lit, "one lit as it opens", 3)
     p.key("up"); p.rest(0.2)
     expect(abs(lit(p.now).y - first.y) < 1, "↑ on the first left it")
@@ -1367,16 +1367,20 @@ def running_columns(p):
 @check("4-81", own=True, ways=(DARK, LIGHT), s=110)
 def asks_on_cards(p):
     "Under a theme with several cards, asks of seven Bots are on three papers at least, and each has the same one after a restart"
-    import reference
+    import reference, zlib
+    from .themes import noticed
     from .settings import package, put_on
     package(p, "Sheets", {"cards": {"bot": "greeting", "group": "postcard", "leaf": ["kraft", "evergreen", "greeting"]}, "surfaces": {}})
     bots = ("Juniper", "Sorrel", "Bracken", "Fern", "Moss", "Édith Ó Néill", "木村")
     h = p.rig.host("workshop")
-    raised = {}
+    raised, expected = {}, {}
+    # Group, then each distinct leaf, in the skin's order (Inbox.page.json).
+    papers = ("f6eedb", "c4a074", "1e4634", "8e1520")
     with contextlib.closing(h):
         for b in bots:
             key = next(k for k, t in reference.titles(p.rig).items() if t == b and not k.startswith("attic"))
             with h.as_(p.rig.ids[key]) as mine:
+                expected[b] = papers[zlib.crc32(p.rig.ids[key].encode()) % len(papers)]
                 raised[b] = p.fresh("Card").replace("-", " ") + "?"
                 mine.ask("inbox_raise", session=p.rig.ids[key], title=raised[b], body="Which?", buttons=[{"label": "This"}, {"label": "That"}])
     p.see("=New session", 10)
@@ -1388,7 +1392,8 @@ def asks_on_cards(p):
         for b, title in raised.items():
             t = reach(p, title, kind="text").rect
             p.move((p.edge + 4, 60))
-            p.rest(0.3)
+            # A limit notice covers the lowest title after a restart on a short window.
+            p.until(lambda f: not noticed(f), "the paper clear of notices", 12)
             p.settle(0.4, 4)
             f = p.now
             t = f.find(title, kind="text").rect
@@ -1397,6 +1402,7 @@ def asks_on_cards(p):
     was = looks()
     p.shot(f"asks-on-cards-{p.name}.png")
     expect(len(set(was.values())) >= 3, f"they're on {was}")
+    expect(was == expected, f"the papers by Bot are {was}, expected {expected}")
     p.again()
     p.see("=New session", 10)
     now = looks()
@@ -1424,9 +1430,10 @@ def running_does(p):
         p.until(lambda f: both(f) and both(f) != first, "the calls after them", 12)
 
 
-@check("P849-1", own=True, s=60)
+@check("P849-1", "4-76", own=True, s=60)
 def forward_far(p):
     "An ask forwarded to a Bot on another host: it's told there through its chat, with what's written to it and where the ask is."
+    p.rig.link("far", "slow")
     title, ask, _chat = raise_(p)
     inbox(p, title)
     p.press("Forward…", inside=right(p))
@@ -1439,6 +1446,11 @@ def forward_far(p):
     p.type(note)
     p.press("=Forward")
     p.gone("Search Bots", role="field")
+    willow_told(p, ask, title, note)
+
+
+def willow_told(p, ask, title, note):
+    """The Bot across the link was told the ask, its host and the message with it."""
     until_host(p, ask, lambda a: "Willow" in json.dumps(a), "where it went")
     expect(host_ask(p, ask)["status"] == "waiting", "it's no longer waiting")
     end, said = time.time() + 15 * rigs.longer(), None
@@ -1474,3 +1486,22 @@ def reply_with_any_file(p):
     expect(len(a["comments"]) == 1 and words in text and "Attached file: [walk" in text, f"the reply: {text[:400]}")
     there = [f for f in p.rig.root.rglob("walk*.mp4") if "attachments" in str(f) or "-files" in str(f)]
     expect(len(there) == 1 and there[0].read_bytes() == film.read_bytes(), f"it isn't there whole and once: {there}")
+
+
+@check("3-66", ways=(DARK, LIGHT))
+def forward_rows(p):
+    "Forward's Bots have a hand pointer and the same 32-point rows as the other pick lists."
+    title, _, _ = raise_(p)
+    inbox(p, title)
+    p.press("Forward…", inside=right(p))
+    top = p.see("Search Bots", role="field").rect
+    foot = p.see("Add a message", role="field").rect
+    p.settle(0.3, 4)
+    rows = sorted({round(l.rect.cy) for l in p.now.lines if l.text in ("Workshop", "Attic")
+                   and top.bottom < l.rect.y and l.rect.bottom <= foot.y and top.x < l.rect.right <= top.right + 20})
+    expect(len(rows) >= 2, f"missing host labels in Forward: {rows}")
+    p.hover((top.cx, rows[1]))
+    p.rest(0.25)
+    p.shot(f"forward-rows-{p.name}.png")
+    p.cursor("hand")
+    expect(rows[1] - rows[0] == 32, f"Bot rows at {rows}")

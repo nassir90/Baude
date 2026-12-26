@@ -91,7 +91,7 @@ pub fn pathed(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, i
 /// A switch, called `name`.
 pub fn switch(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, on: bool, move msg: views.Msg) {
     let ground = v.style(ui.Style { bg: .Some(if on { l.c.accent_bg_color } else { kit.glaze(l, l.c.window_fg_color, 0.15) }), radius: 13.0, pad: ui.Insets.all(3.0) })
-    let knob = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 10.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2 })
+    let knob = v.style(ui.Style { bg: .Some(kit.switch_knob(l, on)), radius: 10.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2 })
     v.row(key, ui.Box { w: .Fixed(48.0), h: .Fixed(26.0), justify: if on { .End } else { .Start }, style: ground }) { mut v => v.rect("knob", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: knob }) }
     v.on_click(move msg)
     // (a node has one mark that counts, so whether it's on is said with its name)
@@ -113,7 +113,9 @@ pub fn drop(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, valu
     let face = v.style(ui.Style {
         bg: if open { .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) } else { .None }, hover_bg: if only { .None } else { .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) }, radius: l.control()
     })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(l.line(kit.TEXT) + 8.0, least)), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: face }) { mut v =>
+    let height = std.num.max<f32>(l.line(kit.TEXT) + 8.0, least)
+    if l.touch { height = std.num.max<f32>(height, kit.FINGER_ROW) }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(height), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: face }) { mut v =>
         if dot is .Some(c) { let round = v.style(ui.Style { bg: .Some(c), radius: l.control() }); v.rect("dot", ui.Box { w: .Fixed(MARK), h: .Fixed(MARK), style: round }) }
         if mark is .Some(m) { kit.icon(l, mut v, "mark", m, 16.0, kit.ink(l)) }
         kit.line(l, mut v, "value", value, kit.TEXT, kit.ink(l), w)
@@ -151,14 +153,6 @@ pub fn pill(l: look.Look, mut v: ui.View<views.Msg>, key: str, label: str, on: b
     v.on_click(move msg)
     v.describe(if on { ui.SELECTED } else { 0u8 }, label)
 }
-
-/// A host's name in a faint box.
-pub fn tag(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, most: f32 = 160.0) {
-    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), radius: l.control(), pad: ui.Insets.xy(6.0, 1.0) })
-    let w = std.num.min<f32>(std.f32.ceil(l.wide(name, 12.0, look.MONO)), most)
-    v.row(key, ui.Box { w: .Hug, h: .Hug, style: ground }) { mut v => kit.line(l, mut v, "name", name, 12.0, kit.ink(l), w, look.MONO) }
-}
-pub fn tag_w(l: look.Look, name: str, most: f32 = 160.0) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(name, 12.0, look.MONO)), most) + 12.0 }
 
 /// How much of a limit is used, its percentage in it.
 pub fn meter(l: look.Look, mut v: ui.View<views.Msg>, key: str, part: f64, said: str, w: f32) {
@@ -254,8 +248,8 @@ pub fn find_bar(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str,
 pub fn draw_field(l: look.Look, mut v: ui.View<views.Msg>, key: str, e: kit.Edit, hint: str, w: f32, send: |move ui.InputEvent| -> views.Msg) {
     let mine = e.clone()
     let line = l.line(kit.TEXT)
-    mine.shape = kit.edit.Shape { width: w - 2.0, size: kit.TEXT, ground: .Some(l.c.frame), pad_x: 12.0, pad_y: std.num.max<f32>((kit.TALL - 2.0 - line) / 2.0, 2.0), least: kit.TALL - 2.0, masked: e.shape.masked }
+    mine.shape = kit.edit.Shape { width: w - 2.0, size: kit.TEXT, ground: .Some(kit.field_fill(l, l.c.frame)), pad_x: 12.0, pad_y: std.num.max<f32>((kit.TALL - 2.0 - line) / 2.0, 2.0), least: kit.TALL - 2.0, masked: e.shape.masked }
     mine.fit(l)
-    let box = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(if e.focused { l.c.accent_color } else { kit.solid(l, l.c.rule) }), clip_children: true })
+    let box = v.style(kit.field_style(l, l.c.frame, e.focused))
     v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(mine.height() + 2.0), pad: ui.Insets.all(1.0), style: box }) { mut v => mine.draw(mut v, l, "text", hint, send) }
 }

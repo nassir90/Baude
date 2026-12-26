@@ -12,12 +12,53 @@ namespace client
 
 @derive(Copy, Eq) enum Sending { Going, Kept, Taken }
 
-struct AskAnswer { chat: Item, request: str, body: str, sending: Sending }
+struct AskAnswer { chat: Item, request: str, body: str, sending: Sending, offline: Option<OfflineAnswer> = .None }
+
+/// Keep the decision, never a command to send. Check it against the fresh list before use.
+@derive(std.Json)
+struct OfflineAnswer {
+    host: str, machine: str, chat: str, request: str, tool: str, input: str, decision: str, filled: str
+}
+
+fn OfflineAnswer.matches(x: OfflineAnswer, h: Host) -> bool {
+    if h.id != x.machine { return false }
+    let .Some(c) = h.sessions.find_index(|c| c.id == x.chat) else { return false }
+    h.sessions[c].asks.any(|a| a.request_id == x.request && a.tool == x.tool && a.input == x.input)
+}
+
+pub fn AskState.pending(s: AskState) -> str {
+    let out: Vec<str> = []
+    for a in s.answers {
+        if a.sending is .Taken { continue }
+        if a.offline is .Some(x) { out.push(std.json.encode<OfflineAnswer>(x)) }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn AskState.resume_answers(mut s: AskState, list: std.json.Cursor) {
+    let items = list
+    while next_of(mut items) is .Some(item) {
+        let x = try { std.json.decode<OfflineAnswer>(raw_of(item))? } catch { _ => continue }
+        let chat = Item.of(x.host, x.chat)
+        if x.machine == "" || x.request == "" || s.find(chat, x.request) is .Some(_) { continue }
+        let how: AskPress = match x.decision {
+            "allow" => .Allow
+            "deny" => .Deny
+            "skip" => .Skip
+            "answer" => .Answer
+            _ => continue
+        }
+        let body = wire.Input { session: x.chat.clone(), msg: .Some(permission_answer(x.request, how, x.filled)) }.write()
+        s.answers.push(AskAnswer { chat, request: x.request.clone(), body, sending: .Kept, offline: .Some(move x) })
+    }
+}
+
 
 struct AskForm { chat: Item, from: str, request: str, form: QuestionForm }
 
 pub struct AskState {
     answers: Vec<AskAnswer> = []
+    pub dirty: bool = false
     forms: Vec<AskForm> = []
     /// Forms half filled in before a restart, till each is made again: only what was picked and written in them.
     back: Vec<AskForm> = []
@@ -115,6 +156,12 @@ pub fn AskState.press(mut s: AskState, hosts: Vec<Host>, chat: Item, x: wire.Ask
     let body = wire.Input { session: chat.id.clone(), msg: .Some(permission_answer(x.request_id, how, filled)) }.write()
     s.answers.push(AskAnswer { chat: chat.clone(), request: x.request_id.clone(), body: move body, sending: if there { .Going } else { .Kept } })
     if there { did.ask.push(s.sent(s.answers.len() - 1)) }
+    else if hosts.find_index(|h| h.key == chat.host && h.id != "") is .Some(i) {
+        let decision = match how { .Allow | .Always => "allow", .Deny => "deny", .Skip => "skip", .Answer => "answer" }
+        let n = s.answers.len() - 1
+        s.answers[n].offline = .Some(OfflineAnswer { host: chat.host.clone(), machine: hosts[i].id.clone(), chat: chat.id.clone(), request: x.request_id.clone(), tool: x.tool.clone(), input: x.input.clone(), decision, filled })
+        s.dirty = true
+    }
     did
 }
 
@@ -154,6 +201,7 @@ pub fn AskState.replied(mut s: AskState, r: Reply) -> Did {
     let chat = Item { host: r.host.clone(), id: rest[std.num.min<u64>(cut + 1, rest.len)..rest.len].clone() }
     // Not there any more: answered elsewhere, and its host's list said so first.
     let .Some(i) = s.find(chat, rest[0..cut]) else { return Did.none() }
+    if s.answers[i].offline is .Some(_) { s.dirty = true }
     let .Some(why) = no else { s.answers[i].sending = .Taken; return Did.none() }
     if kind == "answer" && r.op == "lost" { s.answers[i].sending = .Kept; return Did.none() }
     let _ = s.answers.try_remove(i)
@@ -165,7 +213,16 @@ pub fn AskState.replied(mut s: AskState, r: Reply) -> Did {
 pub fn AskState.listed(mut s: AskState, hosts: Vec<Host>, host: str) -> Did {
     let did = Did.none()
     let .Some(h) = joined(hosts, host) else { return did }
-    s.answers.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
+    let stale = false
+    s.answers.retain(|x| {
+        if x.chat.host != host { return true }
+        let .Some(a) = x.offline else { return still_asked(hosts[h], x.chat.id, x.request) }
+        if a.matches(hosts[h]) { return true }
+        if x.sending is .Kept { did.tell.push(words.circumvent.no_permission()) }
+        stale = true
+        false
+    })
+    if stale { s.dirty = true }
     s.forms.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
     s.back.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
     for i in 0..s.answers.len() {

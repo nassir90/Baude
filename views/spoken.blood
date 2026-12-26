@@ -36,7 +36,7 @@ priv fn heard_of(value: str) -> str {
     if !value.starts_with("\u{2063}") { return value.clone() }
     // (words to pick from, which are no stop: kit.pickable)
     if value.starts_with("\u{2063}x   ") { return value[7..value.len].clone() }
-    if !value.starts_with("\u{2063}\u{2064}") { return "" }
+    if !value.starts_with("\u{2063}\u{2064}") && !value.starts_with("\u{2063}\u{2063}") { return "" }
     let cut = std.text.find_sub_in(value, 6, value.len, "\u{2063}") ?? value.len
     value[6..cut].clone()
 }

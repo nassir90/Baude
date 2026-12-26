@@ -264,6 +264,9 @@ final class BloodEditor extends EditText {
         });
     }
 
+    /** Its box was pressed. */
+    void raise() { if (unseen() && hasFocus()) ime.showSoftInput(this, 0); }
+
     /** The box last left with the keyboard down. */
     private long put;
 

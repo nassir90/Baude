@@ -283,3 +283,18 @@ test "read again while it's scrolled down, a log keeps the last commit it had, a
     answer(mut v, [page_of(1001, 100)])
     assert v.commits.len() == 51 && v.commits[50].sha == "c951" && v.more
 }
+
+test "reconnecting restores the missing diff without forgetting the selected file" {
+    let v = view()
+    v.open_card("b2")
+    let asks = move std.mem.replace(mut v.asks, [])
+    v.took(asks[0].n, CARD)
+    v.open_tab(.File("x.rs"))
+    v.took(asks[1].n, "", "away")
+    v.reconnected()
+    answer(mut v, [TWO, "{\"op\":\"git\",\"text\":\"${patch("x.rs")}\"}"])
+    assert quiet(v) && shown_file(v) == "x.rs"
+    v.reconnected()
+    answer(mut v, [TWO])
+    assert quiet(v) && shown_file(v) == "x.rs"
+}

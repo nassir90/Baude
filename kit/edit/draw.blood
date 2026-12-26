@@ -182,7 +182,9 @@ fn Edit.text_out<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, ground: ui.Col
     if e.text.len == 0 && d.paras.len() > 0 {
         // (it ends where the corner's button begins, as words would)
         let room = right - x - if tall <= e.shape.corner_h + e.shape.pad_y + 1.0 { e.shape.corner_w } else { 0.0 }
-        kit.text.letters_at(mut v, l, kit.cut(l, mut v, hint, e.shape.size, room, e.shape.face), x, y + d.paras[0].above + d.paras[0].laid.lines[0].base, room, e.shape.size, e.shape.face, kit.edit.over(ground, ink, if l.field is .Some(_) { 0.62 } else { l.quiet(0.5) }), false)
+        let faint = kit.edit.over(ground, ink, if l.field is .Some(_) { 0.62 } else { l.quiet(0.5) })
+        let hint_ink = if !l.dark { look.readable(faint, ground, ink, 4.7) } else { faint }
+        kit.text.letters_at(mut v, l, kit.cut(l, mut v, hint, e.shape.size, room, e.shape.face), x, y + d.paras[0].above + d.paras[0].laid.lines[0].base, room, e.shape.size, e.shape.face, hint_ink, false)
     }
     if e.careted() && e.lit() {
         let r = d.rect(l, e.caret, e.before)

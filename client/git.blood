@@ -469,10 +469,30 @@ priv fn GitView.dock(mut v: GitView, sha: str) {
         fresh = v.now - v.cards[i].at < CARD_FRESH
     }
     if v.patches.find_index(|k| k.host == host && k.folder == folder && k.sha == sha) is .Some(i) { view.patch = .Some(v.patches[i].patch.clone()) }
-    if !fresh { let _ = v.ask(wire.Git { what: .Card, sha: .Some(sha.clone()) }, move .Card(sha.clone())) }
-    if view.patch is .None { let _ = v.ask(wire.Git { what: .Diff, sha: .Some(sha.clone()) }, move .Patch(sha.clone(), "")) }
+    v.ask_commit(sha, !fresh, view.patch is .None)
     v.card = .Some(view)
     v.changed()
+}
+
+priv fn GitView.ask_commit(mut v: GitView, sha: str, card: bool, diff: bool) {
+    if card { let _ = v.ask(wire.Git { what: .Card, sha: .Some(sha.clone()) }, move .Card(sha.clone())) }
+    if diff { let _ = v.ask(wire.Git { what: .Diff, sha: .Some(sha.clone()) }, move .Patch(sha.clone(), "")) }
+}
+
+/// A history refresh keeps the same dock. Retry its failed reads too, without
+/// replacing a loaded commit or losing the selected diff.
+pub fn GitView.reconnected(mut v: GitView) {
+    v.load()
+    if v.pull is .Some(p) && p.why != "" { v.read_pull(true) }
+    let .Some(c) = v.card.clone() else { return }
+    let card = c.error != "" && c.card is .None
+    let diff = c.why is .Some(_) && c.patch is .None
+    if card { c.error = "" }
+    if diff { c.why = .None }
+    c.alone.retain(|a| a.why == "")
+    v.ask_commit(c.sha, card, diff)
+    v.card = .Some(c)
+    v.read_alone()
 }
 
 /// A tab of the dock's picked.

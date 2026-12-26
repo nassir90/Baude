@@ -21,6 +21,7 @@ fn row_h(l: look.Look) -> f32 { std.num.max<f32>(ROW, l.line(kit.TEXT) + l.line(
 
 /// How tall what it was asked to show is, `most` at most: 0 with nothing.
 fn results_h(s: views.Model, most: f32, width: f32) -> f32 {
+    if most <= 0.0 { return 0.0 }
     let l = s.look
     let h = match s.app.meta.shown {
         .Nothing => 0.0

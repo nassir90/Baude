@@ -154,6 +154,7 @@ priv fn give(mut h: daemon.Host, id: str, conn: u64, uuid: str, msg: str, sender
     let owner = if h.chats.all[i].meta.operator != "" { h.chats.all[i].meta.operator.clone() } else if h.chats.all[i].meta.started_by is .None { h.core.access.owner.clone() } else { "" }
     if !speaks { line = daemon.set_path(line, ["message", "content"], said_by(sender, content)) }
     else if owner != "" && sender != "" && by != owner { line = daemon.set_path(line, ["message", "content"], said_to_agent(sender, daemon.core.operator_name(h, owner), content)) }
+    overtook_stop(mut h, id)
     h.chats.all[i].meta.cut = .None
     h.chats.all[i].meta.resume_at = .None
     h.chats.all[i].meta.said = .Some(h.now)
@@ -256,7 +257,7 @@ priv fn request(mut h: daemon.Host, id: str, conn: u64, msg: str) needs { daemon
     }
     if h.chats.all[i].runs() {
         if kind == "interrupt" { refuse_asks(mut h, id) }
-        if kind == "interrupt" && h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.now) }
+        if kind == "interrupt" && h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.mono) }
         let key = "srv_${h.token()}"
         let out = daemon.set_field(msg, "request_id", daemon.quoted(key))
         if mode is .Some(m) {

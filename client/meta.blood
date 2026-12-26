@@ -96,8 +96,9 @@ fn meta_system(commands: bool, asks: bool = false) -> str {
 /// The host it runs on: this computer's; reached through a server, where a new session would start.
 pub fn App.meta_host(a: App) -> str {
     if a.host_at(HERE).is_some() { return HERE.clone() }
-    if a.there(a.new_host) { return a.new_host.clone() }
-    for h in a.hosts { if h.link is .Joined { return h.key.clone() } }
+    // The phone may join first. Its own chats have no relay for Meta's app tools.
+    if a.new_host != PHONE && a.there(a.new_host) { return a.new_host.clone() }
+    for h in a.hosts { if h.key != PHONE && h.link is .Joined { return h.key.clone() } }
     ""
 }
 
@@ -234,7 +235,7 @@ fn App.meta_unhold(mut a: App) {
     if a.meta.since == 0 { a.meta.since = a.now }
     if a.meta.held.len() == 0 { return }
     let over = a.now >= a.meta.held_till
-    let own = if a.meta.chat != "" { a.meta.host.clone() } else if a.host_at(HERE).is_some() { HERE.clone() } else { a.new_host.clone() }
+    let own = if a.meta.chat != "" { a.meta.host.clone() } else if a.host_at(HERE).is_some() { HERE.clone() } else if a.new_host == PHONE { a.meta_host() } else { a.new_host.clone() }
     let ready = a.there(own) || (a.meta.chat == "" && a.now + HELD_MS >= a.meta.held_till + OWN_MS && a.there(a.meta_host()))
     if !ready && !over { a.wake_by(a.now + 500); return }
     let held = std.mem.replace(mut a.meta.held, [])

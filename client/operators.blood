@@ -129,7 +129,7 @@ pub fn App.first_folder(a: App, host: str) -> str {
 
 /// Asked as its host is there, and again by whoever changes it.
 pub fn App.ask_level(mut a: App, i: u64) {
-    if a.hosts[i].info.operator == "" { a.hosts[i].level = .None; a.hosts[i].level_req = 0; return }
+    if a.hosts[i].info.operator == "" && a.hosts[i].over == "" { a.hosts[i].level = .None; a.hosts[i].level_req = 0; return }
     a.quiet += 1
     a.hosts[i].level_req = QUIET + a.quiet
     a.send(a.hosts[i].key.clone(), "{\"op\":\"access\",\"req\":${QUIET + a.quiet}}")
@@ -156,7 +156,14 @@ fn App.people_told(mut a: App, i: u64, op: str, req: u64, c: std.json.Cursor) ->
     a.hosts[i].level_req = 0
     // (one that won't say lets you see nothing of it)
     let level: Level = if op == "error" { .None } else if node_at(c, "state") is .Some(s) { Level.of(text_at(s, "level")) } else { .None }
-    if a.hosts[i].level != .Some(level) { a.hosts[i].level = .Some(level); a.listings += 1 }
+    if a.hosts[i].level != .Some(level) {
+        a.hosts[i].level = .Some(level)
+        a.listings += 1
+        // A machine without an operator can still need a grant from a host two hops away.
+        if a.hosts[i].over != "" && level is .None && (op == "access" || wire.Error.read(c).code is .AccessDenied) {
+            if a.hosts[i].refused(.BaudeRead) is .Some(why) { a.toasts.push(why.clone()) }
+        }
+    }
     true
 }
 

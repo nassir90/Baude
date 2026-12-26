@@ -12,7 +12,7 @@ const CARD_LINGER: u64 = 350
 const CARD_FOOT: f32 = 34.0
 
 /// The pointer moved on the page, or something was pressed or typed there.
-fn hover_name(mut s: views.Model, at: views.At, ev: ui.InputEvent) {
+fn hover_name(mut s: views.Model, at: views.At, ev: ui.InputEvent, table: Option<u64> = .None) {
     let k = s.seat(at)
     let same = "record.card${at.window}.${at.pane}"
     if !(ev.kind is .Move | .Leave) {
@@ -20,10 +20,14 @@ fn hover_name(mut s: views.Model, at: views.At, ev: ui.InputEvent) {
         return
     }
     // (a move is only heard as the pointer comes on to something to press, or off it)
-    let under = if ev.kind is .Move { s.seats[k].record.sheet.name_under(views.memory.page_look(s), ev.x, ev.y) } else { Option<str>.None }
+    let l = views.memory.page_look(s)
+    let (under, x, y) = if ev.kind is .Leave { (Option<str>.None, ev.x, ev.y) }
+        else if table is .Some(i) { s.seats[k].record.sheet.table_name(l, i, ev.x, ev.y) }
+        else { (s.seats[k].record.sheet.name_under(l, ev.x, ev.y), ev.x, ev.y) }
     if under is .Some(name) {
         if s.seats[k].record.card is .Some(c) { if c.name.surface.lower() == name.lower() { s.not_later(same); return } }
-        s.later(at, CARD_MS, .Record(.Card(name, ev.x, ev.y)), same)
+        s.not_later(same)
+        card_of(mut s, at, name, x, y)
     } else if s.seats[k].record.card is .Some(_) { s.later(at, CARD_LINGER, .Record(.Uncard), same) } else { s.not_later(same) }
 }
 
@@ -108,7 +112,7 @@ pub fn draw_card(s: views.Model, at: views.At, wide: f32, high: f32, mut v: ui.V
     let about = if c.name.what != "" { c.name.what.clone() } else { match c.name.kind { "page" => "Page", "notebook" => "Notebook", _ => "" } }
     if c.name.tip != "" { about = if about == "" { c.name.tip.clone() } else { "${about} · ${c.name.tip}" } }
     let w = std.num.min<f32>(CARD_W, wide - 16.0)
-    let h = views.palette.ROW + 8.0 + if c.chat { CARD_FOOT } else if about == "" { 0.0 } else { l.line(kit.TEXT) + 4.0 }
+    let h = views.palette.name_height(l) + 8.0 + if c.chat { CARD_FOOT } else if about == "" { 0.0 } else { l.line(kit.TEXT) + 4.0 }
     let left = std.num.max<f32>(std.num.min<f32>(c.x, wide - w - 8.0), 8.0)
     let top = std.num.max<f32>(if c.y + 14.0 + h + 8.0 <= high { c.y + 14.0 } else { c.y - 14.0 - h }, 0.0)
     let plate = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: look.RADIUS_POPOVER, clip_children: true })

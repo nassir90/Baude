@@ -18,7 +18,7 @@ import org.bloodlang.ui.BloodView;
 
 /** The app's wire over WebSockets, and its sign-in. What to connect to and send, and when, is the app's (main.blood). */
 final class Wire implements BloodView.Outbox {
-    private static final int OPENED = 0, CLOSED = 1, LINE = 2, SIGNED_IN = 3, SIGNED_OUT = 4, LOOK = 6, SERVER = 7, ANSWER = 8, REFUSED = 9, SAID = 10, TICK = 100, RULER = 101, WAKE = 103, SHARED = 105, BOTS = 106, CODE = 107;
+    private static final int OPENED = 0, CLOSED = 1, LINE = 2, SIGNED_IN = 3, SIGNED_OUT = 4, LOOK = 6, SERVER = 7, ANSWER = 8, REFUSED = 9, SAID = 10, HEARING = 11, TICK = 100, RULER = 101, WAKE = 103, SHARED = 105, BOTS = 106, CODE = 107;
     /** What it asks of the phone is numbered from here (views/bridge.blood's `next_out`). */
     private static final int ASKS = 6;
     private static final String LISTING = "hosts";
@@ -30,6 +30,7 @@ final class Wire implements BloodView.Outbox {
     private final Map<String, Ssh> direct = new ConcurrentHashMap<>();
     /** The hosts' keys that were said yes to (Ssh). */
     private final SharedPreferences trusted;
+    private final ExecutorService images = Executors.newSingleThreadExecutor();
     private final ExecutorService web = Executors.newSingleThreadExecutor();
     private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable tick = this::tick;
@@ -56,9 +57,16 @@ final class Wire implements BloodView.Outbox {
     /** What was shared is in its chat, or was let go of. */
     void onShared(Runnable taken, Runnable dropped) { this.dropped = dropped; this.taken = taken; }
 
+    volatile boolean measuring;
+
     void tell(int what, String host, byte[] text) {
+        if (what == 110) measuring = true;
+        tell(what, host, text, () -> true);
+    }
+
+    private void tell(int what, String host, byte[] text, java.util.function.BooleanSupplier current) {
         byte[] h = host.getBytes(StandardCharsets.UTF_8);
-        view.postEvent(what, ByteBuffer.allocate(4 + h.length + text.length).order(ByteOrder.LITTLE_ENDIAN).putInt(h.length).put(h).put(text).array());
+        view.postEvent(what, ByteBuffer.allocate(4 + h.length + text.length).order(ByteOrder.LITTLE_ENDIAN).putInt(h.length).put(h).put(text).array(), current);
     }
 
     private void tell(int what, String text) { tell(what, "", text.getBytes(StandardCharsets.UTF_8)); }
@@ -70,7 +78,12 @@ final class Wire implements BloodView.Outbox {
     /** What Android says unasked: client/shell.blood has what there is. */
     void says(String what, org.json.JSONObject o) { tell(SAID, what, o.toString().getBytes(StandardCharsets.UTF_8)); }
 
-    void look(boolean dark) { tell(LOOK, dark ? "dark" : "light"); }
+    void look(boolean dark) {
+        String accent = android.os.Build.VERSION.SDK_INT >= 31
+                ? String.format(java.util.Locale.ROOT, "#%06x", view.getContext().getColor(android.R.color.system_accent1_500) & 0xffffff)
+                : "";
+        tell(LOOK, accent, (dark ? "dark" : "light").getBytes(StandardCharsets.UTF_8));
+    }
 
     void server() { tell(SERVER, kept.getString("server", "")); }
 
@@ -102,6 +115,7 @@ final class Wire implements BloodView.Outbox {
         sockets.clear();
         for (Ssh s : direct.values()) s.close();
         direct.clear();
+        images.shutdown();
         web.shutdown();
     }
 
@@ -110,7 +124,7 @@ final class Wire implements BloodView.Outbox {
         String host = new String(m, 5, split - 5, StandardCharsets.UTF_8);
         byte[] data = java.util.Arrays.copyOfRange(m, split, m.length);
         switch (m[0]) {
-            case 0: open(host); break;
+            case 0: open(host, data); break;
             case 1: drop(host); break;
             case 2: {
                 PhoneHost.Head h = head;
@@ -124,12 +138,54 @@ final class Wire implements BloodView.Outbox {
             case 3: web.execute(this::who); break;
             case 4: web.execute(() -> signIn(host, data)); break;
             case 5: web.execute(this::signOut); break;
+            case 111: images.execute(() -> decodePicture(data)); break;
+            case 110: measuring = false; web.execute(() -> {
+                try { java.nio.file.Files.write(new java.io.File(ruler.getParentFile(), "butterbench.csv").toPath(), data); }
+                catch (IOException e) { android.util.Log.e("ButterBench", "CSV", e); }
+            }); break;
             case RULER: web.execute(() -> keepRuler(data)); break;
             case BOTS: { Shell s = shell; if (s != null) s.bots(new String(data, StandardCharsets.UTF_8)); break; }
             case SHARED: { Runnable r = taken; if (r != null) clock.post(data[0] == 0 ? r : dropped); break; }
             // (it has something to do before the next half second's over)
             case WAKE: clock.removeCallbacks(tick); clock.postDelayed(tick, Math.max(0, ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getLong() - System.currentTimeMillis())); break;
             default: { Shell s = shell; if (m[0] >= ASKS && s != null) s.take(m[0] - ASKS, host, new String(data, StandardCharsets.UTF_8)); }
+        }
+    }
+
+    private void decodePicture(byte[] data) {
+        long start = System.nanoTime();
+        android.graphics.Bitmap bitmap = null;
+        byte[] answer = new byte[8];
+        try {
+            ByteBuffer request = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+            int w = request.getInt(), h = request.getInt();
+            if (w <= 0 || h <= 0 || (long)w * h > 2000000) return;
+            bitmap = android.graphics.ImageDecoder.decodeBitmap(
+                    android.graphics.ImageDecoder.createSource(request.slice()), (decoder, info, source) -> {
+                        decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                        decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB));
+                        decoder.setTargetSize(w, h);
+                    });
+            // getPixels returns straight ARGB even for premultiplied and padded bitmaps.
+            int[] row = new int[w];
+            byte[] rgba = new byte[8 + 4 * w * h];
+            int i = 8;
+            for (int y = 0; y < h; y++) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1);
+                for (int pixel : row) {
+                    rgba[i++] = (byte)(pixel >>> 16);
+                    rgba[i++] = (byte)(pixel >>> 8);
+                    rgba[i++] = (byte)pixel;
+                    rgba[i++] = (byte)(pixel >>> 24);
+                }
+            }
+            answer = rgba;
+        } catch (IOException | RuntimeException bad) {
+            // The common decoder handles unsupported formats on the next request.
+        } finally {
+            if (bitmap != null) bitmap.recycle();
+            ByteBuffer.wrap(answer).order(ByteOrder.LITTLE_ENDIAN).putLong(System.nanoTime() - start);
+            if (!images.isShutdown()) tell(111, "", answer);
         }
     }
 
@@ -179,7 +235,8 @@ final class Wire implements BloodView.Outbox {
         }
     }
 
-    private void open(String host) {
+    /** `where`: for what goes by ssh, where that goes. */
+    private void open(String host, byte[] where) {
         drop(host);
         if (host.equals(PHONE)) {
             if (phone == null) { tell(CLOSED, host, NONE); return; }
@@ -187,7 +244,8 @@ final class Wire implements BloodView.Outbox {
             tell(OPENED, host, NONE);
             return;
         }
-        if (host.startsWith(SSH)) { ssh(host); return; }
+        if (host.startsWith(SSH)) { ssh(host, null); return; }
+        if (where.length > 0) try { ssh(host, SSH + new org.json.JSONObject(new String(where, StandardCharsets.UTF_8)).getString("dest")); return; } catch (org.json.JSONException never) { }
         String path;
         URI server;
         try {
@@ -198,14 +256,15 @@ final class Wire implements BloodView.Outbox {
         synchronized (own) {
             own[0] = new WebSocket(server, path, kept.getString("cookie", ""), new WebSocket.Listener() {
                 private boolean mine() { synchronized (own) { return sockets.get(host) == own[0]; } }
-                @Override public void opened() { if (mine()) { linked(host, null, null); tell(OPENED, host, NONE); } }
-                @Override public void text(byte[] line) { if (mine()) tell(LINE, host, line); }
+                @Override public void opened() { if (mine()) { linked(host, null, null); tell(OPENED, host, NONE, this::mine); } }
+                @Override public void text(byte[] line) { if (mine()) tell(LINE, host, line, this::mine); }
+                @Override public void progress() { if (mine()) tell(HEARING, host, NONE, this::mine); }
                 @Override public void closed(int code, String why) {
                     if (!mine()) return;
-                    sockets.remove(host);
                     Exception e = own[0].error;
                     linked(host, code == 4000 ? "auth" : e != null ? Telemetry.reason(e) : why.isEmpty() ? "eof" : "server_closed", e != null ? e.getClass().getName() + ": " + why : why);
-                    tell(CLOSED, host, (why.isEmpty() ? "the connection ended" : why).getBytes(StandardCharsets.UTF_8));
+                    tell(CLOSED, host, (why.isEmpty() ? "the connection ended" : why).getBytes(StandardCharsets.UTF_8),
+                            () -> sockets.remove(host, own[0]));
                     if (host.equals(LISTING) || code == 4000) try { web.execute(Wire.this::stillIn); } catch (java.util.concurrent.RejectedExecutionException closing) { }
                 }
             });
@@ -215,25 +274,63 @@ final class Wire implements BloodView.Outbox {
 
     private static final String SSH = "ssh:";
 
-    /** By ssh, with this phone's own key: no server between. */
-    private void ssh(String host) {
+    /** By ssh, with this phone's own key: no server between. `on`: on the connection that's there by that name, not one of its own. */
+    private void ssh(String host, String on) {
         Ssh[] own = new Ssh[1];
         synchronized (own) {
-            own[0] = new Ssh(trusted, host.substring(SSH.length()), new WebSocket.Listener() {
+            WebSocket.Listener to = new WebSocket.Listener() {
                 private boolean mine() { synchronized (own) { return direct.get(host) == own[0]; } }
-                @Override public void opened() { if (mine()) { linked(host, null, null); tell(OPENED, host, NONE); } }
-                @Override public void text(byte[] line) { if (mine()) tell(LINE, host, line); }
+                @Override public void opened() {
+                    if (!mine()) return;
+                    linked(host, null, null);
+                    tell(OPENED, host, NONE, this::mine);
+                    Shell s = shell;
+                    if (on == null && s != null) s.signedIn();
+                }
+                @Override public void text(byte[] line) { if (mine()) tell(LINE, host, line, this::mine); }
+                @Override public void progress() { if (mine()) tell(HEARING, host, NONE, this::mine); }
                 @Override public void closed(int code, String why) {
                     if (!mine()) return;
-                    direct.remove(host);
                     linked(host, why.isEmpty() ? "eof" : "server_closed", why);
-                    tell(CLOSED, host, (why.isEmpty() ? "the connection ended" : why).getBytes(StandardCharsets.UTF_8));
+                    tell(CLOSED, host, (why.isEmpty() ? "the connection ended" : why).getBytes(StandardCharsets.UTF_8),
+                            () -> direct.remove(host, own[0]));
                 }
-            }, (address, kind, fingerprint) -> {
+            };
+            own[0] = on != null ? new Ssh(direct.get(on), to) : new Ssh(trusted, host.substring(SSH.length()), to, (address, kind, fingerprint) -> {
                 try { says("host_key", new org.json.JSONObject().put("key", host).put("address", address).put("kind", kind).put("fingerprint", fingerprint)); } catch (org.json.JSONException never) { }
-            });
+            }, this::password);
             direct.put(host, own[0]);
         }
+    }
+
+    /** Asked by JSch after host verification, only if public key authentication failed and password login is offered. */
+    private String password(String dest) {
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        String[] answer = {null};
+        android.app.AlertDialog[] dialog = {null};
+        clock.post(() -> {
+            if (!view.hasWindowFocus() || done.getCount() == 0) { done.countDown(); return; }
+            android.widget.EditText field = new android.widget.EditText(view.getContext());
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            field.setHint("Password");
+            dialog[0] = new android.app.AlertDialog.Builder(view.getContext())
+                .setTitle("Add this phone’s key?")
+                .setMessage("Use the password for " + dest + " once to add this phone’s public key to ~/.ssh/authorized_keys.")
+                .setView(field)
+                .setPositiveButton("Add Key", (d, which) -> answer[0] = field.getText().toString())
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(d -> { field.getText().clear(); done.countDown(); })
+                .create();
+            dialog[0].getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dialog[0].show();
+        });
+        try {
+            if (done.await(25, java.util.concurrent.TimeUnit.SECONDS)) return answer[0];
+        } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        done.countDown();
+        clock.post(() -> { if (dialog[0] != null) dialog[0].dismiss(); });
+        return null;
     }
 
     /** The address as typed, whole. Plain http is only for a server on this network: a password would be readable on the way. */
@@ -266,9 +363,15 @@ final class Wire implements BloodView.Outbox {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
-            c.getOutputStream().write(body);
+            try (java.io.OutputStream out = c.getOutputStream()) { out.write(body); }
+            catch (IOException | RuntimeException e) { c.disconnect(); throw e; }
         }
         return c;
+    }
+
+    private static int status(HttpURLConnection c) throws IOException {
+        try { return c.getResponseCode(); }
+        finally { c.disconnect(); }
     }
 
     private static String text(InputStream in) throws IOException {
@@ -286,7 +389,7 @@ final class Wire implements BloodView.Outbox {
         String cookie = kept.getString("cookie", "");
         if (cookie.isEmpty()) return;
         try {
-            if (request(kept.getString("server", ""), "/api/me", cookie, null).getResponseCode() != 204) return;
+            if (status(request(kept.getString("server", ""), "/api/me", cookie, null)) != 204) return;
             kept.edit().remove("cookie").remove("name").commit();
             tell(SIGNED_OUT, "The sign-in to the server ran out. Sign in again");
         } catch (IOException unreachable) { }
@@ -295,8 +398,9 @@ final class Wire implements BloodView.Outbox {
     private void who() {
         String server = kept.getString("server", ""), cookie = kept.getString("cookie", "");
         if (server.isEmpty() || cookie.isEmpty()) { tell(SIGNED_OUT, ""); return; }
+        HttpURLConnection c = null;
         try {
-            HttpURLConnection c = request(server, "/api/me", cookie, null);
+            c = request(server, "/api/me", cookie, null);
             int code = c.getResponseCode();
             if (code >= 500) throw new IOException("it answered " + code);
             if (code == 200) {
@@ -311,13 +415,14 @@ final class Wire implements BloodView.Outbox {
             // (signed in as it was closed, it opens on what it kept: its connections say what's wrong, and end it if the sign-in has run out)
             String name = kept.getString("name", "");
             if (name.isEmpty()) tell(SIGNED_OUT, "Can't reach the server at the moment: " + e.getMessage()); else tell(SIGNED_IN, name);
-        }
+        } finally { if (c != null) c.disconnect(); }
     }
 
     private void signIn(String typed, byte[] body) {
+        HttpURLConnection c = null;
         try {
             String server = address(typed).toString();
-            HttpURLConnection c = request(server, "/api/login", "", body);
+            c = request(server, "/api/login", "", body);
             int code = c.getResponseCode();
             if (code / 100 == 2) {
                 String cookie = c.getHeaderField("Set-Cookie");
@@ -328,11 +433,11 @@ final class Wire implements BloodView.Outbox {
                 String why = text(c.getErrorStream());
                 tell(SIGNED_OUT, code == 401 ? "That name and password don't match an account on this server" : why.isEmpty() ? "The server answered " + code : why);
             }
-        } catch (Exception e) { tell(SIGNED_OUT, "Can't reach the server at the moment: " + e.getMessage()); }
+        } catch (Exception e) { tell(SIGNED_OUT, "Can't reach the server at the moment: " + e.getMessage()); } finally { if (c != null) c.disconnect(); }
     }
 
     private void signOut() {
-        try { request(kept.getString("server", ""), "/api/logout", kept.getString("cookie", ""), NONE).getResponseCode(); } catch (IOException ignored) { }
+        try { status(request(kept.getString("server", ""), "/api/logout", kept.getString("cookie", ""), NONE)); } catch (IOException ignored) { }
         kept.edit().remove("cookie").remove("name").commit();
     }
 }

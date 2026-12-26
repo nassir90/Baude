@@ -2,6 +2,7 @@
 namespace android
 
 struct App {
+    bench: views.chat.Butter = views.chat.Butter {}
     model: views.Model
     surface: ui.android.Surface<views.Msg>
     /// The text Android's own editor shows over the focused field.
@@ -74,23 +75,33 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
 @export("blood_android_open")
 pub fn open(snapshot: [u8]) -> u64 {
     let model = views.Model.new(1, true)
+    // Known before the shell reads the phone's name and key, even if server and files answer first.
+    model.app.phone.here = true
+    model.app.reports.phone = true
     model.app.keep_lists()
+    // Restore waiting messages even when the phone stays on the list.
+    views.composer.ask_kept(mut model)
     model.native = true
     model.app.meta.reads_asks = true
     model.look.touch = true
     model.look.native = true
     // (its shell plays films and GIFs: Films.java)
     model.kit.pictures.plays = true
+    model.kit.pictures.background = true
     model.windows[0].head = views.frame.HEADER
     model.areas.voice.here = true
     views.dialogs.updates_begin(mut model)
     // (Android ended it to have its room, and it's opened again: where it was)
     if snapshot.len() > 0 { model.kept_window(views.FIRST, std.json.Cursor.new(snapshot)) }
-    std.hot.box_new<App>(App { model: move model, surface: ui.android.Surface.new<views.Msg>(1024, .Dark) })
+    // Keep the large model and scene on the heap. Taking and restoring the
+    // hot handle now moves only a vector header, including on early returns.
+    let owned: Vec<App> = []
+    owned.push(App { model: move model, surface: ui.android.Surface.new<views.Msg>(1024, .Dark) })
+    std.hot.box_new<Vec<App>>(move owned)
 }
 
 @export("blood_android_close")
-pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Vec<App>>(handle) }
 
 priv fn text_of(m: views.Model, id: ui.Id) -> Option<str> {
     if id == views.search_id() { .Some(m.app.search.clone()) }
@@ -219,8 +230,12 @@ priv fn type_in(mut s: App, ev: ui.engine.HostEvent, data: [u8]) {
     let pick = s.editor.selection
     if !s.editor.receive(s.field, ev, data) || ev.kind != ui.android.EV_EDIT { return }
     let typed = t.typed(was, std.num.min(pick.anchor, pick.caret), std.num.max(pick.anchor, pick.caret), s.editor.value, s.editor.selection.anchor, s.editor.selection.caret)
-    if t.masked { t.base = t.base + s.editor.value.len - was.len; s.typing = .Some(t) }
+    if t.masked && !t.raw { t.base = t.base + s.editor.value.len - was.len; s.typing = .Some(t) }
     match move typed {
+        .ReplaceKeys { back, text } => {
+            for _ in 0..back { s.surface.inner.window.input_with(mut s.model, ui.Input.Key { key: .Backspace }, views.draw, views.on) }
+            if text != "" { s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move text }, views.draw, views.on) }
+        }
         .Nothing => {}
         .Enter => s.surface.inner.window.input_with(mut s.model, ui.Input.Key { key: .Enter }, views.draw, views.on)
         .Text { text } => s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move text }, views.draw, views.on)
@@ -327,8 +342,12 @@ priv fn said(mut s: App, data: [u8], split: u64) {
 pub fn event(
     handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
 ) -> u32 needs { ui.WindowHost } {
-    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move s) }
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    run_event(mut owned[0], handle, kind, mods, a, b, now_ns, reduce_motion, text)
+}
+
+priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost } {
     let _ = reduce_motion
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     s.model.step_ms = now_ns / 1000000
@@ -337,7 +356,14 @@ pub fn event(
     if kind == ui.engine.EV_DOWN { s.model.pressed_ms = s.model.step_ms; s.down = true }
     else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_SCROLL) { s.down = false; s.surface.inner.window.invalidate() }
     if kind == ui.android.EV_EXTERNAL {
-        if a == 100 && text.len() == 16 {
+        if a == 111 && text.len() >= 12 {
+            s.model.kit.pictures.decode_ns += std.bytes.load_u64_le(text, 4)
+            s.model.kit.pictures.received(text[12..text.len()])
+            s.surface.inner.window.invalidate()
+        } else if a == 110 && text.len() > 4 {
+            s.bench = views.chat.Butter { profile: std.text.from_utf8_lossy(text[4..text.len()]) }
+            s.surface.inner.window.invalidate()
+        } else if a == 100 && text.len() == 16 {
             s.model.app.stir(std.bytes.load_u64_le(text, 8))
             s.model.app.tick(std.bytes.load_u64_le(text, 0))
             let _ = s.model.woken()
@@ -346,7 +372,7 @@ pub fn event(
         } else if a == CODE {
             if !s.faced { s.model.app.phone.font = std.text.from_utf8_lossy(text[4..text.len()]) }
         } else if a == COMPOSES {
-            if s.typing.clone() is .Some(t) && text.len() == 8 {
+            if s.typing.clone() is .Some(t) && !t.raw && text.len() == 8 {
                 let said = t.composes(std.bytes.load_u32_le(text, 0).to_u64(), std.bytes.load_u32_le(text, 4).to_u64())
                 s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move said }, views.draw, views.on)
             }
@@ -375,6 +401,10 @@ pub fn event(
         s.model.tell_outside()
         // (the settings come after the build's said, and say where a newer one is looked for)
         views.dialogs.updates_seen(mut s.model)
+        s.surface.inner.window.invalidate()
+    } else if kind == ui.android.EV_TEXT_SCALE {
+        // (Android's Font size, in thousandths: all text here goes with it)
+        s.model.system_text = std.num.clamp<f32>(a.to_f32() / 1000.0, 0.5, 2.0)
         s.surface.inner.window.invalidate()
     } else if kind == ui.android.EV_EDGES {
         if ui.android.Edges.decode(text) is .Some(edges) {
@@ -415,14 +445,29 @@ pub fn event(
     }
     if s.typing is .None { follow_focus(mut s) }
     if kind == ui.engine.EV_TICK {
+        // Apply pending chat travel to the known viewport before drawing, as on desktop.
+        let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
+        let upload = 0u64
+        if started != 0 && s.bench.advance(mut s.model, now_ns) { s.surface.inner.window.invalidate() }
+        if views.ready(mut s.model, views.FIRST, now_ns) { s.surface.inner.window.invalidate() }
         faces(mut s, handle)
+        if s.model.kit.pictures.pending() {
+            let since = if started != 0 { std.perf.now_ns() } else { 0u64 }
+            if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
+            if started != 0 { upload += std.perf.now_ns() - since }
+        }
+        let passes = 1u32
         s.surface.step(s.model, handle)
         let scale = density(handle)
         // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
         for _ in 0..3 {
             let moved = views.after(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns, scale)
-            if !s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) && !moved { break }
+            let before = if started != 0 { std.perf.now_ns() } else { 0u64 }
+            let uploaded = s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns)
+            if started != 0 { upload += std.perf.now_ns() - before }
+            if !uploaded && !moved { break }
             s.surface.inner.window.invalidate()
+            passes += 1
             s.surface.step(s.model, handle)
         }
         if s.early != "" {
@@ -438,19 +483,29 @@ pub fn event(
         }
         follow_box(mut s)
         s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
+        let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }
         s.surface.show(handle)
+        if started != 0 {
+            let shown = std.perf.now_ns()
+            s.bench.sample(s.model, shown, scale, passes, laid - started, shown - laid, upload)
+        }
         views.sidebar.drawn(mut s.model, views.FIRST)
     }
     let flags = s.surface.requests(if s.editing { 65536 } else { 0 }, false)
+    if s.bench.profile != "" && s.bench.ready != 0 { flags = flags | 1 }
     if held { flags = flags | REQ_HELD }
-    if kind == ui.engine.EV_DOWN && views.by_hand(s.model) { flags = flags | ui.android.REQ_CAPTURE }
+    if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model)) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }
 }
 
 @export("blood_android_editor")
 pub fn editor(handle: u64, mut out: [u8]) -> u64 {
-    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move s) }
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    write_editor(mut owned[0], mut out)
+}
+
+priv fn write_editor(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
     if s.typing is .Some(t) { return write_box(s, t, mut out[0..n]) }
     s.editor.write(s.surface, s.field, mut out[0..n])
@@ -481,8 +536,12 @@ priv fn put_id(mut out: Vec<u8>, id: u64) { put_u32(mut out, (id & 0xffffffffu64
 
 @export("blood_android_reader")
 pub fn reader(handle: u64, mut out: [u8]) -> u64 {
-    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move s) }
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    write_reader(mut owned[0], mut out)
+}
+
+priv fn write_reader(mut s: App, mut out: [u8]) -> u64 {
     if !s.reader { return 0 }
     let bytes = read_out(s)
     if out.len() >= bytes.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
@@ -492,9 +551,24 @@ pub fn reader(handle: u64, mut out: [u8]) -> u64 {
 /// The oldest thing the app asks of Java, as views.next_out has it.
 @export("blood_app_out")
 pub fn app_out(handle: u64, mut out: [u8]) -> u64 {
-    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move s) }
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    write_app_out(mut owned[0], mut out)
+}
+
+priv fn write_app_out(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
+    let job = s.model.kit.pictures.decode_request(mut out)
+    if job > 0 { return job }
+    if s.bench.csv != "" {
+        let size = 5 + s.bench.csv.len
+        if n < size { return size }
+        out[0] = 110
+        std.bytes.store_u32_le_slice(mut out, 1, 0)
+        for i in 0..s.bench.csv.len { out[5 + i] = s.bench.csv.byte(i) }
+        s.bench = views.chat.Butter {}
+        return size
+    }
     if s.faced && s.ruled.len() > 0 {
         let size = 5 + s.ruled.len()
         if n < size { return size }
@@ -537,8 +611,12 @@ pub fn app_out(handle: u64, mut out: [u8]) -> u64 {
 /// Where the app is, for when Android ends it and brings it back. The rest is in files of its own, as on every other machine.
 @export("blood_android_snapshot")
 pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
-    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move s) }
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    write_snapshot(mut owned[0], mut out)
+}
+
+priv fn write_snapshot(mut s: App, mut out: [u8]) -> u64 {
     if !(s.model.app.signed is .In) { return 0 }
     let t = s.model.keep_window(views.FIRST)
     if out.len() >= t.len { for i in 0..t.len { out[i] = t.byte(i) } }

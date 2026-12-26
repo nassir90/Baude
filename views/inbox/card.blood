@@ -172,6 +172,26 @@ fn pin_of(s: views.Model, k: u64) -> f32 {
     if tall <= 0.0 || h + 36.0 <= room || tall > room * 0.5 { 0.0 } else { tall }
 }
 
+/// Keep the form and its dividers together when the actions move out of the scroll.
+fn form_card(l: look.Look, c: Card, pieces: Vec<Piece>, top: f32, mut v: ui.View<views.Msg>) {
+    if l.touch && c.v.form.len() > 0 {
+        let first = pieces.find_index(|p| p.bit is .Field(0))
+        if first is .Some(j) {
+            let start = pieces[j].at
+            let last = pieces[j + c.v.form.len() - 1].at
+            let tall = last.y + last.h - start.y
+            let style = kit.boxed_list(l, mut v, form_ground(l), l.card(12.0))
+            put_at(mut v, "form", 0, rect(start.x, start.y - top, start.w, tall)) { mut v =>
+                v.rect("card", ui.Box { w: .Fixed(start.w), h: .Fixed(tall), style })
+            }
+            for n in 1..c.v.form.len() {
+                let r = pieces[j + n].at
+                put_at(mut v, "divider", n, rect(r.x, r.y - top - 1.0, r.w, 1.0)) { mut v => kit.card_rule(l, mut v, "rule") }
+            }
+        }
+    }
+}
+
 /// Them drawn at the foot, `w` wide.
 fn foot_acts(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let q = s.seats[s.seat(at)].inbox
@@ -181,6 +201,7 @@ fn foot_acts(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let (pieces, _, _) = plan(s, at, c, q.page.rows[0].parts, 0.0, w)
     let (top, _) = acts(pieces)
     v.stack("acts", ui.Box { w: .Fixed(w), h: .Fixed(q.pin) }) { mut v =>
+        form_card(s.on_card(c.paper), c, pieces, top, mut v)
         for n in 0..pieces.len() { if is_act(pieces[n].bit) { let p = pieces[n]; p.at.y -= top; piece(s, at, c, p, n, mut v) } }
     }
 }
@@ -259,9 +280,11 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
     }
     // (its asker gone, what was written in it is still there to read and copy)
     for i in 0..c.v.form.len() {
-        let tall = views.form_row_h(l, client.field_title(c.v.form[i]), inner, field_side(l, c.v.form[i]))
+        let f = c.v.form[i]
+        let title = client.field_title(f)
+        let tall = if l.touch && !(f.r#type is .Bool | .Choice) { entry_row_h(l, title, inner) } else { views.form_row_h(l, title, inner, field_side(l, f, inner)) }
         pieces.push(Piece { bit: .Field(i), at: rect(x, y, inner, tall) })
-        y += tall + GAP
+        y += tall + (if l.touch && i + 1 < c.v.form.len() { 1.0 } else { GAP })
     }
     if !c.a.stopped() {
         if c.a.proposed() is .Some(_) {
@@ -367,6 +390,7 @@ fn card(s: views.Model, at: views.At, c: Card, p: kit.page.Page, i: u64, x: f32,
         })
         put_at(mut v, "ground", 0, rect(x, 0.0, w, h)) { mut v => if worn { kit.coats(l, s.kit, mut v, .Ask, w, h, l.card()) } else { v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) } }
     }
+    if !pinned(s, at, c) { form_card(l, c, pieces, 0.0, mut v) }
     for k in 0..pieces.len() { if pieces[k].bit is .Mine(_) { bubble(l, pieces[k].at, k, mut v) } }
     if c.a.proposed() is .Some(_) { for q in pieces { if q.bit is .Proposal { proposal_ground(l, q.at, mut v) } } }
     for k in 0..p.rows[i].parts.len() {
@@ -510,6 +534,11 @@ fn named(t: str) -> client.Item {
     client.Item.of(t[0..cut].clone(), t[std.num.min<u64>(cut + 1, t.len)..t.len].clone())
 }
 
+/// The time and source are small and often on a tinted card.
+fn caption_ink(l: look.Look, mode: Mode) -> ui.Color {
+    if l.dark { kit.dim(l) } else { look.readable(kit.dim(l), ground(l, mode), kit.ink(l), 4.7) }
+}
+
 /// Its title and when it came; in its chat, Reply.
 fn head(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<views.Msg>) {
     let l = s.on_card(c.paper)
@@ -524,7 +553,7 @@ fn head(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<vi
         if c.mode is .Page { v.spacer("title", .Fixed(room), .Fixed(1.0)) }
         else if c.a.stopped() { crossed(l, mut v, "title", title, room); kit.tip(l, s.kit, mut v, title) }
         else { found_line(s, mut v, "title", title, kit.TEXT, kit.ink(l), room, look.SANS_BOLD); kit.tip(l, s.kit, mut v, title) }
-        kit.text(l, mut v, "when", when, kit.TEXT, kit.dim(l))
+        kit.text(l, mut v, "when", when, kit.TEXT, caption_ink(l, c.mode))
         if replies {
             let box = v.style(ui.Style { radius: l.control(), hover_bg: .Some(ink(l, 0.08)), transition: .Snap })
             v.row("reply", ui.Box { w: .Fixed(rw), h: .Fixed(h), gap: 5.0, align: .Center, justify: .Center, style: box }) { mut v =>
@@ -593,12 +622,12 @@ fn from(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<vi
         v.row("from", ui.Box { w: .Hug, h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
             if a.bot != "" { kit.face(l, s.kit, mut v, "face", a.bot, FACE, bot_picture(a.host, a.ask.session, a.picture)) }
             let said = kit.cut(l, mut v, a.from_line(), kit.TEXT, left)
-            kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l))
+            kit.text(l, mut v, "said", said, kit.TEXT, caption_ink(l, c.mode))
             if !a.alive { kit.icon(l, mut v, "away", .NoConnection, 16.0, kit.dim(l)); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
         }
         if a.ask.session != "" { v.on_click(msg(at, .Chat(a.chat()))) }
         v.space()
-        if side != "" { kit.text(l, mut v, "version", side, kit.TEXT, kit.dim(l)) }
+        if side != "" { kit.text(l, mut v, "version", side, kit.TEXT, caption_ink(l, c.mode)) }
         kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .ViewMore, kind: .Flat, tip: words.inbox.more(), rolls: true }, views.menu(at, .Inbox, "ask-more", name_of(a.item())))
     }
 }
@@ -721,6 +750,13 @@ fn proposal(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.Vie
     }
 }
 
+fn form_ground(l: look.Look) -> ui.Color { l.field ?? look.mix(l.c.window_bg_color, l.c.card_bg_color, l.c.card_bg_color.a) }
+fn entry_width(l: look.Look, w: f32) -> f32 { std.num.max<f32>(w - 36.0 - kit.icon_size(l, 16.0), 1.0) }
+fn entry_height(l: look.Look) -> f32 { l.line(kit.PHONE_BODY) + 2.0 }
+fn entry_row_h(l: look.Look, title: str, w: f32) -> f32 {
+    std.num.max<f32>(50.0, 14.0 + kit.para_h(l, title, kit.PHONE_CAPTION, entry_width(l, w)) + entry_height(l))
+}
+
 /// A form's field: a box to tick, a drop-down, or what's typed.
 fn field(s: views.Model, at: views.At, c: Card, n: u64, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.on_card(c.paper)
@@ -729,10 +765,24 @@ fn field(s: views.Model, at: views.At, c: Card, n: u64, w: f32, mut v: ui.View<v
     let had = s.areas.inbox.i.values(c.a)
     if n >= had.len() { return }
     let title = client.field_title(f)
+    if l.touch && !(f.r#type is .Bool | .Choice) {
+        let key = "field ${n} ${name_of(item)}"
+        let k = s.seat(at)
+        let width = entry_width(l, w)
+        let ink = if !client.field_valid(f, had[n]) { l.c.error_color } else { kit.dim(l) }
+        v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(entry_row_h(l, title, w)), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.col("entry", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
+                kit.para(l, mut v, "title", title, kit.PHONE_CAPTION, ink, width)
+                if box_at(s, k, key) is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", "", { move e => msg(at, .Box(key.clone(), move e)) }) }
+            }
+            kit.icon(l, mut v, "edit", .DocumentEdit, 16.0, kit.ink(l))
+        }
+        return
+    }
     // (on paper: a faint tint of its ink, with a hairline)
-    let box = if l.field is .Some(_) { v.style(ui.Style { bg: .Some(ink(l, 0.05)), radius: l.control(), border_w: 1.0, border: .Some(ink(l, 0.18)) }) } else { v.style(ui.Style { }) }
+    let box = if !l.touch && l.field is .Some(_) { v.style(ui.Style { bg: .Some(ink(l, 0.05)), radius: l.control(), border_w: 1.0, border: .Some(ink(l, 0.18)) }) } else { v.style(ui.Style { }) }
     if f.r#type is .Bool { views.form_tick(l, mut v, "row", title, had[n] == client.FormValue.On(true), w, false, box, msg(at, .Check(item, n))); return }
-    let side = field_side(l, f)
+    let side = field_side(l, f, w)
     let said = if had[n] is .Text(t) { t.clone() } else { "" }
     views.form_row(l, mut v, "row", title, w, side, box) { mut v =>
         if f.r#type is .Choice { choice(s, at, c, item, n, said, side, mut v) }
@@ -741,17 +791,18 @@ fn field(s: views.Model, at: views.At, c: Card, n: u64, w: f32, mut v: ui.View<v
 }
 
 /// How wide what a field's set with is; 0 for a box to tick.
-fn field_side(l: look.Look, f: wire.TaskField) -> f32 { if f.r#type is .Bool { 0.0 } else if f.r#type is .Choice { choice_w(l, f) } else { views.FORM_ENTRY } }
+fn field_side(l: look.Look, f: wire.TaskField, w: f32) -> f32 { if f.r#type is .Bool { 0.0 } else if f.r#type is .Choice { if l.touch { std.num.min<f32>(choice_w(l, f), std.num.max<f32>(w - 74.0, 48.0)) } else { choice_w(l, f) } } else { views.FORM_ENTRY } }
 
 /// A drop-down, on the page's own colour as what's typed in is.
 fn choice(s: views.Model, at: views.At, c: Card, item: client.Item, n: u64, said: str, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.on_card(c.paper)
-    let on = l.field ?? l.c.frame
+    let on = if l.touch { form_ground(l) } else { l.field ?? l.c.frame }
     let what = views.menu(at, .Inbox, "field-${n}", name_of(item))
-    let box = v.style(ui.Style { bg: .Some(if s.kit.shows(what) { look.mix(on, l.c.window_fg_color, 0.06) } else { on }), hover_bg: .Some(look.mix(on, l.c.window_fg_color, 0.06)), radius: l.control(), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), transition: .Snap })
+    let box = v.style(ui.Style { bg: .Some(if s.kit.shows(what) { look.mix(on, l.c.window_fg_color, 0.06) } else { on }), hover_bg: .Some(look.mix(on, l.c.window_fg_color, 0.06)), radius: l.control(), transition: .Snap })
     v.row("choice", ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        kit.icon(l, mut v, "more", .PanDown, 16.0, kit.ink(l))
-        kit.line(l, mut v, "said", said, kit.TEXT, kit.ink(l), w - 24.0 - 8.0 - kit.icon_size(l, 16.0))
+        if !l.touch { kit.icon(l, mut v, "more", .PanDown, 16.0, kit.ink(l)) }
+        kit.line(l, mut v, "said", said, views.form_size(l), kit.ink(l), w - 24.0 - 8.0 - kit.icon_size(l, 16.0))
+        if l.touch { kit.icon(l, mut v, "more", .PanDown, 16.0, kit.ink(l)) }
     }
     v.on_click(views.Msg.Kit(.Wake))
     kit.opens(s.kit, mut v, what, .Button, true)
@@ -759,7 +810,7 @@ fn choice(s: views.Model, at: views.At, c: Card, item: client.Item, n: u64, said
 
 fn choice_w(l: look.Look, f: wire.TaskField) -> f32 {
     let wide: f32 = 0.0
-    for x in f.choices { wide = std.num.max<f32>(wide, l.wide(x, kit.TEXT)) }
+    for x in f.choices { wide = std.num.max<f32>(wide, l.wide(x, views.form_size(l))) }
     std.num.min<f32>(std.f32.ceil(wide) + 24.0 + 8.0 + kit.icon_size(l, 16.0), 260.0)
 }
 

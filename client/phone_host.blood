@@ -33,6 +33,8 @@ fn App.phone_reaches(a: App) -> str {
     for h in a.hosts {
         if h.key == PHONE || h.id == "" || h.phone { continue }
         let .Some(w) = h.on else { continue }
+        // (one that's carried by another isn't reached by the phone's own agents yet)
+        if h.ways[w].via is .Mesh { continue }
         let models: Vec<str> = []
         for i in 0..std.num.min<u64>(h.info.models.len(), 40) { models.push(h.info.models[i].r#value.clone()) }
         all.hosts.push(ReachedHost { key: h.ways[w].key.clone(), id: h.id.clone(), name: h.called(), models: move models, providers: phone_offers(h.offers) })
@@ -69,6 +71,17 @@ pub fn App.goes_apart(a: App) -> bool { a.phone.here && a.serverless && a.signed
 
 /// With no server from now on, till somebody signs in to one.
 pub fn App.go_apart(mut a: App) { a.serverless = true; a.sign_error = ""; a.listings += 1 }
+
+/// Those no server has a part in, each by its first way and its key: given by hand and reached by ssh, or carried by one that is.
+fn App.phone_owns(a: App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if a.host_at(HERE) is .Some(_) { return move out }
+    for h in a.hosts {
+        if h.key == PHONE || h.ways.len() == 0 || h.way(.Server) is .Some(_) { continue }
+        if (h.by_hand && h.place is .Some(_) && h.way(.Own) is .Some(_)) || h.over != "" { out.push((h.ways[0].key.clone(), h.key.clone())) }
+    }
+    move out
+}
 
 /// The hosts that are the phone's own, not the server's: given by hand and reached by ssh with its key. Joined anew, with nothing of the account's.
 fn App.phone_keeps(a: App) -> Vec<Host> {

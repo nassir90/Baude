@@ -96,7 +96,7 @@ pub fn App.start_line(a: App, host: str) -> Option<ChatLine> {
 /// Whether a chat takes what's sent to it now.
 pub fn App.can_send(a: App, host: str, chat: str, why: str = "") -> bool {
     let .Some(l) = a.chat_line(host, chat, why) else { return true }
-    l.can_send() || (l.kind is .HostAway | .Dropped) && a.comes_back(host)
+    l.can_send() || (l.kind is .HostAway | .Dropped) && a.comes_back(host, chat)
 }
 
 fn App.away(a: App, i: u64, name: str) -> str {

@@ -154,7 +154,7 @@ fn lines(mut s: views.Model, k: u64) {
         let a = if s.areas.inbox.i.page() is .Some(x) { x.ask.clone() } else { client.AskRef {} }
         let (_, cw) = column(s, w, 28.0)
         reply_ready(mut s, k, a, cw)
-        fields_ready(mut s, k, a)
+        fields_ready(mut s, k, a, cw, .Page)
         return
     }
     if w <= 0.0 { return }
@@ -171,7 +171,7 @@ fn lines(mut s: views.Model, k: u64) {
     s.seats[k].inbox.lines = [x.1.clone() for x in want]
     let (_, cw) = column(s, w, 24.0)
     let all = [a.clone() for a in s.areas.inbox.list.asks]
-    for a in all { if a.writes_to() && !a.stopped() { reply_ready(mut s, k, a, cw - 28.0) }; fields_ready(mut s, k, a) }
+    for a in all { if a.writes_to() && !a.stopped() { reply_ready(mut s, k, a, cw - 28.0) }; fields_ready(mut s, k, a, cw, .List) }
     // The box typed in stays where it is, what comes over it or in its ask or not.
     let .Some(x) = typed else { return }
     let _ = fit(mut s, k)
@@ -366,7 +366,7 @@ fn segment(s: views.Model, at: views.At, key: str, said: str, pictures: bool, mu
 fn filter(s: views.Model, at: views.At, what: str, said: str, tip: str, mut v: ui.View<views.Msg>) {
     let l = s.look
     let open = s.is_open(at, .Inbox, what)
-    let box = v.style(ui.Style { radius: l.control(), hover_bg: .Some(ink(l, 0.06)), bg: if open { .Some(ink(l, 0.06)) } else { .None } })
+    let box = v.style(ui.Style { radius: l.control(), caret_ink: kit.shape(.Pointer), hover_bg: .Some(ink(l, 0.06)), bg: if open { .Some(ink(l, 0.06)) } else { .None } })
     v.row(what, ui.Box { w: .Fixed(pick_w(l, said)), h: .Fixed(34.0), gap: 4.0, align: .Center, style: box, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l))
         kit.icon(l, mut v, "more", .PanDown, 14.0, kit.dim(l))
@@ -514,7 +514,7 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
                 let rest: f32 = inner - FACE - 8.0 - 20.0
                 let model = views.frame.models_of(s, c.item.host).name(c.model)
                 let mark = look.Icon.named(client.model_icon(c.model, model))
-                let host_w = l.wide(c.host_name, 11.0) + 16.0
+                let host_w = kit.tag_w(l, c.host_name)
                 if c.tag != "" { rest -= l.wide(c.tag, 11.0) + 8.0 }
                 let has_model = c.model != ""
                 if has_model { rest -= l.wide(model, 11.0) + 8.0 + (if mark is .None { 0.0 } else { kit.icon_size(l, 14.0) + 4.0 }) }
@@ -527,10 +527,7 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
                         kit.text(l, mut v, "said", model, 11.0, kit.dim(l))
                     }
                 }
-                if !pending {
-                    let pill = v.style(ui.Style { bg: .Some(ink(l, 0.06)), radius: l.card(10.0) })
-                    v.row("host", ui.Box { w: .Fixed(host_w), h: .Fixed(std.num.min<f32>(l.line(11.0) + 4.0, first)), align: .Center, justify: .Center, style: pill }) { mut v => kit.text(l, mut v, "said", c.host_name, 11.0, kit.dim(l)) }
-                }
+                if !pending { kit.tag(l, mut v, "host", c.host_name) }
                 dot(l, mut v, c.dot)
             }
             let dh = doing_h(s, c, pending)

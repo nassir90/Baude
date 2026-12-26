@@ -64,7 +64,7 @@ def on_row(p, name, nth):
     """One of the buttons at the end of a row: 0 its log, 1 its shell, 2 what's done to it."""
     def there(f):
         y = next((w.rect for w in f.texts if w.text == name and w.rect.y > 80), None)
-        return y and sorted((c for c in f.controls if c.rect.w == 24 and abs(c.rect.cy - y.cy) < 12), key=lambda c: c.rect.x)
+        return y and sorted((c for c in f.controls if c.rect.w in (24, 36) and c.rect.h == c.rect.w and abs(c.rect.cy - y.cy) < 12), key=lambda c: c.rect.x)
     return p.until(there, f"{name}'s row", 6)[nth]
 
 
@@ -245,3 +245,21 @@ def docker_away(p):
     p.press("=Try Again")
     p.rest(1)
     p.show("Docker isn't running", 6)
+
+
+@check("3-91")
+def docker_status(p):
+    "Status names the state and health or exit code. Age is separate."
+    p.resize(1520, 900)
+    open_it(p)
+    def row(name, state):
+        y = p.until(lambda f: next((w.rect.cy for w in f.texts if w.text == name and w.rect.y > 75), None), name + " in table", 8)
+        cells = [w.text for w in p.now.texts if abs(w.rect.cy - y) < 10]
+        must(state in cells and not any("Up " in s or " ago" in s and "Exited" in s for s in cells), str(cells))
+        age = head(p.now, "Age").rect
+        must(any(abs(w.rect.cy - y) < 10 and abs(w.rect.x - age.x) < 6 for w in p.now.texts), "missing age")
+    row("harbour-web", "Running (healthy)")
+    to_page(p, "All")
+    p.press("=Filter")
+    p.type("tide-tables")
+    row("tide-tables", "Exited (1)")

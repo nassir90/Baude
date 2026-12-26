@@ -35,6 +35,9 @@ pub struct Proxy {
 }
 
 const PROXY_TRIES: u64 = 20
+/// A stalled local reader mustn't buffer a whole model here. Its tunnel shares
+/// a link with other requests, so cut just this request short at the limit.
+const ASK_PENDING_MAX: u64 = 16_777_216
 const ASK_HEAD_MS: u64 = 30_000
 const ASK_BODY_MS: u64 = 120_000
 const ASK_OPEN_MS: u64 = 25_000
@@ -128,6 +131,7 @@ fn ask_read(mut h: daemon.Host, id: u64) needs { daemon.Here } {
             if h.mesh.proxy.asks[i].got.len() > ASK_HEAD_MAX { ask_refused(mut h, id, 400, "the request's headers are too big") }
             return
         }
+        if end > ASK_HEAD_MAX { return ask_refused(mut h, id, 400, "the request's headers are too big") }
         let text = std.text.from_utf8_lossy(h.mesh.proxy.asks[i].got.view_range(0, end))
         h.mesh.proxy.asks[i].got.consume(end)
         let .Some(head) = AskHead.read(text) else { return ask_refused(mut h, id, 400, "not an HTTP request") }
@@ -217,6 +221,7 @@ fn ask_line(mut h: daemon.Host, i: u64, line: str) needs { daemon.Here } {
         "infer_data" => {
             let .Some(data) = decode64(daemon.text_at(c, "data")) else { return }
             if data.len() == 0 { return }
+            if h.pending(id) + data.len() > ASK_PENDING_MAX { return ask_gone(mut h, id) }
             if old { return h.write(id, data.view_of()) }
             h.write(id, "${chunk_size(data.len())}\r\n")
             h.write(id, data.view_of())

@@ -28,6 +28,8 @@ pub struct Shape {
     /// The box is never lower than `least` nor taller than `most`, its padding included. 0 is no limit.
     pub least: f32 = 0.0
     pub most: f32 = 0.0
+    /// With `most`: this many rows are in sight as tall as they're drawn, headings and the room round them, up to twice `most`.
+    pub rows: u64 = 0
     /// Room at the lower right that the last row keeps off: the box's buttons.
     pub corner_w: f32 = 0.0
     pub corner_h: f32 = 0.0
@@ -608,7 +610,8 @@ pub fn Edit.fit(mut e: Edit, l: look.Look) {
         e.laid.stamp = .Some(stamp)
         e.lay_lines(l, kit.edit.Pen { shape: sh, ground, ink, accent: if sh.page { l.c.link(l.dark) } else { kit.edit.over(ground, l.c.accent_color) }, shade: kit.edit.shade_of(sh, l), code: l.code })
     }
-    if e.laid.follow { e.show(l) }
+    // Rotating a phone or raising the keyboard can rewrap the draft without a keystroke.
+    if e.laid.follow || fresh && l.touch && sh.chat && e.focused && e.anchor == e.caret { e.show(l) }
     // (a line longer than its box is read from its start while nobody writes in it)
     if !e.focused && !e.rules.lines { e.across = 0.0 }
     e.scroll = std.num.clamp<f32>(e.scroll, 0.0, e.laid.over())
@@ -760,7 +763,8 @@ fn Edit.lay_lines(mut e: Edit, l: look.Look, pen: kit.edit.Pen) {
     // (from two rows up all but the last have the whole width: they end above what's in the corner)
     let under: f32 = 0.0
     let over = std.num.max<f32>(sh.corner_h - sh.pad_y - e.laid.line, 0.0)
-    let most = if sh.most > 0.0 { std.num.max<f32>(sh.most - sh.pad_y * 2.0, e.laid.line) } else { 1000000000.0 }
+    let cap = if sh.rows > 0 { std.num.clamp<f32>(kit.edit.first_rows(paras, sh.rows) + sh.pad_y * 2.0, sh.most, sh.most * 2.0) } else { sh.most }
+    let most = if sh.most > 0.0 { std.num.max<f32>(cap - sh.pad_y * 2.0, e.laid.line) } else { 1000000000.0 }
     if sh.corner_w > 0.0 && count > 0 {
         let z = count - 1
         let last = paras[z].laid.lines.len() - 1
@@ -795,12 +799,25 @@ fn Edit.lay_lines(mut e: Edit, l: look.Look, pen: kit.edit.Pen) {
     least = std.num.max<f32>(least - under, 0.0)
     if foot > 0.0 { least = std.num.max<f32>(least - foot, 0.0); most = std.num.max<f32>(most - foot, e.laid.line) }
     // (what scrolls over the strip stops between two rows)
-    if foot > 0.0 && y > most { most = std.f32.floor(most / e.laid.line) * e.laid.line; foot = sh.most - sh.pad_y * 2.0 - most }
+    if foot > 0.0 && y > most { most = std.f32.floor(most / e.laid.line) * e.laid.line; foot = cap - sh.pad_y * 2.0 - most }
     e.laid.shown = std.num.clamp<f32>(y, std.num.min<f32>(least, most), most)
     e.laid.height = e.laid.shown + sh.pad_y * 2.0 + foot + under
 }
 
 namespace kit.edit
+
+/// How tall the first `rows` rows are.
+fn first_rows(paras: Vec<Para>, rows: u64) -> f32 {
+    let (h, left): (f32, u64) = (0.0, rows)
+    for p in paras {
+        if p.hidden { continue }
+        let n = p.laid.lines.len()
+        if n > left { return h + (if left > 0 { p.above + p.laid.h * left.to_f32() / n.to_f32() } else { 0.0 }) }
+        h += p.gap + p.above + p.laid.h + p.below
+        left -= n
+    }
+    h
+}
 
 /// Whether a row may start at `at`: not in the middle of a word.
 fn apart(t: str, at: u64) -> bool {

@@ -24,7 +24,7 @@ Package {
         }
         // (libfontconfig and libdbus are there wherever Blood's own window is; what reads pictures is looked for when it's wanted)
         linux: Link {
-            c_sources: ["linux/core.c", "linux/text.c", "linux/link.c", "linux/desk.c", "linux/window.c", "linux/picture.c", "linux/fonts.c", "linux/apps.c", "linux/clip.c", "linux/clip_wl.c", "linux/icon.c", "linux/fetch.c", "linux/saved.c", "linux/proof.c", "linux/links.c", "linux/notes.c", "linux/sound.c", "linux/speech.c", "linux/update.c", "linux/hash.c", "linux/fell.c", "linux/folders.c"]
+            c_sources: ["linux/core.c", "linux/text.c", "linux/link.c", "linux/desk.c", "linux/window.c", "linux/picture.c", "linux/fonts.c", "linux/apps.c", "linux/clip.c", "linux/clip_wl.c", "linux/icon.c", "linux/hands.c", "linux/fetch.c", "linux/saved.c", "linux/proof.c", "linux/links.c", "linux/notes.c", "linux/sound.c", "linux/speech.c", "linux/update.c", "linux/hash.c", "linux/fell.c", "linux/folders.c"]
             include_dirs: ["linux"]
             c_flags: ["-std=c23", "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
             // (the window's own, which `ui` would ask for by itself but for tools/linux-cc.sh's -U__ELF__; wgpu_native is what it draws with, tools/linux_wgpu.sh: inside the program)

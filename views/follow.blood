@@ -119,7 +119,7 @@ pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: 
 
 /// Settings' Text size and Icon size, as they're read or changed. True when they're others.
 priv fn sizes(mut s: Model) -> bool {
-    let (text, icons) = (s.app.prefs.scale(.Text).to_f32(), s.app.prefs.scale(.Icon).to_f32())
+    let (text, icons) = (s.app.prefs.scale(.Text).to_f32() * s.system_text, s.app.prefs.scale(.Icon).to_f32())
     if s.look.text == text && s.look.icons == icons { return false }
     s.repaint(look.Look { text, icons, ..s.look.clone() })
     true

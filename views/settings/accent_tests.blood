@@ -1,0 +1,22 @@
+namespace views.settings
+
+test "Android can change its system accent without changing night mode" {
+    let s = views.Model.new(7, false)
+    let _ = views.told(mut s, 6, 7, std.bytes.of_str("#6677aadark"))
+    assert s.look.dark && s.look.c.accent_bg_color == ui.Color.srgb(102, 119, 170, 1.0)
+    let _ = views.told(mut s, 6, 7, std.bytes.of_str("#aa8855dark"))
+    assert s.look.c.accent_bg_color == ui.Color.srgb(170, 136, 85, 1.0)
+    let _ = views.told(mut s, 6, 0, std.bytes.of_str("light"))
+    assert !s.look.dark && s.look.c.accent_bg_color == look.Colors.light().accent_bg_color
+}
+
+test "the phone's picker ticks use Kotlin's standalone accent over light and dark" {
+    let s = views.Model.new(7, false)
+    // Android 420 dpi emulator: sampled in the Kotlin model picker.
+    let _ = views.told(mut s, 6, 7, std.bytes.of_str("#6076aclight"))
+    let day = s.look.c.accent_color
+    assert ui.linear_to_srgb_u8(day.r) == 76 && ui.linear_to_srgb_u8(day.g) == 97 && ui.linear_to_srgb_u8(day.b) == 150
+    let _ = views.told(mut s, 6, 7, std.bytes.of_str("#6076acdark"))
+    let night = s.look.c.accent_color
+    assert ui.linear_to_srgb_u8(night.r) == 180 && ui.linear_to_srgb_u8(night.g) == 205 && ui.linear_to_srgb_u8(night.b) == 255
+}

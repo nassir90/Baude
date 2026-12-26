@@ -101,6 +101,18 @@ test "a request says whose it is only where its host takes that" {
     assert !b.out[0].data.contains("trace")
 }
 
+test "the phone's app is known to a host as the phone's, in its greeting and in whose a request is" {
+    let a = App.new(1, false)
+    a.reports.phone = true
+    a.tick(1000)
+    a.opened("here")
+    assert a.out.any(|x| x.data.contains("\"client\":\"baude-android\""))
+    a.line("here", said(false, 7))
+    a.out.clear()
+    let _ = a.ask("here", .Git, "x", wire.Git { what: .Log }.write())
+    assert a.out[0].data.contains("\"app\":\"baude-android\"")
+}
+
 test "what's told says the commit it runs and the wire's version" {
     let a = App.new(1, false)
     a.reports.pid = 77

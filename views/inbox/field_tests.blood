@@ -1,0 +1,8 @@
+namespace views.inbox
+
+test "a blank answer has a fill distinct from the Inbox page" {
+    for dark in [true, false] {
+        let l = look.Look.of(dark)
+        assert dress(l, "field 1 example", 140.0, .Page, 0.0).ground != .Some(l.c.frame)
+    }
+}

@@ -31,6 +31,13 @@ pub fn resume_wanted(h: daemon.Host, place: u64) -> bool {
 /// A chat's resume kept for when its limit resets, if its subscription's to resume its chats and it isn't a task's
 /// run's: later where resumes in a row have failed. Whether it was.
 pub fn resume_keep(mut h: daemon.Host, place: u64, reset: Option<f64>) -> bool needs { daemon.Here } {
+    if !keep_resume(mut h, place, reset) { return false }
+    resume_look(mut h)
+    true
+}
+
+/// When a subscription stops several agents, schedule the next look once for the whole batch.
+fn keep_resume(mut h: daemon.Host, place: u64, reset: Option<f64>) -> bool needs { daemon.Here } {
     let .Some(till) = reset else { return false }
     let m = h.chats.all[place].meta
     if m.ephemeral || m.task_run != "" || !resume_wanted(h, place) { return false }
@@ -49,7 +56,6 @@ pub fn resume_keep(mut h: daemon.Host, place: u64, reset: Option<f64>) -> bool n
     daemon.chats.save(mut h, id)
     h.changed()
     std.sys.Stdio.eprintln("baude-server: ${id}: a usage limit stopped its turn: resumed at ${at.to_i64()}")
-    resume_look(mut h)
     true
 }
 

@@ -131,7 +131,7 @@ fn named(l: look.Look, mut v: ui.View<views.Msg>, c: client.AccountCard, w: f32)
     let icon = kit.icon_size(l, 16.0)
     let off = words.subscriptions.disabled()
     let room = w - icon - 8.0
-    let extra = (if c.tagged { views.parts.tag_w(l, c.host_name, room) + 8.0 } else { 0.0 }) + (if c.disabled { std.f32.ceil(l.wide(off, kit.TEXT)) + 8.0 } else { 0.0 })
+    let extra = (if c.tagged { kit.tag_w(l, c.host_name, room) + 8.0 } else { 0.0 }) + (if c.disabled { std.f32.ceil(l.wide(off, kit.TEXT)) + 8.0 } else { 0.0 })
     let name = std.f32.ceil(l.wide(c.name, kit.TEXT))
     let beside = extra == 0.0 || std.num.min<f32>(name, 60.0) + extra <= room
     v.row("who", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -147,7 +147,7 @@ fn named(l: look.Look, mut v: ui.View<views.Msg>, c: client.AccountCard, w: f32)
 }
 
 fn said(l: look.Look, mut v: ui.View<views.Msg>, c: client.AccountCard, room: f32) {
-    if c.tagged { views.parts.tag(l, mut v, "host", c.host_name, room - 12.0) }
+    if c.tagged { kit.tag(l, mut v, "host", c.host_name, room) }
     if c.disabled { kit.text(l, mut v, "off", words.subscriptions.disabled(), kit.TEXT, kit.dim(l)) }
 }
 

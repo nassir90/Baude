@@ -61,6 +61,13 @@ static void view_close(JNIEnv *env, jclass cls, jlong token) {
     view_check_trap();
 }
 
+static jstring view_issue(JNIEnv *env, jclass cls, jlong token) {
+    (void)cls;
+    BloodAndroidHost *s = blood_android_host_from_token(token);
+    const char *reason = s ? blood_vk_issue(s->renderer) : NULL;
+    return (*env)->NewStringUTF(env, reason ? reason : "Android could not open the display surface.");
+}
+
 static jboolean view_window(JNIEnv *env, jclass cls, jlong token, jobject surface,
                             jint width, jint height, jfloat density) {
     (void)cls;
@@ -72,7 +79,7 @@ static jboolean view_window(JNIEnv *env, jclass cls, jlong token, jobject surfac
     }
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     if (!window) return JNI_FALSE;
-    if (window == s->window) {
+    if (window == s->window && !blood_vk_issue(s->renderer)) {
         ANativeWindow_release(window);
         s->renderer_ops.resize(s->renderer, width, height, density);
     } else {
@@ -124,6 +131,7 @@ static jint view_event(JNIEnv *env, jclass cls, jlong token, jint kind, jint mod
         blood_android_borrow_remove(slot, s->handle, s);
         view_check_trap();
         if (s->retry) flags |= BLOOD_ANDROID_REQ_WANTS_FRAME;
+        if (live && s->renderer && blood_vk_issue(s->renderer)) flags |= 1u << 28;
         (void)blood_android_unpin(s);
     }
     if (bytes) (*env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
@@ -193,6 +201,7 @@ int32_t blood_android_register_view(uint64_t java_vm) {
         {"open", "(Landroid/content/Context;[B)J", view_open},
         {"typeface", "(JI)Landroid/graphics/Typeface;", view_typeface},
         {"close", "(J)V", view_close},
+        {"windowIssue", "(J)Ljava/lang/String;", view_issue},
         {"window", "(JLandroid/view/Surface;IIF)Z", view_window},
         {"event", "(JIIIIJ[B[ZZ)I", view_event},
         {"readerState", "(J)[B", view_reader},

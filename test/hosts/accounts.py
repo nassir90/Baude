@@ -27,6 +27,19 @@ for line in sys.stdin:
         open(os.path.join(top, "asked.jsonl"), "a").write(json.dumps(m) + "\n")
         till = float(open(soon).read()) if os.path.exists(soon) else 4070908800
         sid = next((a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--session-id", "--resume")), "s")
+        if "Wait for the limit" in json.dumps(m["message"]):
+            print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "claude-opus-5-5", "tools": []}), flush=True)
+            print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": {"status": "allowed"}}), flush=True)
+            open(os.path.join(top, "waiting"), "w").write("x")
+            if os.path.exists(os.path.join(top, "watch-crash")):
+                import time
+                for _ in range(300):
+                    if os.path.exists(os.path.join(top, "crash")): sys.exit(19)
+                    time.sleep(.1)
+            continue
+        if "Finish cleanly" in json.dumps(m["message"]):
+            print(json.dumps({"type": "result", "subtype": "success", "session_id": sid, "is_error": False, "result": "Done", "num_turns": 1, "duration_ms": 5}), flush=True)
+            sys.exit(0)
         if os.path.exists(once):
             for out in ({"type": "system", "subtype": "init", "session_id": sid, "model": "claude-opus-5-5", "tools": []}, {"type": "result", "subtype": "success", "session_id": sid, "is_error": False, "result": "Done", "num_turns": 1, "duration_ms": 5}): print(json.dumps(out), flush=True)
             continue
@@ -77,7 +90,25 @@ def _each(t, op, but=(), **more):
     """Said to both, a value that's a function asked of each side; each side's answer."""
     got = [c.ask({"op": op, **{k: v(c.side) if callable(v) else v for k, v in more.items()}}) for c in t.conns]
     _heard(t, op, got[0])
-    t.eq(" ".join(str(x) for x in (op, more.get("what", ""), more.get("name", "")) if x), *map(_ids, got), but=but)
+    compare = got
+    if op == "accounts" and got[1].get("last_usage"):
+        # Rust's list omits readings kept only in usage_seen.json. Check those
+        # against the file, and still compare every provider reading with Rust.
+        path = t.sides[1].data / "usage_seen.json"
+        seen = json.loads(path.read_text()) if path.exists() else {}
+        last = dict(got[1]["last_usage"])
+        for key, windows in seen.items():
+            if not windows or key not in last or key in (got[0].get("last_usage") or {}):
+                continue
+            reading = last[key]
+            if reading.get("read") != round(max(w["seen"] for w in windows.values())):
+                continue
+            expected = {k: (v["percent"], v.get("resets")) if (v.get("resets") or float("inf")) > time.time()
+                        else (0, None) for k, v in windows.items()}
+            if {w["key"]: (w["percent"], w.get("resets")) for w in reading["usage"]} == expected:
+                last.pop(key)
+        compare = [got[0], {**got[1], "last_usage": last}]
+    t.eq(" ".join(str(x) for x in (op, more.get("what", ""), more.get("name", "")) if x), *map(_ids, compare), but=but)
     return got
 
 
@@ -175,6 +206,43 @@ def moved(t):
     _each(t, "accounts", what="use", provider="claude", session="99999999-2222-4333-8444-555555555555", id="")
 
 
+def new_chats(t):
+    "a chat started with no account said is on the host's default, or on the one of the chat that starts it"
+    # (ours alone: the Rust host takes its program's own sign-in, against Start.request.json, and its apps say the account)
+    work = _added(t)
+    c, side = t.conns[1], t.sides[1]
+    id = work(side)
+    added = c.ask({"op": "accounts", "what": "add", "provider": "codex", "name": "Key", "token": "sk-proj-" + "c" * 48})
+    key = next(a["id"] for a in added["accounts"] if a.get("name") == "Key")
+
+    def on(what, want, **more):
+        got = c.ask({"op": "start", **({} if "fork_from" in more else {"cwd": side.env["HOME"]}), **more})
+        s = (got.get("session") or {}).get("id")
+        at = side.data / f"sessions/{s}.json"
+        until = time.time() + 5
+        while s and not at.exists() and time.time() < until: time.sleep(0.05)
+        t.eq(what, want, json.loads(at.read_text())["profiles"] if s and at.exists() else got)
+        return s
+
+    none, both = {"antigravity": "", "claude": "", "codex": ""}, {"antigravity": "", "claude": id, "codex": key}
+    before = on("before there's a default", none, prompt="Hello there")
+    # (picked for a chat, it's what new ones take from then on)
+    drafts = {m: c.ask({"op": "start", "cwd": side.env["HOME"], "draft": True, "model": m})["session"]["id"] for m in ("opus", "codex/gpt-5.4")}
+    use = lambda m, account: c.ask({"op": "accounts", "what": "use", "provider": "codex" if "/" in m else "claude", "session": drafts[m], "id": account})
+    use("opus", id)
+    t.eq("kept as the defaults", {"claude": id, "codex": key, "antigravity": ""}, use("codex/gpt-5.4", key).get("defaults"))
+    first = on("the defaults", both, prompt="Hello there")
+    on("a Codex model", both, model="codex/gpt-5.4", prompt="Hello there")
+    # (a draft has no file yet: what its listing says)
+    draft = c.ask({"op": "start", "cwd": side.env["HOME"], "draft": True}).get("session") or {}
+    t.eq("a draft", id, (draft.get("account") or {}).get("id"))
+    on("its program's own sign-in asked for", {**both, "claude": ""}, account="", prompt="Hello there")
+    on("a fork's is the one it was made from", none, fork_from=t.id("clock"), prompt="And then?")
+    on("started by a chat: that one's", none, spawned_by=before, prompt="Hello there")
+    use("opus", "")
+    on("started by a chat, the default another by now", both, spawned_by=first, prompt="Hello there")
+
+
 def limited(t):
     "a chat whose turn a usage limit refuses: its subscription off by itself, and its resume kept for when it resets"
     work, s = _added(t), t.id("clock")
@@ -197,6 +265,72 @@ def limited(t):
     _each(t, "accounts", what="disable", id=work, on=False)
     _each(t, "accounts", what="auto_resume", id=work, on=False)
     _kept(t, "resumes off", s)
+
+
+def together_at_reset(t):
+    "when one agent exhausts the subscription, only turns interrupted by that limit are carried on"
+    import rig
+    work = _added(t)
+    for what in ("auto_disable", "auto_resume"):
+        _each(t, "accounts", what=what, id=work, on=True)
+    for chat in ("clock", "working", "scratch", "asking"):
+        _each(t, "accounts", what="use", provider="claude", session=t.id(chat), id=work)
+    for c in t.conns:
+        x = c.side
+        def ask(chat, text):
+            c.ask({"op": "input", "session": t.id(chat), "msg": {"type": "user", "message": {"role": "user", "content": text}}})
+        def saved(chat):
+            return json.loads((x.data / f"sessions/{t.id(chat)}.json").read_text()).get("resume_at")
+        ask("scratch", "Wait for the limit")
+        rig.wait(lambda: (x.root / "waiting").exists(), "a turn before manual disable", 20)
+        c.ask({"op": "accounts", "what": "disable", "id": work(x), "on": True})
+        if saved("scratch"):
+            t.bad.append(f"{x.name}: manually disabled chat was scheduled")
+        c.ask({"op": "accounts", "what": "disable", "id": work(x), "on": False})
+        (x.root / "waiting").unlink()
+        ask("asking", "Wait for the limit")
+        rig.wait(lambda: (x.root / "waiting").exists(), "a turn before Stop", 20)
+        c.ask({"op": "stop", "session": t.id("asking")})
+        (x.root / "waiting").unlink()
+        ask("working", "Wait for the limit")
+        rig.wait(lambda: (x.root / "waiting").exists(), "the other turn to start", 20)
+        reset = int(time.time()) + 6
+        (x.root / "soon").write_text(str(reset))
+        ask("clock", "Hit the limit")
+        rig.wait(lambda: saved("clock"), "the first resume", 20)
+        if saved("asking"):
+            t.bad.append(f"{x.name}: stopped chat was scheduled")
+        if saved("scratch"):
+            t.bad.append(f"{x.name}: idle chat was scheduled")
+        # Rust stops both agents but schedules only the one reporting the limit.
+        if x is t.sides[1] and saved("working") != saved("clock"):
+            t.bad.append(f"other turn due at {saved('working')}, expected {saved('clock')}")
+        if x is t.sides[1]:
+            asked = x.root / "asked.jsonl"
+            rig.wait(lambda: len(asked.read_text().splitlines()) >= 6, "both turns resumed", 85)
+            if saved("working") or saved("clock") or asked.read_text().count("the usage limit has reset") != 2:
+                t.bad.append("expected two automatic continuations and no outstanding resumes")
+
+
+def saved_windows(t):
+    "the mesh subscriptions tool sees the token's last windows after the host restarts"
+    from hosts.tools import _tools
+    original = [(x.root / "bin/claude").read_text() for x in t.sides]
+    work = _added(t)
+    now = int(time.time())
+    windows = {"five_hour": {"percent": 97.4, "resets": now + 600, "seen": now},
+               "seven_day": {"percent": 12, "resets": now + 7200, "seen": now}}
+    for i, x in enumerate(t.sides):
+        x.end()
+        (x.root / "bin/claude").write_text(original[i])
+        (x.data / "usage_seen.json").write_text(json.dumps({work(x): windows}))
+        x.start()
+        t.conns[i] = x.first
+    seen = _tools(t, "juniper", ("mesh", "subscriptions", {}), but=["[].gave[][].subscriptions[]"])[0]
+    ours = next(a for a in seen[1][0]["subscriptions"] if a["id"] == work(t.sides[1]))
+    expected = [{"window": k, "percent": v["percent"], "resets": v["resets"], "read": now} for k, v in windows.items()]
+    if ours["usage"] != expected:
+        t.bad.append(f"expected saved usage {expected}, got {ours['usage']}")
 
 
 def limited_and_stopped(t):
@@ -771,3 +905,135 @@ def antigravity(t):
         t.bad.append(f"no quota on the Rust host, which shows nothing: {json.dumps(got[0])[:300]}")
     _each(n, "accounts", what="remove", id=lambda side: ids[t.sides.index(side)].get("Work", "none"))
     _each(n, "accounts", what="list")
+
+
+def stopped_children(t):
+    "a limit stopping two children leaves one timed summary, no failed waits"
+    import rig
+    work = _added(t)
+    for what in ("auto_disable", "auto_resume"):
+        _each(t, "accounts", what=what, id=work, on=True)
+    children = [t.id(k) for k in ("juniper-0", "juniper-1")]
+    parent, trigger = t.id("juniper"), t.id("clock")
+    for s in [*children, trigger]:
+        _each(t, "accounts", what="use", provider="claude", session=s, id=work)
+    for c in t.conns:
+        x = c.side
+        meta, ask = _watch_children(t, c, parent, children)
+        ask(trigger, "Hit the limit")
+        rig.wait(lambda: json.loads((x.data / f"sessions/{trigger}.json").read_text()).get("resume_at"), "the limit")
+        rig.wait(lambda: not meta().get("waits_on"), "both followers to finish")
+        rows = [r["text"] for r in meta().get("reports", [])]
+        if x is t.sides[1] and (len(rows) != 1 or not all(k in rows[0] for k in ("seedlings", "frost", "Resumes", "limit"))):
+            t.bad.append(f"expected one summary: {rows}")
+
+
+
+def finished_child(t):
+    "a finished turn followed by a clean agent exit yields one answer and no failure"
+    import rig
+    _stand_in(t)
+    parent, child = t.id("juniper"), t.id("juniper-0")
+    for x, c in zip(t.sides, t.conns):
+        def meta():
+            return json.loads((x.data / f"sessions/{parent}.json").read_text())
+        def send(s, text):
+            c.ask({"op": "input", "session": s, "msg": {"type": "user", "message": {"role": "user", "content": text}}})
+        send(parent, "Wait for the limit")
+        rig.wait(lambda: (x.root / "waiting").exists(), "the parent to start")
+        # A waiter for this turn and another one attached just before the agent exits.
+        for n in (0, 1):
+            on = {"session": child, "host": None, "kind": "chat", "text": "Finish cleanly", "offset": 0,
+                  "until": time.time() + 300, "notify": True, "key": str(n), "skip": n}
+            c.ask({"op": "waits_on", "session": parent, "on": on})
+        rig.wait(lambda: len(meta().get("waits_on") or []) >= 2, "both followers")
+        time.sleep(2)
+        send(child, "Finish cleanly")
+        rig.wait(lambda: not meta().get("waits_on"), "both followers to finish")
+        rows = [r for r in meta().get("reports", []) if (r.get("sender") or {}).get("session") == child]
+        outcomes = [(r["sender"].get("over"), r["text"]) for r in rows]
+        if x is t.sides[1] and outcomes != [("finished", "Done")]:
+            t.bad.append(f"after clean exit: {outcomes}")
+
+
+def _watch_children(t, c, parent, children):
+    import rig
+    x = c.side
+    def meta():
+        return json.loads((x.data / f"sessions/{parent}.json").read_text())
+    def send(s, text="Wait for the limit"):
+        c.ask({"op": "input", "session": s, "msg": {"type": "user", "message": {"role": "user", "content": text}}})
+        if text == "Wait for the limit":
+            rig.wait(lambda: (x.root / "waiting").exists(), "a busy agent", 15)
+            (x.root / "waiting").unlink()
+    send(parent)
+    for s in children:
+        if s == t.id("fern"): (x.root / "watch-crash").touch()
+        send(s)
+        on = {"session": s, "host": None, "kind": "chat", "text": "Wait for the limit", "offset": 0,
+              "until": time.time() + 86400, "notify": True, "skip": 0}
+        c.ask({"op": "waits_on", "session": parent, "on": on})
+    rig.wait(lambda: len(meta().get("waits_on") or []) >= len(children), "the followers", 10)
+    time.sleep(2)
+    return meta, send
+
+
+def deliberate_stops(t):
+    "stop, archive and delete are quiet, a real agent failure is reported once"
+    import rig
+    _stand_in(t)
+    children = [t.id(k) for k in ("juniper-0", "juniper-1", "juniper-2", "fern")]
+    for x, c in zip(t.sides, t.conns):
+        meta, send = _watch_children(t, c, t.id("juniper"), children)
+        for op, s in zip(("stop", "archive", "delete"), children):
+            c.ask({"op": op, "session": s})
+        (x.root / "crash").touch()
+        rig.wait(lambda: not meta().get("waits_on"), "stops and a real failure", 15)
+        reports = [(r["sender"].get("session"), r["sender"].get("over"), r["text"]) for r in meta().get("reports", [])]
+        if x is t.sides[1] and (len(reports) != 1 or reports[0][:2] != (children[-1], "failed") or "19" not in reports[0][2]):
+            t.bad.append(f"expected only the real failure: {reports}")
+
+
+def restart_children(t):
+    "restart tells a parent once which of its children need attention"
+    import rig
+    _stand_in(t)
+    children = [t.id(k) for k in ("juniper-0", "juniper-1", "juniper-2")]
+    for x, c in zip(t.sides, t.conns):
+        meta, send = _watch_children(t, c, t.id("juniper"), children)
+        x.end()
+        p = x.data / f"sessions/{children[-1]}.json"
+        p.write_text(json.dumps({**json.loads(p.read_text()), "resume_at": 4070908860}))
+        x.start()
+        time.sleep(4)
+        reports = [r["text"] for r in meta().get("reports", [])]
+        reports += [json.dumps(json.loads(line)["message"]) for line in (x.root / "asked.jsonl").read_text().splitlines()[4:]]
+        if x is t.sides[1] and (len(reports) != 1 or not all(k in reports[0] for k in ("restart", "seedlings", "frost")) or "title that goes" in reports[0]):
+            t.bad.append(f"restart notices: {reports}")
+
+
+def switched_off_children(t):
+    "one manual switch gives one notice, updated as each stopped child gets going again"
+    import rig
+    work = _added(t)
+    children = [t.id(k) for k in ("juniper-0", "juniper-1")]
+    for s in children:
+        _each(t, "accounts", what="use", provider="claude", session=s, id=work)
+    x, c = t.sides[1], t.conns[1]
+    meta, send = _watch_children(t, c, t.id("juniper"), children)
+    def reports():
+        return [r["text"] for r in meta().get("reports", [])]
+    c.ask({"op": "accounts", "what": "disable", "id": work(x), "on": True})
+    rig.wait(lambda: not meta().get("waits_on"), "the host to stop both children", 15)
+    rows = reports()
+    if len(rows) != 1 or not all(k in rows[0] for k in ("disabled", "seedlings", "frost", "No automatic resume")):
+        t.bad.append(f"manual switch: {rows}")
+    c.ask({"op": "accounts", "what": "disable", "id": work(x), "on": False})
+    time.sleep(1)
+    send(children[0])
+    rows = reports()
+    if len(rows) != 1 or "seedlings" in rows[0] or "frost" not in rows[0]:
+        t.bad.append(f"one child back: {rows}")
+    send(children[1])
+    if reports():
+        t.bad.append(f"both back: {reports()}")

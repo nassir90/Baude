@@ -8,6 +8,8 @@ pub enum Msg {
     NewTab
     Tab(str)
     CloseTab(str)
+    /// The tabs' row pushed sideways: by how much, from where, how far it goes, and which tab was in front.
+    Slide(f32, f32, f32, u64)
     ReadOnly
     Host(str)
     /// The network its pages go out by.
@@ -70,6 +72,9 @@ pub struct Seat {
     /// Addresses to open once it's known whose browser it is.
     links: Vec<str> = []
     own: OwnSeat = OwnSeat {}
+    /// How far the tabs' row is slid, and the tab in front (from 1) as it was: another one's come to again.
+    slid: f32 = 0.0
+    slid_on: u64 = 0
 }
 
 /// The screen's pixels to a point, till an area is told.
@@ -139,9 +144,9 @@ fn follow(mut s: views.Model, at: views.At, page: views.Page) {
     for url in move std.mem.replace(mut s.seats[k].browser.links, []) { s.seats[k].browser.p.open_tab(url) }
 }
 
-/// Its page can be in this app: a Bot's of this Mac's own host, in the app and not a web page of it.
+/// Its page can be in this app: a Bot's of this Mac's own host, in the app and not a web page of it, and the browser Claude drives there is one of ours.
 fn homely(s: views.Model, p: client.Pane) -> bool {
-    if !s.look.mac || s.own_sign_in || s.look.touch || p.host != client.HERE || p.phoned || p.body is .Out { return false }
+    if !s.look.mac || s.own_sign_in || s.look.touch || p.host != client.HERE || !p.lends || p.phoned || p.body is .Out { return false }
     if p.whose is .Some(w) { !w.own } else { false }
 }
 
@@ -382,6 +387,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .NewTab => if s.seats[k].browser.p.drives() { s.seats[k].browser.p.new_tab(); s.focus(at.window, address_id(at)) }
         .Tab(id) => s.seats[k].browser.p.pick_tab(id)
         .CloseTab(id) => s.seats[k].browser.p.close_tab(id)
+        .Slide(by, was, most, on) => {
+            if s.seats[k].browser.slid_on != on { s.seats[k].browser.slid_on = on; s.seats[k].browser.slid = was }
+            s.seats[k].browser.slid = std.num.clamp<f32>(s.seats[k].browser.slid + by, 0.0, most)
+        }
         .ReadOnly => {
             if s.seats[k].browser.p.phoned || s.seats[k].browser.p.barred != "" { return }
             let on = !s.seats[k].browser.p.read_only

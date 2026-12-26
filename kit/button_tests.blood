@@ -1,0 +1,17 @@
+namespace kit
+
+test "the button fill extends to the edge, with a ring only for keyboard focus" {
+    for dark in [true, false] {
+        let l = look.Look.of(dark)
+        for kind in [Kind.Plain, Kind.Suggested, Kind.Destructive, Kind.Flat] {
+            for disabled in [false, true] {
+                let b = Button { kind, disabled }
+                let d = dress(l, b)
+                let style = button_style(l, b, d, TALL, disabled, false, false)
+                assert style.border_w == 0.0 && style.border is .None
+                assert style.hover_border is .None && style.pressed_border is .None
+                if !disabled { assert button_style(l, b, d, TALL, false, true, false).border_w == 2.0 }
+            }
+        }
+    }
+}

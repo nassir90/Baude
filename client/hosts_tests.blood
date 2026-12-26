@@ -535,7 +535,10 @@ test "through a server, a phone keeps the list of chats and shows it with no net
     b.signed_in("sam")
     b.called_back("1099511627775", "{\"text\":${client.quoted(text)}}")
     assert b.hosts.len() == 1 && b.hosts[0].sessions[0].title == "Wind the clock"
-    assert !(b.hosts[0].link is .Joined)
+    // (its server hasn't been asked yet, and nothing has failed: it isn't said to be away till that has)
+    assert b.hosts[0].link is .Joining
+    b.closed("hosts", "refused")
+    assert b.hosts[0].link is .Away
     // the server's back: the same host, joined; one it doesn't list goes
     b.line("hosts", "{\"op\":\"server_hosts\",\"hosts\":[{\"id\":\"x\",\"name\":\"desk\",\"online\":true}]}")
     assert b.hosts.len() == 1 && b.hosts[0].link is .Joining
@@ -543,4 +546,75 @@ test "through a server, a phone keeps the list of chats and shows it with no net
     assert b.hosts.len() == 0
     b.sign_out()
     assert b.hosts_kept() == "{\"hosts\":[],\"removed\":[]}"
+}
+
+test "a slow separate connection cannot keep the app awake before hello" {
+    let a = started()
+    a.ask_alone("here", .Browser, "watch", "{\"op\":\"emission_watch\"}")
+    a.tick(1005000)
+    assert a.next_tick() > a.now
+    a.tick(1010000)
+    assert a.next_tick() > a.now
+    a.tick(1015000)
+    assert a.next_tick() == 1016001
+    a.tick(1016001)
+    assert a.replies.any(|r| r.tag == "watch" && r.op == "lost")
+}
+
+test "bytes arriving on a separate connection count as hearing from it" {
+    let a = started()
+    a.ask_alone("here", .Browser, "watch", "{\"op\":\"emission_watch\"}")
+    let key = ""
+    for o in a.out { if o.kind is .Open && o.host.starts_with("here ") { key = o.host.clone() } }
+    assert key != ""
+    a.opened(key)
+    a.line(key, desk_says("hello", ""))
+    for i in 1..6 {
+        a.hearing(key)
+        a.line("here", "{\"op\":\"ping\"}")
+        a.tick(1000000 + i * 5000)
+    }
+    assert a.awaits(key, "watch")
+}
+
+test "turning off or removing a host closes its separate watches exactly once" {
+    for remove in [false, true] {
+        let a = started(attic_member())
+        a.opened(ATTIC)
+        a.line(ATTIC, "{\"op\":\"relayed\",\"req\":0}")
+        a.line(ATTIC, attic_hello())
+        a.ask_alone(ATTIC, .Browser, "watch", "{\"op\":\"emission_watch\"}")
+        assert lone_asked(a, .Open, "") == 1
+        a.out.clear()
+        if remove { a.remove_host(ATTIC) } else { a.activate_host(ATTIC, false) }
+        assert lone_asked(a, .Close, "") == 1
+        assert a.replies.any(|r| r.tag == "watch" && r.op == "lost" && r.host == ATTIC)
+        a.tick(1005000)
+        assert lone_asked(a, .Close, "") == 1
+    }
+}
+
+test "a reply on a different host cannot consume another host's request" {
+    let a = started(attic_member())
+    a.opened(ATTIC)
+    a.line(ATTIC, "{\"op\":\"relayed\",\"req\":0}")
+    a.line(ATTIC, attic_hello())
+    let req = a.ask(ATTIC, .Browser, "read", "{\"op\":\"read_file\"}")
+    a.line("here", piece(req, 3, false, "AAAA"))
+    assert a.awaits(ATTIC, "read")
+    a.line(ATTIC, piece(req, 3, false, "BBBB"))
+    assert !a.awaits(ATTIC, "read")
+}
+
+test "signing out releases partial files and watches but preserves native calls" {
+    let a = started()
+    a.ask_file("here", .Chat, "file", "/a.pdf", "", 100)
+    a.line("here", piece(req_of(last(a)), 8, true, "AAAA"))
+    assert a.wholes.len() == 1
+    a.ask_alone("here", .Browser, "watch", "{\"op\":\"emission_watch\"}")
+    a.call(.Chat, "local", .Run, "{}")
+    a.sign_out()
+    assert a.wholes.len() == 0 && !a.awaits("here", "file")
+    assert a.replies.any(|r| r.tag == "watch" && r.op == "lost")
+    assert a.awaits("", "local")
 }

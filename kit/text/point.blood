@@ -37,7 +37,7 @@ pub fn Prose.hit(p: Prose, l: look.Look, paper: Paper, x: f32, y: f32) -> Hit {
         }
         .Table => {
             let right = std.num.min<f32>(b.w, b.inner_w)
-            if by >= 5.0 * em && by < 29.0 * em && bx >= right - 29.0 * em && bx < right - 5.0 * em { return .Turn { block: i } }
+            if b.can_wrap && by >= 5.0 * em && by < 29.0 * em && bx >= right - 29.0 * em && bx < right - 5.0 * em { return .Turn { block: i } }
             if b.inner_w > b.w + 0.5 && by >= b.inner_h { return .Slide { block: i, across: true } }
         }
         .Picture => { if b.size.w > 0.0 && by > b.h - b.shown.h && bx >= 0.0 && bx < b.shown.w { return .Picture { block: i } } }

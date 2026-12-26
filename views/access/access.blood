@@ -85,7 +85,7 @@ const LATER: str = "access usage"
 fn hosts_here(s: views.Model) -> Vec<str> { [h.key.clone() for h in s.app.hosts if h.there() && !h.phone] }
 /// The hosts Access's filter lists, and those it shows.
 fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
-fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked(.Access, false) }
+fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked_of(.Access, choices(s)) }
 fn keys(s: views.Model) -> Vec<str> { let p = picked(s); [c.host.clone() for c in choices(s) if p.has(c.key)] }
 fn host_name(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(i) { s.app.hosts[i].own_name() } else { host.clone() } }
 

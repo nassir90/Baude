@@ -2,7 +2,9 @@
 namespace views.palette
 
 /// A row, compact: 3 points over and under a line.
-const ROW: f32 = 24.0
+pub fn name_height(l: look.Look) -> f32 {
+    if l.touch { std.num.max<f32>(kit.FINGER_ROW, kit.lead(l, kit.TEXT) + 12.0) } else { 24.0 }
+}
 const LOGO: f32 = 18.0
 /// A name's letters at most before it's cut in its middle, and its width.
 const LETTERS: u64 = 36
@@ -12,6 +14,7 @@ fn names(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>
     let l = s.look
     let at = o.at
     let p = s.seats[s.seat(at)].palette
+    let row = name_height(l)
     let foot = l.line(kit.TEXT)
     let asked: Vec<str> = []
     for w in p.field.text().lower().split_whitespace() { asked.push(w.clone()) }
@@ -23,11 +26,11 @@ fn names(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>
         v.scroll("list", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v => {
             // Only what's in sight, and a little more, is drawn; the rest is as much room.
             let n = p.shown.len()
-            let first = std.num.min<u64>((std.num.max<f32>(p.top / ROW - 4.0, 0.0)).to_u64(), n)
-            let last = std.num.min<u64>(first + (tall / ROW).to_u64() + 10, n)
-            if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * ROW)) }
+            let first = std.num.min<u64>((std.num.max<f32>(p.top / row - 4.0, 0.0)).to_u64(), n)
+            let last = std.num.min<u64>(first + (tall / row).to_u64() + 10, n)
+            if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * row)) }
             for i in first..last { name_row(l, s.kit, mut v, i, p.things.names[p.shown[i]], asked, i == p.pick, wide, .In(at, .Palette(.Pick(key_of(p.things.names[p.shown[i]]))))) }
-            if last < n { v.spacer("after", .Fill, .Fixed((n - last).to_f32() * ROW)) }
+            if last < n { v.spacer("after", .Fill, .Fixed((n - last).to_f32() * row)) }
         } }
     }
     v.row("foot", ui.Box { h: .Fixed(foot), pad: ui.Insets.xy(6.0, 0.0), align: .Center }) { mut v =>
@@ -44,16 +47,21 @@ fn search_box(l: look.Look, p: Seat, at: views.At, wide: f32, mut v: ui.View<vie
 /// One name as every list shows it: its logo, or a Bot's face; its name; a dim line on where it is; what was typed lit in both.
 pub fn name_row(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, i: u64, n: client.Name, typed: Vec<str>, picked: bool, wide: f32, move msg: views.Msg) {
     let ground = v.style(ui.Style { bg: if picked { .Some(kit.glaze_on(l, l.c.frame, l.c.window_fg_color, 0.1)) } else { .None }, radius: l.control(), opacity: if n.faint { kit.faded(l, 0.6) } else { 1.0 }, transition: .Snap })
-    v.row_at("row", i, ui.Box { w: .Fixed(wide), h: .Fixed(ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: ground }) { mut v => {
+    v.row_at("row", i, ui.Box { w: .Fixed(wide), h: .Fixed(name_height(l)), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: ground }) { mut v => {
         v.on_click(move msg)
         if n.bot { kit.face(l, k, mut v, "logo", n.surface, LOGO, views.sidebar.photo_of(n.host, n.chat, n.photo)) } else {
             let logo = look.Icon.named(n.icon)
             kit.icon(l, mut v, "logo", if logo is .None { .LinksFile } else { logo }, LOGO, kit.ink(l))
         }
         let name = client.middle_cut(n.surface, LETTERS)
-        let took = lit(l, mut v, "name", name, client.lit_spans(name, typed, true), kit.ink(l), NAME)
+        let took = lit(l, mut v, "name", name, client.lit_spans(name, typed, true), kit.ink(l), std.num.min<f32>(NAME, std.num.max<f32>(wide - 20.0 - LOGO, 8.0)))
         let left = wide - 12.0 - LOGO - 16.0 - took
-        if n.line != "" && left > 8.0 { let _ = lit(l, mut v, "about", n.line, client.lit_spans(n.line, typed, false), kit.dim(l), left) }
+        if left > 8.0 && (n.line != "" || n.tip != "") {
+            v.row("about", ui.Box { w: .Fixed(left), h: .Fixed(l.line(kit.TEXT)) }) { mut v =>
+                let _ = lit(l, mut v, "place", n.line, client.lit_spans(n.line, typed, false), kit.dim(l), left)
+            }
+            kit.tip(l, k, mut v, n.tip)
+        }
     } }
     v.describe(if picked { ui.SELECTED } else { 0u8 }, n.surface)
 }

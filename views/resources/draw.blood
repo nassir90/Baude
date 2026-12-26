@@ -288,7 +288,8 @@ priv fn counted(l: look.Look, text: str, w: f32, mut v: ui.View<views.Msg>) -> s
 
 // ---- the table
 
-const BUTTONS: f32 = 86.0
+fn row_button(l: look.Look) -> f32 { if l.touch { 36.0 } else { 24.0 } }
+fn row_height(l: look.Look) -> f32 { if l.touch { std.num.max<f32>(40.0, l.line(13.0) + 4.0) } else { ROW } }
 
 /// Where the Rust app's row runs off the edge, its buttons with it: the state is read whole if it's a word, the name gives way before a
 /// column goes, and of Docker's the age goes last.
@@ -328,7 +329,8 @@ const LEAST: f32 = 140.0
 
 /// Each column's width, 0 for one there's no room for: a name fills what's left, the others are as wide as what they may have in them and
 /// give way, down to 56; past that the last ones go, a status after the others. `x`: how much larger than its own the text is.
-fn widths(f: Frame, w: f32, end: f32, x: f32) -> Vec<f32> {
+fn widths(f: Frame, w: f32, end: f32, l: look.Look) -> Vec<f32> {
+    let x = l.text
     let cols = f.table.columns
     let out: Vec<f32> = [0.0 for _c in cols]
     let hid = [f.hides(i) for i in 0..cols.len()]
@@ -336,6 +338,16 @@ fn widths(f: Frame, w: f32, end: f32, x: f32) -> Vec<f32> {
     let name = cols.find_index(|c| c.kind == "name") ?? 0
     let most: f32 = if f.which is .Docker { 316.0 } else { 360.0 }
     let avail = (w - 12.0 - end) / x
+    // A phone has room for a container's name and health. Splitting the
+    // remainder between Image and Status cuts off even the word Running.
+    if l.touch && avail < 420.0 && (f.which is .Docker || f.table.page == "pods") {
+        if cols.find_index(|c| c.kind == "status") is .Some(i) && !hid[i] {
+            let room = std.num.max<f32>(w - 12.0 - end, 0.0)
+            out[i] = if f.which is .Docker { std.num.min<f32>(room * 0.55, 152.0 * x) } else { std.num.min<f32>(room * 0.45, 98.0 * x) }
+            out[name] = room - out[i]
+            return out
+        }
+    }
     if avail >= 420.0 {
         let least: f32 = 220.0
         for i in 0..cols.len() { if i != name && !hid[i] { least += if cols[i].kind == "namespace" { 120.0 } else { 56.0 } } }
@@ -370,7 +382,7 @@ fn table(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
     let fg = l.c.window_fg_color
     let (ground, ink) = head_colors(l)
     let t = f.table
-    let wide = widths(f, room.w, f.ends(), l.text)
+    let wide = widths(f, room.w, f.ends(l), l)
     let clear = ui.Color.from_rgb(0x808080, 0.0)
     v.col("table", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { opacity: if f.faded { kit.faded(l, 0.4) } else { 1.0 }, clip_children: true }) }) { mut v =>
         v.row("head", ui.Box { w: .Fixed(room.w), h: .Fixed(HEAD - 1.0), pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(ground) }) }) { mut v =>
@@ -406,11 +418,11 @@ fn table(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
         v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, on, l.c.borders, 1.0)) }) })
         let h = room.h - HEAD
         let all = t.shown.len()
-        let a = std.num.min<u64>((std.num.max<f32>(f.top, 0.0) / ROW).to_u64(), all)
+        let a = std.num.min<u64>((std.num.max<f32>(f.top, 0.0) / row_height(l)).to_u64(), all)
         a = if a > PAST { a - PAST } else { 0 }
-        let b = std.num.min<u64>(a + (std.num.max<f32>(h, f.high) / ROW).to_u64() + PAST * 2 + 2, all)
+        let b = std.num.min<u64>(a + (std.num.max<f32>(h, f.high) / row_height(l)).to_u64() + PAST * 2 + 2, all)
         v.scroll("rows", ui.Box { w: .Fixed(room.w), h: .Fixed(h) }) { mut v =>
-            v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(all.to_f32() * ROW), pad: ui.Insets { left: 0.0, top: a.to_f32() * ROW, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(all.to_f32() * row_height(l)), pad: ui.Insets { left: 0.0, top: a.to_f32() * row_height(l), right: 0.0, bottom: 0.0 } }) { mut v =>
                 for k in a..b { line(s, f, t.rows[t.shown[k]], wide, room.w, mut v) }
             }
         }
@@ -422,7 +434,7 @@ priv fn line(s: views.Model, f: Frame, r: client.TableRow, wide: Vec<f32>, w: f3
     let ground = l.c.frame
     let on = f.table.selected == r.id
     let face = v.style(ui.Style { bg: if on { .Some(look.mix(ground, l.c.accent_bg_color, 0.18)) } else { .None }, hover_bg: if on { .None } else { .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.05)) } })
-    v.row("row ${r.id}", ui.Box { w: .Fixed(w), h: .Fixed(ROW), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: face }) { mut v =>
+    v.row("row ${r.id}", ui.Box { w: .Fixed(w), h: .Fixed(row_height(l)), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: face }) { mut v =>
         for i in 0..wide.len() {
             if wide[i] == 0.0 { continue }
             let ink = match r.tone(i) { "ok" => l.c.success_color, "warn" => l.c.warning_color, "bad" => l.c.error_color, _ => kit.ink(l) }
@@ -436,19 +448,20 @@ priv fn line(s: views.Model, f: Frame, r: client.TableRow, wide: Vec<f32>, w: f3
             let tip = r.tip(i, f.table.columns[i].kind)
             if tip != "" { kit.tip(l, s.kit, mut v, tip) }
         }
-        if f.ends() > 0.0 { v.row("does", ui.Box { w: .Fixed(BUTTONS), h: .Fixed(ROW), gap: 2.0, align: .Center, justify: .End }) { mut v =>
+        let side = row_button(l)
+        if f.ends(l) > 0.0 { v.row("does", ui.Box { w: .Fixed(f.ends(l)), h: .Fixed(row_height(l)), gap: 2.0, align: .Center, justify: .End }) { mut v =>
             if f.can.get_cloned_str(r.id) is .Some(can) {
                 // (kept in place where a row hasn't one, so they line up)
-                if can.logs { mini(s, mut v, "logs", .Logs, words.kube.logs(), msg(f.at, f.n, .Logs(r.id.clone())), false, 24.0, 14.0) } else { v.col("no logs", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
-                if can.shell.len() > 0 { mini(s, mut v, "shell", .UtilitiesTerminal, words.kube.shell(), msg(f.at, f.n, .Shell(r.id.clone())), false, 24.0, 14.0) } else { v.col("no shell", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
+                if can.logs { mini(s, mut v, "logs", .Logs, words.kube.logs(), msg(f.at, f.n, .Logs(r.id.clone())), false, side, 14.0) } else { v.col("no logs", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v => } }
+                if can.shell.len() > 0 { mini(s, mut v, "shell", .UtilitiesTerminal, words.kube.shell(), msg(f.at, f.n, .Shell(r.id.clone())), false, side, 14.0) } else { v.col("no shell", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v => } }
                 if can.acts.len() > 0 {
                     let what = views.menu(f.at, .Resources, "row/${f.n}", r.id)
                     let box = v.style(ui.Style { radius: 5.0, bg: if s.kit.shows(what) { .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.1)) })
-                    v.row("more", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: box }) { mut v => kit.icon(l, mut v, "icon", .ViewMore, 14.0, kit.ink(l)) }
+                    v.row("more", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: box }) { mut v => kit.icon(l, mut v, "icon", .ViewMore, 14.0, kit.ink(l)) }
                     v.on_click(kit.Hears.hear(.Wake))
                     v.describe(0, words.chat_header.menu())
                     kit.opens(s.kit, mut v, what, .Button)
-                } else { v.col("no more", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
+                } else { v.col("no more", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v => } }
             }
         } }
     }
@@ -457,14 +470,14 @@ priv fn line(s: views.Model, f: Frame, r: client.TableRow, wide: Vec<f32>, w: f3
 }
 
 /// The room a row keeps for its buttons: every page of Docker's, Kubernetes' pods.
-fn Frame.ends(f: Frame) -> f32 { if f.which is .Docker || f.table.page == "pods" { BUTTONS } else { 0.0 } }
+fn Frame.ends(f: Frame, l: look.Look) -> f32 { if f.which is .Docker || f.table.page == "pods" { if l.touch { 3.0 * row_button(l) + 4.0 } else { 86.0 } } else { 0.0 } }
 
 /// A pod's containers, a square each: green, orange as it starts, red when it's failed, grey when it's done; green ringed with orange,
 /// it fell over lately.
 priv fn squares(s: views.Model, f: Frame, r: client.TableRow, i: u64, w: f32, ground: ui.Color, mut v: ui.View<views.Msg>) {
     let l = s.look
     let all = if f.kube.rows.get_cloned_str(r.id) is .Some(x) { x.containers.clone() } else { [] }
-    v.row("cell ${i}", ui.Box { w: .Fixed(w), h: .Fixed(ROW), gap: look.KUBE_SQUARE_GAP, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+    v.row("cell ${i}", ui.Box { w: .Fixed(w), h: .Fixed(row_height(l)), gap: look.KUBE_SQUARE_GAP, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         for k in 0..all.len() {
             let ink = match all[k].look { "ok" | "restarted" => l.c.kube_ok, "starting" => l.c.kube_starting, "bad" => l.c.kube_bad, _ => look.mix(ground, l.c.window_fg_color, 0.35) }
             let ring = all[k].look == "restarted"
@@ -530,12 +543,33 @@ priv fn short(l: look.Look, title: str, w: f32, mut v: ui.View<views.Msg>) -> st
     best
 }
 
+// A wheel event goes only to the innermost input handler. Handle the tab
+// (which also takes middle clicks) and the unused part of the strip alike.
+const TAB_SPACE: f32 = 138.0
+priv fn strip_input(at: views.At, n: u64, shut: u64, start: f32, last: u64, e: ui.InputEvent) -> ui.Reply<views.Msg> {
+    match e.kind {
+        .Up { button } => {
+            if shut != 0 && button is .Middle { .Send(msg(at, n, .TabShut(shut))) } else { .Pass }
+        }
+        .Wheel { dx, dy, .. } => {
+            let by = if e.mods.shift && dx == 0.0 { dy } else { dx }
+            if last == 0 || by == 0.0 || !e.mods.shift && dx.abs() <= dy.abs() { .Pass }
+            else { .Send(msg(at, n, .Strip(start, by / TAB_SPACE, last.to_f32()))) }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn find_box(s: views.Model, f: Frame, w: f32, mut v: ui.View<views.Msg>) {
+    views.parts.draw_field(s.look, mut v, "find", f.find, words.code_view.find(), w, |move e| msg(f.at, f.n, .Find(move e)))
+}
+
 priv fn docked(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look
     let fg = l.c.window_fg_color
     let .Some(at) = f.tab() else { return }
     let tab = f.dock[at]
-    let strip = kit.lead(l, kit.TEXT) + 8.0
+    let strip = std.num.max<f32>(kit.lead(l, kit.TEXT) + 8.0, if l.touch { 36.0 } else { 0.0 })
     v.col("dock", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         let state = if tab.shell != 0 && !tab.dead { if views.terminal.over_with(s, tab.shell) is .Some(code) { if f.which is .Docker { words.docker.exited("${code}") } else { words.kube.kubectl_exited("${code}") } } else { tab.state.clone() } } else { tab.state.clone() }
         let slim = room.w < 560.0
@@ -552,54 +586,79 @@ priv fn docked(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg
         // (that it is followed can be seen: the tabs' names need the room more)
         if slim && spare < 60.0 && state == words.kube.following() { state = "" }
         let said = if state == "" { 0.0 } else { std.num.min<f32>(std.f32.ceil(l.width(mut v, state, 12.0)), if slim { std.num.clamp<f32>(spare, if tab.shell != 0 { 130.0 } else { 90.0 }, 220.0) } else { 220.0 }) }
-        let ends = said + others
-        let each = std.num.max<f32>((room.w - 12.0 - 6.0 - ends) / f.dock.len().to_f32() - 60.0, 24.0)
-        v.row("strip", ui.Box { w: .Fixed(room.w), h: .Fixed(std.num.max<f32>(strip, 36.0)), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-            v.row("tabs", ui.Box { w: .Fixed(std.num.max<f32>(room.w - 12.0 - 6.0 - ends, 60.0)), h: .Fixed(36.0), gap: 2.0, align: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                for x in f.dock {
-                    let on = x.n == f.on
-                    // (lit as one, its × too)
-                    let lit = v.hover_within(v.scope_id().child("tab ${x.n}"))
-                    let box = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 0.0, bl: 0.0 }), bg: if on { .Some(l.c.view_bg_color) } else if lit { .Some(kit.glaze(l, fg, 0.05)) } else { .None }, hover_bg: if on { .None } else { .Some(kit.glaze(l, fg, 0.05)) } })
-                    v.row("tab ${x.n}", ui.Box { w: .Hug, h: .Fixed(strip), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: box }) { mut v =>
-                        kit.icon(l, mut v, "icon", if x.shell != 0 { .UtilitiesTerminal } else { .Logs }, 14.0, kit.ink(l))
-                        let w = std.num.min<f32>(std.num.min<f32>(std.f32.ceil(l.width(mut v, x.title, kit.TEXT)), 280.0), each)
-                        let name = short(l, x.title, w, mut v)
-                        kit.line(l, mut v, "title", name, kit.TEXT, kit.ink(l), w)
-                        mini(s, mut v, "shut", .WindowClose, words.common.close(), msg(f.at, f.n, .TabShut(x.n)), false, 18.0, 12.0)
+        // A phone has a full row for the tabs. Find stays with them so the
+        // container, Previous and the search toggle remain reachable below.
+        let two = l.touch && room.w < 640.0 && (others > 6.0 || said > 0.0)
+        let search = if finds { find + 6.0 } else { 0.0 }
+        let ends = if two { search } else { said + others }
+        if two { said = std.num.min<f32>(said, std.num.max<f32>(0.0, room.w - 18.0 - others + search)) }
+        let height = std.num.max<f32>(strip, 36.0)
+        let close: f32 = if l.touch { 28.0 } else { 18.0 }
+        // Keep enough of a pod's suffix to distinguish siblings. Scroll by whole tabs
+        // so the close button and title stay together even at the edge.
+        let space = std.num.max<f32>(room.w - 18.0 - ends, 60.0)
+        let count = std.num.clamp<u64>((space / TAB_SPACE).to_u64(), 1, f.dock.len())
+        let last = f.dock.len() - count
+        let start = std.num.min<f32>(f.strip_start ?? at.saturating_sub(count - 1).to_f32(), last.to_f32())
+        let first = std.f32.round(start).to_u64()
+        let each = std.num.max<f32>(space / count.to_f32() - 42.0 - close, 0.0)
+        let lines: u64 = if two { 2 } else { 1 }
+        for line in 0..lines {
+            v.row(if line == 0 { "strip" } else { "tools" }, ui.Box { w: .Fixed(room.w), h: .Fixed(height), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                if line == 0 {
+                    v.row("tabs", ui.Box { w: .Fixed(space), h: .Fixed(height), gap: 2.0, align: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        for k in first..first + count {
+                            let x = f.dock[k]
+                            let on = x.n == f.on
+                            // (lit as one, its × too)
+                            let lit = v.hover_within(v.scope_id().child("tab ${x.n}"))
+                            let box = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 0.0, bl: 0.0 }), bg: if on { .Some(l.c.view_bg_color) } else if lit { .Some(kit.glaze(l, fg, 0.05)) } else { .None }, hover_bg: if on { .None } else { .Some(kit.glaze(l, fg, 0.05)) } })
+                            v.row("tab ${x.n}", ui.Box { w: .Hug, h: .Fixed(strip), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: box }) { mut v =>
+                                kit.icon(l, mut v, "icon", if x.shell != 0 { .UtilitiesTerminal } else { .Logs }, 14.0, kit.ink(l))
+                                let w = std.num.min<f32>(std.num.min<f32>(std.f32.ceil(l.width(mut v, x.title, kit.TEXT)), 280.0), each)
+                                let name = short(l, x.title, w, mut v)
+                                kit.line(l, mut v, "title", name, kit.TEXT, kit.ink(l), w)
+                                kit.cross(l, mut v, "shut", close, msg(f.at, f.n, .TabShut(x.n)))
+                                kit.tip(l, s.kit, mut v, words.common.close())
+                            }
+                            v.on_click(msg(f.at, f.n, .Tab(x.n)))
+                            v.describe(if on { ui.SELECTED } else { 0u8 }, x.title)
+                            let shut = x.n
+                            v.on_input { move e: ui.InputEvent => strip_input(f.at, f.n, shut, start, last, e) }
+                            kit.tip(l, s.kit, mut v, x.tip)
+                        }
                     }
-                    v.on_click(msg(f.at, f.n, .Tab(x.n)))
-                    v.describe(if on { ui.SELECTED } else { 0u8 }, x.title)
-                    let shut = x.n
-                    v.on_input { move e: ui.InputEvent => if e.kind is .Up { button } { if button is .Middle { .Send(msg(f.at, f.n, .TabShut(shut))) } else { .Pass } } else { .Pass } }
-                    kit.tip(l, s.kit, mut v, x.tip)
+                    if last > 0 { v.on_input { move e: ui.InputEvent => strip_input(f.at, f.n, 0, start, last, e) } }
                 }
-            }
-            if state != "" { kit.line(l, mut v, "state", state, 12.0, kit.dim(l), said) }
-            if picks {
-                let what = views.menu(f.at, .Resources, "boxes/${f.n}")
-                v.row("box", ui.Box { w: .Fixed(boxed - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: l.control(), bg: .Some(kit.glaze(l, fg, if s.kit.shows(what) { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze(l, fg, 0.12)) }) }) { mut v =>
-                    kit.line(l, mut v, "name", tab.box, 12.0, kit.ink(l), boxed - 36.0)
-                    kit.icon(l, mut v, "arrow", .PanDown, 10.0, kit.ink(l))
+                if two && line == 0 && finds { find_box(s, f, find, mut v) }
+                if line == lines - 1 {
+                    if said > 0.0 { kit.line(l, mut v, "state", state, 12.0, kit.dim(l), said) }
+                    if picks {
+                        let what = views.menu(f.at, .Resources, "boxes/${f.n}")
+                        v.row("box", ui.Box { w: .Fixed(boxed - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: l.control(), bg: .Some(kit.glaze(l, fg, if s.kit.shows(what) { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze(l, fg, 0.12)) }) }) { mut v =>
+                            kit.line(l, mut v, "name", tab.box, 12.0, kit.ink(l), boxed - 36.0)
+                            kit.icon(l, mut v, "arrow", .PanDown, 10.0, kit.ink(l))
+                        }
+                        v.on_click(kit.Hears.hear(.Wake))
+                        kit.opens(s.kit, mut v, what, .Button)
+                        kit.tip(l, s.kit, mut v, words.kube.container())
+                    }
+                    if prior > 0.0 {
+                        v.row("before", ui.Box { w: .Fixed(prior - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: l.control(), bg: if tab.before { .Some(kit.glaze(l, fg, 0.14)) } else { .None }, hover_bg: .Some(kit.glaze(l, fg, if tab.before { 0.14 } else { 0.06 })) }) }) { mut v => kit.text(l, mut v, "words", words.kube.previous(), 12.0, kit.ink(l)) }
+                        v.describe(if tab.before { ui.SELECTED } else { 0u8 }, words.kube.previous())
+                        v.on_click(msg(f.at, f.n, .Before))
+                        kit.tip(l, s.kit, mut v, words.kube.previous_tip())
+                    }
+                    if tab.shell == 0 {
+                        if !two && finds { find_box(s, f, find, mut v) }
+                        mini(s, mut v, "follow", .GoBottom, words.kube.follow_tip(), msg(f.at, f.n, .Follow), tab.follow)
+                        mini(s, mut v, "wrap", .Wrap, words.code_view.wrap(), msg(f.at, f.n, .Wrap), s.app.prefs.flag(.KubeLogWrap))
+                        mini(s, mut v, "finds", .SystemSearch, words.code_view.find_tip(), msg(f.at, f.n, .Finding), finds)
+                    }
                 }
-                v.on_click(kit.Hears.hear(.Wake))
-                kit.opens(s.kit, mut v, what, .Button)
-                kit.tip(l, s.kit, mut v, words.kube.container())
-            }
-            if prior > 0.0 {
-                v.row("before", ui.Box { w: .Fixed(prior - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: l.control(), bg: if tab.before { .Some(kit.glaze(l, fg, 0.14)) } else { .None }, hover_bg: .Some(kit.glaze(l, fg, if tab.before { 0.14 } else { 0.06 })) }) }) { mut v => kit.text(l, mut v, "words", words.kube.previous(), 12.0, kit.ink(l)) }
-                v.describe(if tab.before { ui.SELECTED } else { 0u8 }, words.kube.previous())
-                v.on_click(msg(f.at, f.n, .Before))
-                kit.tip(l, s.kit, mut v, words.kube.previous_tip())
-            }
-            if tab.shell == 0 {
-                if finds { views.parts.draw_field(l, mut v, "find", f.find, words.code_view.find(), find, |move e| msg(f.at, f.n, .Find(move e))) }
-                mini(s, mut v, "follow", .GoBottom, words.kube.follow_tip(), msg(f.at, f.n, .Follow), tab.follow)
-                mini(s, mut v, "wrap", .Wrap, words.code_view.wrap(), msg(f.at, f.n, .Wrap), s.app.prefs.flag(.KubeLogWrap))
-                mini(s, mut v, "finds", .SystemSearch, words.code_view.find_tip(), msg(f.at, f.n, .Finding), finds)
             }
         }
-        let h = room.h - 6.0 - std.num.max<f32>(strip, 36.0)
+        let h = room.h - 6.0 - height * lines.to_f32()
         let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 8.0, br: 8.0, bl: 8.0 }), clip_children: true })
         v.col("body", ui.Box { w: .Fixed(room.w), h: .Fixed(h), style: box }) { mut v =>
             if tab.shell != 0 && tab.dead { v.col("over", ui.Box { w: .Fixed(room.w), h: .Hug, pad: ui.Insets.all(12.0) }) { mut v => kit.para(l, mut v, "words", words.kube.removed_shell(tab.tip.splitn(" · ", 3)[2]), 12.0, kit.dim(l), room.w - 24.0, look.MONO) } }

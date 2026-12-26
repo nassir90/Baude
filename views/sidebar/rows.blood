@@ -171,6 +171,15 @@ fn list(s: views.Model, at: views.At, rows: Vec<client.Row>, tops: Vec<f32>, sli
     }
 }
 
+/// A group or notebook drawer has a short tip and a named control.
+pub fn fold_action(mut v: ui.View<views.Msg>, folded: bool, name: str, move action: views.Msg) {
+    let label = if folded { words.common.expand() } else { words.common.collapse() }
+    // The last description is the accessible name, including the group.
+    kit.tip_of(mut v, label)
+    v.describe(if folded { 0u8 } else { ui.EXPANDED }, if name == "" { label } else { "${label} ${name}" })
+    v.on_click(move action)
+}
+
 /// A group's name, what folds it when it's pointed at, and its + at the end.
 fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, w: f32, ink: Inks, mut v: ui.View<views.Msg>) {
     let l = s.side
@@ -195,8 +204,7 @@ fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, w: f32, ink
             v.row("fold", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: quiet }) { mut v =>
                 kit.icon(l, mut v, "icon", if r.folded { .PanEnd } else { .PanDown }, 16.0, ink.fg)
             }
-            v.describe(0, "${if r.folded { words.common.expand() } else { words.common.collapse() }} ${r.title}")
-            v.on_click(msg(at, .Fold(r.group.clone())))
+            fold_action(mut v, r.folded, r.title, msg(at, .Fold(r.group.clone())))
             v.space()
             if adds {
                 let round = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), opacity: kit.faded(l, 0.75) })

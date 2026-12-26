@@ -14,6 +14,9 @@ pub enum Into {
 /// Nobody answers what's written there: nothing's sent as it's said, and there's no call.
 fn only_heard(to: Into) -> bool { to is .Note | .Reply(_) }
 
+/// A phone has no voice of its own to talk with: but on a Codex model, its microphone writes what it hears in the box.
+pub fn only_dictates(s: views.Model, at: views.At, to: Into) -> bool { s.look.native && !(chosen(s, at, to).output is .Codex) }
+
 /// A box's microphone: whose, its text, where the button is, and the pointer on it.
 pub struct Mic { pub to: Into, pub text: ui.Id, pub at: ui.Rect, pub x: f32 = 0.0, pub y: f32 = 0.0, pub window: u64 }
 

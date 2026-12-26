@@ -20,6 +20,16 @@ pub struct Pictures {
     made: Vec<Made> = []
     gone: Vec<Gone> = []
     wants: Vec<Want> = []
+    /// A phone decodes large stills on its own thread, one at a time.
+    pub background: bool = false
+    decoding: Option<Want> = .None
+    asked: bool = false
+    obsolete: bool = false
+    fallback: Set<str> = Set.new<str>()
+    pub decoded: u64 = 0
+    pub decode_ns: u64 = 0
+    pub movie_frames: u64 = 0
+    pub gif_frames: u64 = 0
     /// The windows that have what faces are drawn with.
     begun: Vec<u64> = []
     /// Where a page draws (the web): it's handed each picture's bytes once (`next`), reads them itself, and draws them at any size.
@@ -30,6 +40,7 @@ pub struct Pictures {
     lives: Map<u32, Live> = Map.new<u32, Live>()
     /// Whether the shell plays what moves by itself (the Mac's app); what does, what's still to be begun, and how large films are.
     pub plays: bool = false
+    pub stopped: u64 = 0
     movers: u32 = 0
     moving: Vec<Moving> = []
     begin: Vec<Begun> = []
@@ -80,6 +91,8 @@ pub fn Pictures.known(p: Pictures, key: str) -> bool { p.from.contains_str(key) 
 pub fn Pictures.drop(mut p: Pictures, key: str) { let _ = p.from.remove(key.clone()); p.forget(key) }
 
 priv fn Pictures.forget(mut p: Pictures, key: str) {
+    let _ = p.fallback.remove(key.clone())
+    if p.decoding is .Some(w) && w.key == key { p.obsolete = true }
     let mine = ":${key}@"
     for k in p.held.keys() {
         if !k.contains(mine) { continue }
@@ -97,6 +110,7 @@ pub fn Pictures.edge(p: Pictures, n: u32) -> ui.Color { try { p.lives.get(n)?.ed
 /// It's over: its last frame is let go of.
 pub fn Pictures.still(mut p: Pictures, n: u32) {
     let .Some(was) = p.lives.remove(n) else { return }
+    p.made.retain(|m| m.window != was.window || m.key != "frame ${n}")
     let window = was.window
     if p.held.remove("${window}:frame ${n}") is .Some(h) { p.gone.push(Gone { window: h.window, id: h.id }) }
 }
@@ -107,6 +121,14 @@ pub fn Pictures.frame(mut p: Pictures, b: [u8]) {
     let (n, w, h) = (std.bytes.load_u32_le(b, 0), std.bytes.load_u32_le(b, 4).to_u64(), std.bytes.load_u32_le(b, 8).to_u64())
     let window = try { p.lives.get(n)?.window } catch { _ => return }
     if w == 0 || h == 0 || b.len() < 12 + w * h * 4 { return }
+    if n >= MOVERS {
+        for m in p.moving {
+            if m.slot == n {
+                if p.is_film(m.key) { p.movie_frames += 1 } else { p.gif_frames += 1 }
+                break
+            }
+        }
+    }
     let edge = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
     for i in 0..EDGES {
         let (x, y) = (if i % 2 == 0 { 0 } else { w - 1 }, (h - 1) * i / (EDGES - 1))
@@ -265,6 +287,51 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
     p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
 }
 
+/// The native image decoder is only asked about uncropped stills big
+/// enough to stall scrolling. No second compressed file waits in Java.
+fn Pictures.off_thread(mut p: Pictures, w: Want) -> bool {
+    if !p.background || !w.whole || p.moves(w.key) || p.fallback.contains(w.key) { return false }
+    let .Some(z) = p.size(w.key) else { return false }
+    if z.w * z.h < 120000.0 || w.w * w.h * p.scale * p.scale > 2000000.0 { return false }
+    if p.decoding is .None {
+        p.decoding = .Some(Want { window: w.window, key: w.key.clone(), w: w.w, h: w.h, whole: true })
+        p.asked = false
+        p.obsolete = false
+    }
+    true
+}
+
+pub fn Pictures.decode_request(mut p: Pictures, mut out: [u8]) -> u64 {
+    let .Some(w) = p.decoding else { return 0 }
+    if p.asked { return 0 }
+    if p.obsolete { p.decoding = .None; return 0 }
+    let .Some(bytes) = p.from.get_view_str(w.key) else { p.decoding = .None; return 0 }
+    let size = 13 + bytes.len()
+    if out.len() >= size {
+        out[0] = 111
+        std.bytes.store_u32_le_slice(mut out, 1, 0)
+        std.bytes.store_u32_le_slice(mut out, 5, std.num.max<f32>(1.0, std.f32.round(w.w * p.scale)).to_u32())
+        std.bytes.store_u32_le_slice(mut out, 9, std.num.max<f32>(1.0, std.f32.round(w.h * p.scale)).to_u32())
+        for i in 0..bytes.len() { out[13 + i] = bytes[i] }
+        p.asked = true
+    }
+    size
+}
+
+pub fn Pictures.received(mut p: Pictures, bytes: [u8]) {
+    let .Some(w) = std.mem.take(mut p.decoding) else { return }
+    if p.obsolete { return }
+    let width = std.num.max<f32>(1.0, std.f32.round(w.w * p.scale)).to_u64()
+    let height = std.num.max<f32>(1.0, std.f32.round(w.h * p.scale)).to_u64()
+    if bytes.len() == 4 * width * height {
+        p.made.push(Made { window: w.window, key: named(w.key, w.w, w.h, true), w: width, h: height, rgba: bytes.to_vec() })
+        p.decoded += 1
+    } else { let _ = p.fallback.insert(w.key.clone()) }
+}
+
+/// Upload frames handed in by the shell before drawing the scene.
+pub fn Pictures.pending(p: Pictures) -> bool { p.made.len() > 0 }
+
 /// Makes what the last frame asked for and hadn't. True when there's something to upload.
 pub fn Pictures.make(mut p: Pictures) -> bool {
     let wants = std.mem.replace(mut p.wants, [])
@@ -281,7 +348,7 @@ pub fn Pictures.make(mut p: Pictures) -> bool {
             continue
         }
         // What's left is asked for again by the next frame.
-        if spent >= TURN { continue }
+        if spent >= TURN || p.off_thread(w) { continue }
         let done = match p.from.get_view_str(w.key) {
             .Some(bytes) => { spent += bytes.len(); shrink(bytes.view_of(), w, p.scale) }
             .None => continue
@@ -381,7 +448,7 @@ pub fn Pictures.upload_to<Msg>(mut p: Pictures, host: u64, scene: ui.Scene<Msg>,
 }
 
 /// `put` uploads, or lets go of the one it's given.
-priv fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId) -> bool {
+fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId) -> bool {
     let window = scene.slab.v.window
     p.drew.insert(window, now)
     for s in scene.slab.v.decl.images {
@@ -405,9 +472,11 @@ priv fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, 
             p.let_go(window, put)
             id = put(ui.ImageId.none(), m.rgba.view_of(), m.w, m.h)
         }
-        // (a changing one's last frame makes room for this one)
-        if !id.is_none() && p.held.remove("${window}:${m.key}") is .Some(h) { p.gone.push(Gone { window, id: h.id }) }
-        if !id.is_none() { p.held.insert("${window}:${m.key}", Held { window, id, seen: now, fixed: m.fixed }) }
+        // Uploading another frame is not evidence that the scene drew it.
+        // Preserve the last sighting until the image is in a declaration.
+        let seen = now
+        if !id.is_none() && p.held.remove("${window}:${m.key}") is .Some(h) { seen = h.seen; p.gone.push(Gone { window, id: h.id }) }
+        if !id.is_none() { p.held.insert("${window}:${m.key}", Held { window, id, seen, fixed: m.fixed }) }
     }
     p.made = move rest
     p.let_go(window, put)

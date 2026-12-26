@@ -218,27 +218,36 @@ fn question(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Ms
     let l = s.look
     let seat = s.seats[s.seat(at)].sidebar
     let q = seat.ask
-    v.col("ask", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+    // Keep the field and the answers above the keyboard. Only the explanation and picture scroll.
+    let gap: f32 = if room.h < 180.0 { 4.0 } else { 12.0 }
+    let pad: f32 = if room.h < 180.0 { 4.0 } else { 20.0 }
+    let foot = kit.TALL + gap + (if q.name is .None { 0.0 } else { kit.TALL + gap })
+    let most = std.num.max<f32>(room.h - pad * 2.0 - foot, 0.0)
+    v.col("ask", ui.Box { gap, pad: ui.Insets.xy(20.0, pad) }) { mut v =>
         let w = room.w - 40.0
-        v.col("head", ui.Box { gap: 0.0, align: .Center }) { mut v =>
-            let lines = wrapped(l, mut v, q.head, 14.0, w)
-            for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], 14.0, kit.ink(l), look.SANS_BOLD) } }
-        }
-        // (rotating one that's at work: what would stop, as its host lists it, each with its Stop)
-        let ends = q.sends.len() == 1 && q.sends[0].op == "rotate" && views.work.runs(s, q.sends[0].host, q.sends[0].chat)
-        if q.body != "" {
-            v.col("body", ui.Box { align: .Center }) { mut v =>
-                let lines = wrapped(l, mut v, if ends { words.sidebar.rotate_anyway_stops() } else { q.body }, kit.TEXT, w)
-                for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
-            }
-        }
-        if ends { views.work.draw_running(s, at, q.sends[0].host, q.sends[0].chat, w, mut v) }
-        if q.name is .Bot {
-            v.col("photo", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                kit.face(l, s.kit, mut v, "face", if seat.typed.trim() == "" { words.sidebar.bot() } else { seat.typed.trim().clone() }, 64.0, q.bot.photo)
-                v.row("does", ui.Box { gap: 6.0 }) { mut v =>
-                    kit.button(l, s.kit, mut v, "choose", kit.Button { label: words.bot_settings.choose_picture() }, msg(at, .Photo(true)))
-                    if q.bot.photo != "" { kit.button(l, s.kit, mut v, "remove", kit.Button { label: words.bot_settings.remove_picture() }, msg(at, .Photo(false))) }
+        v.scroll("details", ui.Box { w: .Fixed(w), h: .Hug, max_h: most }) { mut v =>
+            v.col("about", ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+                v.col("head", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+                    let lines = wrapped(l, mut v, q.head, 14.0, w)
+                    for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], 14.0, kit.ink(l), look.SANS_BOLD) } }
+                }
+                // (rotating one that's at work: what would stop, as its host lists it, each with its Stop)
+                let ends = q.sends.len() == 1 && q.sends[0].op == "rotate" && views.work.runs(s, q.sends[0].host, q.sends[0].chat)
+                if q.body != "" {
+                    v.col("body", ui.Box { align: .Center }) { mut v =>
+                        let lines = wrapped(l, mut v, if ends { words.sidebar.rotate_anyway_stops() } else { q.body }, kit.TEXT, w)
+                        for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
+                    }
+                }
+                if ends { views.work.draw_running(s, at, q.sends[0].host, q.sends[0].chat, w, mut v) }
+                if q.name is .Bot {
+                    v.col("photo", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        kit.face(l, s.kit, mut v, "face", if seat.typed.trim() == "" { words.sidebar.bot() } else { seat.typed.trim().clone() }, 64.0, q.bot.photo)
+                        v.row("does", ui.Box { gap: 6.0 }) { mut v =>
+                            kit.button(l, s.kit, mut v, "choose", kit.Button { label: words.bot_settings.choose_picture() }, msg(at, .Photo(true)))
+                            if q.bot.photo != "" { kit.button(l, s.kit, mut v, "remove", kit.Button { label: words.bot_settings.remove_picture() }, msg(at, .Photo(false))) }
+                        }
+                    }
                 }
             }
         }

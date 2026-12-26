@@ -219,7 +219,7 @@ fn watch(kept: std.sync.Mutex<Kept>, life: std.sync.Mutex<Life>, mine: Mine, a: 
         for t in list_in(v, "tabs") { if browsers.text_in(t, "tab") == front { page = "{\"title\":${wire.quoted(browsers.text_in(t, "title"))},\"url\":${wire.quoted(browsers.text_in(t, "url"))},\"loading\":${yes_in(t, "loading")},\"back\":${yes_in(t, "back")},\"forward\":${yes_in(t, "forward")},\"progress\":${js_num(num_in(t, "progress"))}}" } }
         let some: str = if v.get_view("downloads") is .Some(d) { d.encode() } else { "[]" }
         let asks: str = if v.get_view("prompts") is .Some(p) { p.encode() } else { "[]" }
-        let state = "{\"state\":{\"profile\":${wire.quoted(mine.name)},\"agent\":${!mine.own},\"view\":$view,\"selected\":${wire.quoted(front)},\"tabs\":${all_tabs(v, acted)},\"prompts\":$asks,\"downloads\":$some,\"now\":$page,\"pointer\":[$pointer]}}"
+        let state = "{\"state\":{\"profile\":${wire.quoted(mine.name)},\"agent\":${!mine.own},\"lends\":${!mine.own},\"view\":$view,\"selected\":${wire.quoted(front)},\"tabs\":${all_tabs(v, acted)},\"prompts\":$asks,\"downloads\":$some,\"now\":$page,\"pointer\":[$pointer]}}"
         let now = now_ms()
         if state != said { if !push(fd, state) { break }; said = move state; fast_till = std.num.max(fast_till, now + 1000) }
         if pictured && front != "" && now >= next_at && (n < acked + 2 || now > sent_at + 5000) {

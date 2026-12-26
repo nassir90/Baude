@@ -155,6 +155,14 @@ pub fn banner<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, w: f
 
 // Things that are on or off, or one of several.
 
+/// On very light accents the white knob would disappear. Use the accent's ink above 85% HSL lightness.
+pub fn switch_knob(l: look.Look, on: bool) -> ui.Color {
+    let c = l.c.accent_bg_color
+    let low = std.num.min<f32>(c.r, std.num.min<f32>(c.g, c.b))
+    let high = std.num.max<f32>(c.r, std.num.max<f32>(c.g, c.b))
+    if on && low + high > 1.7 { l.c.accent_fg_color } else { ui.Color.from_rgb(0xffffff, 1.0) }
+}
+
 /// A switch, called `name`. `small`: as tall as a list's icons, its knob the page's own ground.
 pub fn switch<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Msg, disabled: bool = false, small: bool = false) {
     let t = moving(l, mut v, "${key}-switch", on, .Quick)
@@ -162,7 +170,7 @@ pub fn switch<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, on: b
     let (w, h, gap): (f32, f32, f32) = if small { (36.0, 20.0, 2.0) } else { (48.0, 26.0, 3.0) }
     let d = h - gap * 2.0
     let box = v.style(ui.Style { bg: .Some(between(l, off, l.c.accent_bg_color, t)), radius: h / 2.0, opacity: if disabled { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if disabled { shape(.Default) } else { .None } })
-    let knob = v.style(ui.Style { bg: .Some(if small { l.c.frame } else { ui.Color.from_rgb(0xffffff, 1.0) }), radius: d / 2.0, shadow_blur: if small { 2.0 } else { 6.0 }, shadow_dy: if small { 1.0 } else { 3.0 }, shadow_alpha: 0.2 })
+    let knob = v.style(ui.Style { bg: .Some(if small { l.c.frame } else { switch_knob(l, on) }), radius: d / 2.0, shadow_blur: if small { 2.0 } else { 6.0 }, shadow_dy: if small { 1.0 } else { 3.0 }, shadow_alpha: 0.2 })
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: pads(gap + (w - h) * t, gap, 0.0, 0.0) }) { mut v => v.rect("knob", ui.Box { w: .Fixed(d), h: .Fixed(d), style: knob }) }
     v.on_click(move msg)
     // (`describe_switch` is for the toolkit's own buttons)
@@ -175,8 +183,8 @@ fn between(l: look.Look, a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
 }
 
 /// A box that's ticked or not, with its words beside it.
-pub fn check<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, move msg: Msg, disabled: bool = false) {
-    choice(l, mut v, key, words, on, false, disabled)
+pub fn check<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, move msg: Msg, disabled: bool = false, size: f32 = 16.0) {
+    choice(l, mut v, key, words, on, false, disabled, size)
     v.on_click(move msg)
     v.describe(if on { ui.CHECKED } else { 0u8 }, "")
     if disabled { unlit(mut v, words) }
@@ -190,12 +198,12 @@ pub fn radio<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: b
     if disabled { unlit(mut v, words) }
 }
 
-priv fn choice<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, round: bool, disabled: bool) {
-    let s = icon_size(l, 16.0)
+priv fn choice<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, round: bool, disabled: bool, size: f32 = 16.0) {
+    let s = icon_size(l, size)
     let t = moving(l, mut v, "${key}-on", on, .Quick)
     let accent = l.c.accent_bg_color
     let edge = solid(l, l.c.window_fg_color, 0.3)
-    let box = v.style(ui.Style { bg: .Some(between(l, accent.with_alpha(0.0), accent, t)), border_w: 1.0, border: .Some(between(l, edge, accent, t)), radius: if round { s / 2.0 } else { 4.0 } })
+    let box = v.style(ui.Style { bg: .Some(between(l, accent.with_alpha(0.0), accent, t)), border_w: 1.0, border: .Some(between(l, edge, accent, t)), radius: if round { s / 2.0 } else if size > 16.0 { 2.0 } else { 4.0 } })
     let whole = v.style(ui.Style { opacity: if disabled { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if disabled { shape(.Default) } else { .None } })
     let mark = v.style(ui.Style { bg: .Some(l.c.accent_fg_color), radius: s, opacity: t })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(lead(l, TEXT), s)), align: .Center, gap: 8.0, style: whole }) { mut v =>
@@ -300,12 +308,18 @@ pub fn cross<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, size: f32, move m
     v.on_click(move msg)
 }
 
-/// A host's name, a command's, in a faint box.
-pub fn tag<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, most: f32 = 160.0) {
-    let box = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.08)), radius: l.control(), pad: ui.Insets.xy(6.0, 1.0) })
-    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, TEXT, look.MONO)), most)
-    v.row(key, ui.Box { w: .Hug, h: .Hug, style: box }) { mut v => line(l, mut v, "name", name, TEXT, ink(l), w, look.MONO) }
+/// A host's name in a faint box, small, its corners barely round: the one form of it, under a message box, in the Inbox, in a search, on a
+/// subscription. No wider than `most`, its edges with it.
+pub const TAG: f32 = look.FONT_CAPTION * 0.8 * 0.85
+fn tag_size(l: look.Look) -> f32 { if l.touch { PHONE_CAPTION } else { TAG } }
+const TAG_PAD: f32 = 5.0
+pub fn tag<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, most: f32 = 172.0) {
+    let box = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.08)), radius: look.RADIUS_STATUS })
+    let w = tag_w(l, name, most)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(l.line(tag_size(l))), align: .Center, pad: ui.Insets.xy(TAG_PAD, 0.0), style: box }) { mut v => line(l, mut v, "name", name, tag_size(l), dim(l), w - TAG_PAD * 2.0, look.MONO) }
 }
+/// How wide that is.
+pub fn tag_w(l: look.Look, name: str, most: f32 = 172.0) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(name, tag_size(l), look.MONO)) + 1.0 + TAG_PAD * 2.0, most) }
 
 /// Keys, as they're written on this system: `keys` as `accel` takes them.
 pub fn key_cap<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, keys: str) {
@@ -401,7 +415,7 @@ pub fn usage_h(l: look.Look, n: u64) -> f32 { let rows = ((n + 1) / 2).to_f32();
 /// What a box to type in stands in, `h` high: lit at its edge while it's typed into, the light all round and whole at its corners.
 pub fn framed<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, w: f32, h: f32, focused: bool, fill: |mut ui.View<Msg>| -> (), wrong: bool = false) {
     let lit = if wrong { l.c.destructive_color } else { l.c.accent_color }
-    let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: l.control(), border_w: 1.0, border: .Some(if focused || wrong { lit } else { solid(l, l.c.borders) }), clip_children: true })
+    let box = v.style(field_style(l, l.c.view_bg_color, focused, wrong))
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         if focused { ring(mut v, "ring", w, h, 6.0, lit.scale_alpha(0.3)) }
         v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: ui.Insets.all(1.0) }) { mut v => fill(mut v) }

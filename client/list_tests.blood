@@ -299,6 +299,7 @@ test "one host list: this machine first, then by name; one gone only while its c
     let old = client.Host { link: .Away, ..far("beta", [chat("a", 1.0)]) }
     let hosts: Vec<client.Host> = [far("zeta", []), client.Host { link: .Joining, ..desk([]) }, far("Alpha", []), gone, old, far("phone", [])]
     let s = client.ListState {}
+    let s0 = client.ListState {}
     s.notes.insert("phone", client.HostNote { phone: true })
     let reached = client.host_list(hosts, s, false)
     assert [h.name.clone() for h in reached] == ["local", "Alpha", "zeta"]
@@ -306,6 +307,14 @@ test "one host list: this machine first, then by name; one gone only while its c
     let p = bare()
     let local = client.chosen_host(reached, p)
     if local is .Some(c) { assert c.host == "here" && c.key == "local" } else { assert false }
+    // (a phone, where nothing was picked: the first there is, and no "local" that isn't there)
+    let far_only = client.host_list([far("zeta", []), far("Alpha", [])], s, false)
+    assert p.picked_of(.Subscriptions, far_only) == .Keys(["Alpha"]) && p.picked_of(.Access, reached) == .Keys(["local"])
+    // (a phone's own host is there before the others: New session doesn't name it meanwhile)
+    let own = client.host_list([far("phone", [])], s0, false)
+    assert own.len() == 1 && client.chosen_host(own, p) is .None && p.picked_of(.Deps, own) == .All
+    own.append_move(client.host_list([far("zeta", [])], s0, false))
+    if client.chosen_host(own, p) is .Some(c) { assert c.host == "zeta" } else { assert false }
     p.set_new_host("Alpha", "Alpha")
     if client.chosen_host(reached, p) is .Some(c) { assert c.host == "Alpha" }
     assert p.picked(.Deps, false) == .Keys(["Alpha"]) && p.picked(.Deps, true) == .All

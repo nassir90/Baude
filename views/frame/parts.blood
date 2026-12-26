@@ -70,7 +70,7 @@ pub fn main(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) 
             v.col("page", ui.Box { w: .Fixed(line.w), h: .Fill }) { mut v => views.draw_page(s, at, views.Page.of(.Meta, "shell"), ui.Size { w: line.w, h: line.h }, mut v) }
         }
     }
-    if p.narrow || w.front != 0 { one(s, at, w, w.now(), r, !p.narrow, false, mut v); return }
+    if p.narrow || w.front != 0 { one(s, at, w, w.now(), r, true, false, mut v); return }
     let (tiles, gaps) = w.tile(r)
     for t in tiles { one(s, at, w, t.pane, t.at, !w.only, tiles.len() > 1, mut v) }
     for i in 0..gaps.len() { gap(s, at, gaps[i], i, mut v) }
@@ -81,10 +81,19 @@ pub fn main(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) 
 fn tiles_room(s: views.Model, at: views.At, p: Places) -> ui.Rect {
     let w = s.windows[s.window(at)]
     let r = p.main
-    if p.narrow { return r }
+    if p.narrow {
+        // Android's Modifier.inside: the frame is outside the card, under the header.
+        if s.look.skin.flush || w.page_at(w.now()).area is .Inbox { return r }
+        return phone_card(r)
+    }
     if w.panes.any(|x| x.tab) { r = rect(r.x, r.y + TABS, r.w, r.h - TABS) }
     if w.asking { r = rect(r.x, r.y, r.w, r.h - views.meta.shell_tall(s, at, r.w)) }
     r
+}
+
+fn phone_card(r: ui.Rect) -> ui.Rect {
+    let g = look.GAP_INSIDE
+    rect(r.x + g, r.y, r.w - g * 2.0, r.h - g)
 }
 
 /// A pane: a page on its card, under its own bar where there are several.
@@ -260,7 +269,10 @@ priv fn switcher(s: views.Model, at: views.At, now: views.Page, w: f32, x: f32, 
     let narrow = s.windows[s.window(at)].narrow()
     let all = switched(s, at)
     let room = w - 12.0
-    let each = std.num.max<f32>(room / all.len().to_f32(), if l.skin.shelf is .Some(_) { 66.0 } else if l.skin.orbs is .Some(_) { 56.0 } else if narrow { 64.0 } else { 32.0 })
+    let least: f32 = if l.skin.shelf is .Some(_) { 66.0 } else if l.skin.orbs is .Some(_) { 56.0 } else if narrow { 64.0 } else { 32.0 }
+    // (on a phone, where the row goes sideways anyway, no name in it is cut)
+    if narrow && !(l.skin.shelf is .Some(_)) && !(l.skin.orbs is .Some(_)) { for q in all { let (_, name) = side_page_named(q); least = std.num.max<f32>(least, std.f32.ceil(l.wide(name, TINY)) + 8.0) } }
+    let each = std.num.max<f32>(room / all.len().to_f32(), least)
     let shown = all.find_index(|q| q.area == now.area && q.what == now.what) ?? (all.find_index(|q| q.area == now.area) ?? 0)
     let most = std.num.max<f32>(each * all.len().to_f32() - room, 0.0)
     let slid = std.num.clamp<f32>(s.seats[s.seat(at)].frame.slid, 0.0, most)
@@ -397,7 +409,7 @@ priv fn edge(s: views.Model, at: views.At, key: str, r: ui.Rect, right: bool, mu
 }
 
 /// What's free beside a phone's dialog: as beside its chat's words.
-const PHONE_BESIDE: f32 = 16.0
+const PHONE_BESIDE: f32 = look.GAP_INSIDE + 1.0 + look.POPUP_DIALOG_GUTTER
 
 /// What's open over the window, the innermost last, and its toasts.
 pub fn overlays(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
@@ -447,7 +459,7 @@ priv fn over_one(s: views.Model, at: views.At, o: views.Over, room: ui.Size, mut
             }
             .Dialog => {
                 // (a phone's is as wide as its chat's words, whatever it asks for)
-                let inside = if s.look.touch && s.windows[s.window(at)].narrow() { kit.dialog_room(free, views.chat.words_wide(free.w, s.app.prefs.flag(.FullWidth)) + PHONE_BESIDE * 2.0, o.h, PHONE_BESIDE) } else { kit.dialog_room(free, o.w, o.h) }
+                let inside = if s.look.touch && s.windows[s.window(at)].narrow() { kit.dialog_room(free, views.chat.words_wide(free.w - 2.0 * (look.GAP_INSIDE + 1.0), s.app.prefs.flag(.FullWidth)), o.h, PHONE_BESIDE) } else { kit.dialog_room(free, o.w, o.h) }
                 v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: s.edges }) { mut v =>
                     v.col("in", ui.Box { w: .Fixed(inside.w + 2.0), h: if o.h > 0.0 { .Fixed(inside.h + 2.0) } else { .Hug }, max_h: inside.h + 2.0, pad: ui.Insets.all(1.0), style: body }) { mut v => views.draw_over(s, o, inside, mut v) }
                     // It can have the keys, so nothing under it gets them.

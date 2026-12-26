@@ -219,13 +219,15 @@ pub fn pull_key(repo: str, number: str) -> str { "${std.text.lower(repo)}#${numb
 
 fn joins(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c == 45 || c >= 128 }
 
-/// Where words before a number's # that only say it's a pull request begin (`PR #12`, `pull request #12`), or `at`.
-fn said_pull(said: str, at: u64) -> u64 {
-    let low = std.text.ascii_lower_str(said[0..at].clone())
-    for w in ["pull request ", "pr "] {
-        if !low.ends_with(w) { continue }
+fn within_name(c: u8) -> bool { joins(c) || c is 38 | 59 | 35 | 47 | 46 }
+
+/// Skip a PR prefix only when it starts a name. Inside a link the space is optional.
+fn said_pull(said: str, at: u64, label: bool = false) -> u64 {
+    for w in ["pull request ", "pr ", "pull request", "pr"] {
+        if at < w.len || !label && !w.ends_with(" ") { continue }
         let from = at - w.len
-        if from == 0 || !joins(said.byte(from - 1)) { return from }
+        if from > 0 && within_name(said.byte(from - 1)) { continue }
+        if std.text.ascii_lower_str(said[from..at].clone()) == w { return from }
     }
     at
 }
@@ -245,7 +247,8 @@ fn tagged(said: str, number: str) -> str {
         while from > at && (joins(said.byte(from - 1)) || said.byte(from - 1) is 46 | 47) { from -= 1 }
         // (part of a longer word before it: its #12 alone)
         if from < hash && !(said[from..hash].contains("/")) { from = hash }
-        from = std.num.max<u64>(said_pull(said, from), at)
+        from = std.num.max<u64>(said_pull(said, from, true), at)
+        if from > 0 && within_name(said.byte(from - 1)) { out.push(said[at..end]); at = end; continue }
         out.push(said[at..from])
         out.push(number)
         at = end
@@ -332,7 +335,7 @@ fn path_links(mut out: Rich, mut links: Vec<Link>, names: Names, l: look.Look, s
         let to = at
         // A sentence's own stop isn't the path's.
         while to > from && (said.byte(to - 1) == 46 || said.byte(to - 1) == 58) { to -= 1 }
-        if to - from < 3 { continue }
+        if to - from < 3 && !(to - from == 2 && said.byte(from) == 35) { continue }
         if names.links.get_view_str(said[from..to]) is .Some(url) {
             let pull = if said.byte(from) == 35 { pull_of(url) } else { Option.None<(str, str)> }
             // (a number in code is only that)

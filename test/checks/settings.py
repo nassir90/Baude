@@ -829,22 +829,29 @@ def settings_in_two(p):
     general(p)
     p.window(0)
     general(p)
+    def wrap(f):
+        return next((c.on for c in f.controls if "Wrap long lines" in (c.name, c.value) and 40 < c.rect.w < 60), None)
+
+    p.until(lambda f: wrap(f) is True, "Wrap on by default", 3)
     p.press("Wrap long lines")
     p.press("Accent Colour: System")
     p.press(p.see("=Orange", 3))
     p.see("Accent Colour: Orange", 3)
     p.window(1)
     p.see("Accent Colour: Orange", 2)
+    p.until(lambda f: wrap(f) is False, "Wrap off in the second window", 2)
     picture(p, "other-window")
     p.window(0)
     p.rest(1.5)
     p.see("Accent Colour: Orange", 1)
     at = p.rig.root / "apps" / p.name / "app/settings.json"
     kept = json.loads(at.read_text())
-    expect(kept.get("accent") == "orange" and kept.get("code_wrap") is True, f"kept: {kept}")
+    # Wrap long lines starts on. Its single press must survive the accent change.
+    expect(kept.get("accent") == "orange" and kept.get("code_wrap") is False, f"kept: {kept}")
     p.again()
     general(p)
     p.see("Accent Colour: Orange", 5)
+    p.until(lambda f: wrap(f) is False, "Wrap still off after restart", 3)
 
 
 @check("1-98", "6-287", own=True, s=90, ways=(DARK, LIGHT))
@@ -1085,8 +1092,10 @@ def settings_fit(p):
 def settings_stay(p):
     "A page of Settings stays where it's scrolled as something on it is changed, and the change is there at once"
     general(p)
-    p.scroll("=Accent Colour", 300)
+    # In a short window the Size heading alone is visible after 300 points.
+    p.scroll("=Accent Colour", 460)
     p.settle(0.4, 5)
+    p.see("=Text Scale", 4, kind="text")
     r = p.see("Text Scale +", 4).rect
     p.press("Text Scale +")
     p.show("110%", 3)

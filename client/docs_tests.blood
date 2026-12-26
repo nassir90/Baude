@@ -218,6 +218,12 @@ test "a page that's there says so as its host goes, and takes no writing till it
     assert doc_now(t).can_write()
 }
 
+test "the page that's shown is read again as its host is back: it may have been written in meanwhile" {
+    let (s, hosts) = book_shown("a\n", "a\n")
+    assert s.listed(hosts, "h").ask.len() > 0
+    assert s.listed(hosts, "another").ask.len() == 0
+}
+
 test "a page read before and not now is shown as it was" {
     let (s, hosts) = book_shown("a\n", "a\n")
     let did = s.refresh(hosts, doc_at())

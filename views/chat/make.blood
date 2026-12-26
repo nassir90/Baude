@@ -22,6 +22,7 @@ fn first_of(text: str, most: u64) -> str {
 
 /// What rows need to know that isn't in the talk.
 pub struct Around {
+    pub touch: bool = false
     pub asks: Vec<wire.Ask> = []
     pub cards: Vec<client.AskCard> = []
     pub forms: Vec<Filling> = []
@@ -40,6 +41,7 @@ pub struct Around {
     pub sends: Vec<Going> = []
     /// What's queued that was sent from here.
     pub sent: Vec<str> = []
+    pub pending: Vec<str> = []
     pub queued: Vec<wire.QueuedMessage> = []
     /// The pictures of each of those.
     pub shots: Vec<Vec<client.Picture>> = []
@@ -99,7 +101,7 @@ fn Around.other(x: Around, id: str, name: str) -> kit.Someone {
     kit.Someone { key: id.clone(), name: if name != "" { name.clone() } else { words.operators.unknown_operator() }, colour: kit.person_colour(id, "") }
 }
 
-fn Around.paper(x: Around) -> kit.text.Paper { kit.text.Paper { size: BODY, wrap: x.wrap, whole: x.whole, most: x.most } }
+fn Around.paper(x: Around) -> kit.text.Paper { kit.text.Paper { size: if x.touch { kit.PHONE_BODY } else { BODY }, wrap: x.wrap, whole: x.whole, most: x.most } }
 
 fn ink(l: look.Look, a: f32 = 1.0) -> ui.Color { if a >= 1.0 { l.c.view_fg_color } else { l.c.view_fg_color.scale_alpha(l.quiet(a)) } }
 
@@ -136,6 +138,8 @@ fn boxed(text: str, lang: str, l: look.Look, x: Around) -> (kit.text.Prose, kit.
 fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, t: client.Talk, x: Around, l: look.Look) {
     let paper = x.paper()
     c.items.clear()
+    c.inputs = Span {}
+    c.outputs = Span {}
     c.shows.clear()
     c.buttons.clear()
     c.cut = false
@@ -155,7 +159,7 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
             c.title = e.said.clone()
             c.spins = e.busy && e.act is .Continue
             if c.spins { c.title = words.cut_short.continuing(); return }
-            c.buttons.push(Bit { what: .Button, at: ui.Rect.zero(), text: e.button.clone(), size: BODY * 0.92, color: ink(l), fill: tint(l, 0.1), hover: tint(l, 0.15), border: l.c.borders, radius: l.control(), act: e.act, tip: e.tip.clone(), off: e.busy })
+            c.buttons.push(Bit { what: .Button, at: ui.Rect.zero(), text: e.button.clone(), size: BODY * 0.92, color: ink(l), fill: tint(l, 0.1), hover: tint(l, 0.15), radius: l.control(), act: e.act, tip: e.tip.clone(), off: e.busy })
             return
         }
         _ => {}
@@ -304,8 +308,10 @@ fn body_line() -> kit.text.How { kit.text.How { line: BODY * kit.text.LEAD } }
 
 fn shot(mut c: Cell, p: client.Picture) { c.shows.push(Shot { key: p.key.clone(), w: p.w, h: p.h }) }
 
+fn cancel_button(l: look.Look) -> Bit { Bit { hover: ui.Color.clear(), color: ink(l, 0.55), tells: .LinedLit, ..small_button(l, words.common.cancel(), .Drop, words.unanswered.cancel_tip()) } }
+
 fn small_button(l: look.Look, words: str, act: Act, tip: str = "") -> Bit {
-    Bit { what: .Button, at: ui.Rect.zero(), text: words.clone(), size: NOTE, color: ink(l, 0.9), hover: tint(l, 0.08), radius: 5.0, act, tip: tip.clone() }
+    Bit { what: .Button, at: ui.Rect.zero(), text: words.clone(), size: NOTE, color: ink(l, 0.9), hover: tint(l, 0.1), radius: 4.0, act, tip: tip.clone() }
 }
 
 /// One of the round buttons beside a message.
@@ -313,7 +319,7 @@ fn round_button(l: look.Look, icon: look.Icon, tip: str, act: Act) -> Bit {
     Bit { what: .Button, at: ui.Rect.zero(), text: icon.glyph(), face: look.ICONS, size: 12.0, color: ink(l, 0.6), hover: tint(l, 0.08), radius: 12.0, act, tip: tip.clone(), shy: true }
 }
 
-fn up_button(l: look.Look, tip: str) -> Bit { round_button(l, .GoUp, tip, .SendNow) }
+fn up_button(l: look.Look, tip: str) -> Bit { round_button(l, .LucideArrowUp, tip, .SendNow) }
 
 /// What a bubble's words are on: `c` over the page, or what the theme has there.
 fn behind(l: look.Look, c: ui.Color) -> ui.Color { if kit.grounded(l, .Bubble) { l.c.view_bg_color } else { solid(l, c) } }
@@ -356,7 +362,7 @@ fn waiting(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
             say(mut r, 0, s.text, false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
             for p in s.pictures { shot(mut c, p) }
             c.tail = s.unsure.clone()
-            if s.unsure != "" { c.buttons.push(small_button(l, words.common.cancel(), .Drop)) }
+            if c.tail != "" { c.buttons.push(cancel_button(l)) }
         }
         .Queued => {
             if k >= x.queued.len() { return }
@@ -368,6 +374,8 @@ fn waiting(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
             let who = if said == "-" { "" } else { client.other_of(x.you, x.starter, said) }
             c.who = ""
             if who != "" { from(mut c, x.other(who, if q.sender is .Some(w) { w.name.clone() ?? "" } else { "" })) }
+            c.tail = x.pending[k].clone()
+            if c.tail != "" { c.buttons.push(cancel_button(l)); return }
             c.buttons.push(round_button(l, .WindowClose, words.chat_turns.queued_delete(), .Drop))
             c.buttons.push(up_button(l, words.chat_turns.queued_send_now()))
             // (somebody else's words don't go in your box)

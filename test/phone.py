@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""The Android app as a person uses it, on an emulator started for it with no window and ended after: about a minute and a half.
+"""The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in chat words send allow deny back away held menu copy link attach pictures web_picture films outlives told nothing_standing taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
+    … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
+    … ssh_edge --apk FILE    owner build: uncached list, 10,000 turns, table and silence on paced EDGE (five minutes connected)
+    … ssh_notifications    an SSH-only installation, Android 13 and later
+    … sign_in chat_apk    install from a reply
+    BAUDE_DAEMON=... python3 -I test/phone.py kotlin --apk FILE    Kotlin 0.1.247 on our daemon
+    … sign_in upgrade [--next-apk FILE]    replace a signed-in app offline     … sign_in composition    type through an IME
     … --serial emulator-5570    on one that's running        --keep    leaves it running, and says its name
+    … --software-gpu            on Mac use SwiftShader in place of the host GPU
     … --avd NAME                another than blood-chats        --apk FILE    another app than android/baude.apk: an older one, to see a part fail
 
 It finds things by what a screen reader gets, a second a look. Pictures are in .tmp/shots/phone-*.png.
 """
-import base64, contextlib, fcntl, hashlib, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import base64, contextlib, fcntl, hashlib, json, os, pathlib, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from person import *
@@ -54,21 +62,43 @@ BUILDS = None                                   # the builders' lock, once we ha
 PHONE = None                                    # the lock every copy's phone is started under: the emulator has it too, so one left running (--keep) keeps it
 
 
+PORT = 5580                                     # where to look for a free one from: each turn its own, so two that start at once don't take the same
+
+
 def one():
-    """One phone at a time on a machine, of all work copies: two are too much for it, and slow each other till both fail. Whoever has it is said."""
-    global PHONE
-    PHONE = open(rigs.TMP / "bb-phone.lock", "a+")
+    """Three phones at a time on a Mac and one on Linux, of all work copies: more slow each other till all fail. Whoever has them is said."""
+    global PHONE, PORT
+    if os.environ.get("FIRST"):                 # (the coordinator's word only: a fourth, beside those that wait)
+        PORT = 5670
+        return
+    if os.environ.get("ROAD"):                  # (the coordinator's word only: one beside the others, taken in turns by those who try the road)
+        PHONE, PORT = open(rigs.TMP / "bb-phone-road.lock", "a+"), 5660
+        print("the road's phone, in turn", flush=True)
+        fcntl.flock(PHONE, fcntl.LOCK_EX)
+        return
+    locks = [open(rigs.TMP / ("bb-phone.lock" if not n else f"bb-phone{n}.lock"), "a+") for n in range(3 if rigs.MAC else 1)]
     told = False
-    while True:
+    with open(rigs.TMP / "bb-phone-line", "a") as line:     # (in the order they came: who looked once a second got it by luck, and one waited two hours while five who came after it had theirs)
         try:
-            fcntl.flock(PHONE, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
+            fcntl.flock(line, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if not told:
-                PHONE.seek(0)
-                print(f"waiting for the phone: {PHONE.read().strip() or 'somebody'} has it", flush=True)
-            told = True
-            time.sleep(1)
+            print("waiting for a phone, others before this one", flush=True)
+            fcntl.flock(line, fcntl.LOCK_EX)
+        while not PHONE:
+            for n, lock in enumerate(locks):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                PHONE, PORT = lock, 5580 + 30 * n
+                break
+            else:
+                if not told:
+                    [l.seek(0) for l in locks]
+                    print("waiting for a phone, next: " + "; ".join(l.read().strip() or "somebody" for l in locks) + " have them", flush=True)
+                    told = True
+                time.sleep(1)
+    [l.close() for l in locks if l is not PHONE]
     PHONE.truncate(0)
     PHONE.write(f"{HERE.parent.name}, pid {os.getpid()}, since {time.strftime('%H:%M:%S')}")
     PHONE.flush()
@@ -109,10 +139,20 @@ def kept(serial):
     print("          kept: .tmp/phone.log, .tmp/shots/phone-now.png", flush=True)
 
 
-def boot(avd):
+def graphics(avd, software):
+    # All three Mac slots boot read-only. Keep custom AVD choices and the
+    # headless Linux rig's settings. Never edit a user's persistent config.
+    if OWN:
+        return ["-gpu", "swiftshader_indirect", "-no-metrics", "-memory", "2048"]
+    if rigs.MAC and (software or avd == "blood-chats"):
+        return ["-read-only", "-gpu", "swiftshader_indirect" if software else "host"]
+    return ["-read-only"]
+
+
+def boot(avd, software=False):
     """An emulator of our own, nothing of it kept: its serial."""
     global GOING
-    for port in range(5580, 5680, 2):
+    for port in range(PORT, 5680, 2):
         with socket.socket() as a, socket.socket() as b:
             try:
                 a.bind(("127.0.0.1", port)), b.bind(("127.0.0.1", port + 1))
@@ -122,7 +162,7 @@ def boot(avd):
     bus = f"/run/user/{os.getuid()}"
     held = ["/usr/bin/env", f"XDG_RUNTIME_DIR={bus}", "/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=baudeblood.slice"] if OWN and os.path.exists(bus + "/systemd/private") else []
     log = open(OWN / "log", "w") if OWN else subprocess.DEVNULL
-    p = GOING = subprocess.Popen([*held, str(SDK / "emulator/emulator"), "-avd", avd, "-port", str(port), "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", *(["-gpu", "swiftshader_indirect", "-no-metrics", "-memory", "2048"] if OWN else ["-read-only"])],
+    p = GOING = subprocess.Popen([*held, str(SDK / "emulator/emulator"), "-avd", avd, "-port", str(port), "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", *graphics(avd, software)],
                          stdout=log, stderr=log, start_new_session=True, env=Phone.env, pass_fds=[PHONE.fileno()] if PHONE else [])
     serial, end = f"emulator-{port}", time.time() + 150 * rigs.longer()
     while run(ADB, "-s", serial, "shell", "getprop sys.boot_completed").stdout.strip() != "1":
@@ -131,7 +171,12 @@ def boot(avd):
         time.sleep(1)
     adb = lambda cmd: run(ADB, "-s", serial, "shell", cmd).stdout
     adb("settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global hide_error_dialogs 1; settings put secure show_ime_with_hard_keyboard 1")
-    while "Launcher" not in adb("dumpsys window | grep mCurrentFocus") and time.time() < end:
+    while "Launcher" not in (front := adb("dumpsys window | grep mCurrentFocus")) and time.time() < end:
+        if "Not Responding" in front:           # (Android's own bars, slow to start on a busy machine: it asks, over everything, till it's told to wait)
+            wait = re.search(r'text="Wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml"))
+            if wait:
+                x0, y0, x1, y1 = map(int, wait.groups())
+                adb(f"input tap {(x0 + x1) // 2} {(y0 + y1) // 2}")
         time.sleep(1)
     return serial
 
@@ -348,6 +393,116 @@ def _web_link(p):
     return 221, f.rect.bottom - 14
 
 
+def butterbench(p):
+    "Scroll the made-up chats on the display clock, with a BUTTERBENCH=1 trial"
+    import butterbench as b
+    sign_in(p)
+    for kind in b.kinds():
+        p.go("Harbour "+kind)
+        if kind != "text":
+            p.press("Show more")
+            time.sleep(.8)
+            p.shot(f"butter-open-{kind}.png")
+        for lap,profile in b.trials():
+            path = b.start("phone", kind, profile, lap)
+            p.sh("run-as baude.blood rm -f files/butterbench.csv")
+            since = p.sh("date +%s.%3N").strip()
+            p.sh(f"am start -W -n baude.blood/.MainActivity --es butterbench {profile}")
+            end = time.time() + 30
+            while True:
+                time.sleep(0.5)
+                if p.sh("run-as baude.blood test -s files/butterbench.csv && echo ready").strip()=="ready":
+                    break
+                if time.time() >= end:
+                    raise Wrong("No CSV. Build with BUTTERBENCH=1 sh android/build.sh")
+            csv = p.sh("run-as baude.blood cat files/butterbench.csv")
+            b.finish(path, csv)
+            path.with_suffix(".players").write_text(p.sh(f"logcat -d -T {since} -b main -s ButterBench:I"))
+            path.with_suffix(".memory").write_text(p.sh("dumpsys meminfo baude.blood"))
+        p.shot(f"butter-{kind}.png")
+        p.again()
+
+
+def drag_rows(p):
+    "Capture rows moving under a finger, then drag the revealed thumb without releasing"
+    import concurrent.futures
+    sign_in(p)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        drag = pool.submit(p.sh, f"input swipe {p.px(95, 571)} {p.px(95, 254)} 2400")
+        time.sleep(1.5)
+        p.shot("rows-moving.png")
+        drag.result()
+    p.shot("rows-still.png")
+    p.again()
+
+
+def drag_thumb(p):
+    "A held chat scrollbar follows a finger all the way up the screen"
+    sign_in(p)
+    p.go("Harbour text")
+    p.box
+    time.sleep(1)
+    p.sh(f"input swipe {p.px(100, 240)} {p.px(100, 400)} 500")
+    x = p.wide - 13
+    offsets = []
+    p.sh(f"input motionevent DOWN {p.px(x, 595)}")
+    try:
+        for y in [595, 380, 240]:
+            p.sh(f"input motionevent MOVE {p.px(x, y)}")
+            time.sleep(.3)
+            shot = p.shot(f"thumb-{y}.png")
+            # At the held x the grey thumb is contiguous against white.
+            # Measure the grab offset, including on the way past new rows.
+            column = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(shot),
+                "-vf", f"format=gray,crop=1:ih:{round(x*p.dp)}:0", "-f", "rawvideo", "-"])
+            at = round(y*p.dp)
+            if at >= len(column) or column[at] >= 190:
+                raise Wrong(f"No thumb at the finger at {at}px")
+            top = at
+            while top and column[top-1] < 190:
+                top -= 1
+            offsets.append(at-top)
+        if max(offsets)-min(offsets) > 2:
+            raise Wrong(f"Thumb moved under the finger: {offsets}px")
+        print(f"          finger from top of thumb {offsets}px")
+    finally:
+        p.sh(f"input motionevent UP {p.px(x, 240)}")
+
+
+def scroll_rate(p):
+    "On a high-refresh AVD the UI surface requests full rate during a drag and releases it afterwards"
+    import concurrent.futures
+    sign_in(p)
+
+    print(p.sh("dumpsys SurfaceFlinger | grep -m1 '^GLES:'")[:220],flush=True)
+
+    def usage():
+        value = subprocess.check_output(["ps","-o","time=","-p",str(GOING.pid)],text=True)
+        return sum(float(field)*60**i for i,field in enumerate(reversed(value.strip().split(":"))))
+
+    def sample():
+        info = p.sh("dumpsys display | grep -m1 DisplayDeviceInfo; dumpsys SurfaceFlinger | grep 'SurfaceView.*baude.blood.*requestedFrameRate'")
+        hz = re.search(r"renderFrameRate ([0-9.]+)", info)
+        modes = re.findall(r"fps=([0-9.]+)", info.splitlines()[0])
+        if not hz or not modes:
+            raise Wrong("No refresh rate in dumpsys display")
+        return float(hz[1]), max(map(float, modes)), "requestedFrameRate" in info
+
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        before, began = usage(), time.monotonic()
+        drag = pool.submit(p.sh, f"input swipe {p.px(100, 560)} {p.px(100, 190)} 3200")
+        time.sleep(1.5)
+        moving, peak, voted = sample()
+        drag.result()
+        print(f"Emulator CPU {100*(usage()-before)/(time.monotonic()-began):.1f}%",flush=True)
+    time.sleep(2)
+    idle, _, held = sample()
+    p.again()
+    print(f"          peak {peak:.1f} Hz, moving {moving:.1f} Hz, idle {idle:.1f} Hz")
+    if peak > 61 and (moving + 1 < peak or not voted or held):
+        raise Wrong(f"surface vote during scroll {voted}, after {held}, moving {moving} of {peak} Hz")
+
+
 def every(p):
     "The list shows every chat of a group, however many, with nothing to press for more"
     was, seen = None, {}
@@ -372,7 +527,8 @@ def find(p):
     p.press("Main menu")
     p.press("Find in chat")
     p.until(lambda f: any(c.role == "field" and "ind in chat" in (c.name or "") + (c.value or "") for c in f.controls) or f.find("No matches"), "the find bar")
-    p.type("hands")
+    # "hands" is in the title only. Search the body.
+    p.type("the")
     p.until(lambda f: re.search(r"\d+ (of|/) \d+", f.all), "how many there are")
     p.shot("phone-find.png")
 
@@ -491,6 +647,97 @@ def attach(p):
     p.shot("phone-attached-sent.png")
 
 
+def restart_send(p):
+    "Both Android kills during a pictured draft, a lost session start and after delivery leave one session and one message"
+    import signal
+    sign_in(p)
+    p.adb("root")
+    p.adb("wait-for-device")
+    root = f"/data/data/{p.app}/files/kept"
+    def index():
+        return json.loads(p.sh(f"cat {root}/drafts.json 2>/dev/null") or "{}")
+
+    def end(how):
+        if how == "kill":
+            p.key("home")
+            time.sleep(3)
+        p.sh(f"am {how} {p.app}")
+        _till(lambda: not p.sh(f"pidof {p.app}").strip(), f"am {how} didn't end the app", 8)
+
+    def launch():
+        p.sh(f"am start -W -n {p.app}/.MainActivity")
+        p.until(lambda f: f.find("Inbox") or f.find("New session") or f.find("Attach files"), "the app back", 30)
+
+    def rows(sid):
+        return [r for r in p.rig.said(sid) if r.get("type") == "user" and words in json.dumps(r)]
+
+    for n, how in enumerate(("kill", "force-stop")):
+        words = f"road picture {n}"
+        name = f"trip{n}.png"
+        _push(p, **{f"trip{n}__png": rigs.png(420, 300, (42, 133, 170 + n))})
+        if not p.now.find("Inbox"): _home(p)
+        if "Workshop" not in _host_pick(p).text:
+            p.press(_host_pick(p))
+            p.press("=Workshop")
+        p.press("=New session")
+        p.press(p.box)
+        p.type(words)
+        _attach(p, name)
+
+        def draft():
+            return next((d for d in index().get("drafts", []) if d.get("text") == words and d.get("files")), None)
+        d = _till(draft, "no draft with its picture")
+        if not d.get("target") or d["target"] == "phone": raise Wrong("the draft lacks its chosen host")
+        ref = d["files"][0]["source"]["stored"]
+        if not re.fullmatch("[a-zA-Z0-9_-]{43}", ref): raise Wrong("not a stored picture")
+        part = f"{root}/draft-files/{ref}"
+        stamp = p.sh(f"stat -c '%i %Y' {part}").strip()
+        if not re.fullmatch(r"\d+ \d+", stamp): raise Wrong("missing picture on disk")
+        p.press(f"Remove {name}")
+        _till(lambda: p.sh(f"test ! -e {part} && echo gone").strip() == "gone", "removed picture still on disk")
+        end(how)
+        launch()
+        if p.now.find("Inbox"): p.press("=New session")
+        p.until(lambda f: _in_box(f, words) and not f.find(f"Remove {name}"), "the draft without the removed picture")
+        _attach(p, name)
+        _till(draft, "no draft after reattaching")
+        stamp = p.sh(f"stat -c '%i %Y' {part}").strip()
+        end(how)
+        launch()
+        if p.now.find("Inbox"): p.press("=New session")
+        p.until(lambda f: _in_box(f, words) and (f.find(name) or f.find("Remove")), "words and picture restored", 20)
+        p.see("Workshop", 30)
+        # Freeze only this rig's server. The host can still be asked directly.
+        pid, born = p.rig.d["pids"]["server"]
+        if rigs.born(pid) != born: raise Wrong("the rig's server went away")
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            _press_send(p)
+            pending = _till(lambda: next((m for m in index().get("unsent", []) if m.get("text") == words and m.get("opening")), None), "the pending start on disk", 10)
+            if pending["host"] != d["target"]: raise Wrong("the restored draft changed host")
+            if p.sh(f"stat -c '%i %Y' {part}").strip() != stamp: raise Wrong("the queue rewrote the picture")
+            end(how)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+
+        # Ensure the session already exists, but its answer never reached the killed app.
+        with contextlib.closing(p.rig.host()) as h:
+            start = pending["opening"]
+            sid = h.ask(**start)["session"]["id"]
+            launch()
+            _till(lambda: rows(sid), "the first message after restart", 60)
+            _till(lambda: not any(m.get("id") == pending["id"] and not m.get("has") for m in index().get("unsent", [])), "host acknowledgement", 30)
+            _till(lambda: p.sh(f"test ! -e {part} && echo gone").strip() == "gone", "sent picture still in draft storage", 30)
+            end(how)
+            launch()
+            if not p.now.find("Inbox"): _home(p)
+            p.see("Juniper", 30)
+            matches = [i for i, c in h.chats().items() if c.get("start_key") == start["start_key"]]
+            sent = rows(sid)
+            if matches != [sid] or len(sent) != 1 or "image/" not in json.dumps(sent[0]):
+                raise Wrong(f"{how}: sessions {matches}, {len(sent)} messages, expected one with its picture")
+
+
 def halfway(p):
     "A file on a chat's box, and what's written for a new session, are there once Android has closed the app"
     _push(p, lamp_room__png=rigs.png(640, 420, (90, 140, 200)))
@@ -561,6 +808,46 @@ def pictures(p):
             raise Wrong(f"drawn from {a} to {b}, it isn't {what}")
     p.key("back")
     p.until(lambda f: f.find("Message") or p.box, "the chat again")
+
+
+def signs(p):
+    "In the light look the clock and the battery are white over a picture opened large, and dark again once it's closed"
+    violet = (120, 60, 190)
+    def band():
+        """The darkest and the lightest in the top of the screen, where the clock is."""
+        raw = subprocess.run([ADB, "-s", p.serial, "exec-out", "screencap"], capture_output=True, env=p.env).stdout
+        w, at = int.from_bytes(raw[:4], "little"), 16
+        lights = [sum(raw[at + (y * w + x) * 4 + c] for c in range(3)) // 3 for y in range(int(8 * p.dp), int(20 * p.dp), 2) for x in range(int(8 * p.dp), int(100 * p.dp), 2)]
+        return min(lights), max(lights)
+    was = "yes" in p.sh("cmd uimode night")
+    p.sh("cmd uimode night no")
+    try:
+        _push(p, dusk_lamp__png=rigs.png(640, 420, violet))
+        p.go("Order bulbs for spring")
+        p.press(p.box)
+        p.type("one at dusk")
+        _attach(p, "dusk-lamp.png")
+        _press_send(p)
+        p.until(lambda f: "one at dusk" in f.all and not _in_box(f, "one at dusk"), "the message")
+        time.sleep(4)
+        low, high = band()
+        if high < 200 or low > 130:
+            raise Wrong(f"the clock isn't dark on a light page to begin with: {low} to {high}")
+        p.press(_where(p, violet) or (200, 400))
+        p.until(lambda f: f.find("Close"), "the picture, opened")
+        time.sleep(1)
+        p.shot("phone-signs-open.png")
+        low, high = band()
+        if low > 60 or high < 180:
+            raise Wrong(f"the clock can't be seen over the picture opened large: {low} to {high}")
+        p.key("back")
+        p.until(lambda f: f.find("Message") or p.box, "the chat again")
+        time.sleep(1)
+        low, high = band()
+        if high < 200 or low > 130:
+            raise Wrong(f"the clock stays white on the light page: {low} to {high}")
+    finally:
+        p.sh(f"cmd uimode night {'yes' if was else 'no'}")
 
 
 def web_picture(p):
@@ -695,7 +982,7 @@ def told(p):
     p.go("Repaint the hands")
     p.box
     for n in range(2):
-        _send(p, "WORK 7 ASK")             # (asked once the app is put away, and before Android holds it still)
+        _send(p, "WORK 4 ASK")             # (asked once the app is put away, and before Android holds it still)
         p.key("home")
         end = time.time() + 30 * rigs.longer()
         while not _ours(p):
@@ -791,6 +1078,67 @@ def _along(p, name, way=1):
         p.sh(f"input swipe {p.px(300 if way > 0 else 90, y)} {p.px(90 if way > 0 else 300, y)} 400")
         time.sleep(1)
     raise Wrong(f"{name} isn't at the foot: {[c.name for c in f.controls if c.rect.y > tall - 110]}")
+
+
+def travel_files(p):
+    "Large Android text: distinguish file endings, read the selected file and retain it sideways"
+    here = p.rig.root / "home/projects/clock"
+    stem = "lengthy-name-for-the-minute-hand-and-the-hours-of-the-day"
+    for ext in ("py", "txt"):
+        (here / (stem + "." + ext)).write_text("hours = 24" if ext == "py" else "plain words")
+    p.go("Fix the slow clock")
+    p.box
+    _along(p, "Files")
+    scale = p.sh("settings get system font_scale").strip()
+    rotation = p.sh("settings get system user_rotation").strip()
+    auto = p.sh("settings get system accelerometer_rotation").strip()
+    try:
+        p.sh("settings put system font_scale 2.0")
+        time.sleep(3)
+        p.shot("phone-tree-large.png")
+        p.press(p.until(lambda f: next((c for c in f.controls if stem + ".py" in (c.name or "")), None), "the script in Files"))
+        p.see("Wrap long lines")
+        p.shot("phone-script-large.png")
+        p.sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        time.sleep(4)
+        p.shot("phone-script-sideways.png")
+        p.press("Wrap long lines")
+        p.sh("settings put system user_rotation 0")
+        time.sleep(3)
+        p.key("back")
+        p.see("Read the folders again")
+        p.see("lamp.py")
+    finally:
+        p.sh(f"settings put system user_rotation {rotation}; settings put system accelerometer_rotation {auto}; settings put system font_scale {scale}")
+        time.sleep(3)
+
+
+def travel_git(p):
+    "A Git commit and its file by touch on the phone"
+    import git_repo
+    git_repo.make(p.rig.root)
+    p.go("Fix the slow clock")
+    p.box
+    _along(p, "Git")
+    was = "yes" in p.sh("cmd uimode night")
+    try:
+        p.sh("cmd uimode night no")
+        time.sleep(3)
+        p.shot("phone-git-log.png")
+        row = p.see("The wheels, each in", 15)
+        p.rig.stop("server")
+        try:
+            time.sleep(2)
+            p.press(row)
+            p.shot("phone-git-offline.png")
+        finally:
+            p.rig.start("server")
+        p.press(p.see("hands.py", 30))
+        p.shot("phone-git-diff.png")
+        p.press("Back to the commit")
+        p.see("hands.py")
+    finally:
+        p.sh(f"cmd uimode night {'yes' if was else 'no'}")
 
 
 def pages(p):
@@ -911,15 +1259,50 @@ def films(p):
 RELAY = """import os, socket, sys, threading
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
 def back():
-    while (b := s.recv(65536)): os.write(1, b)
+    import time
+    while (b := s.recv(65536)):
+        if len(sys.argv) == 2:
+            os.write(1, b)
+            continue
+        # The emulator's network profile alone needn't limit loopback traffic.
+        for at in range(0, len(b), 2048):
+            chunk = b[at:at+2048]
+            time.sleep(len(chunk) / 14800)
+            while os.path.exists(sys.argv[2]): time.sleep(.25)
+            os.write(1, chunk)
     os._exit(0)
 threading.Thread(target=back, daemon=True).start()
 while (b := os.read(0, 65536)): s.sendall(b)
 """
 
 
+class _Sshd:
+    """That server: `stop` ends it and every connection on it (only processes it started itself), as a network that's gone does."""
+    def __init__(self, at): self.at, self.going = at, None
+    def start(self): self.going = subprocess.Popen(["/usr/sbin/sshd", "-D", "-f", str(self.at / "conf")], stderr=subprocess.DEVNULL)
+    def on(self):
+        kids, of = [], {}
+        for l in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+            pid, up = map(int, l.split())
+            of.setdefault(up, []).append(pid)
+        look = [self.going.pid]
+        while look:
+            more = of.get(look.pop(), [])
+            kids += more; look += more
+        return kids
+    def stop(self):
+        if not self.going:
+            return
+        kids = self.on()
+        self.going.terminate(); self.going.wait(10)
+        for pid in kids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGTERM)
+        self.going = None
+
+
 @contextlib.contextmanager
-def _sshd(p):
+def _sshd(p, connect=False, edge=False):
     """An ssh server of ours that only this computer can reach, with keys of its own; whatever it's asked to run, it's joined to the test's host. Says its port and its file of keys."""
     at = pathlib.Path(tempfile.mkdtemp(prefix="bb-ssh-"))
     try:
@@ -928,51 +1311,358 @@ def _sshd(p):
         subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", str(at / "host")], check=True)
         (at / "keys").touch(0o600)
         (at / "relay.py").write_text(RELAY)
+        command = f"{sys.executable} -I {at}/relay.py {way}"
+        if edge:
+            command += f" {at}/silent"
+        if connect:
+            import shlex
+            command = shlex.join(["env", "-i", *(f"{k}={v}" for k, v in rigs.env_of(p.rig.root).items()), str(rigs.DAEMON), "connect"])
         with socket.create_server(("127.0.0.1", 0)) as s:
             port = s.getsockname()[1]
         (at / "conf").write_text("\n".join([f"ListenAddress 127.0.0.1", f"Port {port}", f"HostKey {at}/host", f"AuthorizedKeysFile {at}/keys", "PidFile none", "UsePAM no", "PasswordAuthentication no",
-            "KbdInteractiveAuthentication no", "AllowTcpForwarding no", "PermitTTY no", "PermitUserRC no", "StrictModes no", f"ForceCommand exec {sys.executable} -I {at}/relay.py {way}", ""]))
-        going = subprocess.Popen(["/usr/sbin/sshd", "-D", "-f", str(at / "conf")], stderr=subprocess.DEVNULL)
+            "KbdInteractiveAuthentication no", "AllowTcpForwarding no", "PermitTTY no", "PermitUserRC no", "StrictModes no", f"ForceCommand exec {command}", ""]))
+        server = _Sshd(at)
+        server.start()
         try:
-            yield port, at / "keys", subprocess.run(["ssh-keygen", "-lf", str(at / "host.pub")], capture_output=True, text=True).stdout.split()[1]
+            yield port, at / "keys", subprocess.run(["ssh-keygen", "-lf", str(at / "host.pub")], capture_output=True, text=True).stdout.split()[1], server
         finally:
-            going.terminate(); going.wait(10)
+            server.stop()
     finally:
         shutil.rmtree(at, ignore_errors=True)
 
 
-def ssh(p):
-    "With no server: signed out, This phone's key is made, a host is added by address, its key is asked about, and once the host has the phone's its chats are listed; it's there again after a start"
+def kotlin(p):
+    """The Kotlin fallback reaches Workshop by SSH and Attic through it, answers an ask and sends a picture."""
     import getpass
-    _menu(p, "Sign out")
-    p.press("=This phone")
+    p.app = "dev.baude.android"
+    p.dp = int(re.findall(r"\d+", p.sh("wm density"))[-1]) / 160
+    p.wide = int(re.findall(r"(\d+)x\d+", p.sh("wm size"))[-1]) / p.dp
+    p.again()
+    if p.until(lambda f: f.find("=Allow") and "yes" or f.find("Add a host") and "ready", "startup", 40) == "yes":
+        p.press("=Allow")
+    p.press("This phone")
     p.see("Key Material")
     if p.now.find("=Make Key"):
         p.press("=Make Key")
     p.see("=New Key", 20)
     m = re.search(r"ecdsa-sha2-nistp256\s*([A-Za-z0-9+/=\s]+?)\s*baude@", "".join(l.text for l in p.now.lines))
-    with _sshd(p) as (port, keys, print_):
-        p.press("=Back")
-        p.see("New session")
-        p.shot("phone-ssh-alone.png")
-        at = _host_pick(p).rect
-        _held(p, (at.cx, at.cy), "Add Host")
-        p.press("Add Host")
+    with _sshd(p, connect=True) as (port, keys, fingerprint, _):
+        keys.write_text("ecdsa-sha2-nistp256 " + re.sub(r"\s", "", m[1]) + " made@test\n")
+        p.key("back")
+        p.press("Add a host")
         p.see("=Add")
         p.type(f"{getpass.getuser()}@10.0.2.2:{port}")
         p.press("=Add")
-        p.see("The authenticity of host", 40)
-        if print_ not in re.sub(r"\s", "", p.now.all):
-            raise Wrong("the fingerprint asked about isn't the host's")
-        p.shot("phone-ssh-key.png")
-        keys.write_text("ecdsa-sha2-nistp256 " + re.sub(r"\s", "", m[1]) + " made@test\n")
+        p.see("=Yes", 40)
         p.press("=Yes")
         p.see("Juniper", 60)
-        p.shot("phone-ssh.png")
-        p.again()
+        p.press("Workshop")
+        p.press("=Attic")
+        p.see("Mend the attic window", 60)
+        p.press("Mend the attic window")
+        p.press(p.box)
+        p.type("ASK")
+        p.press("=Send")
+        p.see("=Allow", 40)
+        p.press("=Allow")
+        p.see("Done, one file.", 40)
+        _push(p, lamp_room__png=rigs.png(640, 420, (90, 140, 200)))
+        _attach(p, "lamp-room.png")
+        p.press(p.box)
+        p.type("lamp on the shelf")
+        p.press("=Send")
+        p.see("The short answer is", 40)
+        rows = [json.dumps(r) for r in p.rig.said("attic/scratch", "attic") if r.get("type") == "user" and "lamp on the shelf" in json.dumps(r)]
+        if len(rows) != 1 or "image/png" not in rows[0]:
+            raise Wrong("Attic hasn't got the picture and its words once")
+
+
+def _by_ssh(p, port, keys, print_, fresh=False, user=None):
+    """Signed out, this phone's key made and put on that server, which is added by its address and trusted."""
+    import getpass
+    if not fresh:
+        _menu(p, "Sign out")
+    p.see("=This phone", 40)
+    if fresh:
+        time.sleep(2)  # Android's splash can cover the first press
+    p.press("=This phone")
+    if fresh and p.until(lambda f: f.find("Key Material") and "key" or f.find("Server address") and "form", "the phone or the form", 30) == "form":
+        p.press("=This phone")
+    p.see("Key Material", 30)
+    if p.now.find("=Make Key"):
+        p.press("=Make Key")
+    p.see("=New Key", 20)
+    m = re.search(r"ecdsa-sha2-nistp256\s*([A-Za-z0-9+/=\s]+?)\s*baude@", " ".join(l.text for l in p.now.lines))
+    if not m:
+        raise Wrong(f"a screen reader isn't told the key: {p.now.all[:300]}")
+    keys.write_text("ecdsa-sha2-nistp256 " + re.sub(r"\s", "", m[1]) + " made@test\n")
+    p.press("=Back")
+    p.see("New session")
+    p.shot("phone-ssh-alone.png")
+    at = _host_pick(p).rect
+    _held(p, (at.cx, at.cy), "Add Host")
+    p.press("Add Host")
+    p.see("=Add")
+    p.type(f"{user or getpass.getuser()}@10.0.2.2:{port}")
+    p.press("=Add")
+    p.see("The authenticity of host", 40)
+    if print_ not in re.sub(r"\s", "", p.now.all):
+        raise Wrong("the fingerprint asked about isn't the host's")
+    p.shot("phone-ssh-key.png")
+    p.press("=Yes")
+
+
+FAR = "Mend the attic window"               # (a chat on Attic, which only Workshop's mesh reaches)
+
+
+def ssh_edge(p):
+    """Cold SSH listing and long transcripts at 14,800 bytes/s: both hosts stay up five minutes, then notice silence."""
+    def network(speed, delay):
+        for what, value in (("speed", speed), ("delay", delay)):
+            if b"OK" not in p.adb("emu", "network", what, value):
+                raise Wrong(f"couldn't set network {what} to {value}")
+
+    def links():
+        return _kept_there(p, "links/*")
+
+    def check_up():
+        rows = links()
+        if len({r.get("host") for r in rows if r.get("kind") == "up"}) < 2:
+            raise Wrong("no link telemetry for both hosts")
+        for r in rows:
+            if r.get("kind") == "down":
+                raise Wrong(f"lost a busy host: {r}")
+
+    p.adb("root")
+    p.adb("wait-for-device")
+    wifi = p.sh("settings get global wifi_on").strip()
+    data = p.sh("settings get global mobile_data").strip()
+    try:
+        p.sh(f"am force-stop {p.app}; pm clear {p.app}; pm grant {p.app} android.permission.POST_NOTIFICATIONS; "
+             f"svc wifi disable; svc data enable; am start -W -n {p.app}/.MainActivity")
+        network("edge", "edge")
+        with _sshd(p, edge=True) as (port, keys, fingerprint, server):
+            _by_ssh(p, port, keys, fingerprint, fresh=True)
+            start = time.monotonic()
+            p.see("Juniper", 45)
+            p.see("Willow", 45)
+            print(f"          EDGE: both hosts in {time.monotonic() - start:.1f} s", flush=True)
+            until = time.monotonic() + 300
+            p.shot("phone-edge-list.png")
+            for title, words, name in (("Ten thousand turns", "Night 10000", "long"),
+                                       ("Forty columns, three hundred rows", "Build report", "table")):
+                p.go(title)
+                p.until(lambda f: words in f.all.replace(",", ""), title + " readable", 50)
+                p.shot(f"phone-edge-{name}.png")
+                p.sh(f"input swipe {p.px(170, 230)} {p.px(170, 610)} 180")
+                time.sleep(1)
+                p.shot(f"phone-edge-{name}-up.png")
+                check_up()
+                _home(p)
+            while (left := until - time.monotonic()) > 0:
+                time.sleep(min(15, left))
+                check_up()
+            # Stop only replies. The SSH socket is still open and writes still succeed.
+            (server.at / "silent").touch()
+            silent = time.monotonic()
+            while time.monotonic() - silent < 30:
+                down = [r for r in links() if r.get("kind") == "down"]
+                # Losing the direct connection can also end the second channel with EOF.
+                if len({r.get("host") for r in down}) >= 2 and any(r.get("reason") == "let_go" for r in down):
+                    print(f"          EDGE: silence noticed in {time.monotonic() - silent:.1f} s", flush=True)
+                    break
+                time.sleep(.5)
+            else:
+                raise Wrong("silent hosts still connected after 30 seconds")
+    finally:
+        network("full", "none")
+        p.sh(f"svc wifi {'enable' if wifi == '1' else 'disable'}; svc data {'disable' if data == '0' else 'enable'}")
+
+
+def ssh_notifications(p):
+    """First SSH host on a clean phone: ask once. With the screen off a finished turn and an ask both arrive."""
+    if int(p.sh("getprop ro.build.version.sdk")) < 33:
+        raise Wrong("notification permission needs Android 13 or later")
+    import uuid
+    for allow in (True, False):
+        p.sh(f"pm clear {p.app}; am start -W -n {p.app}/.MainActivity")
+        with _sshd(p) as (port, keys, fingerprint, server):
+            _by_ssh(p, port, keys, fingerprint, fresh=True)
+            p.until(lambda f: "to send you notifications" in f.all or f.find("Juniper"), "first host", 50)
+            p.see("to send you notifications", 12)
+            button = "=Allow" if allow else "=Don’t allow"
+            p.press(button)
+            time.sleep(2)
+            if p.until(lambda f: f.all and f, "the permission answer").find("to send you notifications"):
+                p.press(button)
+            p.see("Juniper", 40)
+            state = p.sh(f"dumpsys package {p.app} | grep POST_NOTIFICATIONS")
+            if "granted=" + str(allow).lower() not in state or "USER_SET" not in state:
+                raise Wrong("notification permission wasn't recorded: " + state)
+            print("          notification permission " + ("allowed" if allow else "denied"), flush=True)
+            if not allow:
+                server.stop()
+                time.sleep(2)
+                server.start()
+                _till(lambda: server.on(), "SSH didn't reconnect", 50)
+                time.sleep(4)
+                p.see("Juniper", 15)
+                if p.now.find("to send you notifications"):
+                    raise Wrong("the same permission was asked twice")
+                continue
+            p.go("Repaint the hands")
+            p.box
+            p.key("home")
+            p.sh("input keyevent KEYCODE_SLEEP")
+            try:
+                with contextlib.closing(p.rig.host("workshop")) as h:
+                    for command, text in (("WORK 3", "Repaint the hands"), ("ASK", "List the files")):
+                        h.ask("input", session=p.rig.ids["scratch"], msg={"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": command}})
+                        _till(lambda: text in p.sh("dumpsys notification --noredact | grep -E 'android.(title|text)='"), lambda: f"no notification for {text}: {_notes(p)}", 45)
+                        if "mWakefulness=Asleep" not in p.sh("dumpsys power"):
+                            raise Wrong("the screen wasn't off")
+                        print("          asleep: " + text, flush=True)
+            finally:
+                p.sh("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+            p.sh(f"am start -W -n {p.app}/.MainActivity")
+            if p.until(lambda f: f.find("=Allow") and "ask" or f.find("Inbox") and "list", "chat or list", 40) == "list":
+                p.go("Repaint the hands")
+            p.see("=Allow", 30)
+            p.press("=Allow")
+            p.see("Done, one file.", 30)
+
+
+def ssh(p):
+    "With no server: one host is added by address and its key asked about; its chats are listed and, through it, those of every member of its mesh, each written to and answered; one member down says so and holds up nobody, and is there again as it's back; the ssh cut and the app started without a network it shows them all, and it's all there again by itself"
+    def answered(chat, which, words):
+        p.go(chat)
+        _send(p, words)
+        key = "attic/scratch" if which == "attic" else "scratch"
+        end = time.time() + 40 * rigs.longer()
+        while not (n := sum(words in json.dumps(r) and r.get("type") == "user" for r in p.rig.said(key, which) or [])):
+            if time.time() > end:
+                raise Wrong(f"{which} never had {words!r}")
+            time.sleep(1)
+        if n != 1:
+            raise Wrong(f"{which} has {words!r} {n} times")
+        _home(p)
+    with _sshd(p) as (port, keys, print_, server):
+        _by_ssh(p, port, keys, print_)
         p.see("Juniper", 60)
+        p.see("Willow", 60)                     # (Attic's own Bot)
+        p.shot("phone-ssh.png")
+        answered("Repaint the hands", "workshop", "by ssh alone")
+        answered(FAR, "attic", "through the other")
+        print("verified SSH delivery on Workshop and Attic", flush=True)
+        p.go(FAR)
+        p.shot("phone-ssh-member.png")
+        _home(p)
+        p.rig.stop("attic")
+        answered("Repaint the hands", "workshop", "one is down")
+        p.go(FAR)
+        p.until(lambda f: f.find("Lost the connection to Attic") or f.find("Can't connect to Attic"), "Attic offline", 60)
+        p.shot("phone-ssh-member-down.png")
+        _home(p)
+        p.rig.start("attic")
+        p.rig.save()
+        answered(FAR, "attic", "back again")
+        server.stop()
+        time.sleep(5)
+        server.start()
+        answered(FAR, "attic", "after the cut")
         if p.now.find("The authenticity of host"):
             raise Wrong("its key is asked about again")
+
+        print("verified member recovery and SSH reconnection", flush=True)
+        p.go(FAR)
+        _send(p, "ASK")
+        choice = p.until(lambda f: f.find("Allow") or _blue(p), "Allow", 30)
+        p.press((choice.rect.cx, choice.rect.cy) if hasattr(choice, "rect") else choice)
+        def received(kind, *words):
+            return any(r.get("type") == kind and all(w in json.dumps(r) for w in words)
+                       for r in p.rig.said("attic/scratch", "attic"))
+        p.until(lambda f: received("assistant", "Done, one file."), "Attic's answer", 30)
+        _push(p, blue_roof__png=rigs.png(640, 420, (90, 140, 200)), roof__txt=b"Replace the broken tiles.")
+        p.press(p.box)
+        p.type("roof repair")
+        _attach(p, "blue-roof.png", "roof.txt")
+        p.see("roof.txt")
+        _press_send(p)
+        p.until(lambda f: received("user", "roof repair", "image/", "Replace the broken tiles"), "picture and file on Attic", 40)
+
+        print("verified ask, picture and file on Attic", flush=True)
+        _home(p)
+        if _host_pick(p).text != "Attic":
+            p.press(_host_pick(p))
+            p.press("=Attic")
+        _menu(p, "Terminal", low=False)
+        p.until(lambda f: f.find("=Esc") or f.find("=Ctrl"), "terminal keys")
+        time.sleep(2)
+        p.type('echo roof > "$HOME/roof-test"')
+        p.key("enter")
+        rigs.wait(lambda: (pathlib.Path(p.rig.env("attic")["HOME"]) / "roof-test").exists(), "terminal on Attic", 30)
+        print("verified terminal on Attic", flush=True)
+        server.stop()
+        time.sleep(5)
+        p.again()
+        p.see("Juniper", 30)
+        p.see("Willow", 10)
+        p.shot("phone-ssh-no-network.png")
+        server.start()
+        answered(FAR, "attic", "after offline start")
+
+
+def ssh_password(p):
+    "On a trusted host accepting passwords the phone installs its public key once, then signs in with it"
+    import phone_password
+    phone_password.run(p, _by_ssh, Wrong)
+
+
+def ssh_four(p):
+    "Two more hosts join over one SSH login. The fourth needs a grant, stays readable when its intermediary goes down and receives a message after recovery."
+    extra = rigs.Rig(f"more{os.getpid()}")
+    try:
+        extra.up(small=True, server=False, owner=os.getpid())
+        chats = {}
+        for which, title in (("workshop", "Blue shutters"), ("attic", "Green door")):
+            with contextlib.closing(extra.host(which)) as h:
+                chat = h.ask("start", cwd=extra.env(which)["HOME"], model="claude-opus-5-6", attach=False)["session"]
+                if isinstance(chat, dict):
+                    chat = chat["id"]
+                h.ask("rename", session=chat, title=title)
+                chats[which] = chat, title
+        with _sshd(p) as (port, keys, print_, server):
+            _by_ssh(p, port, keys, print_)
+            p.see("Juniper", 60)
+            p.see("Willow", 60)
+            with contextlib.closing(p.rig.host()) as h:
+                h.ask("link", where={"via": "unix", "path": extra.d["sockets"]["workshop"]})
+                carrier = h.ask("hello", client="test")["server"]["id"]
+            def four():
+                with contextlib.closing(p.rig.host()) as h:
+                    return len(h.ask("hello", client="test")["server"]["mesh"]["members"]) >= 3
+            rigs.wait(four, "three mesh members", 30)
+            with contextlib.closing(extra.host("attic")) as h:
+                h.ask("access_set", who="machine:" + carrier, level="host_write")
+            for which, (chat, title) in chats.items():
+                p.go(title)
+                words = "paint the " + title.lower()
+                _send(p, words)
+                rigs.wait(lambda: any(r.get("type") == "user" and words in json.dumps(r) for r in extra.said(chat, which)), title, 30)
+                _home(p)
+            print("verified two more hosts, including the two-hop grant", flush=True)
+            extra.stop("workshop")
+            p.go("Green door")
+            p.until(lambda f: "Lost the connection" in f.all or "Can't connect" in f.all, "two-hop host offline", 45)
+            p.see("paint the green door")
+            p.shot("phone-two-hop-down.png")
+            extra.start("workshop")
+            extra.save()
+            _send(p, "paint the frame")
+            rigs.wait(lambda: any(r.get("type") == "user" and "paint the frame" in json.dumps(r)
+                                  for r in extra.said(chats["attic"][0], "attic")), "two-hop recovery", 60)
+    finally:
+        extra.down()
 
 
 def far_film(p):
@@ -1055,6 +1745,11 @@ def this_phone(p):
     p.see("New Key", 20)
     p.shot("phone-this.png")
     first = line()
+    p.press("=Share")
+    p.until(lambda f: "ChooserActivity" in _front(p) or "intentresolver" in _front(p), "Android's share sheet", 20)
+    p.shot("phone-share-key.png")
+    p.key("back")
+    p.see("Key Material")
     p.press("=New Key")
     p.see("Make a new key?")
     p.press("=Cancel")
@@ -1173,6 +1868,85 @@ def browser(p):
         site.shutdown()
 
 
+def upgrade(p):
+    """The next signed APK replaces this one offline. Its SSH host, key, unsent message and next draft survive."""
+    code = int(re.search(r"versionCode=(\d+)", p.sh("dumpsys package baude.blood"))[1])
+    if p.next_apk:
+        apk = pathlib.Path(p.next_apk)
+    else:
+        apk = p.rig.root / "upgrade.apk"
+        subprocess.run(["sh", str(HERE.parent / "android/build.sh"), "--again", str(apk)], env={**os.environ, "CODE": str(code + 1)}, check=True)
+    with _sshd(p) as (port, keys, fingerprint, server):
+        _by_ssh(p, port, keys, fingerprint)
+        p.see("Juniper", 60)
+        p.go("Repaint the hands")
+        p.box
+        server.stop()
+        try:
+            time.sleep(2)
+            _send(p, "the lamp is in the attic")
+            p.press(p.box)
+            p.type("another thought")
+            p.key("back")
+            p.key("home")
+            time.sleep(2)
+            if any("the lamp is in the attic" in json.dumps(r) for r in p.rig.said("scratch")):
+                raise Wrong("the message went before replacement")
+            result = p.adb("install", "-r", str(apk))
+            if b"Success" not in result:
+                raise Wrong(f"couldn't replace the APK: {result}")
+            after = int(re.search(r"versionCode=(\d+)", p.sh("dumpsys package baude.blood"))[1])
+            if after <= code:
+                raise Wrong(f"the version didn't go up: {code} to {after}")
+            print(f"          installed {after} over {code}", flush=True)
+            p.again()
+        finally:
+            server.start()
+        p.see("Juniper", 60)
+        p.go("Repaint the hands")
+        p.until(lambda f: _in_box(f, "another thought"), "the draft after replacement")
+        if _on_host(p, "the lamp is in the attic", "user", 60, "the queued message") != 1:
+            raise Wrong("the queued message came more than once")
+
+
+def chat_apk(p):
+    """Pressing a new APK in a reply brings Android's installer and the draft survives the update."""
+    code = int(re.search(r"versionCode=(\d+)", p.sh("dumpsys package baude.blood"))[1])
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        chat = p.rig.ids["scratch"]
+        at = pathlib.Path(h.chats()[chat]["cwd"]) / "later.apk"
+        at.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["sh", str(HERE.parent / "android/build.sh"), "--again", str(at)], env={**os.environ, "CODE": str(code + 1)}, check=True)
+        h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": "SAY Install [later.apk](./later.apk)"}})
+    p.go("Repaint the hands")
+    p.press(p.box)
+    p.type("keep this thought")
+    p.key("back")
+    _keyboard(p, False, "the keyboard still covers the reply")
+    time.sleep(2)
+    p.see("later.apk")
+    p.shot("phone-apk-link.png")
+    link = max((l for l in p.now.lines if "later.apk" in l.text), key=lambda l: l.rect.cy).rect
+    p.press((76, link.cy))  # "later.apk" after "Install " (a reader gets the whole row)
+    p.until(lambda f: f.find("=Settings") or f.find("=Update") or "Allow from this source" in f.all, "Android's installer", 100)
+    p.shot("phone-apk-install.png")
+    if p.now.find("=Settings"):
+        p.press("=Settings")
+        p.see("Allow from this source", 30)
+    if "Allow from this source" in p.now.all:
+        p.press("Allow from this source")
+        p.key("back")
+    p.see("=Update", 45)
+    p.press("=Update")
+    _till(lambda: f"versionCode={code + 1} " in p.sh("dumpsys package baude.blood"), "the update didn't take", 90)
+    # Android publishes the version before it finishes stopping the old activity.
+    time.sleep(4)
+    p.sh(f"am start -W -n {p.app}/.MainActivity")
+    p.see("Juniper", 40)
+    p.go("Repaint the hands")
+    p.until(lambda f: _in_box(f, "keep this thought"), "the draft after updating")
+
+
 def updates(p):
     "It finds a newer version of itself that's signed, says Update, and once that's pressed Android puts it in place; one by another key never is"
     import http.server
@@ -1187,12 +1961,18 @@ def updates(p):
     if made.returncode:
         raise Wrong("no next version to find: " + made.stderr[-300:])
     body = (there / "next.apk").read_bytes()
-    r = dict(code=code + 1, name="1.0.next", file="next.apk", size=len(body), sha=hashlib.sha256(body).hexdigest())
+    r = dict(code=code + 1, name="1.0.next", file="sent/next.apk", size=len(body), sha=hashlib.sha256(body).hexdigest())
     public, sig = signed(seed, f"baude app 1\nbaude.blood\nandroid-arm64\n{r['code']}\n{r['name']}\n{r['file']}\n{r['size']}\n{r['sha']}\n\n\n\n".encode())
     def feed(by): (there / "apps.json").write_text(json.dumps({"apps": [{"app": "baude.blood", "target": "android-arm64", "versionCode": r["code"], "versionName": r["name"], "file": r["file"], "size": r["size"], "sha256": r["sha"], "sig": base64.b64encode(by).decode()}]}))
     class Site(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a): super().__init__(*a, directory=str(there))
         def log_message(self, how, *a): got.append(how % a)
+        def do_GET(self):
+            # (as GitHub does with a release's files: they lie somewhere else)
+            if not self.path.startswith("/sent/"): return super().do_GET()
+            self.send_response(302)
+            self.send_header("Location", self.path[5:])
+            self.end_headers()
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     port = site.server_address[1]
@@ -1264,9 +2044,9 @@ class _Feed:
         self.site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
         self.port, self.public = self.site.server_address[1], ""
-        p.adb("reverse", f"tcp:{self.port}", f"tcp:{self.port}")
-        p.adb("root")
+        p.adb("root")                           # (adb starts again, and its links with it)
         time.sleep(3)
+        p.adb("reverse", f"tcp:{self.port}", f"tcp:{self.port}")
         self.has(None)
 
     def code(self): return int(re.search(r"versionCode=(\d+)", self.p.sh(f"dumpsys package {self.p.app}"))[1])
@@ -1313,9 +2093,9 @@ class _Feed:
 def hourly(p):
     "A newer version is found by an hourly look with the app ended, told of once, and put in place from the notification's Update, which says so after; one by another key isn't, and on a metered network none is fetched till the switch in Settings is on"
     def metered(on):
-        said = p.sh(f"cmd netpolicy set metered-network AndroidWifi {str(on).lower()}; cmd wifi status | head -3")
-        time.sleep(3)
-        print(f"          metered {on}: {tidy(said)[:80]}", flush=True)
+        p.sh(f"svc data disable; cmd netpolicy set metered-network AndroidWifi {str(on).lower()}")
+        wifi = lambda: next((l for l in p.sh("dumpsys connectivity").splitlines() if "NetworkAgentInfo" in l and "WIFI" in l and "VALIDATED" in l), "") or next((l for l in p.sh("dumpsys connectivity").splitlines() if "NetworkAgentInfo" in l and "WIFI" in l), "")
+        _till(lambda: (l := wifi()) and ("NOT_METERED" in l) != on, lambda: f"the network isn't metered {on}: {wifi()[:300]}", 40)
     def shade(name):
         p.sh("cmd statusbar expand-notifications")
         time.sleep(1.5)
@@ -1361,6 +2141,7 @@ def hourly(p):
         _till(lambda: any(".apk" in g for g in feed.got[n:]), "the switch is on, and nothing's fetched", 30)
     finally:
         metered(False)
+        p.sh("svc data enable")
         feed.site.shutdown()
 
 
@@ -1437,6 +2218,39 @@ def _menu(p, name, low=True):
         p.sh(f"input swipe {p.px(200, 480)} {p.px(200, 160)} 300")
         time.sleep(1.5)
     p.press(name)
+
+
+def terminal_keys(p):
+    "Terminal keeps its keys with large text, brings the keyboard back on tap and takes a command after rotation"
+    try:
+        _menu(p, "Terminal", low=False)
+        p.see("=Ctrl", 15)
+        if _up(p):
+            p.key("back")
+            _keyboard(p, False, "Back did not hide the keyboard")
+        p.sh("settings put system font_scale 2.0")
+        time.sleep(3)
+        p.shot("phone-terminal-tall.png")
+        for label in ("Esc", "Tab", "Ctrl"):
+            p.see("=" + label, 6)
+        p.press((120, 150))
+        _keyboard(p, True, "tapping the terminal did not bring the keyboard back")
+        p.type("echo road-$((41+1))x")
+        p.key("backspace")
+        p.key("enter")
+        p.until(lambda f: re.search(r"road-42(?!\S)", f.all), "the command without the erased x", 12)
+        p.sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        time.sleep(4)
+        p.shot("phone-terminal-wide.png")
+        p.see("=Ctrl", 8)
+        if not _up(p):
+            p.press((120, 80))
+        p.type("echo lamps-$((40+2))")
+        p.key("enter")
+        p.see("lamps-42", 12)
+    finally:
+        p.sh("settings put system font_scale 1.0; settings put system user_rotation 0")
+        time.sleep(3)
 
 
 def more(p):
@@ -1566,10 +2380,10 @@ def note(p):
         p.until(lambda f: f.find("Drag over what you mean"), "the picture, to mark", 30)
         if not n: p.shot("phone-note-mark.png")
         p.press("Done")
-        p.until(lambda f: f.find("=Save") and "Drag over" not in f.all and "×" in f.all, "the note, with a picture of what was there", 30)
+        p.until(lambda f: f.find("=Save") and "Drag over" not in f.all and f.all.count("Remove this capture") == n + 1, "the note, with a picture of what was there", 30)
         time.sleep(1)
     # (four's the most: there's no adding a fifth)
-    p.until(lambda f: f.find("Add a screen capture: go to it, then press Capture, dimmed") and f.all.count("×") >= 4, "four pictures, and Add dimmed", 10)
+    p.until(lambda f: f.find("Add a screen capture: go to it, then press Capture, dimmed") and f.all.count("Remove this capture") == 4, "four pictures, and Add dimmed", 10)
     p.press(p.until(lambda f: next((c for c in f.controls if c.role == "field"), None), "its box"))
     p.type("the boats are late")
     time.sleep(1)
@@ -1607,6 +2421,153 @@ def rests(p):
         raise Wrong("; ".join(wrong))
 
 
+def _up(p): return "mInputShown=true" in p.sh("dumpsys input_method | grep mInputShown")
+
+
+def _keyboard(p, up, what, s=6):
+    end = time.time() + s * rigs.longer()
+    while _up(p) != up:
+        if time.time() > end:
+            raise Wrong(what)
+        time.sleep(0.3)
+
+
+def composition(p):
+    """Android's input connection replaces composing spans and commits whole words, emoji and dictated phrases in one message."""
+    import ime
+    p.go("Repaint the hands")
+    p.press(p.box)
+    _keyboard(p, True, "the chat has no keyboard")
+    with ime.keyboard(p, SDK) as expected:
+        p.until(lambda f: _in_box(f, expected), "the composed message", 30)
+        p.shot("phone-composed.png")
+        _press_send(p)
+        if _on_host(p, "the lamp is lit", "user", 30, "the composed message") != 1:
+            raise Wrong("the composed message came more than once")
+        if not any(expected in json.dumps(r, ensure_ascii=False) for r in p.rig.said("scratch")):
+            raise Wrong("the message arrived changed")
+
+
+def keyboard(p):
+    "The keyboard comes as a box is pressed, also when Back had put it away and the box has the caret still; no page brings it by being opened"
+    p.go("Repaint the hands")
+    y = p.box.rect.cy
+    _keyboard(p, False, "a chat brings the keyboard as it's opened")
+    for n in range(3):
+        p.press((150, y))
+        _keyboard(p, True, f"the box was pressed and no keyboard came, time {n + 1}")
+        p.key("back")
+        _keyboard(p, False, "Back leaves the keyboard up")
+    _home(p)
+    for row in ("Shared", "Inbox"):
+        p.press("=" + row if row != "Inbox" else p.until(lambda f: f.find("Inbox"), "Inbox"))
+        time.sleep(1.5)
+        if row == "Inbox":
+            p.press(p.until(lambda f: f.find("Claude has a question"), "an ask"))
+            p.until(lambda f: f.find("Answer this in words"), "the ask's page")
+        time.sleep(2)
+        if _up(p):
+            p.shot(f"phone-keyboard-{row}.png")
+            raise Wrong(f"{row} brings the keyboard as it's opened")
+        p.again()
+        p.see("Inbox", 20)
+
+
+def sizes(p):
+    "Android's Font size makes all text here larger, and smaller again"
+    p.go("Repaint the hands")
+    p.key("back")
+    wide = lambda: _ink(p, "New session")
+    was = wide()
+    p.sh("settings put system font_scale 1.5")
+    try:
+        time.sleep(3)
+        now = wide()
+        p.shot("phone-sizes.png")
+        if now < was * 1.3:
+            raise Wrong(f"at one and a half the words are {now / was:.2f} times as wide")
+    finally:
+        p.sh("settings put system font_scale 1.0")
+    time.sleep(3)
+    if abs(wide() - was) > was * 0.05:
+        raise Wrong("at 1 again they aren't as they were")
+
+
+def _ink(p, row):
+    """How far along a row of the list its words go: from the picture, since a reader's told of the row and not of its letters."""
+    r = p.until(lambda f: next((c for c in f.controls if tidy(c.name) == row), None), row).rect
+    raw = subprocess.run([ADB, "-s", p.serial, "exec-out", "screencap"], capture_output=True, env=p.env).stdout
+    w, at = int.from_bytes(raw[:4], "little"), 16
+    lit = [x for x in range(int((r.x + 40) * p.dp), int((r.x + r.w * 0.62) * p.dp)) if any(raw[at + (y * w + x) * 4] > 150 for y in range(int((r.y + 6) * p.dp), int((r.bottom - 6) * p.dp), 2))]
+    return (lit[-1] - lit[0]) if lit else 0
+
+
+def returns(p):
+    "Put away in a hurry and ended by Android, the app opens again in the chat it was in"
+    for n in range(2):
+        p.go("Repaint the hands")
+        p.press(p.box)
+        p.type("w")
+        p.key("home")                           # (at once: the app's still at work on what was typed)
+        time.sleep(6)
+        p.sh(f"am kill {p.app}")
+        if p.sh(f"pidof {p.app}").strip():
+            raise Wrong("Android didn't end the app: nothing was tried")
+        p.sh(f"am start -W -n {p.app}/.MainActivity")
+        p.until(lambda f: not f.find("Inbox") and "Repaint the hands" in f.all, "the chat it was in", 15)
+        p.press(p.box)
+        p.key("backspace")
+        time.sleep(1)
+        _home(p)
+
+
+def viewer(p):
+    "A picture opened large: its buttons are clear of Android's own bar, and its × closes it"
+    p.go("Three hundred pictures")
+    p.box
+    time.sleep(2)
+    p.press((150, 500))
+    shut = lambda f: next((c for c in f.controls if tidy(c.name).startswith("Close (")), None)
+    f = p.until(lambda f: shut(f) and f, "a picture, opened")
+    p.shot("phone-viewer.png")
+    bar = int(re.search(r"statusBars.*?frame=\[0,0\]\[\d+,(\d+)\]", p.sh("dumpsys window | grep -i 'type=statusBars'"))[1]) / p.dp
+    if shut(f).rect.y < bar - 1:
+        raise Wrong(f"its × is at {shut(f).rect.y:.0f}, under Android's bar, which goes to {bar:.0f}")
+    p.press(shut(f))
+    p.until(lambda f: not shut(f), "the picture closed by its ×")
+
+
+def over(p):
+    "What's shared while a menu is open isn't under that menu"
+    p.press("Main menu")
+    p.until(lambda f: f.find("Wrap long lines"), "the menu")
+    p.sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT harbour -n {p.app}/.MainActivity")
+    f = p.until(lambda f: f.find("=Share"), "the share's band")
+    p.shot("phone-over.png")
+    p.until(lambda f: f.find("=Share") and not f.find("Wrap long lines"), "the list with no menu over it")
+    p.press("New session")
+    p.until(lambda f: _in_box(f, "harbour"), "what was shared, in the new session's box")
+
+
+def microphone(p):
+    "The microphone in an empty box dictates on a chat no phone can call: Android asks whether the app may hear, and after a no the chat is as it was, with no keyboard"
+    p.go("Water the seedlings")
+    at = p.until(lambda f: f.find("Attach files"), "the box's buttons").rect
+    # (the microphone is beside it; it isn't among what a reader can press)
+    p.press((at.cx + at.w + 4, at.cy))
+    end = time.time() + 10 * rigs.longer()
+    while "permission" not in _front(p).lower():
+        if time.time() > end:
+            p.shot("phone-microphone.png")
+            raise Wrong("Android never asked about the microphone: " + p.now.all[-300:])
+        time.sleep(0.3)
+    p.press(p.until(lambda f: next((c for c in f.controls if tidy(c.name).replace("\u2019", "'").startswith("Don't allow")), None), "Android's no"))
+    p.until(lambda f: f.find("Attach files"), "the chat again", 10)
+    time.sleep(2)
+    if _up(p):
+        raise Wrong("the microphone brings the keyboard")
+
+
 def _chat_id(p, h, title): return next(i for i, c in h.chats().items() if c.get("title") == title)
 
 
@@ -1623,14 +2584,20 @@ def taken_back(p):
     "Once Android has ended the app, what's been seen on another machine is taken back all the same, and what hasn't stays; opened again, the app takes the rest back as it's seen"
     p.sh(f"pm grant {p.app} android.permission.POST_NOTIFICATIONS")
     p.again()
-    first, other = "Repaint the hands", "Water the seedlings"
+    first, other = "Repaint the hands", "Fix the slow clock"    # (one under a Bot is never unseen)
     for title in (other, first):                # (what's been open here since the app began is told of)
-        p.go(title)
+        for _ in range(12):                     # (drawn up to: a search leaves its words in the list)
+            f = p.until(lambda f: f.all and not f.find("=Back") and f, "the list")
+            if (at := f.find("=" + title)) and at.rect.bottom < 700:
+                break
+            p.sh(f"input swipe {p.px(200, 640)} {p.px(200, 340)} 500")
+            time.sleep(1)
+        p.press((at.rect.cx, at.rect.cy))
         p.box
         for _ in range(2):                      # (where the keyboard's up the first puts it away)
             p.key("back")
             time.sleep(1)
-            if p.until(lambda f: f.all and f, "anything on the screen").find("Inbox"):
+            if not p.until(lambda f: f.all and f, "anything on the screen").find("=Back"):
                 break
     p.key("home")
     time.sleep(1)
@@ -1772,10 +2739,10 @@ def code_font(p):
     now_code = code("phone-font-code-after.png")
     if now_code == was_code:
         raise Wrong("code is drawn as it was")
-    # (every one of them is six tenths as wide as it's tall: a line that ends elsewhere is in Android's own letters)
-    end = lambda rows: max(x for r in rows for x in range(len(r) // 4) if max(r[x * 4:x * 4 + 3]) > 130)
-    if abs(end(now_code) - end(was_code)) > 5:
-        raise Wrong(f"it isn't in a code font: the line ends at {end(now_code)}, and did at {end(was_code)}")
+    # (each letter of every one of them is six tenths as wide as it's tall: where the red "=" stands elsewhere, it's in Android's own letters)
+    stands = lambda rows: min((x for r in rows for x in range(len(r) // 4) if r[x * 4] > 200 and r[x * 4 + 1] < 150 and r[x * 4 + 2] < 150), default=-99)
+    if stands(was_code) < 0 or abs(stands(now_code) - stands(was_code)) > 5:
+        raise Wrong(f"it isn't in a code font: its = stands at {stands(now_code)}, and did at {stands(was_code)}")
 
 
 def picks_picture(p):
@@ -1874,6 +2841,10 @@ def rows(p):
     p.press((model.rect.cx, model.rect.cy))
     f = p.until(lambda f: f.find("Haiku 4.5") and f, "the models")
     p.shot("phone-rows-models.png")
+    if _up(p): wrong.append("the model list opened the keyboard before a tap in Search")
+    search = f.find("Search models")
+    if not search or not -1 <= search.rect.y - model.rect.bottom <= 24:
+        wrong.append("the model search did not open just under its button")
     tall("the models", f, [c.name for c in f.controls if re.match("Opus|Sonnet|Haiku", c.name or "") and c.rect.y > 130])
     p.again()
     p.hold(p.until(lambda f: f.find("Water the seedlings"), "a chat's row"))
@@ -1885,10 +2856,47 @@ def rows(p):
     p.shot("phone-rows-dialog.png")
     raw = _dialog_sides(p)
     print(f"          the dialog's sides: {raw}", flush=True)
-    if not raw or abs(raw[0] - 16) > 2.5 or abs(p.wide - raw[1] - 16) > 2.5:
+    if not raw or abs(raw[0] - 23) > 2.5 or abs(p.wide - raw[1] - 23) > 2.5:
         wrong.append(f"the dialog is from {raw}, on {p.wide:.0f}")
     if wrong:
         raise Wrong(" | ".join(wrong))
+
+
+def menu_edges(p):
+    "At maximum Android text size a held menu stays clear of the bars after rotation, and its bottom row can be tapped"
+    old = p.sh("settings get system font_scale").strip()
+    night = "yes" if "yes" in p.sh("cmd uimode night") else "no"
+    auto = p.sh("settings get system accelerometer_rotation").strip()
+    rotation = p.sh("settings get system user_rotation").strip()
+    try:
+        p.rig.link("near", "slow")
+        p.sh("cmd uimode night no; settings put system font_scale 2.0")
+        time.sleep(3)
+        p.hold(p.see("Water the seedlings", 15))
+        p.see("Rename", 10)
+        p.shot("phone-menu-large.png")
+        p.sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        time.sleep(4)
+        f = p.until(lambda f: f.find("Rename") and f, "the menu after turning")
+        p.shot("phone-menu-side.png")
+        top = min(c.rect.y for c in f.controls if c.name and c.name.startswith(("New session", "Rename", "Promote")))
+        if top < 18:
+            raise Wrong(f"a held menu starts under the status bar at {top:.1f}")
+        row = f.find("Rename").rect
+        p.sh(f"input swipe {p.px(row.cx, p.wide - 65)} {p.px(row.cx, 50)} 350")
+        trash = p.see("Move to Trash", 6)
+        p.shot("phone-menu-side-end.png")
+        if trash.rect.bottom > p.wide - 18:
+            raise Wrong(f"Move to Trash ends under navigation at {trash.rect.bottom:.1f} on {p.wide:.1f}")
+        p.press(trash)
+        p.see("=Cancel")
+        p.shot("phone-menu-side-confirm.png")
+        p.press("=Cancel")
+        p.gone("Move to Trash")
+    finally:
+        p.rig.link("near", "ok")
+        p.sh(f"settings put system user_rotation {rotation}; settings put system accelerometer_rotation {auto}; settings put system font_scale {old}; cmd uimode night {night}")
+        time.sleep(3)
 
 
 def _dialog_sides(p):
@@ -1960,15 +2968,123 @@ def turned(p):
     p.shot("phone-side-back.png")
 
 
-PARTS = [sign_in, chat, words, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, halfway, pictures, web_picture, films, far_film, outlives, told, nothing_standing, share, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+def accounts(p):
+    "Where no host was ever picked, Subscriptions shows the first one's, and offers no \"local\", which a phone isn't"
+    _menu(p, "Settings")
+    p.until(lambda f: f.find("Subscriptions"), "Settings")
+    _along(p, "Subscriptions")
+    try:
+        f = p.until(lambda f: f.find("Add Subscription") and f.find("CLI default") and f, "a host's subscriptions", 12)
+    finally:
+        p.shot("phone-accounts.png")
+    if f.find("=local"):
+        raise Wrong("it offers this phone as local")
+
+
+PARTS = [sign_in, accounts, chat, words, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+
+
+PARTS.extend([travel_files, travel_git])
+PARTS.append(terminal_keys)
+
+
+def ssh_offline_answers(p):
+    """The phone keeps a permission and an Inbox answer across offline process deaths."""
+    p.sh(f"pm clear {p.app}; am start -W -n {p.app}/.MainActivity")
+    with _sshd(p) as (port, keys, fingerprint, server):
+        _by_ssh(p, port, keys, fingerprint, fresh=True)
+        p.see("to send you notifications", 40)
+        p.press("=Allow")
+        p.see("Juniper", 50)
+
+        def disconnect():
+            server.stop()
+            p.sh("cmd connectivity airplane-mode enable")
+            time.sleep(4)
+
+        def restart():
+            time.sleep(3)
+            p.again()
+            p.until(lambda f: f.find("Juniper") and f.find("Willow"), "both kept lists", 30)
+            server.start()
+            p.sh("cmd connectivity airplane-mode disable")
+
+        p.go("Repaint the hands")
+        _send(p, "ASK")
+        p.see("Allow", 40)
+        disconnect()
+        p.until(lambda f: "Lost the connection" in f.all or "Can't connect" in f.all, "Workshop offline", 45)
+        p.shot("phone-permission-offline.png")
+        p.press("=Allow")
+        p.shot("phone-permission-held.png")
+        restart()
+        done = "Done, one file."
+        _on_host(p, done, "assistant", 45, "the permission answer")
+        time.sleep(5)
+        if _on_host(p, done, "assistant", 1, "the permission answer") != 1:
+            raise Wrong("the permission took effect twice")
+        print("passed    permission across kill", flush=True)
+
+        session = p.rig.ids["scratch"]
+        with contextlib.closing(p.rig.host("workshop")) as h:
+            with h.as_(session) as own:
+                ask = own.ask("inbox_raise", session=session, title="Which lamp?", body="Pick a lamp", buttons=[{"label": "Blue lamp"}, {"label": "Green lamp"}])["ask"]
+                def answer():
+                    return own.ask("inbox_wait", session=session, ask=ask, timeout=0)
+                p.press("Inbox")
+                p.press("Which lamp?")
+                p.see("Blue lamp", 25)
+                disconnect()
+                p.shot("phone-ask-offline.png")
+                p.press("Blue lamp")
+                if answer()["status"] != "waiting":
+                    raise Wrong("answer arrived before reconnect")
+                restart()
+                p.until(lambda f: answer()["status"] == "answered", "the Inbox answer", 45)
+                if answer()["answer"]["button"] != 0:
+                    raise Wrong("the wrong lamp")
+                print("passed    Inbox button across kill", flush=True)
+
+
+def cold_starts(p):
+    """Twenty process-cold starts on the same clean install, collecting every failure."""
+    p.sh(f"pm clear {p.app}")
+    failed = []
+    for n in range(1, 21):
+        try:
+            p.sh(f"am force-stop {p.app}")
+            if p.sh(f"pidof {p.app}").strip(): raise Wrong("still running")
+            report = p.sh(f"getprop sys.boot_completed; uptime; am start -W -n {p.app}/.MainActivity")
+            print(f"start {n}: {report.strip()}", flush=True)
+            if "Status: ok" not in report or "LaunchState: COLD" not in report:
+                raise Wrong("Android didn't report a successful cold launch")
+            p.until(lambda f: f.find("Server address") and f.find("=This phone"), "the sign-in screen", 20)
+            if not p.sh(f"pidof {p.app}").strip(): raise Wrong("process gone")
+            if n in (1, 20): p.shot(f"phone-launch-{n}.png")
+        except Exception as e:
+            failed.append(n)
+            print(f"failed {n}: {str(e)[:250]}", flush=True)
+            at = HERE.parent / ".tmp" / f"launch-{os.getpid()}-{n}.log"
+            at.write_bytes(p.adb("logcat", "-b", "all", "-d") + p.adb("shell", f"dumpsys activity exit-info {p.app}; uptime"))
+            p.shot(f"phone-failed-start-{n}.png")
+    print(f"{20 - len(failed)}/20 cold starts passed, failed {failed}", flush=True)
+    return int(bool(failed))
 
 
 def main(argv):
+    if "ssh_password" in argv:
+        import importlib.util
+        if not importlib.util.find_spec("paramiko"):
+            print("skipped   ssh_password needs Paramiko 5.1.0 in a test virtualenv")
+            argv.remove("ssh_password")
+            if not ({f.__name__ for f in PARTS} | {"upgrade", "chat_apk", "composition", "ssh_four"}).intersection(argv):
+                return 0
     if "--serial" not in argv:
         one()
     rigs.turn("phone.py " + " ".join(argv))
     rigs.tidy()
     take = lambda flag: argv.pop(argv.index(flag) + 1) if flag in argv else None
+    next_apk = take("--next-apk")
     serial, avd, apk = take("--serial"), take("--avd"), take("--apk")
     want = [a for a in argv if not a.startswith("--")]
     apk = pathlib.Path(apk or HERE.parent / "android/baude.apk")
@@ -1978,19 +3094,40 @@ def main(argv):
     bad, p, began = 0, None, time.time()
     try:
         if not serial:
-            serial = boot(avd or ("blood-chats" if rigs.MAC else room() or apart()))
+            serial = boot(avd or ("blood-chats" if rigs.MAC else room() or apart()), "--software-gpu" in argv)
         rig.up(owner=os.getpid())
         put = run(ADB, "-s", serial, "install", "-r", apk)
         if put.returncode:
             sys.exit("the app can't be installed: " + (put.stdout + put.stderr)[-600:])
         print(f"          the phone is up and the app is on it, {time.time() - began:.0f} s in", flush=True)
         try:
+            if want == ["ssh_offline_answers"]:
+                p = Phone(rig, serial, sign_in=False)
+                ssh_offline_answers(p)
+                return 0
+            if want == ["cold_starts"]:
+                p = Phone(rig, serial, sign_in=False)
+                return cold_starts(p)
+            if want == ["ssh_edge"]:
+                ssh_edge(Phone(rig, serial, sign_in=False))
+                print("passed    ssh_edge")
+                return 0
+            if want == ["ssh_notifications"]:
+                ssh_notifications(Phone(rig, serial, sign_in=False))
+                print("passed    ssh_notifications")
+                return 0
+            if want == ["kotlin"]:
+                kotlin(Phone(rig, serial, sign_in=False))
+                print("passed    kotlin")
+                return 0
             p = Phone(rig, serial)
+            p.next_apk = next_apk
         except Wrong as e:
-            print(f"failed    signing in: {str(e)[:700]}", flush=True)
+            step = "ssh_offline_answers" if want == ["ssh_offline_answers"] else "signing in"
+            print(f"failed    {step}: {str(e)[:700]}", flush=True)
             kept(serial)
             return 1
-        for part in PARTS:
+        for part in PARTS + [upgrade, chat_apk, composition, ssh_four, ssh_password, scroll_rate, drag_rows, drag_thumb, butterbench] if want else PARTS:
             if want and part.__name__ not in want:
                 continue
             at = time.time()
@@ -2032,6 +3169,36 @@ def main(argv):
                 rigs.end({pid: born for pid, (born, _) in rigs.marked(f"ANDROID_AVD_HOME={OWN}").items()})
                 shutil.rmtree(OWN, ignore_errors=True)
     return 1 if bad else 0
+
+
+def meta_on_road(p):
+    "At Android's largest font Meta keeps a long draft and a tappable Send when turned with the keyboard up"
+    try:
+        p.sh("settings put system font_scale 2.0; settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        time.sleep(3)
+        p.press(p.until(lambda f: f.find("=Meta"), "Meta on Home"))
+        p.until(lambda f: f.find("=Rotate"), "Meta's page")
+        p.press(p.box)
+        words = "Check the clock before the crossing " * 7 + "at noon"
+        p.type(words)
+        p.until(lambda f: _in_box(f, words), "the full draft upright", 12)
+        p.shot("phone-meta-large.png")
+        p.sh("settings put system user_rotation 1")
+        time.sleep(4)
+        p.until(lambda f: _in_box(f, words), "the draft sideways", 10)
+        _keyboard(p, True, "Meta turned")
+        p.shot("phone-meta-side.png")
+        send = p.until(lambda f: f.find("=Send"), "Send above the keyboard", 8)
+        p.press(send)
+        p.until(lambda f: any(c.role == "field" for c in f.controls) and not _in_box(f, words), "the draft sent by tapping Send", 12)
+        if _up(p):
+            p.key("back")
+        p.until(lambda f: f.find("=Rotate") and "short answer" in f.all, "the reply and status once the keyboard closes", 30)
+    finally:
+        p.sh("settings put system user_rotation 0; settings put system accelerometer_rotation 1; settings put system font_scale 1.0")
+        time.sleep(3)
+
+PARTS.extend([meta_on_road, ssh_edge])
 
 
 if __name__ == "__main__":

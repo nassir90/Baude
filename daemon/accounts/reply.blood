@@ -133,12 +133,15 @@ priv fn as_they_are(h: daemon.Host) -> Vec<(str, str)> needs { daemon.Here } {
     out.push(("auto_resume", daemon.quoted_all(k.resumes)))
     let last = daemon.Fields.new()
     let keys = h.accounts.usage.keys()
+    for key in h.accounts.seen.keys.keys() {
+        if !h.accounts.usage.contains_str(key) { keys.push(key.clone()) }
+    }
     keys.sort()
     for key in keys {
-        let .Some(r) = h.accounts.usage.get_view_str(key) else { continue }
+        let .Some(r) = latest_limits(h, key) else { continue }
         let f = daemon.Fields.new()
-        f.raw("usage", limits_json(r.limits))
-        f.int("read", r.read.round_ties_even().to_i64())
+        f.raw("usage", limits_json(r.0))
+        f.int("read", r.1.round_ties_even().to_i64())
         last.raw(key, f.finish())
     }
     out.push(("last_usage", last.finish()))

@@ -1242,12 +1242,23 @@ pub fn SideQuestions.replied(mut s: SideQuestions, r: Reply) -> Did {
         s.chats.insert(chat.clone(), move c)
         return did
     }
-    if why == "" { return Did.none() }
+    if why == "" && !what.starts_with("side-back-") { return Did.none() }
     let c = s.chat(chat)
     let did = Did.none()
     if c.list.find_index(|q| q.key == key) is .Some(i) {
         if what == "side-revert" { did = c.list[i].not_reverted(why) }
-        else if what == "side-back" { c.list[i].session = ""; if c.list[i].busy { c.list[i].fail("") } }
+        else if what == "side-back-${c.list[i].asks.len()}" && r.op != "lost" {
+            if why != "" { c.list[i].session = ""; if c.list[i].busy { c.list[i].fail("") } }
+            else if c.list[i].busy {
+                // A live attach replays only the message still being written. If the
+                // result went by while away, keep the prefix and allow another ask.
+                let now = wire.Attached.read(std.json.Cursor.new(r.body)).session
+                if now.id == c.list[i].session && (now.state is .Idle | .Stopped) {
+                    if c.list[i].stopped { c.list[i].thread.idle(); c.list[i].busy = false }
+                    else { c.list[i].fail("") }
+                }
+            }
+        }
         else if what == "side-said" && r.op != "lost" { c.list[i].fail(why); did = Did.told(words.side_questions.not_asked(why)) }
     }
     s.chats.insert(chat.clone(), move c)
@@ -1332,13 +1343,13 @@ fn SideQuestion.take(mut q: SideQuestion, chat: Item, m: std.json.Cursor) -> Did
     Did.one(chat.host, "side-usage:", side_control(q.session, "side-usage-${q.key}-${q.answers}", "get_context_usage"))
 }
 
-/// A host has just listed its chats, as it does each time it's reached: those of its side questions are taken up again.
+/// A host was reached again: attach to its side questions too.
 /// Their hosts keep them a while with nobody there; one that's gone starts again with the next follow-up.
 pub fn SideQuestions.reached(mut s: SideQuestions, host: str) -> Did {
     let did = Did.none()
     s.chats.for_each(|chat, x| {
         if chat.host != host { return }
-        for q in x.list { if q.session != "" { did.ask.push(Request { host: host.clone(), tag: "side-back:${chat.id}\n${q.key}", body: wire.Attach { session: q.session.clone(), live: .Some(true) }.write() }) } }
+        for q in x.list { if q.session != "" { did.ask.push(Request { host: host.clone(), tag: "side-back-${q.asks.len()}:${chat.id}\n${q.key}", body: wire.Attach { session: q.session.clone(), live: .Some(true) }.write() }) } }
     })
     did
 }

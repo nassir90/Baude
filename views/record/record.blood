@@ -707,6 +707,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if ev is .In(e) { if answered(mut s, at, e) { return }; s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, e.time_ns) }
             if ev is .In(e) { if e.kind is .Blur { s.seats[k].record.pressed_off = true; s.touch(.Record); return }; if e.kind is .Focus { s.seats[k].record.pressed_off = false; let w = s.window(at); s.windows[w].side_keys = false } }
             if ev is .In(e) { hover_name(mut s, at, e) }
+            if ev is .Table(i, e) { hover_name(mut s, at, e, .Some(i)) }
             if ev is .In(e) { if org_key(mut s, at, e, mut cmds) { return }; before_names(mut s, k, e) }
             let was = s.seats[k].record.sheet.e.text.len
             let typed = if ev is .In(e) { !(e.kind is .Blur | .Move) } else { false }

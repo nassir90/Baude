@@ -117,7 +117,7 @@ def title_stands_at_start(p):
         p.again()
         try: p.rest(2)
         finally: p.rig.link("near", "ok")
-        at = [(l.rect.x, [t.text for t in f.lines if t.rect.bottom < 46]) for f in list(p.frames) for l in f.lines if l.rect.bottom < 46 and l.rect.x > 150 and l.text[:4] == name[:4]]
+        at = [(l.rect.x, [t.text for t in f.lines if t.rect.bottom < 46]) for f in list(p.frames) for l in f.lines if l.rect.bottom < 46 and l.rect.x > 150 and len(l.text) > 1 and name.startswith(l.text.rstrip("… "))]
         expect(len(at) > 1, f"its name wasn't seen ({link})")
         xs = [x for x, _ in at]
         expect(max(xs) - min(xs) < 1, f"the link {link}, its name went from {xs[0]} to {xs[-1]} over {len(xs)} frames")
@@ -1192,13 +1192,22 @@ def refused_said(p):
 
 @check("frame", own=True, ways=(DARK,), s=60)
 def menu_rows_hold(p):
-    "As the usage in the main menu is told, no row under it moves: what's pressed is the row that was aimed at"
+    "As the usage in the main menu is told, no row under it moves from beneath the pointer; off it, the usage takes the room it needs and no more"
     import os, signal
-    p.mine()
+    from checks.accounts import under_limits
+    chat = p.mine()
     here = p.rig.env("workshop")
-    # (it can't be read: one line of words, where two limits were waited for)
-    at = pathlib.Path(here.get("CLAUDE_CONFIG_DIR") or here["HOME"] + "/.claude") / "no_usage"
-    at.write_text("true")
+    p.press(p.any("open-menu", "=Menu", "Main menu"))
+    p.until(lambda f: len(under_limits(f)[1]) == 2, "its two limits", 10)
+    p.key("esc")
+    p.rest(1)
+    p.quit()
+    # (it can't be read now: one line of words, where two limits were; its host is another, that hasn't read it)
+    (pathlib.Path(here.get("CLAUDE_CONFIG_DIR") or here["HOME"] + "/.claude") / "no_usage").write_text("true")
+    p.rig.bounce("workshop", 0.2)
+    p.start()
+    p.go_to(chat)
+    p.rest(1)
     pid = p.rig.d["pids"]["workshop"][0]
     os.kill(pid, signal.SIGSTOP)
     try:
@@ -1207,16 +1216,20 @@ def menu_rows_hold(p):
         p.settle(0.4, 4)
         at = lambda f: {n: round(f.find(n, kind="text").rect.y) for n in ("Copy Transcript for an Issue", "Settings", "Mesh", "Send Feedback")}
         was = at(p.now)
+        p.hover(p.see("Mesh", kind="text"))
         w = p.watch()
     finally:
         os.kill(pid, signal.SIGCONT)
     p.rest(3 * rigs.longer())
     frames = [f for f in w.stop().frames if f.find("Mesh")]
-    p.show("Usage unavailable for this sign-in", 10)
-    p.shot("menu-rows-hold.png")
-    expect(len(frames) > 0, "nothing was drawn as the usage came")
     moved = next((at(f) for f in frames if at(f) != was), None)
     expect(not moved, f"rows moved: {was} -> {moved}")
+    p.hover(p.see("Copy Transcript for an Issue", kind="text"))
+    said = p.see("Usage unavailable for this sign-in", 5)
+    p.settle(0.3, 3)
+    p.shot("menu-rows-hold.png")
+    gap = p.now.find("Settings", kind="text").rect.y - p.now.find("Usage unavailable for this sign-in").rect.bottom
+    expect(gap < 40, f"{gap} points are left empty under it")
 
 
 @check("4-97", "6-298", "P793-1", own=True, ways=(DARK,), s=150)

@@ -154,18 +154,23 @@ fn shots_of(mut s: views.Model, q: wire.QueuedMessage) -> Vec<client.Picture> {
 /// A side question's thread is as tall as what's in it, so how much code is in sight at once isn't its room's to say.
 const THREAD: f32 = 560.0
 
+fn sending_line(app: client.App, m: client.Outgoing, name: str) -> str {
+    let progress = app.sending_said(m.id)
+    if progress != "" { progress } else if !m.unsure { "" } else if app.there(m.host) || m.at is .Has { words.unanswered.slow(name) } else { words.unanswered.lost(name) }
+}
+
 /// Everything round the talk its rows need.
 fn gather(mut s: views.Model, at: views.At, h: f32) -> Around {
     let i = s.seat(at)
     let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
-    let x = Around { full: s.app.prefs.flag(.FullWidth), wrap: s.app.prefs.flag_or(.CodeWrap, !s.look.touch), most: most_of(if at.pane >= views.work.THREADS { std.num.max<f32>(h, THREAD) } else { h }), listings: s.app.listings, phone: s.windows[s.window(at)].narrow() }
+    let x = Around { touch: s.look.touch, full: s.app.prefs.flag(.FullWidth), wrap: s.app.prefs.flag_or(.CodeWrap, !s.look.touch), most: most_of(if at.pane >= views.work.THREADS { std.num.max<f32>(h, THREAD) } else { h }), listings: s.app.listings, phone: s.windows[s.window(at)].narrow() }
     if s.seats[i].chat.area is .Record { x.full = s.areas.record.store.full_width; x.prose = true; return move x }
     let me = client.Item.of(host, chat)
     let from = s.seats[i].chat.from.clone()
     let name = if s.app.host_at(host) is .Some(k) { s.app.hosts[k].called() } else { host.clone() }
     for k in s.app.outgoing(host, chat, from) {
         let m = s.app.outbox.sends[k]
-        let g = Going { id: m.id.clone(), text: client.unindexed(m.shown()), unsure: if s.app.sending_said(m.id) != "" { s.app.sending_said(m.id) } else if !m.unsure { "" } else if s.app.there(m.host) || m.at is .Has { words.unanswered.slow(name) } else { words.unanswered.lost(name) } }
+        let g = Going { id: m.id.clone(), text: client.unindexed(m.shown()), unsure: sending_line(s.app, m, name) }
         for n in 0..m.files.len() {
             if !m.files[n].media_type.starts_with("image/") { continue }
             let key = sent_key(m.id, n)
@@ -190,7 +195,10 @@ fn gather(mut s: views.Model, at: views.At, h: f32) -> Around {
     x.starter = s.app.starter(host, chat)
     if x.you != "" { for q in x.queued { if s.app.other_than_you(host, chat, q.id, "") == "" { x.sent.push(q.id.clone()) } } }
     for h in s.app.hosts { for o in h.info.mesh.operators { if o.id != x.you && !x.others.any(|p| p.key == o.id) { x.others.push(s.someone(o.id)) } } }
-    for q in x.queued { x.shots.push(shots_of(mut s, q)) }
+    for q in x.queued {
+        x.shots.push(shots_of(mut s, q))
+        x.pending.push(if s.app.outbox.sends.find_index(|m| m.id == q.id) is .Some(k) { sending_line(s.app, s.app.outbox.sends[k], name) } else { "" })
+    }
     let asks: Vec<wire.Ask> = []
     if s.app.session(host, chat) is .Some(c) {
         asks = s.areas.chat.asks.waiting(me, c.asks)
@@ -267,7 +275,7 @@ fn tail_of(x: Around) -> Vec<Cell> {
     let out: Vec<Cell> = []
     if x.login is .Some(k) { out.push(Cell { key: TAIL | (hashed("sign in") >> 4), kind: .Login, stamp: mixed(login_mark(k), bit(x.first_time)) }) }
     for k in 0..x.sends.len() { out.push(Cell { key: TAIL | (hashed(x.sends[k].id) >> 4), kind: .Sending, piece: k, stamp: mixed(mixed(hashed(x.sends[k].unsure), hashed(x.sends[k].text)), k) }) }
-    for k in 0..x.queued.len() { out.push(Cell { key: TAIL | (hashed(x.queued[k].id) >> 4), kind: .Queued, piece: k, stamp: mixed(hashed(x.queued[k].text), (k * 16 + if k < x.shots.len() { x.shots[k].len() } else { 0 }) * 2 + bit(x.asleep)) }) }
+    for k in 0..x.queued.len() { out.push(Cell { key: TAIL | (hashed(x.queued[k].id) >> 4), kind: .Queued, piece: k, stamp: mixed(mixed(hashed(x.queued[k].text), hashed(x.pending[k])), (k * 16 + if k < x.shots.len() { x.shots[k].len() } else { 0 }) * 2 + bit(x.asleep)) }) }
     for k in 0..x.held.len() { out.push(Cell { key: TAIL | (hashed(x.held[k].id) >> 4), kind: .Held, piece: k, stamp: mixed(hashed(x.held[k].id), k) }) }
     for k in 0..x.ends.len() { out.push(Cell { key: TAIL | (hashed("end ${x.ends[k].button}") >> 4), kind: .End, piece: k, stamp: mixed(hashed(x.ends[k].said), k * 2 + bit(x.ends[k].busy)) }) }
     out
@@ -277,7 +285,7 @@ fn tail_of(x: Around) -> Vec<Cell> {
 fn Around.stamp(x: Around) -> u64 { x.seal }
 
 fn sealed(x: Around) -> u64 {
-    let m = mixed(bit(x.wrap) + bit(x.whole) * 2 + bit(x.claude) * 4 + bit(x.reverts) * 8 + bit(x.phone) * 16, x.most.to_u64())
+    let m = mixed(bit(x.wrap) + bit(x.whole) * 2 + bit(x.claude) * 4 + bit(x.reverts) * 8 + bit(x.phone) * 16 + bit(x.touch) * 32, x.most.to_u64())
     m = mixed(m, x.agents.len() * 1000 + x.moving.len())
     for f in x.brought { m = mixed(m, f.how()) }
     for a in x.changes { m = mixed(m, bit(a.kept) + bit(a.undone) * 2 + 1) }
@@ -295,6 +303,9 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     look_now(mut s)
     names_near(mut s, i)
     pills_after(mut s, i)
+    // (each step of a part on its way is drawn: once for the frame's own time, however often this is asked in it)
+    let steps = s.seats[i].chat.folding.len() > 0 && s.seats[i].chat.clock != t_ns
+    if fold_on(mut s.seats[i].chat, t_ns) { s.seats[i].chat.turn += 1 }
     let now = mark(s, s.seats[i].chat, room.h)
     let changed = false
     let talk = s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat)
@@ -303,6 +314,7 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
         let x = gather(mut s, at, room.h)
         x.seal = sealed(x)
         let want = if talk is .Some(t) { listed(s.app.talks[t].talk, s.app.hidden_from(s.seats[i].chat.host, s.seats[i].chat.chat), s.seats[i].chat, x, tail_of(x)) } else { tail_of(x) }
+        still_open(s.seats[i].chat, mut want)
         if s.seats[i].chat.around.seal != x.seal { s.seats[i].chat.page.stale() }
         s.seats[i].chat.around = move x
         let empty = s.seats[i].chat.cells.len() == 0
@@ -333,7 +345,7 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     s.seats[i].chat.names = move names
     s.seats[i].chat.more = move more
     own_ready(mut s, i, l)
-    changed
+    changed || steps
 }
 
 /// What's selected on it goes on the clipboard. False when nothing is.

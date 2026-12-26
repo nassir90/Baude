@@ -694,3 +694,79 @@ test "a question waiting as the chat's opened is there whole, and one asked sinc
     a.line("here", "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":{\"type\":\"control_request\",\"request_id\":\"q2\",\"request\":{\"input\":{\"b\":3}}}}")
     assert a.asked_whole("here", "s2", "q2") == .Some("{\"b\":3}")
 }
+
+test "killed before started: one start key, both messages and the picture survive repeated restores" {
+    let a = joined()
+    let one = a.start_chat("here", "box", wire.Start { cwd: .Some("/home/sam") }, "first", [client.Attachment { name: "lamp.png", media_type: "image/png", data: "QQ==" }])
+    let two = a.start_chat("here", "box", wire.Start {}, "second", [])
+    let key = client.text_at(std.json.Cursor.new(last(a)), "start_key")
+    let b = joined()
+    b.resend(a.unsent())
+    let c = joined()
+    c.resend(b.unsent())
+    c.resend(b.unsent())
+    let start = last(c)
+    assert key != "" && client.text_at(std.json.Cursor.new(start), "start_key") == key && start.contains("/home/sam")
+    assert c.outbox.starts.len() == 1 && c.outgoing("here", "", "box").len() == 2
+    c.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"n1\"}}")
+    assert last(c).contains(one) && last(c).contains("lamp.png") && last(c).contains("QQ==")
+    assert !c.unsent().contains("start_key")
+    c.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(c))}}")
+    assert last(c).contains(two) && last(c).contains("\"op\":\"queue\"")
+}
+
+test "the first message waits for its own write and comes back intact on a failed write" {
+    let a = joined()
+    let before = a.out.len()
+    let id = a.start_chat("here", "box", wire.Start {}, "first", [client.Attachment { name: "paper.pdf", media_type: "application/pdf", data: "QQ==" }], false, true)
+    a.start_saved("older", "")
+    assert a.out.len() == before && a.unsent().contains(id)
+    a.start_saved(id, "full")
+    assert a.outbox.starts.len() == 0 && a.outbox.returned[0].files[0].name == "paper.pdf"
+    let next = a.start_chat("here", "box", wire.Start {}, "again", [], false, true)
+    a.start_saved(next, "")
+    let count = a.out.len()
+    a.start_saved(next, "")
+    assert count == a.out.len() && last(a).contains("start_key")
+}
+
+test "Send now before the queue answer survives quitting and sends through the original id" {
+    let a = joined()
+    let id = a.send_to("here", "s2", "Take this first", [])
+    a.send_now("here", "s2", id)
+    let b = joined()
+    once(mut b)
+    b.resend(a.unsent())
+    let sent = last(b)
+    assert sent.contains(id) && sent.contains("\"op\":\"queue\"")
+    b.line("here", "{\"op\":\"queue\",\"req\":${req_of(sent)},\"session\":\"s2\",\"queue\":{\"turns\":[{\"id\":\"${id}\",\"text\":\"Take this first\"}],\"rev\":1}}")
+    assert last(b).contains("\"upto\":\"${id}\"")
+}
+
+test "editing a host queue while offline cannot leave a second copy in the box" {
+    let a = two_queued()
+    a.closed("here", "gone")
+    a.take_back("here", "s2", "q1")
+    assert a.queue_of("here", "s2").len() == 2
+    assert a.outbox.returned.is_empty()
+    assert !a.outbox.told.is_empty()
+}
+
+test "cancel after losing a queue answer survives quitting and another cut during removal" {
+    let a = joined()
+    once(mut a)
+    let id = a.send_to("here", "s2", "No longer needed", [])
+    a.closed("here", "gone")
+    a.cancel_send(id)
+    assert a.outbox.returned[0].text == "No longer needed"
+    let b = joined()
+    b.resend(a.unsent())
+    assert last(b).contains("\"drop\":[\"${id}\"]")
+    b.closed("here", "gone")
+    let c = joined()
+    c.resend(b.unsent())
+    let drop = last(c)
+    assert drop.contains("\"drop\":[\"${id}\"]")
+    c.line("here", "{\"op\":\"queue\",\"req\":${req_of(drop)},\"session\":\"s2\",\"queue\":{\"turns\":[],\"rev\":2}}")
+    assert !c.unsent().contains(id)
+}

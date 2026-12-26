@@ -107,7 +107,7 @@ fn follow(mut s: views.Model, at: views.At) {
     }
     if target != s.seats[i].git.view.target { s.seats[i].git.find.set(""); s.seats[i].git.view.show(target) }
     if went != "" { s.seats[i].git.view.went_on(went) }
-    if s.seats[i].git.lost { if s.seats[i].git.view.target is .Some(t) { if s.app.there(t.host) { s.seats[i].git.lost = false; s.seats[i].git.view.load() } } }
+    if s.seats[i].git.lost { if s.seats[i].git.view.target is .Some(t) { if s.app.there(t.host) { s.seats[i].git.lost = false; s.seats[i].git.view.reconnected() } } }
     send(mut s, at)
 }
 

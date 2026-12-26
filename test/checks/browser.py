@@ -891,6 +891,7 @@ def glow_keeps_to_it(p):
 @check("4-102", "5-91", ways=(DARK,), web=True, own=True, s=60)
 def tabs_at_once(p):
     "A tab picked is lit at once and its page soon after, though another's still loading; one that can't be drawn leaves the bar and the others working"
+    p.resize(1700, 860)                   # (where the three have room: a tab's 120 at least, and a bar they don't fit in goes along to the one in front)
     panel = panel_of(p)
     open_page(p, panel, "http://127.0.0.1/harbour")
     drawn(p, panel)
@@ -1052,3 +1053,27 @@ def streams_while_shown(p):
     drawn(p, panel)
     p.key("ctrl+opt+b")
     p.until(lambda f: to(0), "the stream ended with the panel shut", 8)
+
+@check("D-26", own=True, app="emission", s=70)
+def emission_menu_edges(p):
+    "Emission's menu stays inside the window, closes by its button and Escape, and keeps unavailable actions visible"
+    p.resize(800, 600)
+    p.settle(0.4, 5)
+    b = p.see("=Menu", kind="control").rect
+    for how in ("button", "escape"):
+        p.press((b.cx,b.cy))
+        p.see("New Private Window")
+        p.settle(0.3, 5)
+        for label in ("New Window", "Reopen Closed Tab"):
+            r = p.see("="+label).rect
+            expect(r.x >= 0 and r.right <= p.now.size[0] and r.y >= 0 and r.bottom <= p.now.size[1], f"{label} is clipped at {r}")
+        p.scroll(p.see("New Private Window"), 2000)
+        p.settle(0.4, 5)
+        last = p.see("=Print…", kind="text")
+        expect(last.seen.h >= last.rect.h - 1 and last.rect.bottom <= p.now.size[1], f"Print clipped after scrolling at {last.rect}")
+        p.shot(f"own-menu-{p.name}.png")
+        if how == "button": p.press((b.cx,b.cy))
+        else: p.key("esc")
+        p.gone("New Private Window")
+        p.rest(0.4)
+        expect(not p.now.has("New Private Window"), "Emission's menu reopened")

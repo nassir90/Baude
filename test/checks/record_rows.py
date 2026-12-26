@@ -159,11 +159,10 @@ def menu_views(p):
     p.see("=Notebooks", 4)
     side_box(p)
     kept = lambda: json.loads((p.rig.root / "apps" / p.name / "app/settings.json").read_text()).get("code_wrap")
-    was = bool(kept()) if (p.rig.root / "apps" / p.name / "app/settings.json").exists() else False
     main_menu(p, "Wrap long lines")
-    until_disk(p, lambda: bool(kept()) != was, "that they're wrapped")
+    until_disk(p, lambda: kept() is False, "wrapping switched off from its desktop default")
     main_menu(p, "Wrap long lines")
-    until_disk(p, lambda: bool(kept()) == was, "that they aren't")
+    until_disk(p, lambda: kept() is True, "wrapping switched back on")
     main_menu(p, "Ongoing Feedback")
     p.see("Nothing ongoing", 6)
     tabs = lambda: sum(c.role == "tab" or "Feedback" in tidy(c.name or "") for c in p.now.controls if front(p).holds(c.rect.cx, c.rect.cy) and "Feedback" in f"{c.name} {c.value}")

@@ -431,3 +431,47 @@ def feedback_linked(p):
     p.press(word_at(p, "numbers"))
     p.see("Bigger, please.", 15)
     expect(len(p.opened()) == had + 2, f"it was opened elsewhere too: {p.opened()[had:]}")
+
+@check("7-17", "7-19", own=True, s=120)
+def feedback_shape(p):
+    "Send Feedback has one rounded card. Its note wraps, grows through eighteen lines and then scrolls."
+    p.resize(1050, 1000)
+    opened(p)
+    p.settle(0.4, 6)
+    def field():
+        expect(p.now.field, "note does not have the keyboard")
+        return p.now.field.rect
+    empty = field()
+    get = p.pixels()
+    card = min((Rect(*q[:4]) for q in p.now.raw["fill"]
+                if q[0] <= empty.x and q[0]+q[2] >= empty.right - 2 and abs(q[1]-empty.y) <= 2 and q[3] > empty.h),
+               key=lambda r: r.w*r.h)
+    p.shot(f"feedback-empty-{p.name}.png")
+    for x, dx in ((card.x, 1), (card.right, -1)):
+        for y, dy in ((card.y, 1), (card.bottom, -1)):
+            outside, corner, inside = [get(x+dx*d, y+dy*d) for d in (-3, 1.5, 9)]
+            expect(corner == outside and inside != outside, f"at {x},{y} outside {outside}, corner {corner}, inside {inside}")
+    p.type("First lantern " + "under the bridge " * 17 + "last lantern")
+    p.see("last lantern")
+    p.settle(0.3, 4)
+    first, last = p.see("First lantern", kind="text").rect, p.see("last lantern", kind="text").rect
+    expect(last.y > first.y and first.x >= field().x and last.right <= field().right + 1, f"no wrap inside {field()}: {first}, {last}")
+    for i in range(5):
+        p.key("enter")
+        p.type(f"More light {i}")
+    p.settle(0.4, 5)
+    expect(field().h > empty.h and p.now.has("First lantern") and p.now.has("More light 4"), "the note did not grow with the words")
+    p.shot(f"feedback-grown-{p.name}.png")
+    p.key("cmd+a")
+    p.type("Start here")
+    for i in range(17):
+        p.key("enter")
+        p.type(f"Row {i}")
+    p.settle(0.4, 5)
+    full = field()
+    top = p.see("Start here", kind="text").rect
+    expect(top.y >= full.y and p.see("Row 16", kind="text").rect.bottom <= full.bottom, "eighteen lines do not fit")
+    p.key("enter")
+    p.type("Past the end")
+    p.settle(0.4, 5)
+    expect(abs(field().h - full.h) < 1 and p.see("Past the end", kind="text").rect.bottom <= full.bottom and p.see("Row 0", kind="text").rect.y <= top.y + 3, "the nineteenth line did not scroll the note")

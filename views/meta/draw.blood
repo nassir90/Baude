@@ -31,21 +31,43 @@ fn corner_w(s: views.Model, at: views.At) -> f32 {
     (std.num.max<f32>(n, 1.0) + 1.0) * (BUTTON + INSET) + INSET + if c.chip { views.voice.CHIP } else { 0.0 }
 }
 
-fn shape(l: look.Look, width: f32, corner: f32) -> kit.edit.Shape {
+/// With only one line left, keep it beside the buttons even when the draft scrolls.
+fn beside_buttons(l: look.Look, limit: f32) -> bool {
+    limit > 0.0 && limit < std.num.max<f32>(15.0 * l.text, BUTTON) + BUTTON + INSET * 3.0
+}
+
+/// The status row returns when the keyboard leaves enough room for both it and a line.
+fn status_height(l: look.Look, height: f32) -> f32 {
+    let line = std.num.max<f32>(15.0 * l.text, BUTTON) + INSET * 2.0
+    if l.touch && height < TOP + line + 2.0 + STATUS { 0.0 } else { STATUS }
+}
+
+/// On its side the keyboard may leave less than ten rows for the entire page.
+/// Keep the corner and the status line in reach and scroll the draft inside the box.
+fn box_limit(s: views.Model, at: views.At, height: f32) -> f32 {
+    if !s.look.touch || s.record || height <= 0.0 { return MOST * 2.0 }
+    let (note, _) = s.app.meta_over_box()
+    let fixed = TOP + status_height(s.look, height) + 2.0 + views.palette.find_height(s, at) + bar_h(s) + if note != "" { s.look.line(CAPTION) + 4.0 } else { 0.0 }
+    std.num.max<f32>(height - fixed, BUTTON + INSET * 2.0)
+}
+
+fn shape(l: look.Look, width: f32, corner: f32, limit: f32) -> kit.edit.Shape {
     let line = 15.0 * l.text
     kit.edit.Shape {
         width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(on_view(l, l.c.meta_composer)), pad_x: 6.0, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
-        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: MOST
-        corner_w: corner, corner_h: BUTTON + INSET
+        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: if limit > 0.0 { std.num.min<f32>(MOST, limit) } else { MOST }, rows: if limit > 0.0 && limit < MOST * 2.0 { 0 } else { 10 }
+        corner_w: if beside_buttons(l, limit) { 0.0 } else { corner }, corner_h: BUTTON + INSET
     }
 }
 
 fn card_w(room: f32) -> f32 { std.num.max<f32>(room - SIDE * 2.0, 80.0) }
 
 /// Laid out at this width, where the room has just changed. A call's words are shown where nothing's typed, as quiet as a hint.
-fn laid(s: views.Model, at: views.At, width: f32) -> kit.Edit {
+fn laid(s: views.Model, at: views.At, width: f32, limit: f32 = 0.0) -> kit.Edit {
     let e = s.areas.meta.edit.clone()
-    let want = shape(s.look, width, corner_w(s, at))
+    let corner = corner_w(s, at)
+    let room = if beside_buttons(s.look, limit) { std.num.max<f32>(width - corner, 40.0) } else { width }
+    let want = shape(s.look, room, corner, limit)
     let said = if e.empty() { views.voice.caption(s, at, .Meta) } else { "" }
     if said != "" { e.set(said); want.color = .Some(on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
     if said != "" || e.shape != want { e.shape = want; e.fit(s.look) }
@@ -57,23 +79,28 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
     if page.what == "shell" { draw_shell(s, at, room, mut v); return }
     let l = s.look
     let m = s.app.meta
-    let e = laid(s, at, card_w(room.w) - 2.0 - MARK)
+    let limit = box_limit(s, at, room.h)
+    let e = laid(s, at, card_w(room.w) - 2.0 - MARK, limit)
     let tall = e.height()
     let small = l.line(CAPTION)
     let over = if s.record { views.record.over_box_tall(s) } else { 0.0 }
     // (a passage that's quoted stands in the box, over the words)
     let quote = if s.record { views.record.quote_tall(s, card_w(room.w)) } else { 0.0 }
-    let up = forms_h(s, card_w(room.w), room.h * 0.6)
+    // The form and results scroll separately but share what remains above the draft.
+    let spare = if l.touch && !s.record { std.num.max<f32>(limit - tall, 0.0) } else { room.h + 6.0 }
+    let up = forms_h(s, card_w(room.w), std.num.min<f32>(room.h * 0.6, spare))
+    let show = std.num.min<f32>(room.h * 0.4, std.num.max<f32>(spare - up - 6.0, 0.0))
     let (note, wrong) = s.app.meta_over_box()
-    let foot = TOP + over + up + results_h(s, room.h * 0.4, room.w - SIDE * 2.0) + bar_h(s) + quote + tall + 2.0 + STATUS + if note != "" { small + 4.0 } else { 0.0 }
+    let status_h = status_height(l, room.h)
+    let foot = TOP + over + up + results_h(s, show, room.w - SIDE * 2.0) + bar_h(s) + quote + tall + 2.0 + status_h + if note != "" { small + 4.0 } else { 0.0 }
     let find = views.palette.find_height(s, at)
     if find > 0.0 { views.palette.draw_find(s, at, room.w, mut v) }
     views.chat.transcript(s, at, m.host, m.chat, ui.Size { w: room.w, h: std.num.max<f32>(room.h - foot - find, 0.0) }, mut v)
     v.col("foot", ui.Box { h: .Fixed(foot) }) { mut v =>
         v.spacer("top", .Fill, .Fixed(TOP))
         if s.record { views.record.over_box(s, at, room.w, mut v) }
-        forms(s, at, card_w(room.w), room.h * 0.6, SIDE, mut v)
-        results(s, at, room.w - SIDE * 2.0, room.h * 0.4, SIDE, mut v)
+        forms(s, at, card_w(room.w), up, SIDE, mut v)
+        results(s, at, room.w - SIDE * 2.0, show, SIDE, mut v)
         bar(s, at, room.w, mut v)
         if note != "" {
             v.row("over", ui.Box { h: .Fixed(small + 4.0), pad: ui.Insets.xy(SIDE * 2.0, 0.0) }) { mut v =>
@@ -81,7 +108,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
             }
         }
         input(s, at, e, card_w(room.w), tall, SIDE, quote, mut v)
-        status(s, at, room.w, mut v)
+        if status_h > 0.0 { status(s, at, room.w, mut v) }
     }
 }
 
@@ -108,7 +135,7 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
                 let paper = on_view(l, l.c.meta_composer)
                 if views.voice.chip(s, at, .Meta) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
                 if c.send { button(s, at, false, mut v) }
-                if c.mic { views.voice.mic(s, at, .Meta, box_id(s, at), paper, true, if views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta) { "Turn microphone off" } else { "Start voice" }, mut v) }
+                if c.mic { views.voice.mic(s, at, .Meta, box_id(s, at), paper, true, if views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta) { "Turn microphone off" } else if views.voice.only_dictates(s, at, .Meta) { "Dictate" } else { "Start voice" }, mut v) }
                 if c.stops { button(s, at, true, mut v) }
             }
         }
@@ -185,6 +212,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             v.on_click(.In(at, .Meta(.Rotate)))
             v.text_box("text", turn, .Fixed(l.wide(turn, size) + 1.0), .Fixed(h), ink)
         }
+        kit.tip(l, s.kit, mut v, words.meta.rotate_tip())
         // (all three have their room, there or not, so nothing after them moves)
         let wide = std.f32.ceil(l.wide("•••", size)) + 1.0
         let at_work = working(s)
@@ -202,10 +230,15 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
         }
         let price = client.cost_text(spent, model)
         // (its name whole before the bar's as long as a chat's: the bar gives way down to its count)
-        let left = width - (SIDE + 2.0) * 2.0 - l.wide(turn, size) - 13.0 - wide - std.f32.ceil(l.wide(price, size)) - 1.0 - 48.0
+        let mark = look.Icon.named(client.model_icon(model, named))
+        let space = if mark is .None { 0.0 } else { kit.icon_size(l, 14.0) + 4.0 }
+        let left = width - space - (SIDE + 2.0) * 2.0 - l.wide(turn, size) - 13.0 - wide - std.f32.ceil(l.wide(price, size)) - 1.0 - 48.0
         let count = std.f32.ceil(l.wide(meter.said, size * 0.85)) + 12.0
         let bar = std.num.max<f32>(count, std.num.min<f32>(views.composer.METER, left - std.f32.ceil(l.wide(named, size)) - 1.0))
-        v.text_box("model", views.composer.cut_to(l, named, size, left - bar), .Fill, .Fixed(h), ink)
+        v.row("model", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 4.0 }) { mut v =>
+            if !(mark is .None) { kit.icon(l, mut v, "mark", mark, 14.0, dim) }
+            v.text_box("name", views.composer.cut_to(l, named, size, left - bar), .Fill, .Fixed(h), ink)
+        }
         v.row("cost", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v => v.text_box("text", price, .Fixed(std.f32.ceil(l.wide(price, size)) + 1.0), .Fixed(h), ink) }
         kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())
         // (as a chat's: the count in the bar)

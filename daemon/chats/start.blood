@@ -251,9 +251,13 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
     x.meta.mode = .Some(mode_of(runs, if asks { "plan" } else { start_mode(h, c, runs, lends, host_write, parent is .Some(_)) }))
     if parent is .Some(p) {
         for y in h.chats.all[p].meta.profiles { x.meta.profiles.push(Profile { program: y.program.clone(), account: y.account.clone() }) }
+        // (picked for it in the turn that starts this one; a fork's conversation is still with the one before)
+        if source is .None { if h.accounts.moving.get_cloned_str(h.chats.all[p].meta.id) is .Some(next) { x.meta.set_profile(program(h.chats.all[p].meta.model), next) } }
         if !ephemeral { x.meta.bot_of = passed_on(h, h.chats.all[p].meta) }
     }
-    if x.meta.profiles.len() == 0 { for p in ["antigravity", "claude", "codex"] { x.meta.set_profile(p, "") } }
+    // (Start.request.json: the chat's that starts it, else the host's default for that provider. The Rust host takes "", its
+    // program's own sign-in, and leaves the default to its apps to say)
+    if x.meta.profiles.len() == 0 { for p in ["antigravity", "claude", "codex"] { x.meta.set_profile(p, if parent is .None { h.accounts.store.selected(p) } else { "" }) } }
     if spawner is .Some(p) {
         if host_write {
             // (as anything it does that one could have done: BaudeInternal#636)

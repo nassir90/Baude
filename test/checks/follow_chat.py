@@ -10,6 +10,16 @@ from .terminal import prompt
 from .transcript import wrote, said
 
 
+def paste(p, text):
+    """Pasted into the box in hand, from a clipboard of the test's own."""
+    if hasattr(p, "verb"):
+        p.verb("call Clip " + json.dumps({"text": text}))
+        p.rest(0.3)
+        return p.key("cmd+v")
+    p.js("""(() => { const t = new DataTransfer(); t.setData('text/plain', %s);
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, bubbles: true, cancelable: true })) })()""" % json.dumps(text))
+
+
 @check("10-1", web=True, s=60)
 def card_goes_with_its_account(p):
     "A chat whose sign-in ran out is moved to a subscription that's signed in: its card goes at once with nothing sent, and is back as the chat is"
@@ -50,7 +60,7 @@ def each_message_once(p):
         p.rest(1)
         p.go_to(title)
         p.until(lambda f: f.has("Line 1499", p.pane), "its end", 15)
-        p.settle(0.6, 5)
+        p.settle(0.4, 5)      # (a page draws its caret going on and off, every half second)
         again = [w for w in words if p.now.has(w, p.pane)]
         expect(not again, f"drawn again under its last answer, opened for the {turn + 1}. time: {again}")
         p.shot(f"each-message-once-{turn}-{p.name}.png")
@@ -400,9 +410,7 @@ def marked_alike(p):
             expect(not seen, f"{what} shows its {mark!r}: {said[-160:]!r}")
         return {w: (round(x.size / plain, 2), x.face) for w, x in out.items()}
     def put(what):
-        p.verb("call Clip " + json.dumps({"text": WRITTEN}))
-        p.rest(0.3)
-        p.key("cmd+v")
+        paste(p, WRITTEN)
         p.until(lambda f: f.field and f.field.value.endswith("last line"), f"it's in the box of {what}", 4)
         got = looked(what, p.now.field.rect)
         p.key("cmd+up")
@@ -415,7 +423,9 @@ def marked_alike(p):
     p.done(20)
     p.settle(0.5, 5)
     where = Rect(p.pane.x, p.pane.y, p.pane.w, p.box.rect.y - p.pane.y)
-    sent = looked("sent", where)
+    # (from its first line, or as far up as it's in sight: what the chat had before has marks of its own)
+    top = next((l.rect.y for l in p.now.lines if l.rect.meets(where) and l.text.strip() == "Tower"), p.pane.y)
+    sent = looked("sent", Rect(where.x, top, where.w, p.box.rect.y - top))
     p.scroll(p.pane, -3000)
     sent = {**looked("sent-top", where, marks=False), **sent}
     expect(set(LOOKED) <= set(sent), f"not all of it was seen: {set(LOOKED) - set(sent)}")
@@ -606,3 +616,23 @@ def paused_in_the_light(p):
     p.shot(f"paused-light-{p.name}.png")
     p.press(p.need("Details"))
     p.see("Force Restart", 4)
+
+
+@check("10-12", web=True, s=60)
+def grows_as_drawn(p):
+    "The message box grows with what's typed till ten rows of it are in sight, as tall as they're drawn: with large headings it's taller than with plain lines, and then it scrolls"
+    p.mine()
+    p.press(p.box)
+    def tall(line):
+        p.key("cmd+a")
+        paste(p, "\n".join([line] * 20))
+        p.until(lambda f: p.box.value.count(line) > 9, "all of it in the box", 4)
+        p.settle(0.4, 4)
+        return p.box.rect.h
+    plain = tall("a plain line")
+    heads = tall("# A heading")
+    p.shot(f"grows-as-drawn-{p.name}.png")
+    expect(heads > plain * 1.15, f"{plain:.0f} with plain lines, {heads:.0f} with headings")
+    expect(heads < plain * 2.05, f"it's {heads:.0f} tall")
+    p.key("cmd+a")
+    p.key("backspace")

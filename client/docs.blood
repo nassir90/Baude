@@ -1015,11 +1015,11 @@ pub fn DocsState.away(mut s: DocsState, host: str) {
 }
 
 /// A host has just listed its chats, as it does each time it's reached: what's written and not saved goes, and pages that
-/// couldn't be read are read.
+/// couldn't be read are read; so is the one that's shown, for its Bot may have written in it while it couldn't say so.
 pub fn DocsState.listed(mut s: DocsState, hosts: Vec<Host>, host: str) -> Did {
     let did = Did.none()
     let again: Vec<(Item, str)> = []
-    s.books.for_each(|at, b| { if at.host == host { b.docs.for_each(|name, p| { if p.failed || !p.settled() && p.sending == 0 { again.push((at.clone(), name.clone())) } }) } })
+    s.books.for_each(|at, b| { if at.host == host { b.docs.for_each(|name, p| { if p.failed || p.sending == 0 && (!p.settled() || p.came && name == b.shown) { again.push((at.clone(), name.clone())) } }) } })
     for x in again {
         let .Some(b) = s.books.remove(x.0) else { continue }
         // (read first: what's there may have changed; what's written here is saved as that comes)
@@ -1162,9 +1162,8 @@ fn Notebook.saved(mut b: Notebook, hosts: Vec<Host>, name: str, n: str, r: Reply
     p.text = std.mem.take(mut p.sent)
     p.seen = std.mem.take(mut p.sent_seen)
     let wrote: Option<(str, str)> = .None
-    let c = std.json.Cursor.new(r.body)
     // (the move rejected: what was written goes in the page as it was, where it was)
-    if moved != "" && text_at(c, "text") == "" && text_at(c, "change") == "" { wrote = std.mem.take(mut p.owed) }  // (untyped: this app's own file, kept by the shell)
+    if moved != "" { let a = wire.BotDocsReply.read(std.json.Cursor.new(r.body)); if a.text == "" && a.change is .Unknown { wrote = std.mem.take(mut p.owed) } }
     p.take(r, mut did)
     if p.dirty { p.due = .Some(now) }
     b.docs.insert(name.clone(), move p)

@@ -262,11 +262,15 @@ def queued_look(p):
     expect(sent.words[0].size == q.words[0].size, "in another size")
     a, b = int(sent.words[0].ink[6:] or "ff", 16), int(q.words[0].ink[6:] or "ff", 16)
     expect(sent.words[0].ink != q.words[0].ink and b <= a, "it's no greyer than a sent one")
-    q, found = queued_over(p, "WORK 26", ("Delete this queued message", "window-close"), ("Send now", "go-up"), ("Edit:", "view-refresh"))
+    p.shot(f"queue-before-{p.name}.png")
+    q, found = queued_over(p, "WORK 26", ("Delete this queued message", "window-close"), ("Send now", "lucide-arrow-up"), ("Edit:", "view-refresh"))
+    hovered = p.now
+    p.shot(f"queue-hover-{p.name}.png")
     for c in found:
         expect(abs(c.rect.cy - q.rect.cy) <= 1.5, f"{c.name[:20]!r} is {c.rect.cy - q.rect.cy:+.1f} pt off the last line's middle")
     expect(found[0].rect.x < found[1].rect.x < found[2].rect.x < q.rect.x, "not ✕ ↑ ⟳, left of the message")
-    expect(not any("↑" in t.text for t in p.now.texts), "its arrow is a typed character")
+    expect(not any("↑" in t.text for t in hovered.texts), "its arrow is a typed character")
+    expect(any(t.icon == "lucide-arrow-up" and t.rect.meets(found[1].rect) for t in hovered.texts), "Send now needs the up arrow")
     for last in (False, False, True):           # (the reply coming in may move it from under the pointer)
         p.press(queued_over(p, "WORK 26", ("Edit:", "view-refresh"))[1][0])
         try:
@@ -684,7 +688,12 @@ def box_grows(p):
     heights.append(p.box.rect.h)
     steps = [round(b - a, 1) for a, b in zip(heights, heights[1:])]
     expect(all(s > 10 for s in steps), f"it grew by {steps}")
-    expect(max(steps[:4]) - min(steps[:4]) < 1, f"not by the same each time: {steps}")
+    # The second line puts the first above the 28-point buttons, reclaiming
+    # their width. Later lines each add just the line height (Composer.box).
+    line = steps[1]
+    extra = max(0, (28 - line) / 2)
+    expect(abs(steps[0] - line - extra) < 1, f"wrong clearance above the buttons: {steps}")
+    expect(max(steps[1:4]) - min(steps[1:4]) < 1, f"uneven line heights: {steps}")
     expect(abs(p.box.rect.bottom - low) < 1.5, "its foot moved")
     if p.now.has("first line"):
         w.stop().always("first line")
@@ -973,9 +982,22 @@ def taken_back(p):
         words = p.fresh("and that")
         p.say(words)
         p.until(lambda f: p.bubble(words, f), words)
-        q, (edit,) = queued_over(p, words, ("Edit:", "view-refresh"))
-        p.press(edit)
-        p.until(lambda f: words in p.box.value, f"round {n}: it back in the box")
+        # A new line of the streaming answer can move Edit between hover and
+        # mouse-down. Aim again only if the press missed the button.
+        for attempt in range(3):
+            q, (edit,) = queued_over(p, words, ("Edit:",))
+            start = len(p.did)
+            try:
+                p.press(edit)
+                p.until(lambda f: words in p.box.value, f"round {n}: it back in the box")
+                break
+            except Wrong:
+                if attempt == 2 or not p.bubble(words):
+                    raise
+                down = next((d for d in p.did[start:] if d["did"] in ("post 4", "mousePressed")), None)
+                frame = p.now if not down else next((f for f in reversed(p.frames) if f.n == down["n"]), None)
+                if frame is None or any(c.id == edit.id and c.seen.holds(*p.mouse) for c in frame.controls):
+                    raise
         p.rest(1)                               # (its host's own draft has come by now)
         expect(p.box.value == words, f"round {n}: the box has {p.box.value!r}")
         expect(not p.bubble(words), f"round {n}: it's still queued")
@@ -1284,9 +1306,8 @@ def queue_shared(p):
         for words in (gone, stays):
             p.say(words)
             q.until(lambda f: q.bubble(words, f), f"{words!r} in the other", 3)
-        b = q.bubble(gone)
-        q.hover(b)
-        q.press(q.any("Delete this queued message", inside=Rect(q.edge, b.rect.y - 30, 2000, b.rect.h + 60)))
+        _, (delete,) = queued_over(q, gone, ("Delete this queued message",))
+        q.press(delete)
         p.until(lambda f: not p.bubble(gone, f), "it's taken back here too", 3)
         expect(p.bubble(stays), "the other one is gone too")
     p.quit()
@@ -1355,3 +1376,51 @@ def last_turn_said(p):
         expect(said.groups() == ("2", "1.5", "1k", "50"), f"it says {said.group(0)}")
     boxes = sorted((l.rect.x, l.rect.right) for l in p.now.lines if not re.match(r"[\d.]+k? / ", l.text) if l.rect.y > p.now.size[1] - 40 and l.rect.x > p.edge)
     expect(all(b[0] >= a[1] - 1 for a, b in zip(boxes, boxes[1:])), f"words of the foot lie over each other: {boxes}")
+
+
+@check("5-4", "D-3", own=True, ways=(DARK,), s=70)
+def unconfirmed_queue(p):
+    "Losing the connection while queuing gives that bubble Cancel, with the words returned once"
+    p.mine()
+    p.say("WORK 35")
+    p.until(p.is_working, "working", 8)
+    words = p.fresh("withdraw this queue entry")
+    p.rig.link("near", "lose", words)
+    p.say(words)
+    p.until(lambda f: p.bubble(words, f), words)
+    p.rig.link("near", "cut")
+    p.show("Not confirmed", 8)
+    p.settle(0.35, 3)
+    p.shot(f"cancel-queue-{p.name}.png")
+    cancel = next(t for t in p.now.texts if t.text == "Cancel" and t.rect.meets(p.pane))
+    p.press((cancel.rect.cx, cancel.rect.cy))
+    p.until(lambda f: not p.bubble(words, f) and p.box.value == words, "back in the box")
+    p.rig.link("near", "ok")
+    p.rest(5)
+    expect(not p.bubble(words) and not p.host_has(words), "the cancelled message returned")
+
+
+@check("5-3", "D-1", own=True, ways=(LIGHT,), s=100)
+def slow_remote_queue(p):
+    "Two messages on a slow mesh link survive a cut and arrive once in order"
+    p.go_to("Sweep the attic stairs")
+    p.rig.link("far", "slow")
+    p.say("WORK 14")
+    p.until(p.is_working, "working on the remote host", 12)
+    one, two = p.fresh("first note"), p.fresh("second note")
+    p.say(one)
+    p.until(lambda f: p.bubble(one, f), one)
+    p.rig.link("far", "cut")
+    p.rest(1)
+    p.say(two)
+    p.until(lambda f: p.bubble(two, f), two)
+    p.rig.link("far", "ok")
+    def delivered(f):
+        return p.host_has(two, "attic", "attic/willow-1")
+    p.until(delivered, "second note on the remote host", 50)
+    p.done(25)
+    p.rest(2)
+    for words in (one, two):
+        expect(p.host_has(words, "attic", "attic/willow-1") == 1, f"{words} missing or repeated")
+    transcript = str(p.rig.said("attic/willow-1", "attic"))
+    expect(transcript.index(one) < transcript.index(two), "out of order on the remote host")

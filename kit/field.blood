@@ -1,4 +1,4 @@
-/// A box for one line: a search, a name, an address. 34 high, an edge all round, the keyboard's ring while it has the keys.
+/// A box for one line: a search, a name, an address. 34 high, a quiet fill, the keyboard's ring while it has the keys.
 namespace kit
 
 pub struct Field {
@@ -32,15 +32,28 @@ pub fn Field.blink(mut f: Field) -> Option<(std.time.Duration, u64)> {
 }
 pub fn Field.blinked(mut f: Field, l: look.Look, ns: u64) { f.clock = std.num.max<u64>(f.clock, ns); f.edit.tick(l, ns) }
 
+/// Android Field and NameField tint the paper with 8% foreground ink.
+pub fn field_fill(l: look.Look, paper: ui.Color) -> ui.Color {
+    look.mix(paper, l.c.window_fg_color.with_alpha(1.0), 0.08)
+}
+
+pub fn field_style(l: look.Look, paper: ui.Color, focused: bool, wrong: bool = false) -> ui.Style {
+    ui.Style {
+        bg: .Some(field_fill(l, paper)), radius: l.control(), clip_children: true
+        border_w: if focused || wrong { 1.0 } else { 0.0 }
+        border: if wrong { .Some(l.c.destructive_color) } else if focused { .Some(l.c.accent_color) } else { .None }
+    }
+}
+
 fn field_shape(l: look.Look, w: f32) -> kit.edit.Shape {
     let line = l.line(TEXT)
-    kit.edit.Shape { width: w, size: TEXT, ground: .Some(l.c.dialog_bg_color), pad_x: 10.0, pad_y: std.num.max<f32>(TALL - 2.0 - line, 0.0) / 2.0, least: TALL - 2.0, most: TALL - 2.0 }
+    kit.edit.Shape { width: w, size: TEXT, ground: .Some(field_fill(l, l.c.dialog_bg_color)), pad_x: 10.0, pad_y: std.num.max<f32>(TALL - 2.0 - line, 0.0) / 2.0, least: TALL - 2.0, most: TALL - 2.0 }
 }
 
 /// Drawn `w` wide. The keys go to `field_id` of where it is.
 pub fn field<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, f: Field, hint: str, w: f32, send: |move ui.InputEvent| -> Msg) {
     let on = f.edit.focused
-    let edge = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: l.control(), border_w: 1.0, border: .Some(if on { solid(l, l.c.accent_color) } else { solid(l, l.c.rule) }) })
+    let edge = v.style(field_style(l, l.c.dialog_bg_color, on))
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TALL), pad: ui.Insets.all(1.0), style: edge }) { mut v =>
         let shape = field_shape(l, w - 2.0)
         if f.edit.shape == shape { f.edit.draw(mut v, l, "text", hint, send) } else {

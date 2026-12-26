@@ -184,6 +184,15 @@ test "a page made smaller is pressed where the picture in sight has it, till the
     assert p.to_page(at) == .Some(at)
 }
 
+test "only a browser that says it's ours can have its page in the app: a Rust host's doesn't, and one that goes takes its word with it" {
+    let p = live()
+    assert !p.lends
+    p.heard("emission_frame", PAGE.replace("\"agent\":true", "\"agent\":true,\"lends\":true"), "")
+    assert p.lends && p.state.agent
+    p.heard("emission_frame", PAGE, "")
+    assert !p.lends
+}
+
 test "a window of a host's own browser says which way its pages go, and has it changed" {
     let p = client.Pane { window: true }
     p.set_picture(400.0, 300.0, 2.0)

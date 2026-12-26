@@ -96,7 +96,7 @@ pub fn Names.key(mut n: Names, key: ui.KeyIn) -> bool {
 pub fn Names.draw(n: Names, l: look.Look, k: kit.State, mark: ui.Rect, page: ui.Size, foot_said: str, mut v: ui.View<views.Msg>, move none: views.Msg, take: |u64| -> views.Msg) {
     let foot = l.line(kit.TEXT)
     let w = std.num.min<f32>(NAMES_W, page.w - 16.0)
-    let row_h = views.palette.ROW
+    let row_h = views.palette.name_height(l)
     let below = page.h - (mark.y + mark.h) - 12.0
     let above = mark.y - 12.0
     let under = below >= 160.0 || below >= above
@@ -134,14 +134,15 @@ pub fn Names.stays(n: Names, f: ui.Id, text: ui.Id, list: ui.Id) -> bool {
 }
 
 /// Brings the lit row in sight. True: something moved.
-pub fn Names.show_lit(mut n: Names, mut w: ui.Scene<views.Msg>, id: ui.Id, t_ns: u64) -> bool {
+pub fn Names.show_lit(mut n: Names, l: look.Look, mut w: ui.Scene<views.Msg>, id: ui.Id, t_ns: u64) -> bool {
     if !n.reveal || n.rows.len() == 0 { return false }
     let .Some(r) = w.rect_of(id) else { return false }
     n.reveal = false
-    let y = views.palette.ROW * n.lit.to_f32()
+    let row = views.palette.name_height(l)
+    let y = row * n.lit.to_f32()
     let now = w.scroll_of(id)
-    let all = views.palette.ROW * n.rows.len().to_f32()
-    let to = if y < now { y } else if y + views.palette.ROW > now + r.h { y + views.palette.ROW - r.h } else { now }
+    let all = row * n.rows.len().to_f32()
+    let to = if y < now { y } else if y + row > now + r.h { y + row - r.h } else { now }
     if to == now { return false }
     let _ = w.eph.scroll_by(id, to - now, std.num.max<f32>(all - r.h, 0.0), t_ns)
     w.invalidate()
@@ -194,7 +195,7 @@ fn names_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_n
     let k = s.seat(at)
     let .Some(n) = s.seats[k].memory.names.clone() else { return false }
     if !n.stays(w.focused(), box_id(at), names_id(at)) && s.windows[s.window(at)].wanted is .None { shut_names(mut s, k); return true }
-    let moved = n.show_lit(mut w, names_id(at), t_ns)
+    let moved = n.show_lit(s.look, mut w, names_id(at), t_ns)
     s.seats[k].memory.names = .Some(move n)
     moved
 }

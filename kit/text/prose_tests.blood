@@ -85,7 +85,15 @@ test "what's copied reads as it was written" {
     assert p.text(kit.text.Place { block: 0, at: 1 }, kit.text.Place { block: 1, at: 1 }) == "ne\n\n- a"
 }
 
-test "a table fills its room, and scrolls when its columns can't" {
+test "short tables use only their columns and the two edges" {
+    let p = prose("|Lamp|Oil|\n|---|---|\n|north|0|\n|south|2|\n")
+    let t = p.blocks[0]
+    let hit = p.hit(page(), kit.text.Paper {}, t.inner_w - 12.0, t.y + 10.0)
+    assert !(hit is .Turn { .. })
+    assert t.inner_w < t.w && (t.inner_w - t.cols[0] - t.cols[1] - 2.0).abs() < 0.1
+}
+
+test "a table with long cells fills its room, and scrolls when its columns can't" {
     let p = prose("| a | b | c |\n|---|---|---|\n| 1 | some words that go on for quite a while in this column, longer than the rest of them by far | 3 |\n")
     let t = p.blocks[0]
     assert (t.cols[0] + t.cols[1] + t.cols[2] - 398.0).abs() < 0.1 && t.inner_w <= t.w + 0.1 && t.cols[1] > t.cols[0]
@@ -202,4 +210,19 @@ test "code that has its colours takes another look's" {
     let n = once.blocks[0].flows[0].rich.runs.len()
     assert n > 2 && p.blocks[0].flows[0].rich.runs.len() == n
     for i in 0..n { assert p.blocks[0].flows[0].rich.runs[i].style.color == once.blocks[0].flows[0].rich.runs[i].style.color }
+}
+
+test "pull labels shorten only names of their own" {
+    let url = "https://github.com/acme/notes/pull/12"
+    let p = prose("[a.b#12](${url}) [PR#12](${url}) [xPR #12](${url}) [#12-a](${url}) [Pull request#12](${url})")
+    assert words(p, 0) == "a.b#12 12 xPR 12 #12-a 12"
+}
+
+test "known single digit pulls in prose, not code or longer names" {
+    let names = kit.text.Names {}
+    names.links.insert("#7", "https://github.com/acme/notes/pull/7")
+    let p = kit.text.Prose.new("See PR #7, #7. `#7` path#7 #7-a")
+    let _ = p.fit(600.0, page(), kit.text.Paper {}, names)
+    assert words(p, 0) == "See 7, 7. #7 path#7 #7-a"
+    assert p.links.len() == 2
 }

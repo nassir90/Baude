@@ -719,3 +719,45 @@ def a_hundred_subagents(p):
         gaps = [b - a for a, b in zip(rows, rows[1:])]
         expect(rows and (not gaps or max(gaps) < 3 * sorted(gaps)[len(gaps) // 2]), f"a gap in the list: {rows}")
     p.shot("subagents-100.png")
+
+
+@check(ways=(DARK, LIGHT), web=True)
+def side_question_stop(p):
+    "While a side answer comes in, Stop has a solid danger fill and stops just that answer"
+    p.mine()
+    at = aside(p, "Which way is north SLOW 100")
+    p.until(lambda f: f.has("the clock keeps", at) or f.has("The clock keeps", at), "an answer", 8)
+    # In the whole panel the button stays still as more lines arrive.
+    p.press(buttons(p.now, at, "Open this side question")[0].rect)
+    p.until(lambda f: buttons(f, at, "All side questions"), "the whole thread", 3)
+    p.rest(0.6)
+    stop = buttons(p.now, at, "Stop")[0].rect
+    p.shot(f"stop-{p.name}.png")
+    get = p.pixels()
+    r, g, b = get(stop.x + 4, stop.cy)
+    expect(r - max(g, b) > 85, f"Stop's fill is {(r, g, b)}")
+    p.press(stop)
+    p.until(lambda f: not buttons(f, at, "Stop") and len(boxes(f, at)) == 1, "ready for another question", 6)
+
+
+@check(ways=(DARK, LIGHT), web=True)
+def side_question_fold(p):
+    "Folding and reopening the first answer slides the question below it"
+    p.mine()
+    at = aside(p, "Older question")
+    p.until(lambda f: not buttons(f, at, "Stop"), "first answer", 12)
+    p.press(boxes(p.now, at)[0].rect)
+    p.type("Newer question")
+    p.key("cmd+enter")
+    p.until(lambda f: len(boxes(f, at)) == 3 and not buttons(f, at, "Stop"), "second answer", 12)
+    p.settle(0.4)
+    for action in ("Hide", "Show"):
+        watch = p.watch()
+        p.press(buttons(p.now, at, action + " this side question")[0].rect)
+        p.rest(0.6)
+        positions = [round(line.rect.y) for frame in watch.stop().frames for line in frame.lines if line.text == "Older question" and line.rect.x >= at.x]
+        p.shot(f"{action}-{p.name}.png")
+        expect(len(set(positions)) >= 3, f"{action} jumped through {sorted(set(positions))}")
+    p.press(boxes(p.now, at)[1].rect)
+    p.type("Follow up")
+    p.until(lambda f: boxes(f, at)[1].value == "Follow up", "typing in the reopened thread", 3)

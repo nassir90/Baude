@@ -48,7 +48,7 @@ pub fn draw_window(s: Model, window: u32, mut v: ui.View<Msg>) {
         views.feedback.bar(s, at, full, mut v)
         views.frame.overlays(s, at, full, mut v)
         let open = s.kit.open_now()
-        kit.layer(l, s.kit, mut v, |name, mut m| fill_named(s, name, mut m), |move row, mut v| row_named(s, open, row, mut v))
+        kit.layer(l, s.kit, mut v, s.edges, |name, mut m| fill_named(s, name, mut m), |move row, mut v| row_named(s, open, row, mut v))
         kit.tips(l, s.kit, mut v)
     }
 }

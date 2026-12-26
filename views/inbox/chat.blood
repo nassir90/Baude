@@ -6,7 +6,7 @@ pub fn ask_ready(mut s: views.Model, at: views.At, item: client.Item, w: f32) ->
     let .Some(a) = s.areas.inbox.i.ask(s.app.hosts, item) else { return false }
     let k = s.seat(at)
     if a.writes_to() && a.waiting() { reply_ready(mut s, k, a, w - sides(.Chat, paper_of(s, a, .Chat)).0 - sides(.Chat, paper_of(s, a, .Chat)).1) }
-    fields_ready(mut s, k, a)
+    fields_ready(mut s, k, a, w, .Chat)
     true
 }
 

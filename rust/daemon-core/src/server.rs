@@ -377,8 +377,8 @@ pub(crate) struct Server {
     /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
     pub tasks: crate::tasks::Tasks,
     pub terminals: Arc<crate::terminal::Terminals>,
-    pub phones: crate::phones::Phones,
-    pub emission: crate::emission::Watches,
+    pub phones: Arc<crate::phones::Phones>,
+    pub panes: Arc<crate::emission::Watches>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
     exit: Duration,
@@ -682,7 +682,7 @@ impl Server {
         }
         crate::terminal::gone(&self.terminals, conn);
         crate::phones::gone(self, conn);
-        crate::emission::gone(self, conn);
+        self.panes.gone(conn);
         if detach {
             self.expire_drafts();
         }
@@ -1495,14 +1495,15 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             crate::terminal::take(&server.terminals, &server.stopped, &to, conn, &request).map(|bad| failed(req_of(&msg), bad).into())
         }
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
-            crate::emission::take(&mut server, conn, &request)
+            let (to, shell) = (server.connections[&conn].tx.answerer(), server.allowed(conn, "shell", None));
+            crate::emission::take(host, &to, conn, &request, shell)
         }
         Request::EmissionServe(s) => {
             crate::phones::serve(&mut server, conn, s);
             None
         }
         Request::EmissionAnswer(a) => {
-            crate::phones::answer(&mut server, conn, a);
+            server.phones.answer(conn, a);
             None
         }
         Request::Multiplex(m) => multiplex(server.connections[&conn].tx.answerer(), &server.checkout, m),
@@ -1963,7 +1964,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         tasks: Default::default(),
         terminals: Default::default(),
         phones: Default::default(),
-        emission: Default::default(),
+        panes: Default::default(),
         shutdown: Some(shutdown),
         idle: options.idle,
         exit: options.exit,
@@ -1977,10 +1978,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::agenttools::set_socket(&options.socket);
     {
         // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up)
-        crate::bot::settle(&mut local.lock().unwrap());
-    }
-    {
-        let server = local.lock().unwrap();
+        let mut server = local.lock().unwrap();
+        crate::bot::settle(&mut server);
         println!(
             "{}",
             json!({"socket":options.socket,"id":server.id(),"group":server.identity.group})

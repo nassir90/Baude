@@ -722,18 +722,8 @@ pub fn quit_emissions() {
         .chain(["home"])
         .map(|pid| baude_pipe::profile_key(&data, pid))
         .collect();
-    #[cfg(windows)]
-    let sockets = baude_pipe::profile_pipes().unwrap_or_default().into_iter();
-    #[cfg(unix)]
-    let sockets = {
-        let Ok(entries) = crate::connection::runtime_dir().and_then(|runtime| std::fs::read_dir(runtime.join("emission"))) else {
-            return;
-        };
-        entries.flatten().map(|entry| entry.path()).filter(|p| p.extension().is_some_and(|x| x == "sock"))
-    };
-    let others: Vec<PathBuf> = sockets
-        .filter(|p| !p.file_stem().is_some_and(|name| own.iter().any(|key| name.to_string_lossy().ends_with(key))))
-        .collect();
+    let there = crate::connection::runtime_dir().and_then(|runtime| baude_pipe::profile_sockets(&runtime)).unwrap_or_default();
+    let others: Vec<PathBuf> = there.into_iter().filter(|(key, _)| !own.contains(key)).map(|(_, socket)| socket).collect();
     std::thread::scope(|threads| {
         for socket in &others {
             threads.spawn(|| baude_pipe::ask_line(socket, b"{\"op\": \"quit\"}\n", std::time::Duration::from_secs(1)));

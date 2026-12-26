@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -52,17 +52,7 @@ pub(crate) fn apps_data() -> PathBuf {
     env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map_or_else(|| home().join(".local/share"), PathBuf::from)
 }
 
-#[cfg(unix)]
-pub(crate) fn uid() -> u32 {
-    // getuid takes no arguments and has no failure mode.
-    unsafe { libc::getuid() }
-}
-
-#[cfg(not(unix))]
-#[allow(dead_code)]
-pub(crate) fn uid() -> u32 {
-    0
-}
+pub(crate) use baude_pipe::{own_dir, uid};
 
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
@@ -102,33 +92,6 @@ pub(crate) fn state_home() -> PathBuf {
 
 pub(crate) fn mkdir(path: &Path) -> io::Result<()> {
     crate::platform::mkdir_mode(path, true, 0o700)
-}
-
-pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
-    mkdir(path)?;
-    let stat = fs::symlink_metadata(path)?;
-    #[cfg(unix)]
-    {
-        if !stat.is_dir() || stat.uid() != uid() {
-            return Err(io::Error::other(format!(
-                "{} isn't a folder of this user's own",
-                path.display()
-            )));
-        }
-        if stat.mode() & 0o077 != 0 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if !stat.is_dir() {
-            return Err(io::Error::other(format!(
-                "{} isn't a folder of this user's own",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Format an OS error, optionally including the path it occurred on.
@@ -1543,6 +1506,45 @@ pub(crate) fn own_exe() -> PathBuf {
         Some(was) => PathBuf::from(was),
         None => exe,
     }
+}
+
+/// A companion app started by itself, a session of its own that outlives this process, what it says added to log.
+/// label: the app's name.
+pub(crate) fn start_companion(name: &str, label: &str, args: &[&str], cwd: &Path, log: &Path) -> io::Result<std::process::Child> {
+    use std::process::Stdio;
+    if let Some(folder) = log.parent() {
+        mkdir(folder)?;
+    }
+    let log = fs::OpenOptions::new().append(true).create(true).open(log)?;
+    let exe = companion(name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{label} isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"),
+        )
+    })?;
+    let mut command = std::process::Command::new(exe);
+    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // (Windows' pipes are named by the variable as it is: the app has it as this process does)
+    #[cfg(not(windows))]
+    if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        command.env("BAUDE_RUNTIME_DIR", real(Path::new(&dir)));
+    }
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
+    crate::platform::detach_std(&mut command);
+    command.spawn()
+}
+
+/// The folder the apps' sockets are in (baude_pipe's), as every program here spells it.
+pub(crate) fn apps_runtime() -> PathBuf {
+    real(&runtime_dir())
 }
 
 /// A companion named one of names in the desktop apps installed from the site (client-core app_update's folders).

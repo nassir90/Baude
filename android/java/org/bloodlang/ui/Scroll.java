@@ -47,12 +47,14 @@ final class Scroll {
 
     Scroll(BloodView view) { this.view = view; }
 
-    void down(long ns) {
+    void down(long ns, FrameVote request) {
         if (worker == null || worker.getLooper() != Looper.myLooper()) worker = new Handler(Looper.myLooper());
         for (Tape t : pool) if (!t.busy) {
             current = t;
             t.busy = true;
             t.down = ns;
+            t.vote = request;
+            t.minTarget = t.maxTarget = 0;
             t.before = skipped;
             t.at = System.currentTimeMillis();
             t.total = t.screen = 0;
@@ -127,6 +129,8 @@ final class Scroll {
         t.mainPriority = hints.mainPriority;
         t.reports = hints.reports;
         t.target = hints.target;
+        if (t.minTarget == 0 || t.target < t.minTarget) t.minTarget = t.target;
+        t.maxTarget = Math.max(t.maxTarget, t.target);
         int i = t.index(t.total++);
         f[i+END] = now;
         f[i+CPU_END] = Debug.threadCpuTimeNanos();
@@ -191,7 +195,8 @@ final class Scroll {
         boolean vertical, timing, pending;
         long down, at, token;
         int total, screen, before, skips, priority, mainPriority, reports;
-        long target, aheadNs;
+        long target, minTarget, maxTarget, aheadNs;
+        FrameVote vote;
         int ahead, noRoom, over;
         final Runnable drain = () -> {
             poll(token);
@@ -221,6 +226,11 @@ final class Scroll {
             JSONObject o = new JSONObject().put("scroll",1).put("at",at).put("screen",screen)
                 .put("ahead",ahead).put("aheadUs",aheadNs/1000).put("aheadLate",over).put("aheadSkipped",noRoom)
                 .put("hint",reports).put("hintUs",target/1000)
+                .put("hintUsMin",minTarget/1000).put("hintUsMax",maxTarget/1000)
+                .put("hzModes",vote == null ? new JSONArray() : new JSONArray(vote.modes))
+                .put("voteHz",vote == null ? 0 : Math.round(vote.hz))
+                .put("voteMode",vote == null ? 0 : vote.mode)
+                .put("surfaceValid",vote != null && vote.valid ? 1 : 0)
                 .put("priority",priority).put("mainPriority",mainPriority)
                 .put("skipped",skips).put("frames",total).put("omitted",first).put("timing",timing ? 1 : 0);
             String[] keys = {"work","cpu","events","eventsCpu","state","stateCpu","layout","layoutCpu",

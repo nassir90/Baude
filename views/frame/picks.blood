@@ -369,7 +369,23 @@ fn pick_account(mut s: views.Model, at: views.At, id: str) {
 }
 
 /// The models each host's chats can be given, made again when what a host offers has changed.
+fn only_list_moving(s: views.Model) -> bool {
+    if !s.app.phone.here || !s.travelling || s.windows.len() != 1 || s.record { return false }
+    let w = s.windows[0]
+    w.narrow() && w.at_home && w.over.is_empty()
+}
+
+/// Keep the hosts and their visible rows current. The combined model
+/// picker isn't on a phone's chat list, so combine all changes once.
 fn learn_models(mut s: views.Model) {
+    s.areas.frame.models_pending = true
+    models_ready(mut s)
+}
+
+/// Run before laying out the first other screen, even during a gesture.
+pub fn models_ready(mut s: views.Model) {
+    if !s.areas.frame.models_pending || only_list_moving(s) { return }
+    s.areas.frame.models_pending = false
     let made = Map.new<str, client.Models>()
     let able = Map.new<str, client.Models>()
     for i in 0..s.app.hosts.len() {

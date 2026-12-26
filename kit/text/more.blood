@@ -73,9 +73,10 @@ fn lines_of(s: [u8], t: Tail) -> (u64, u64, Option<u64>) {
 }
 
 /// More of the code it ends in. False when there's more than that to read, from where the tail is now.
-fn read_code(mut p: Prose, ink: ui.Color, l: look.Look) -> bool {
+fn read_code(mut p: Prose, ink: ui.Color, l: look.Look, through: u64) -> bool {
     let t = p.tail
-    let bytes: [u8] = p.src
+    let all: [u8] = p.src
+    let bytes = all[0..through]
     for i in t.at..bytes.len { if bytes[i] == 13 || bytes[i] == 0 { p.tail = Tail { at: t.from, block: t.block, link: t.first, gap: t.gap }; return false } }
     let (end, last, after) = lines_of(bytes, t)
     let n = bytes.len
@@ -131,7 +132,12 @@ fn Reader.hear(mut r: Reader, mut x: End, bytes: [u8], t: Tail, batch: md.Batch,
 }
 
 fn read(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names) {
-    if p.tail.inside is .Code && read_code(mut p, ink, l) { return }
+    let end = p.src.len
+    read_prefix(mut p, l, paper, ink, names, end)
+}
+
+fn read_prefix(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names, through: u64) {
+    if p.tail.inside is .Code && read_code(mut p, ink, l, through) { return }
     let t = p.tail
     let old = t.block
     // A table's head again, so that its next rows are rows.
@@ -142,7 +148,8 @@ fn read(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names) {
         from: 0, links: std.mem.replace(mut p.links, []), number: t.number, out: []
     }
     let e = End { next: Tail { at: t.at, block: old, link: t.link, number: t.number, gap: t.gap } }
-    let bytes: [u8] = p.src
+    let all: [u8] = p.src
+    let bytes = all[0..through]
     p.did.read += bytes.len - t.at + lead
     let stream = md.EventStream.new(.Gfm)
     if lead > 0 { stream.feed(bytes[t.from..t.body], |batch, mut ins| { r.hear(mut e, bytes, t, batch, mut ins, names, l) }) }
@@ -155,7 +162,7 @@ fn read(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names) {
         if fresh.len() == 0 || !(fresh[0].sort is .Table) || fresh[0].cols.len() != cols {
             // (it was no table's row after all: from its head again)
             p.tail = Tail { at: t.from, block: old, link: t.first, gap: t.gap }
-            read(mut p, l, paper, ink, names)
+            read_prefix(mut p, l, paper, ink, names, through)
             return
         }
     }
@@ -191,11 +198,11 @@ fn read(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names) {
     }
     p.blocks.truncate(old + n)
     if old > 0 { p.blocks[old - 1].gap = r.before ?? t.gap }
-    if !p.live { return }
+    if !p.live && through == p.src.len { return }
     let (next, last, unsure) = (e.next, e.last, e.unsure)
     p.tail = next
     // Further in, where the last block can't be another thing any more.
-    let src: [u8] = p.src
+    let src = bytes
     let line = line_from(src, src.len)
     let i = next.block
     if last is .Code {

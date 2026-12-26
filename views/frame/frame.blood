@@ -96,6 +96,7 @@ pub struct State {
     /// Of those, what each host runs itself or through its mesh.
     able: Map<str, client.Models> = Map.new<str, client.Models>()
     no_models: client.Models = client.Models.none()
+    models_pending: bool = false
     /// Each host's subscriptions, as it last listed them.
     pub accounts: Map<str, wire.AccountsReply> = Map.new<str, wire.AccountsReply>()
     /// Models that go once their chat's turn is over, modes asked, and those refused.

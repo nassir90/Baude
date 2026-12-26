@@ -1,0 +1,49 @@
+/// A single, height-limited code box has the same first window from
+/// either direction. Keep its whole source for find and selection.
+namespace kit.text
+
+fn one_box(src: str) -> Option<(u64, u64)> {
+    let b: [u8] = src
+    let opening = fence(b, 0)
+    if opening == 0 { return .None }
+    let head = std.bytes.find_byte(b, 0, b.len, 10)
+    if head > 128 || head == b.len { return .None }
+    for i in opening..head { if b[i] == 96 { return .None } }
+    // Normalizing CR and NUL can change offsets. Let the full reader do it.
+    if std.bytes.find_byte(b, 0, b.len, 13) != b.len || std.bytes.find_byte(b, 0, b.len, 0) != b.len { return .None }
+    let start = head + 1
+    let (end, _, after) = lines_of(b, Tail { at: start, from: 0 })
+    if after is .Some(next) && next < b.len { return .None }
+    if end <= start { return .None }
+    .Some((start, if b[end - 1] == 10 { end - 1 } else { end }))
+}
+
+/// Give an idle row one step. In sight, keep a second boxful ready
+/// inside its scroller. A find goal needs the line of the requested byte.
+pub fn Prose.fit_box(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Names, idle: bool, at: u64 = 0) {
+    if p.body is .None {
+        if p.src.len < 4096 || p.live || paper.most <= 0.0 || p.given is .Some(_) || p.read_for.made {
+            let _ = p.fit(width, l, paper, names)
+            return
+        }
+        p.body = one_box(p.src)
+        if p.body is .None { let _ = p.fit(width, l, paper, names); return }
+    }
+    loop {
+        if !idle && p.has_box(width, l, paper, names, at) { return }
+        let _ = p.fit_step(width, l, paper, names)
+        if !p.unfinished() { return }
+        if p.through > 4096 && p.tail.at + 4096 < p.through || p.blocks.len() != 1 || !(p.blocks[0].sort is .Code) || p.blocks[0].flows.len() != 1 {
+            p.body = .None
+            let _ = p.fit(width, l, paper, names)
+            return
+        }
+        if idle { return }
+    }
+}
+
+fn Prose.has_box(p: Prose, width: f32, l: look.Look, paper: Paper, names: Names, at: u64) -> bool {
+    if p.blocks.len() != 1 || p.laid_for != room_of(width, paper) || p.read_for != stamp_of(l, paper, names) { return false }
+    let b = p.blocks[0]
+    b.inner_h >= b.over_y + paper.most * 2.0 && b.flows[0].rich.text.len > at
+}

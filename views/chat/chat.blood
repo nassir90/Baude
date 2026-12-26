@@ -124,6 +124,7 @@ pub struct Seat {
     mark: u64 = 0
     /// The revision of the transcript this place last reconciled.
     matched_turn: u64 = 0
+    ready: Vec<LaidReply> = []
     /// Where it was left, till there's something to go there in.
     back: Option<kit.page.Stand> = .None
     /// The turn's end its host was last told the person has seen.

@@ -276,10 +276,10 @@ fn relay_line(id: str) -> str { "{\"op\":\"relay\",\"req\":0,\"to\":${quoted(id)
 fn App.hello(a: App, here: bool) -> str { let commit = a.updates.mine.commit; wire.Hello { client: .Some(a.reports.called()), version: .Some(1), commit: if commit == "" { .None } else { .Some(commit.clone()) }, here: if here { .Some(true) } else { .None } }.write() }
 
 /// A host has said who it is on a connection to it.
-fn App.met(mut a: App, conn: str, s: Option<std.json.Cursor>) {
+fn App.met(mut a: App, conn: str, move s: Option<ReadServer>) {
     let .Some(at) = a.way_at(conn) else { return }
     let (i, w) = at
-    let id = if s is .Some(c) { text_at(c, "id") } else { "" }
+    let id = if s is .Some(c) { c.info.id.clone() } else { "" }
     if !is_host_id(id) { a.drop_way(i, w, words.host_status.no_id()); return }
     // (this phone keeps its own name for itself: PHONE)
     if a.hosts[i].ways[w].via is .Own && a.hosts[i].key != PHONE {
@@ -291,7 +291,7 @@ fn App.met(mut a: App, conn: str, s: Option<std.json.Cursor>) {
     a.hosts[i].ways[w].failed = false
     a.hosts[i].ways[w].began = a.now
     a.hosts[i].ways[w].pinged = a.now
-    if s is .Some(c) { a.info(i, c) }
+    if s is .Some(c) { a.info(i, move c) }
     if a.hosts[i].on is .Some(o) {
         if o == w { return }
         // (its own way is back, the mesh having it: moved to once nothing asked is unanswered)
@@ -724,9 +724,9 @@ fn App.link_down(a: App, i: u64) -> bool {
 // ---- the mesh
 
 /// What a host said of itself.
-fn App.info(mut a: App, i: u64, s: std.json.Cursor) {
-    a.hosts[i].info = wire.Info.read(s)
-    a.hosts[i].offers = offers_of(s)
+fn App.info(mut a: App, i: u64, move s: ReadServer) {
+    a.hosts[i].info = move s.info
+    a.hosts[i].offers = move s.offers
     if a.hosts[i].info.id != "" { a.hosts[i].id = a.hosts[i].info.id.clone() }
     if a.hosts[i].info.home != "" { a.hosts[i].home = a.hosts[i].info.home.clone() }
     a.hosts[i].names()

@@ -8,6 +8,7 @@ struct ReadPage {
     next: u64
     size: u64
     older: Option<Talk> = .None
+    reading: Option<(str, str)> = .None
 }
 
 struct ReadFields {
@@ -24,7 +25,18 @@ struct ReadFields {
     compared: bool = false
     replacements: Vec<(u64, wire.Session)> = []
     whole: bool = false
-    server: str = ""
+    server: Option<ReadServer> = .None
+}
+
+struct ReadServer { info: wire.Info, offers: str }
+
+fn read_server(c: std.json.Cursor) -> Option<ReadServer> {
+    let .Some(s) = node_at(c, "server") else { return .None } // (untyped: host offers include fields outside wire.Info)
+    .Some(ReadServer { info: wire.Info.read(s), offers: offers_of(s) })
+}
+
+fn ReadFields.take_server(mut f: ReadFields, c: std.json.Cursor) -> Option<ReadServer> {
+    if f.req is .Some(_) { f.server.take() } else { read_server(c) }
 }
 
 pub struct Prepared {
@@ -38,6 +50,7 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
     let c = std.json.Cursor.new(line)
     let f = ReadFields { req: .Some(size_at(c, "req")) } // (untyped: common envelope of every reply)
     match text_at(c, "op") { // (untyped: dispatch before reading the reply's own type)
+        "hello" => { f.server = read_server(c) }
         "claude" => { f.live = read_live(c) }
         "sessions" => {
             if node_at(c, "sessions") is .Some(rows) { // (untyped: an absent list and an empty one mean different things)
@@ -53,7 +66,7 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
                 }
                 f.sessions = .Some(move list)
             } else { f.sessions = .Some(wire.Sessions.read(c)) }
-            if node_at(c, "server") is .Some(s) { f.server = raw_of(s) } // (untyped: the host also advertises offers outside Info)
+            f.server = read_server(c)
         }
         "catalogue" => { f.catalogue = .Some(client.signal.folder_index(line)) }
         "transcript" => {
@@ -69,6 +82,11 @@ pub fn App.deliver(mut a: App, move p: Prepared) {
         let .Some(event) = p.fields.live.take() else { return }
         p.fields.envelope = std.mem.replace(mut p.line, std.mem.replace(mut event.header, ""))
         p.fields.live = .Some(move event)
+    }
+    // The full envelope is still handed on once, including unknown fields.
+    // The worker needs only the operation to dispatch a prepared list.
+    if (p.fields.whole || p.fields.sessions is .Some(_)) && !a.lone.any(|x| x.key == p.host) {
+        p.fields.envelope = std.mem.replace(mut p.line, "{\"op\":\"sessions\"}") // (untyped: internal dispatch header only, the original line travels in envelope)
     }
     a.receive_line(p.host, p.line, mut p.fields)
 }
@@ -98,9 +116,31 @@ pub fn App.lend_older(mut a: App, mut p: Prepared) -> bool {
     let .Some(i) = a.talks.find_index(|t| t.older && t.older_req == req && t.host == a.hosts[h].key) else { return false }
     let .Some(page) = p.fields.page.take() else { return false }
     page.limit = a.talks[i].talk.start
+    page.reading = .Some((a.talks[i].host.clone(), a.talks[i].chat.clone()))
     page.older = .Some(std.mem.replace(mut a.talks[i].before, Talk {}))
     p.fields.page = .Some(move page)
     true
+}
+
+pub fn Prepared.reading_for(p: Prepared) -> Option<(str, str)> {
+    if p.fields.page is .Some(page) { page.reading.clone() } else { .None }
+}
+
+/// Long replies on this prefix, numbered backwards from the held rows.
+/// Bound the text prepared ahead even on an oversized response.
+pub fn Prepared.replies_before(p: Prepared, least: u64, budget: u64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let .Some(page) = p.fields.page else { return move out }
+    let .Some(t) = page.older else { return move out }
+    let n = t.pieces.len()
+    let bytes: u64 = 0
+    for i in 0..n {
+        let piece = t.pieces[i]
+        if !(piece.sort is .Reply) || piece.text.len < least || bytes + piece.text.len > budget { continue }
+        bytes += piece.text.len
+        out.push((n - i, titled_links(piece.text, t.artifacts)))
+    }
+    move out
 }
 
 /// Reader only. No window handle or borrow is held here, even across a

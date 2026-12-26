@@ -14,6 +14,7 @@ pub fn from_end(w: ui.Scene<Msg>) -> f32 {
 /// For a shell, before it draws a window something's new for: what's in sight there is made level with what's known, so that one
 /// drawing is enough. `after` sees to places that weren't there yet. True when that changed something, so the window's to be drawn.
 pub fn ready(mut s: Model, window: u32, t_ns: u64) -> bool {
+    views.frame.models_ready(mut s)
     let moved = false
     for x in s.sight(s.window(At { window })) {
         let at = At { window, pane: x.0 }

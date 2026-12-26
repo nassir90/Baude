@@ -9,7 +9,6 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.util.TypedValue;
 import android.view.Choreographer;
-import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -681,42 +680,29 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         clock.postFrameCallback(frame);
     }
 
-    // Vote only on our UI surface. Films keep their own cadence. A held
-    // finger keeps its vote even when it pauses between moves.
+    // Vote only for motion. A held finger keeps the vote between moves.
     private volatile boolean fingerDown;
-    private boolean voted;
-    private final Runnable idleRate = () -> vote(false);
+    private FrameVote vote;
+    private final Runnable idleRate = this::clearVote;
 
-    private void vote(boolean active) {
-        if (Build.VERSION.SDK_INT < 30 || voted == active) return;
-        Surface surface = canvas.getHolder().getSurface();
-        if (!surface.isValid()) { voted = false; return; }
-        float hz = 0;
-        if (active) {
-            Display display = getDisplay();
-            if (display == null) return;
-            Display.Mode here = display.getMode();
-            for (Display.Mode mode : display.getSupportedModes()) {
-                if (mode.getPhysicalWidth() == here.getPhysicalWidth()
-                        && mode.getPhysicalHeight() == here.getPhysicalHeight())
-                    hz = Math.max(hz, mode.getRefreshRate());
-            }
-        }
-        surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
-        voted = active;
+    private void clearVote() {
+        if (vote == null) return;
+        vote.clear(this, canvas.getHolder().getSurface());
+        vote = null;
     }
 
     private void motion() {
         main.removeCallbacks(idleRate);
         if (!ready || !visible) return;
-        vote(true);
+        if (vote == null && getDisplay() != null)
+            vote = new FrameVote(this, canvas.getHolder().getSurface(), getDisplay());
         if (!fingerDown) main.postDelayed(idleRate, 400);
     }
 
     private void stopFrames() {
         fingerDown = false;
         main.removeCallbacks(idleRate);
-        vote(false);
+        clearVote();
         clock.removeFrameCallback(frame);
         scheduled = false;
         stopTouch();
@@ -755,7 +741,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void drawFrame(long ns) {
         scheduled = false;
         if (!visible || !ready) return;
-        if (getDisplay() != null && (voted || fingerDown)) scroll.refresh(getDisplay());
+        if (getDisplay() != null && (vote != null || fingerDown)) scroll.refresh(getDisplay());
         if (inFlight || (pending && ns <= tickFinished)) {
             scroll.skipped++;
             scheduled = true;
@@ -766,7 +752,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void beginFrame(long ns) {
         pending = false;
         inFlight = true;
-        if (!scheduled && voted) {
+        if (!scheduled && vote != null) {
             scheduled = true;
             clock.postFrameCallback(frame);
         }
@@ -775,6 +761,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         boolean[] live = surfaceLive;
         Handler owner = worker;
         owner.post(() -> {
+            hints.refresh(scroll.period());
             long start = scroll.begin(ns, !fling.isFinished());
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
@@ -869,7 +856,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private void endFrame(long start, boolean done) {
-        hints.report(System.nanoTime() - start, scroll.period());
+        hints.report(System.nanoTime() - start);
         scroll.end(token, done, hints);
         if (done) hints.stop();
     }
@@ -943,6 +930,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if (action == MotionEvent.ACTION_DOWN && getDisplay() != null) scroll.refresh(getDisplay());
         fingerDown = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
         motion();
+        FrameVote request = vote;
         MotionEvent copy = MotionEvent.obtain(e);
         Handler owner = worker;
         editor.afterTyping(() -> {
@@ -951,7 +939,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 return;
             }
             owner.post(() -> {
-                handleTouch(copy);
+                handleTouch(copy, request);
                 copy.recycle();
             });
             // Schedule this refresh while the worker handles the input.
@@ -1093,7 +1081,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         }
     }
 
-    private void handleTouch(MotionEvent e) {
+    private void handleTouch(MotionEvent e, FrameVote request) {
         ahead.cancel();
         long ns = e.getEventTime() * 1000000L;
         int action = e.getActionMasked();
@@ -1103,7 +1091,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             x = e.getX();
             y = e.getY();
             hints.start(getContext(), scroll.period());
-            scroll.down(ns);
+            scroll.down(ns, request);
             downAt = e.getEventTime();
             fromX = x;
             fromY = y;

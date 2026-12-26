@@ -320,7 +320,7 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
     if a.hosts[i].ways[w].link is .Joining {
         // (its way said first, then who it is; anything else is why it isn't to be)
         if op == "relayed" { a.say_on(key, a.hello(false)) }
-        else if op == "hello" { a.met(key, node_at(c, "server")) }
+        else if op == "hello" { a.met(key, fields.take_server(c)) }
         else if op == "error" { a.drop_way(i, w, text_at(c, "error")) }
         return
     }
@@ -332,20 +332,18 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
     if a.people_told(i, op, req, c) || a.inbox_told(i, op, req, c) { return }
     let with_server = false
     if op == "sessions" {
-        let server: Option<std.json.Cursor> = if fields.whole || fields.sessions is .Some(_) {
-            if fields.server == "" { Option.None<std.json.Cursor> } else { Option.Some<std.json.Cursor>(std.json.Cursor.new(fields.server)) }
-        } else { node_at(c, "server") }
+        let server = fields.take_server(c)
         if server is .Some(s) {
             with_server = true
             let whose = a.hosts[i].info.operator.clone()
-            a.info(i, s)
+            a.info(i, move s)
             if a.hosts[i].info.operator != whose { a.ask_level(i) }
             if key == HERE { a.meshed(i) } else { a.carried() }
         }
         // Adding a host already saved its address. Keep its first chats promptly too,
         // including a member reached later or a placeholder read from the last start.
         let empty = a.hosts[i].sessions.is_empty()
-        let regroup = !a.hosts[i].listed || server is .Some(_)
+        let regroup = !a.hosts[i].listed || with_server
         if fields.compared && fields.edition == a.hosts[i].edition && fields.receipts.len() == a.hosts[i].sessions.len() {
             for pair in move std.mem.take(mut fields.replacements) {
                 let (at, row) = move pair
@@ -354,7 +352,11 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
             }
             a.hosts[i].listed = true
             a.hosts[i].edition += 1
-        } else if fields.sessions.take() is .Some(list) { regroup = a.hosts[i].list(move list, fields.whole) || regroup }
+        } else if fields.sessions.take() is .Some(list) { regroup = a.hosts[i].list(move list, fields.whole, fields.whole) || regroup }
+        else if fields.compared {
+            // The borrowed edition changed before publication.
+            regroup = a.hosts[i].list(wire.Sessions.read(std.json.Cursor.new(fields.envelope)), true) || regroup
+        }
         else { regroup = a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_)) || regroup }
         if fields.whole {
             a.hosts[i].receipts = std.mem.take(mut fields.receipts)
@@ -407,11 +409,16 @@ pub fn Host.local_row(mut h: Host, at: u64) {
 }
 
 /// What a `sessions` says taken in: the whole list, or (`!whole`) only what's changed and gone since the last.
-fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool) -> bool {
+fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool, checked: bool = false) -> bool {
     h.listed = true
     h.edition += 1
     if whole || !f.gone.is_empty() { h.receipts.clear(); h.saved_rows.clear() }
-    if whole { h.sessions = std.mem.take(mut f.sessions); h.sessions.retain(|x| is_host_id(x.id)); return true }
+    if whole {
+        h.sessions = std.mem.take(mut f.sessions)
+        // The reader validated these IDs while aligning receipts and saved rows.
+        if !checked { h.sessions.retain(|x| is_host_id(x.id)) }
+        return true
+    }
     let regroup = !f.gone.is_empty()
     if f.gone.len() > 0 { h.sessions.retain(|x| !f.gone.contains(x.id)) }
     for x in move f.changed {

@@ -14,7 +14,8 @@ java = """
 class Clock {
     Clock clock = this;
     int frame, callbacks, draws, FRAME=1;
-    boolean visible=true, ready=true, scheduled, pending, voted=true, inFlight;
+    boolean visible=true, ready=true, scheduled, pending, inFlight;
+    Object vote = new Object();
     Object surfaceLive = new Object(), live = surfaceLive;
     long stamp, tickFinished;
     Clock scroll = this;

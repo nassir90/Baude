@@ -1,0 +1,57 @@
+/// No window or borrowed text crosses threads. The reader lays long replies
+/// with a snapshot of the same ruler and names that the visible page uses.
+/// Normal say and fit still check the actual message, width and style at use.
+namespace views.chat
+
+struct LaidReply { key: u64, prose: kit.text.Prose }
+
+pub struct Reading {
+    host: str
+    chat: str
+    first: u64
+    look: look.Look
+    paper: kit.text.Paper
+    width: f32
+    names: kit.text.Names
+    ready: Vec<LaidReply> = []
+}
+
+pub fn reading_for(s: views.Model, p: client.Prepared) -> Option<Reading> {
+    let (host, chat) = p.reading_for()?
+    let at = s.seats.find_index(|r| r.chat.on && r.chat.host == host && r.chat.chat == chat && r.chat.room.w > 0.0)?
+    let seat = s.seats[at].chat
+    let i = s.app.talk_at(host, chat)?
+    let (_, width) = column(seat.room.w, seat.around)
+    let paper = seat.around.paper()
+    let l = s.areas.chat.look
+    paper.reply = l.ruler.replies()
+    .Some(Reading { host, chat, first: s.app.talks[i].talk.first, look: l.clone(), paper, width, names: seat.more.clone() })
+}
+
+pub fn Reading.lay(mut r: Reading, p: client.Prepared) {
+    for (back, text) in move p.replies_before(4096, 262144) {
+        let prose = kit.text.Prose.new(move text)
+        let _ = prose.fit(r.width, r.look, r.paper, r.names)
+        r.ready.push(LaidReply { key: r.first - back, prose: move prose })
+    }
+}
+
+pub fn received(mut s: views.Model, move r: Reading) {
+    if r.ready.is_empty() { return }
+    let .Some(i) = s.app.talk_at(r.host, r.chat) else { return }
+    let .Some(at) = s.seats.find_index(|a| a.chat.on && a.chat.host == r.host && a.chat.chat == r.chat) else { return }
+    // A cut-only read, a reset or a late answer cannot publish a row.
+    if s.app.talks[i].talk.first >= r.first { return }
+    s.seats[at].chat.ready.append_move(move r.ready)
+}
+
+fn replies_ready(mut seat: Seat) {
+    if seat.ready.is_empty() { return }
+    for item in move std.mem.take(mut seat.ready) {
+        let i: u64 = 0
+        while i < seat.cells.len() && seat.cells[i].piece < item.key { i += 1 }
+        if i >= seat.cells.len() { continue }
+        if seat.cells[i].piece != item.key || !(seat.cells[i].kind is .Reply) || !seat.page.rows[i].parts.is_empty() { continue }
+        seat.page.rows[i].parts.push(kit.page.Part { prose: move item.prose, paper: seat.around.paper() })
+    }
+}

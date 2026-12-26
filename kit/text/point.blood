@@ -81,12 +81,13 @@ pub fn Prose.place_at(p: Prose, l: look.Look, x: f32, y: f32) -> Place {
 
 /// What a code box's Copy gives.
 pub fn Prose.copied(p: Prose, block: u64) -> str {
+    if p.body is .Some((a, b)) { return p.src[a..b].clone() }
     let b = p.blocks[block]
     if b.copy != "" { b.copy.clone() } else { b.flows[0].rich.text.clone() }
 }
 
 /// Past the last letter.
-pub fn Prose.last(p: Prose) -> Place { if p.blocks.len() == 0 { Place {} } else { let i = p.blocks.len() - 1; Place { block: i.to_u32(), at: p.blocks[i].size_of().to_u32() } } }
+pub fn Prose.last(p: Prose) -> Place { if p.body is .Some((a, b)) { Place { at: (b - a).to_u32() } } else if p.blocks.len() == 0 { Place {} } else { let i = p.blocks.len() - 1; Place { block: i.to_u32(), at: p.blocks[i].size_of().to_u32() } } }
 
 /// How many bytes a block's text is.
 pub fn Block.size_of(b: Block) -> u64 { let n = b.flows.len(); if n == 0 { 0 } else { b.flows[n - 1].start + b.flows[n - 1].rich.text.len } }
@@ -126,6 +127,12 @@ pub fn Prose.rect_of(p: Prose, l: look.Look, at: Place) -> ui.Rect {
 
 /// What's between two places, as it reads: paragraphs a line apart, lists with their marks, a tag's address in full.
 pub fn Prose.text(p: Prose, from: Place, to: Place) -> str {
+    if p.body is .Some((a, b)) {
+        let start = a + std.num.min<u64>(b - a, from.at.to_u64())
+        let end = a + std.num.min<u64>(b - a, to.at.to_u64())
+        if start >= end { return "" }
+        return p.src[start..end].clone()
+    }
     let out = ""
     let i = from.block.to_u64()
     let any = false
@@ -182,6 +189,7 @@ pub fn Prose.source(p: Prose, from: Place, to: Place) -> str {
     let (i, j) = (from.block.to_u64(), to.block.to_u64())
     if p.blocks.len() == 0 || i >= p.blocks.len() { return "" }
     if i == 0 && from.at == 0 && j + 1 == p.blocks.len() && to == p.last() { return p.src.trim() }
+    if p.body is .Some(_) { return p.text(from, to) }
     let ended = j < p.blocks.len() && to.at.to_u64() >= p.blocks[j].size_of()
     let first = if from.at == 0 { i } else { i + 1 }
     let last = if ended { j + 1 } else { j }
@@ -216,20 +224,29 @@ pub fn Prose.find(p: Prose, words: str, mut out: Vec<(Place, Place)>, most: u64)
     if words == "" { return }
     let w: [u8] = words
     let ascii = plain(words)
+    if p.body is .Some((a, b)) {
+        let body = Rich { text: p.src[a..b].clone() }
+        body.matches(w, ascii, 0, 0, mut out, most)
+        return
+    }
     for i in 0..p.blocks.len() {
         for f in p.blocks[i].flows {
-            let low = if ascii { "" } else { small(f.rich.text) }
-            let t: [u8] = if ascii { f.rich.text } else { low }
-            let at: u64 = 0
-            while at + w.len() <= t.len() {
-                let k: u64 = 0
-                while k < w.len() && std.text.ascii_lower(t[at + k]) == w[k] { k += 1 }
-                if k < w.len() || f.rich.is_extra(at, at + w.len()) { at += 1; continue }
-                if out.len() >= most { return }
-                out.push((Place { block: i.to_u32(), at: (f.start + at).to_u32() }, Place { block: i.to_u32(), at: (f.start + at + w.len()).to_u32() }))
-                at += w.len()
-            }
+            if out.len() >= most { return }
+            f.rich.matches(w, ascii, i.to_u32(), f.start, mut out, most)
         }
+    }
+}
+
+fn Rich.matches(r: Rich, w: [u8], ascii: bool, block: u32, start: u64, mut out: Vec<(Place, Place)>, most: u64) {
+    let low = if ascii { "" } else { small(r.text) }
+    let t: [u8] = if ascii { r.text } else { low }
+    let at: u64 = 0
+    while at + w.len() <= t.len() && out.len() < most {
+        let k: u64 = 0
+        while k < w.len() && std.text.ascii_lower(t[at + k]) == w[k] { k += 1 }
+        if k < w.len() || r.is_extra(at, at + w.len()) { at += 1; continue }
+        out.push((Place { block, at: (start + at).to_u32() }, Place { block, at: (start + at + w.len()).to_u32() }))
+        at += w.len()
     }
 }
 

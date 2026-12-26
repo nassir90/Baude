@@ -131,3 +131,78 @@ test "a piece costs as much on 1,000 words as on 5,000 and 20,000" {
         }
     }
 }
+
+test "a sliced first layout keeps all source and finishes as one reading, across UTF8, fences and tables" {
+    let l = page()
+    let paper = kit.text.Paper { most: 400.0 }
+    let names = kit.text.Names {}
+    let examples = shapes()
+    examples.push("🌳\n\n${"a **line** here ".repeat(480)}")
+    examples.push("```python\n${"a = 3 + bar(42)\n".repeat(800)}```\n\nafter")
+    examples.push("|a|b|c|\n|--|--|--|\n${"|abc|defg|hijk|\n".repeat(800)}")
+    for src in examples {
+        let p = kit.text.Prose.new(src.clone())
+        let q = kit.text.Prose.new(src.clone())
+        let _ = q.fit(330.0, l, paper, names)
+        let step: u64 = if src.len > 4096 { 1536 } else { 23 }
+        let _ = p.fit_step(330.0, l, paper, names, step)
+        assert p.src == src && p.unfinished() == (src.len > step)
+        for i in 0..(2 + src.len / step) {
+            if !p.unfinished() { break }
+            let _ = p.fit_step(330.0, l, paper, names, step)
+        }
+        assert !p.unfinished() && unlike(p, q) == ""
+    }
+}
+
+test "text changes and ordinary fit can interrupt a partial layout" {
+    let l = page()
+    let paper = kit.text.Paper {}
+    let names = kit.text.Names {}
+    let p = kit.text.Prose.new("🌳\nafter".repeat(200), true)
+    let _ = p.fit_step(330.0, l, paper, names, 1)
+    assert p.unfinished()
+    p.say("a shorter **reply**")
+    let _ = p.fit_step(330.0, l, paper, names, 4)
+    p.add("\n\nwith more words")
+    let _ = p.fit(300.0, l, paper, names)
+    let q = kit.text.Prose.new(p.src.clone())
+    let _ = q.fit(300.0, l, paper, names)
+    assert !p.unfinished() && unlike(p, q) == ""
+}
+
+test "a capped code box has its final height at once and whole words for copy and find" {
+    let l = page()
+    let paper = kit.text.Paper { most: 400.0 }
+    let names = kit.text.Names {}
+    let body = "a = 3 + bar(42)\n".repeat(4096)
+    for end in ["終tail\n```", "終tail\n```\n", "終tail\n~~~\n", "終tail"] {
+        let fence = if end.contains("~~~") { "~~~" } else { "```" }
+        let src = "${fence}python\n$body$end"
+        let p = kit.text.Prose.new(src.clone())
+        let q = kit.text.Prose.new(src.clone())
+        let _ = q.fit(330.0, l, paper, names)
+        p.fit_box(330.0, l, paper, names, false)
+        assert p.unfinished() && p.h == q.h
+        assert p.copied(0) == q.copied(0) && p.last() == q.last()
+        assert p.text(kit.text.Place {}, p.last()) == q.text(kit.text.Place {}, q.last())
+        let hits: Vec<(kit.text.Place, kit.text.Place)> = []
+        p.find("tail", mut hits, 10)
+        assert hits.len() == 1 && p.text(hits[0].0, hits[0].1) == "tail"
+        let read = p.did.read
+        p.fit_box(330.0, l, paper, names, false)
+        assert p.did.read == read
+        p.fit_box(330.0, l, paper, names, true)
+        assert p.did.read > read && p.unfinished()
+        p.fit_box(330.0, l, paper, names, false, hits[0].0.at.to_u64())
+        let _ = p.fit(330.0, l, paper, names)
+        assert unlike(p, q) == ""
+    }
+}
+
+test "a caption beyond a long closed fence remains in the first layout" {
+    let l = page()
+    let p = kit.text.Prose.new("```\n${"an example\n".repeat(1000)}```\n\nafter")
+    p.fit_box(330.0, l, kit.text.Paper { most: 400.0 }, kit.text.Names {}, false)
+    assert !p.unfinished() && p.blocks.len() == 2
+}

@@ -51,12 +51,21 @@ final class FrameHints {
         }
     }
 
-    void report(long work, long period) {
+    // Apply the effective display rate before doing the work for this refresh.
+    void refresh(long period) {
         if (api == null) return;
         try {
             long next = period * 2 / 3;
             if (next != target) api.update(next);
             target = next;
+        } catch (RuntimeException unavailable) {
+            closeSession();
+        }
+    }
+
+    void report(long work) {
+        if (api == null) return;
+        try {
             api.report(Math.max(1, work));
             reports++;
         } catch (RuntimeException unavailable) {

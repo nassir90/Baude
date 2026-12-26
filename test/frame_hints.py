@@ -14,7 +14,7 @@ class Trial {
         Process.tid = 2;
         h.start(c, 12000);
         assert h.priority == -10 && h.mainPriority == -10;
-        h.report(331,12000);
+        h.refresh(12000); h.report(331);
         assert h.reports==0;
         h.stop();
         assert Process.nice[1]==0 && Process.nice[2]==-4;
@@ -28,17 +28,19 @@ class Trial {
         h.start(c,12000);
         PerformanceHintManager.Session s=c.manager.session;
         assert s.target==8000;
-        h.report(331,12000);
+        h.refresh(12000); h.report(331);
         assert s.last==331 && s.updates==0 && h.reports==1;
-        h.report(557,6000);
+        h.refresh(6000);
+        assert s.target==4000;
+        h.report(557);
         assert s.last==557 && s.updates==1 && s.target==4000 && h.reports==2;
         Process.nice[1]=-12;
         h.stop(); h.stop();
         assert s.closes==1 && Process.nice[2]==-4 && Process.nice[1]==-12;
         h.start(c,10000);
         c.manager.session.fail=true;
-        h.report(432,10000);
-        h.report(432,10000);
+        h.report(432);
+        h.report(432);
         h.stop();
         assert h.reports==0 && c.manager.session.closes==1 && Process.nice[2]==-4;
     }

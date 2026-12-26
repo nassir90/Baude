@@ -77,6 +77,9 @@ pub struct Chatting {
     pub turn: u64 = 0
     /// Consecutive changes that only extend a single streaming block.
     pub extensions: u64 = 0
+    /// The one turn that only put earlier pieces before the same visible tail.
+    pub added_before: u64 = 0
+    pub was_first: u64 = 0
     next: u64 = 0
     size: u64 = 0
     /// Where the page asked for starts: before `next` where what's held is held against what its host has.
@@ -380,7 +383,7 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
     let _ = a.wanted.try_remove(w)
     let .Some(i) = a.talk_at(host, chat) else { return true }
     if want is .Older && (!a.talks[i].older || a.talks[i].older_req != req) { return true }
-    a.changed_talk(i)
+    if !(want is .Older) || op == "err" || op == "error" { a.changed_talk(i) }
     // (lost by its host: nothing's said of it while it's being taken up again, and it's all asked for anew then)
     if a.talks[i].taking && !(want is .TakeUp) { return true }
     if op == "err" || op == "error" {
@@ -486,7 +489,15 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             }
             a.talks[i].span = OLDER_PAGE
             let further = got.pieces.is_empty() && got.start > 0 && got.start < start
+            // Published artifact titles can change the text of newer pieces.
+            let stable = got.artifacts.list.is_empty()
+            let first = a.talks[i].talk.first
             a.talks[i].talk.prepend(move got)
+            a.changed_talk(i)
+            if stable {
+                a.talks[i].added_before = a.talks[i].turn
+                a.talks[i].was_first = first
+            }
             if further { a.older_from(i); return true }
             a.older_pages += 1
             a.read_titles(i)

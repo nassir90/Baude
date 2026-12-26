@@ -91,3 +91,31 @@ test "a repeated full row replaces a mode set locally" {
     a.deliver(move repeat)
     assert a.hosts[0].sessions[0].mode == "acceptEdits"
 }
+test "the reader checks IDs before lining up the first list, its receipts and a later diff" {
+    let a = joined()
+    let bad = r#"{"op":"sessions","sessions":[{"id":"-no"},{"id":"a"},{"id":"b/b"},{"id":"c"}]}"#
+    a.deliver(packet(bad))
+    assert a.hosts[0].sessions.len() == 2 && a.hosts[0].sessions[1].id == "c"
+    let next = packet(r#"{"op":"sessions","sessions":[{"id":"a"},{"id":"-no"},{"id":"c","title":"C"}]}"#)
+    assert a.lend_older(mut next)
+    next.parse_older()
+    a.deliver(move next)
+    assert a.hosts[0].sessions.len() == 2 && a.hosts[0].sessions[1].title == "C"
+    a.line("here", bad)
+    assert a.hosts[0].sessions.len() == 2 && a.hosts[0].sessions[0].id == "a"
+}
+
+test "prepared greetings request changes and a server-only list preserves all rows and its envelope" {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.opened("here")
+    a.deliver(packet(r#"{"op":"hello","server":{"id":"desk","lists_changes":true}}"#))
+    assert sent(mut a, "subscribe").contains("\"changes\":true")
+    a.deliver(packet(r#"{"op":"sessions","sessions":[{"id":"a"}]}"#))
+    a.heard.clear()
+    let wire = r#"{"op":"sessions","server":{"id":"desk","home":"/changed","lists_changes":true},"something":1}"#
+    a.deliver(packet(wire))
+    assert a.hosts[0].sessions.len() == 1 && a.hosts[0].sessions[0].id == "a"
+    assert a.hosts[0].info.home == "/changed" && a.hosts[0].info.lists_changes
+    assert a.heard.len() == 1 && a.heard[0].with_server && a.heard[0].body == wire
+}

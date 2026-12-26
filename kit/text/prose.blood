@@ -175,6 +175,10 @@ pub struct Prose {
     priv laid_for: Room = Room {}
     // There's source not read yet.
     priv more: bool = false
+    /// Byte offset through which the Markdown reader has progressed.
+    priv through: u64 = 0
+    /// Whole code body (source byte range) while only some lines are laid.
+    priv body: Option<(u64, u64)> = .None
 }
 
 @derive(Copy, Eq)
@@ -208,19 +212,39 @@ pub fn Prose.say(mut p: Prose, src: str) {
         p.src.push(src[p.src.len..src.len])
     } else {
         p.src = src.clone()
+        p.through = 0
         p.read_for = Stamp {}
     }
+    p.body = .None
     p.more = true
 }
 
 /// More on its end.
-pub fn Prose.add(mut p: Prose, more: str) { p.src.push(more); p.more = p.more || more != "" }
+pub fn Prose.add(mut p: Prose, more: str) { p.src.push(more); p.body = .None; p.more = p.more || more != "" }
 
 /// Reads and lays whatever isn't yet, for this width. True when its height changed. Costs nothing when nothing did.
 pub fn Prose.fit(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Names) -> bool {
+    p.fit_step(width, l, paper, names, 0)
+}
+
+/// More source remains after a partial fit.
+pub fn Prose.unfinished(p: Prose) -> bool { p.more && p.through < p.src.len }
+
+fn stamp_of(l: look.Look, paper: Paper, names: Names) -> Stamp {
     let ink = paper.on(l, paper.ink ?? l.c.view_fg_color, paper.fade)
-    let stamp = Stamp { made: true, dark: l.dark, text: l.text, size: paper.size, fade: paper.fade, accent: l.c.accent_color, ink, ground: paper.ground(l), rev: names.rev, reply: paper.reply }
-    let room = Room { width, wrap: paper.wrap, whole: paper.whole, most: paper.most, wide: paper.wide_pictures }
+    Stamp { made: true, dark: l.dark, text: l.text, size: paper.size, fade: paper.fade, accent: l.c.accent_color, ink, ground: paper.ground(l), rev: names.rev, reply: paper.reply }
+}
+
+fn room_of(width: f32, paper: Paper) -> Room {
+    Room { width, wrap: paper.wrap, whole: paper.whole, most: paper.most, wide: paper.wide_pictures }
+}
+
+/// A complete prefix at a time, carrying the open fence or table and the laid
+/// lines across calls. An ordinary fit can finish it at any point.
+pub fn Prose.fit_step(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Names, step: u64 = 1536) -> bool {
+    let stamp = stamp_of(l, paper, names)
+    let ink = stamp.ink
+    let room = room_of(width, paper)
     if stamp == p.read_for && room == p.laid_for && !p.more { return false }
     let was = p.h
     let from: u64 = if stamp == p.read_for && room == p.laid_for { p.tail.block } else { 0 }
@@ -231,12 +255,22 @@ pub fn Prose.fit(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Na
         for b in mut p.blocks { b.hue.done = 0 }
     }
     // All of it when the look changed, only the end when more came.
-    if (stamp != p.read_for || p.more) && p.given is .None { read(mut p, l, paper, ink, names) }
+    let end = p.src.len
+    if step != 0 && p.given is .None {
+        let start = if stamp != p.read_for { 0u64 } else { p.through }
+        if end - start > step {
+            end = std.text.floor_char_boundary(p.src, start + step)
+            if end == start { end = after(p.src, start) }
+        }
+    }
+    if (stamp != p.read_for || p.more) && p.given is .None { read_prefix(mut p, l, paper, ink, names, end) }
+    p.through = end
     // (letters of another size break elsewhere in the same room)
     if stamp != p.read_for { for b in mut p.blocks { b.w = -1.0 } }
     p.read_for = stamp
     p.laid_for = room
-    p.more = false
+    p.more = end < p.src.len
+    if !p.more { p.body = .None }
     p.w = width
     place(mut p, from, l, paper)
     p.h != was

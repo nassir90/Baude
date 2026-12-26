@@ -2,6 +2,8 @@
 /// value crosses threads. A closed connection gives it back without delivery.
 namespace android
 
+struct Delivery { data: client.Prepared, reading: Option<views.chat.Reading> = .None }
+
 @export("blood_prepare_line")
 pub fn prepare_line(data: [u8]) -> u64 {
     if data.len() < 4 { return 0 }
@@ -9,16 +11,18 @@ pub fn prepare_line(data: [u8]) -> u64 {
     if at > data.len() { return 0 }
     let host = std.text.from_utf8_lossy(data[4..at])
     let p = client.prepare(host, data[at..data.len()])
-    match move std.hot.try_box_new_shared<client.Prepared>(move p) { .Ok(id) => id, .Err(_) => 0 }
+    match move std.hot.try_box_new_shared<Delivery>(Delivery { data: move p }) { .Ok(id) => id, .Err(_) => 0 }
 }
 
 @export("blood_discard_line")
-pub fn discard_line(id: u64) -> bool { std.hot.try_box_drop<client.Prepared>(id) }
+pub fn discard_line(id: u64) -> bool { std.hot.try_box_drop<Delivery>(id) }
 
 fn deliver(mut s: views.Model, data: [u8]) {
     if data.len() != 8 { return }
-    if std.hot.try_box_into_inner<client.Prepared>(std.bytes.load_u64_le(data, 0)) is .Some(p) {
-        s.app.deliver(move p)
+    if std.hot.try_box_into_inner<Delivery>(std.bytes.load_u64_le(data, 0)) is .Some(p) {
+        let reading = p.reading.take()
+        s.app.deliver(move p.data)
+        if reading is .Some(r) { views.chat.received(mut s, move r) }
         views.settle(mut s)
     }
 }
@@ -27,15 +31,21 @@ fn deliver(mut s: views.Model, data: [u8]) {
 pub fn lend_older(handle: u64, id: u64) -> bool {
     let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return false }
     defer { std.hot.box_put<Vec<App>>(handle, move owned) }
-    let .Some(p) = std.hot.try_box_take<client.Prepared>(id) else { return false }
-    defer { std.hot.box_put<client.Prepared>(id, move p) }
-    owned[0].model.app.lend_older(mut p)
+    let .Some(p) = std.hot.try_box_take<Delivery>(id) else { return false }
+    defer { std.hot.box_put<Delivery>(id, move p) }
+    if !owned[0].model.app.lend_older(mut p.data) { return false }
+    p.reading = views.chat.reading_for(owned[0].model, p.data)
+    true
 }
 
 @export("blood_parse_older")
 pub fn parse_older(id: u64) -> bool {
-    let .Some(p) = std.hot.try_box_take<client.Prepared>(id) else { return false }
-    p.parse_older()
-    std.hot.box_put<client.Prepared>(id, move p)
+    let .Some(p) = std.hot.try_box_take<Delivery>(id) else { return false }
+    p.data.parse_older()
+    if p.reading.take() is .Some(r) {
+        r.lay(p.data)
+        p.reading = .Some(move r)
+    }
+    std.hot.box_put<Delivery>(id, move p)
     true
 }

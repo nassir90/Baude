@@ -53,3 +53,81 @@ test "two stream updates between frames only invalidate their row, a list change
     let _ = level(mut s, at, box, 4)
     assert s.seats[i].chat.cells[0].stamp != stamp
 }
+
+test "a prepend alone keeps the same visible suffix as a full match" {
+    let s = views.Model.new(7, false)
+    let at = views.At { pane: 1 }
+    let i = s.seat(at)
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"size\":400000}]}")
+    s.app.see("here", "one")
+    let last = "half\n{\"type\":\"user\",\"uuid\":\"one\",\"message\":{\"content\":\"Visible\"}}\n"
+    let .Some(q2) = s.app.out.find_index(|o| o.data.contains("\"transcript\"")) else { assert false; return }
+    let req2 = client.size_at(std.json.Cursor.new(s.app.out[q2].data), "req")
+    s.app.out.clear()
+    let page = std.enc.base64_str(std.bytes.of_str(last).view_of(), .Standard)
+    s.app.line("here", "{\"op\":\"transcript\",\"req\":${req2},\"next\":400000,\"size\":400000,\"data\":\"${page}\"}")
+    enter(mut s, at, "here", "one")
+    let _ = level(mut s, at, box, 1)
+    let key = s.seats[i].chat.cells[0].key
+    let before = "half\n{\"type\":\"user\",\"uuid\":\"two\",\"message\":{\"content\":\"Earlier\"}}\n"
+    let .Some(q3) = s.app.out.find_index(|o| o.data.contains("\"transcript\"")) else { assert false; return }
+    let req3 = client.size_at(std.json.Cursor.new(s.app.out[q3].data), "req")
+    s.app.out.clear()
+    let old = std.enc.base64_str(std.bytes.of_str(before).view_of(), .Standard)
+    s.app.line("here", "{\"op\":\"transcript\",\"req\":${req3},\"next\":350853,\"size\":400000,\"data\":\"${old}\"}")
+    assert prepended(s, s.seats[i].chat, s.app.talks[0], box.h)
+    let _ = level(mut s, at, box, 2)
+    assert s.seats[i].chat.cells[1].key == key && s.seats[i].chat.page.rows[1].key == key
+    assert s.seats[i].chat.page.rows[1].sort == 1
+    let all = listed(s.app.talks[0].talk, "", s.seats[i].chat, s.seats[i].chat.around, tail_of(s.seats[i].chat.around))
+    assert all.len() == s.seats[i].chat.cells.len()
+    for k in 0..all.len() {
+        assert all[k].key == s.seats[i].chat.cells[k].key && all[k].stamp == s.seats[i].chat.cells[k].stamp
+    }
+    s.app.changed_talk(0)
+    assert !prepended(s, s.seats[i].chat, s.app.talks[0], box.h)
+}
+
+test "only the closed run across a cut needs replacement" {
+    let s = views.Model.new(7, false)
+    let at = views.At { pane: 1 }
+    let i = s.seat(at)
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"size\":400000}]}")
+    s.app.see("here", "one")
+    let last = "half\n{\"type\":\"assistant\",\"uuid\":\"1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{},\"id\":\"1\"}]}}\n{\"type\":\"assistant\",\"uuid\":\"2\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{},\"id\":\"2\"}]}}\n{\"type\":\"user\",\"uuid\":\"one\",\"message\":{\"content\":\"Visible\"}}\n"
+    let .Some(q2) = s.app.out.find_index(|o| o.data.contains("\"transcript\"")) else { assert false; return }
+    let req2 = client.size_at(std.json.Cursor.new(s.app.out[q2].data), "req")
+    s.app.out.clear()
+    let page = std.enc.base64_str(std.bytes.of_str(last).view_of(), .Standard)
+    s.app.line("here", "{\"op\":\"transcript\",\"req\":${req2},\"next\":400000,\"size\":400000,\"data\":\"${page}\"}")
+    enter(mut s, at, "here", "one")
+    let _ = level(mut s, at, box, 1)
+    assert s.seats[i].chat.cells[0].kind is .Run
+    let key = s.seats[i].chat.cells[1].key
+    let before = "half\n{\"type\":\"assistant\",\"uuid\":\"0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{},\"id\":\"0\"}]}}\n"
+    let .Some(q3) = s.app.out.find_index(|o| o.data.contains("\"transcript\"")) else { assert false; return }
+    let req3 = client.size_at(std.json.Cursor.new(s.app.out[q3].data), "req")
+    s.app.out.clear()
+    let old = std.enc.base64_str(std.bytes.of_str(before).view_of(), .Standard)
+    s.app.line("here", "{\"op\":\"transcript\",\"req\":${req3},\"next\":350853,\"size\":400000,\"data\":\"${old}\"}")
+    assert prepended(s, s.seats[i].chat, s.app.talks[0], box.h)
+    let _ = level(mut s, at, box, 2)
+    assert s.seats[i].chat.cells[1].key == key && s.seats[i].chat.page.rows[1].key == key
+    assert s.seats[i].chat.cells[0].many == 3
+    assert s.seats[i].chat.page.rows[1].sort == 1
+    let all = listed(s.app.talks[0].talk, "", s.seats[i].chat, s.seats[i].chat.around, tail_of(s.seats[i].chat.around))
+    assert all.len() == s.seats[i].chat.cells.len()
+    for k in 0..all.len() {
+        assert all[k].key == s.seats[i].chat.cells[k].key && all[k].stamp == s.seats[i].chat.cells[k].stamp
+    }
+    s.app.changed_talk(0)
+    assert !prepended(s, s.seats[i].chat, s.app.talks[0], box.h)
+}

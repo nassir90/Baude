@@ -1,0 +1,29 @@
+namespace views.frame
+
+test "a moving phone list keeps the latest rows and coalesces hidden model pickers until idle or opening a chat" {
+    let s = views.Model.new(7, false)
+    s.app.phone.here = true
+    s.windows[0].room = ui.Size { w: 360.0, h: 700.0 }
+    s.travelling = true
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", r#"{"op":"hello","server":{"id":"desk"}}"#)
+    for n in 1..4 {
+        let line = "{\"op\":\"sessions\",\"server\":{\"id\":\"desk\",\"models\":[{\"value\":\"default\",\"resolvedModel\":\"model$n\"}]},\"sessions\":[{\"id\":\"a\",\"title\":\"chat$n\"}]}"
+        s.app.deliver(client.prepare("here", std.bytes.of_str(line).view_of()))
+        views.settle(mut s)
+        assert s.app.hosts[0].sessions[0].title == "chat$n"
+        let _ = views.ready(mut s, views.FIRST, n)
+        assert s.areas.frame.models_pending
+    }
+    s.travelling = false
+    let _ = views.ready(mut s, views.FIRST, 4)
+    assert !s.areas.frame.models_pending && models_of(s, "here").usual == "model3"
+    s.travelling = true
+    s.app.line("here", r#"{"op":"sessions","server":{"id":"desk","models":[{"value":"default","resolvedModel":"new"}]}}"#)
+    views.settle(mut s)
+    assert s.areas.frame.models_pending
+    s.windows[0].at_home = false
+    let _ = views.ready(mut s, views.FIRST, 5)
+    assert !s.areas.frame.models_pending && models_of(s, "here").usual == "new"
+}

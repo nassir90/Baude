@@ -334,16 +334,24 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
         s.seats[i].chat.matched_turn = s.app.talks[k].turn
         changed = true
     } else if s.seats[i].chat.mark != now {
+        let earlier = talk is .Some(k) && prepended(s, s.seats[i].chat, s.app.talks[k], room.h)
+        let before = if earlier && talk is .Some(k) { s.app.talks[k].was_first - s.app.talks[k].talk.first } else { 0u64 }
         s.seats[i].chat.mark = now
         s.seats[i].chat.matched_turn = if talk is .Some(k) { s.app.talks[k].turn } else { 0 }
         let x = gather(mut s, at, room.h)
         x.seal = sealed(x)
-        let want = if talk is .Some(t) { listed(s.app.talks[t].talk, s.app.hidden_from(s.seats[i].chat.host, s.seats[i].chat.chat), s.seats[i].chat, x, tail_of(x)) } else { tail_of(x) }
+        let prefix = earlier && x.asks.is_empty() && x.posts.is_empty() && x.seal == s.seats[i].chat.around.seal && x.unsaid == s.seats[i].chat.around.unsaid
+        let end = if prefix && talk is .Some(t) { through_cut(s.app.talks[t].talk, before, x) } else { 0u64 }
+        let want = if prefix && talk is .Some(t) { listed(s.app.talks[t].talk, "", s.seats[i].chat, x, [], .Some(end)) }
+            else if talk is .Some(t) { listed(s.app.talks[t].talk, s.app.hidden_from(s.seats[i].chat.host, s.seats[i].chat.chat), s.seats[i].chat, x, tail_of(x)) }
+            else { tail_of(x) }
         still_open(s.seats[i].chat, mut want)
         if s.seats[i].chat.around.seal != x.seal { s.seats[i].chat.page.stale() }
         s.seats[i].chat.around = move x
         let empty = s.seats[i].chat.cells.len() == 0
-        changed = matched(mut s.seats[i].chat.cells, mut s.seats[i].chat.page, move want)
+        if prefix { changed = !want.is_empty(); add_before(mut s.seats[i].chat, move want, end > before) }
+        else { changed = matched(mut s.seats[i].chat.cells, mut s.seats[i].chat.page, move want) }
+        replies_ready(mut s.seats[i].chat)
         if empty && s.seats[i].chat.cells.len() > 0 {
             if std.mem.take(mut s.seats[i].chat.back) is .Some(b) { s.seats[i].chat.page.come_back(b) }
         }

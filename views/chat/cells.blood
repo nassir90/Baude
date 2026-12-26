@@ -193,10 +193,10 @@ fn bit(b: bool) -> u64 { if b { 1 } else { 0 } }
 fn Seat.shows(c: Seat, key: u64) -> bool { c.open.contains(key) || c.unfolded.contains(key) }
 
 /// Everything the chat shows now, in order, with nothing made yet.
-fn listed(t: client.Talk, hidden: str, seat: Seat, x: Around, tail: Vec<Cell>) -> Vec<Cell> {
+fn listed(t: client.Talk, hidden: str, seat: Seat, x: Around, tail: Vec<Cell>, before: Option<u64> = .None) -> Vec<Cell> {
     let out: Vec<Cell> = []
     let asks = x.asks
-    let n = t.len()
+    let n = before ?? t.len()
     // (a message being taken back, and all after it)
     if hidden != "" { if t.back_to(hidden) is .Some(to) { n = to } }
     let taken: Set<u64> = Set.new<u64>()
@@ -253,6 +253,7 @@ fn listed(t: client.Talk, hidden: str, seat: Seat, x: Around, tail: Vec<Cell>) -
         }
         i += 1
     }
+    if before is .Some(_) { return out }
     for k in 0..asks.len() { if !taken.contains(k) { out.push(Cell { key: TAIL | (hashed(asks[k].request_id) >> 4), kind: .Ask, stamp: mixed(hashed(asks[k].request_id), seat.answers), ask: k + 1 }) } }
     for c in tail { out.push(Cell { key: c.key, kind: c.kind, stamp: c.stamp, piece: c.piece, open: c.open }) }
     out
@@ -338,3 +339,41 @@ fn refresh(mut c: Cell, w: Cell) -> bool {
 
 /// How tall a row is, near enough, till it's laid.
 fn guess(c: Cell) -> f32 { match c.kind { .Card => 41.0, .Run => 32.0, .Session => 60.0, .Login => 90.0, .Said => 43.0, .Reply => 90.0, .Post => 180.0, .End => 36.0, .TaskNote | .Note | .Stopped => 24.0, _ => 40.0 } }
+
+/// Same surrounding inputs, one prepend. A closed run across the cut
+/// replaces just one old row. Leave the uncommon open case to matching.
+fn prepended(s: views.Model, seat: Seat, t: client.Chatting, h: f32) -> bool {
+    if seat.matched_turn + 1 != t.turn || t.added_before != t.turn || t.was_first < t.talk.first { return false }
+    if seat.cells.is_empty() || !seat.folding.is_empty() || !seat.around.asks.is_empty() || !seat.around.posts.is_empty() { return false }
+    if seat.mark != mark(s, seat, h, true) || s.app.hidden_from(seat.host, seat.chat) != "" { return false }
+    let n = t.was_first - t.talk.first
+    if n == 0 { return true }
+    if n >= t.talk.pieces.len() { return false }
+    if t.talk.piece(n - 1).sort is .Pictures && t.talk.piece(n).sort is .Start { return false }
+    if !seat.around.prose && fold_at(t.talk, n - 1) && fold_at(t.talk, n) {
+        let c = seat.cells[0]
+        if c.piece != t.was_first || c.open || !(c.kind is .Card | .Run) { return false }
+    }
+    true
+}
+
+fn through_cut(t: client.Talk, n: u64, x: Around) -> u64 {
+    if n == 0 || x.prose || !fold_at(t, n - 1) { return n }
+    let end = n
+    while end < t.len() && fold_at(t, end) { end += 1 }
+    end
+}
+
+fn add_before(mut seat: Seat, move prefix: Vec<Cell>, joined: bool) {
+    if joined {
+        seat.page.remove(0)
+        let _ = seat.cells.try_remove(0)
+    }
+    if prefix.is_empty() { return }
+    let rows: Vec<kit.page.Row> = []
+    for c in prefix { rows.push(kit.page.Row { key: c.key, h: guess(c) }) }
+    seat.page.insert(0, move rows)
+    prefix.append_move(move std.mem.take(mut seat.cells))
+    seat.cells = move prefix
+    for i in 0..seat.page.rows.len() { seat.page.rows[i].sort = i.to_u32() }
+}

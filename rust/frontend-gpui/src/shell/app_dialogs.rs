@@ -92,34 +92,6 @@ impl Shell {
                 .child(el);
             out.push(gpui_kit::above::above(el).into_any_element());
         }
-        // (a dialog opened with nothing focused: focus put in it, so its keys reach it; one that only asks, whatever
-        // had it: what's typed isn't the chat's behind it, nor its Enter a message sent)
-        // (not from a dialog of gpui-kit's, drawn over it)
-        let updates = matches!(self.area.overlays.last(), Some(Overlay::Update(..)));
-        let asks = (updates || matches!(self.area.overlays.last(), Some(Overlay::Alert { .. })))
-            && !self.overlay_focus.contains_focused(window, cx)
-            && !self.dialog_up(window, cx);
-        // (nor from the terminal behind it, which keeps Tab and Escape to itself)
-        let terminal = !self.area.overlays.is_empty()
-            && !self.overlay_focus.contains_focused(window, cx)
-            && !self.dialog_up(window, cx)
-            && window.context_stack().iter().any(|c| c.contains("Terminal"));
-        if asks || terminal || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
-            // (an update's, and one over a terminal, gives them back to what had them: view.rs)
-            if (updates || terminal) && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
-                self.dialog_took = window.focused(cx);
-            }
-            window.focus(&self.overlay_focus, cx);
-        }
-        // (Settings' own dialogs over it)
-        let over = match self.area.overlays.last() {
-            Some(Overlay::SubDialog) => Some("sub"),
-            Some(Overlay::GroupEditor) => Some("group"),
-            _ => None,
-        };
-        if !self.area.overlays.is_empty() && !self.dialog_up(window, cx) {
-            self.area.pages.top.keep(over, &self.root_focus, &self.overlay_focus, window, cx);
-        }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
             let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
@@ -1185,8 +1157,6 @@ impl Shell {
         let Overlay::Alert { action, .. } = self.area.overlays.remove(i) else {
             return;
         };
-        // (its focus went with it: the chat's box given it back)
-        self.focus_box = true;
         cx.notify();
         match (action, answer) {
             (AlertAction::RemoveHost { key }, "remove") => {

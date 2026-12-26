@@ -1,0 +1,7 @@
+{
+ "id": "837-keys-under-a-dialog",
+ "rows": [],
+ "feature": "What's typed with a dialog open never reaches the window under it (BaudeInternal#837)",
+ "check": "Given a chat open with its box having the keys, when Settings is opened by its shortcut and words and Enter are typed, then nothing is written in the box or sent; and when Escape is pressed and more is typed, then that is in the box, with nothing clicked in between. The same with Changelog or Mesh open, with a dialog opened over Settings (Escape gives the keys back to the button that opened it), and with a note's text in place of the chat's box in Record.",
+ "gpui": "cargo test -p frontend-gpui --lib -- prefs_kit::"
+}

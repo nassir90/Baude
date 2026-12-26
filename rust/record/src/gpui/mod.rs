@@ -413,7 +413,7 @@ pub struct Record {
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
     /// to it only along the focused element's path.
     focus: gpui::FocusHandle,
-    /// ☰'s app dialog's, and what had the keys as it opened.
+    /// The dialog on top's, and what had the keys as each opened.
     dialog_focus: gpui::FocusHandle,
     dialog_keys: frontend_gpui::prefs_kit::DialogKeys,
     drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
@@ -4462,13 +4462,8 @@ impl Render for Record {
         let keys = self.dialog_focus.clone();
         let on_top = move |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().track_focus(&keys).tab_group().child(dialog);
         let app_dialog = self.app_dialog_view(window, cx);
-        let top = match (&app_dialog, &group_editor, &settings) {
-            (Some(_), ..) => Some("app"),
-            (_, Some(_), _) => Some("over-settings"),
-            (.., Some(_)) => Some("settings"),
-            _ => None,
-        };
-        let hold = |dialog: gpui::AnyElement, name: &str| if top == Some(name) { on_top(dialog) } else { over(dialog) };
+        let top = self.dialogs().last().copied();
+        let hold = |dialog: gpui::AnyElement, name: Over| if top == Some(name) { on_top(dialog) } else { over(dialog) };
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -4920,12 +4915,12 @@ impl Render for Record {
             .children(large)
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
-            .children(settings.map(|el| hold(el, "settings")))
-            .children(group_editor.map(|el| hold(el, "over-settings")))
-            .children(palette.map(|el| over(el.into_any_element())))
+            .children(settings.map(|el| hold(el, Over::Settings)))
+            .children(group_editor.map(|el| hold(el, Over::Page)))
+            .children(palette.map(|el| hold(el.into_any_element(), Over::Palette)))
             .children(capture_bar)
-            .children(feedback.map(|el| over(el.into_any_element())))
-            .children(app_dialog.map(|el| hold(el, "app")))
+            .children(feedback.map(|el| hold(el.into_any_element(), Over::Feedback)))
+            .children(app_dialog.map(|el| hold(el, Over::App)))
             .children(scene_menu)
             .children(main_menu)
             .children(Root::render_dialog_layer(window, cx))
@@ -5389,6 +5384,17 @@ impl Record {
     }
 }
 
+/// A dialog over the window: Settings, one of its pages' own (an account's form, a host group), ⌘K, Send Feedback or Mark
+/// Regions, ☰'s Changelog or Mesh.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Settings,
+    Page,
+    Palette,
+    Feedback,
+    App,
+}
+
 /// ☰'s app dialog over Record's window.
 enum AppDialog {
     Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
@@ -5430,7 +5436,7 @@ impl Record {
         frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_close(self, cx);
     }
 
-    /// The keys to ☰'s app dialog as it opens, never the page's under it, and back to what had them once it's closed.
+    /// The keys to a dialog as it opens, never the page's under it, and back to what had them once it's closed.
     /// The focus kept on something the window draws (what had it closed, a menu's row pressed): the dialog, else the
     /// window. A dialog of gpui-kit's, drawn over them, has its own.
     fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5447,12 +5453,9 @@ impl Record {
         if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
             return;
         }
-        // (⌘K and Send Feedback over them have fields of their own)
-        let over = self.palette.is_some() || self.feedback_shown.is_some();
-        let pages = &self.host_pages;
-        let open = usize::from(self.settings_open) * (1 + usize::from(pages.group_editor.is_some() || pages.sub_dialog.is_some()))
-            + usize::from(self.app_dialog.is_some());
-        let left = !over && self.dialog_keys.keep(open, &self.focus, &self.dialog_focus, window, cx);
+        let open = self.dialogs().len();
+        // (a link's menu, drawn over them, has its own)
+        let left = self.link_menu.is_none() && self.dialog_keys.keep(open, &self.focus, &self.dialog_focus, window, cx);
         if left || self.drawn_focus.lost(&self.focus, window, cx) {
             window.focus(if open > 0 { &self.dialog_focus } else { &self.focus }, cx);
         }
@@ -5470,9 +5473,24 @@ impl Record {
         cx.notify();
     }
 
-    /// Tab or Shift+Tab: kept to ☰'s app dialog or Settings while it's open, else the window's next stop.
+    /// The dialogs open over the window, the one on top last, as they're drawn.
+    fn dialogs(&self) -> Vec<Over> {
+        let pages = &self.host_pages;
+        [
+            (Over::Settings, self.settings_open),
+            (Over::Page, self.settings_open && (pages.group_editor.is_some() || pages.sub_dialog.is_some())),
+            (Over::Palette, self.palette.is_some()),
+            (Over::Feedback, self.feedback_shown.is_some()),
+            (Over::App, self.app_dialog.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(over, open)| open.then_some(over))
+        .collect()
+    }
+
+    /// Tab or Shift+Tab: kept to the dialog on top while one's open, else the window's next stop.
     fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app_dialog.is_none() && !self.settings_open || self.palette.is_some() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
+        if self.dialogs().is_empty() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
             return cx.propagate();
         }
         frontend_gpui::prefs_kit::tab_in_dialog(&self.dialog_focus, forward, window, cx);

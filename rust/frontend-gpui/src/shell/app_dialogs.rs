@@ -1157,8 +1157,6 @@ impl Shell {
         let Overlay::Alert { action, .. } = self.area.overlays.remove(i) else {
             return;
         };
-        // (its focus went with it: the chat's box given it back)
-        self.focus_box = true;
         cx.notify();
         match (action, answer) {
             (AlertAction::RemoveHost { key }, "remove") => {

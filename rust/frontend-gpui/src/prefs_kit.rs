@@ -578,45 +578,57 @@ impl DrawnFocus {
 /// to the one on top, never to what's under it, which has them back as it closes.
 #[derive(Default)]
 pub struct DialogKeys {
-    /// What had them as each dialog open now opened, the lowest first; none where the dialog had put them in a field of
-    /// its own by then.
+    /// What had them before each dialog open now, the lowest first; none where nothing did but the window itself.
     had: Vec<Option<gpui::FocusHandle>>,
+    /// What had them at the last draw.
+    last: Option<gpui::FocusHandle>,
+    /// What has them as a dialog closes, not drawn: just given them, or gone.
+    unseen: Option<gpui::FocusHandle>,
 }
 
 impl DialogKeys {
     /// Asked once a draw, open how many dialogs are, the one on top drawn in dialog's focus and all of it under root's
-    /// (the window's). Whether the last has closed with the keys still in it and nothing left to have them back: they're
-    /// the caller's to put somewhere.
+    /// (the window's); not while a menu's open over them. Whether the last has closed with the keys nobody's, what had
+    /// them gone too: they're the caller's to put somewhere.
     pub fn keep(&mut self, open: usize, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) -> bool {
-        let focused = window.focused(cx);
         // (all of these are read against the frame last drawn)
+        let focused = window.focused(cx);
         let drawn = |at: &gpui::FocusHandle, window: &Window| root.contains(at, window);
+        let seen = focused.clone().filter(|at| drawn(at, window));
         if open > self.had.len() {
             // (a field of the dialog's own, focused as it opened, isn't in that frame yet: it keeps them)
-            let under = focused.clone().filter(|at| drawn(at, window));
-            if under.is_some() || focused.is_none() {
+            if seen.is_some() || focused.is_none() {
                 window.focus(dialog, cx);
             }
-            self.had.resize(open, under);
+            self.had.resize(open, seen.or(self.last.take()).filter(|at| at != root));
             return false;
         }
         if open < self.had.len() {
-            let had = self.had.swap_remove(open);
+            if let Some(at) = focused.filter(|at| at != root && !dialog.contains(at, window)) {
+                // (isn't drawn: looked at again in the next frame, which has it if it was given them just now)
+                if seen.is_none() && self.unseen.as_ref() != Some(&at) {
+                    self.unseen = Some(at);
+                    window.defer(cx, |window, _| window.refresh());
+                    return false;
+                }
+                // (something else was given them as it closed)
+                if seen.is_some() {
+                    self.unseen = None;
+                    self.had.truncate(open);
+                    return false;
+                }
+            }
+            self.unseen = None;
+            let had = self.had.swap_remove(open).filter(|had| drawn(had, window));
             self.had.truncate(open);
-            // (unless something else was given them as it closed)
-            if focused.is_some_and(|at| at != *root && !dialog.contains(&at, window)) {
-                return false;
+            let nobody = had.is_none() && open == 0;
+            if let Some(to) = had.or((open > 0).then(|| dialog.clone())) {
+                window.focus(&to, cx);
             }
-            if let Some(had) = had.filter(|had| drawn(had, window)) {
-                window.focus(&had, cx);
-                return false;
-            }
-            if open > 0 {
-                window.focus(dialog, cx);
-            }
-            return open == 0;
+            return nobody;
         }
-        if open > 0 && focused.is_none_or(|at| drawn(&at, window) && !dialog.contains(&at, window)) {
+        self.last = seen.filter(|at| open == 0 || dialog.contains(at, window));
+        if open > 0 && self.last.is_none() && focused.is_none_or(|at| drawn(&at, window)) {
             window.focus(dialog, cx);
         }
         false
@@ -807,13 +819,17 @@ mod tests {
         keys: DialogKeys,
         over: Vec<(FocusHandle, Option<FocusHandle>)>,
         left: bool,
+        /// Whether the keys are asked after: not while a menu or another kind of dialog is open over them.
+        asked: bool,
+        /// Another box shown beside the chat's.
+        beside: Option<FocusHandle>,
     }
 
     impl Render for Dialogs {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.left |= self.keys.keep(self.over.len(), &self.root, &self.dialog, window, cx);
+            self.left |= self.asked && self.keys.keep(self.over.len(), &self.root, &self.dialog, window, cx);
             let top = self.over.len();
-            div().size_full().track_focus(&self.root).child(div().track_focus(&self.chat)).children(self.over.iter().enumerate().map(|(i, (button, search))| {
+            div().size_full().track_focus(&self.root).child(div().track_focus(&self.chat)).children(self.beside.as_ref().map(|b| div().track_focus(b))).children(self.over.iter().enumerate().map(|(i, (button, search))| {
                 gpui::prelude::FluentBuilder::when(div(), i + 1 == top, |d| d.track_focus(&self.dialog))
                     .child(div().track_focus(button))
                     .children(search.as_ref().map(|s| div().track_focus(s)))
@@ -826,7 +842,7 @@ mod tests {
         let (it, cx) = cx.add_window_view(|window, cx| {
             let chat = cx.focus_handle();
             window.focus(&chat, cx);
-            Dialogs { root: cx.focus_handle(), chat, dialog: cx.focus_handle(), keys: DialogKeys::default(), over: Vec::new(), left: false }
+            Dialogs { root: cx.focus_handle(), chat, dialog: cx.focus_handle(), keys: DialogKeys::default(), over: Vec::new(), left: false, asked: true, beside: None }
         });
         cx.run_until_parked();
         (it, cx)
@@ -886,15 +902,50 @@ mod tests {
     }
 
     /// Given a dialog that opens with its own search focused, when it's open the search keeps the keys, and when it closes
-    /// the caller is told they're nobody's.
+    /// what had them before has them back.
     #[gpui::test]
     fn a_dialogs_own_search_keeps_the_keys(cx: &mut TestAppContext) {
         let (it, cx) = dialogs(cx);
+        let chat = it.read_with(cx, |d, _| d.chat.clone());
         let search = opened(&it, true, cx).1.unwrap();
         assert!(cx.update(|window, _| search.is_focused(window)));
+        closed(&it, cx);
+        assert!(cx.update(|window, _| chat.is_focused(window)));
         assert!(!it.read_with(cx, |d, _| d.left));
+    }
+
+    /// Given a dialog opened with only the window itself having the keys, when it closes, then the caller is told they're
+    /// nobody's.
+    #[gpui::test]
+    fn with_nothing_to_go_back_to_the_window_is_told(cx: &mut TestAppContext) {
+        let (it, cx) = dialogs(cx);
+        it.update_in(cx, |d, window, cx| window.focus(&d.root, cx));
+        cx.run_until_parked();
+        opened(&it, false, cx);
         closed(&it, cx);
         assert!(it.read_with(cx, |d, _| d.left));
+    }
+
+    /// Given a dialog open, when it closes with the keys on something of its own that's gone from the window before it's
+    /// asked (another kind of dialog, opened from it, gave them back there), then what had them first has them.
+    #[gpui::test]
+    fn keys_left_on_what_is_gone_go_back(cx: &mut TestAppContext) {
+        let (it, cx) = dialogs(cx);
+        let chat = it.read_with(cx, |d, _| d.chat.clone());
+        let (button, _) = opened(&it, false, cx);
+        it.update(cx, |d, cx| {
+            d.over.pop();
+            d.asked = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        it.update_in(cx, |d, window, cx| {
+            window.focus(&button, cx);
+            d.asked = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| chat.is_focused(window)));
     }
 
     /// Given a dialog open, when something new is given the keys as it closes, then it has them still.
@@ -905,6 +956,7 @@ mod tests {
         let new = cx.update(|_, cx| cx.focus_handle());
         it.update_in(cx, |d, window, cx| {
             d.over.pop();
+            d.beside = Some(new.clone());
             window.focus(&new, cx);
             cx.notify();
         });

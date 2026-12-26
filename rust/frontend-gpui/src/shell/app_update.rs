@@ -223,8 +223,6 @@ impl Shell {
     /// itself after that, till its person restarts onto it or a newer one comes.
     pub(super) fn decline_update(&mut self, code: u64, manual: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
-        // (the keys back in the chat's box: they were the dialog's)
-        self.focus_box = true;
         if manual {
             hold(Some(code));
             self.restart_onto(None, window, cx);

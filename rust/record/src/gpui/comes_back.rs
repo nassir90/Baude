@@ -67,7 +67,7 @@ impl Record {
         }
     }
 
-    /// What has the keys, or had them before ☰'s dialog.
+    /// What has the keys, or had them before the dialogs open over it.
     fn keys_on(&self, window: &Window, cx: &gpui::App) -> Option<Keys> {
         let on = self.dialog_keys.under().cloned().or_else(|| window.focused(cx))?;
         if on == self.meta.input.focus_handle(cx) {

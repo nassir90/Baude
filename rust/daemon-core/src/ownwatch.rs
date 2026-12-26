@@ -401,6 +401,8 @@ pub(crate) struct Fixed {
     /// (their own state in it, kept apart from the lock's)
     pub terminals: Arc<crate::terminal::Terminals>,
     pub tunnels: Arc<crate::tunnels::Tunnels>,
+    pub phones: Arc<crate::phones::Phones>,
+    pub panes: Arc<crate::emission::Watches>,
     /// What anything may say or read of the host at any time: Info to be made again, the host going.
     pub info_dirty: Arc<crate::flag::Flag>,
     pub stopped: Arc<crate::flag::Flag>,
@@ -472,6 +474,8 @@ impl ServerLock {
             shared: server.shared.clone(),
             terminals: server.terminals.clone(),
             tunnels: server.mesh.tunnels.clone(),
+            phones: server.phones.clone(),
+            panes: server.panes.clone(),
             info_dirty: server.info_dirty.clone(),
             stopped: server.stopped.clone(),
             claude_lookup: server.setup.claude_lookup.clone(),

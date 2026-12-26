@@ -16,6 +16,8 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(unix)]
+use baude_children::terminal::Program;
 use baude_clears::{Clears, HOLD};
 use baude_wire::{constants, types as wire};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -53,7 +55,8 @@ struct Terminal {
     viewers: BTreeMap<u64, Viewer>,
     status: Option<i32>,
     left: Instant,
-    pid: i32,
+    #[cfg(unix)]
+    program: Program,
     /// None once it's closed (Windows: as its program ends, or to end it), and for one that couldn't start.
     master: Option<Box<dyn MasterPty + Send>>,
     /// What's typed, carried to the program asynchronously (never under a lock).
@@ -96,12 +99,7 @@ impl Terminal {
     fn hang_up(&mut self) {
         if self.status.is_none() {
             #[cfg(unix)]
-            {
-                let group = unsafe { libc::getpgid(self.pid) };
-                if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
-                    unsafe { libc::kill(self.pid, libc::SIGHUP) };
-                }
-            }
+            self.program.hang_up();
             // (no process group to hang up there: every program in a console ends as it's closed, which may wait for them)
             #[cfg(not(unix))]
             if let (Some(master), Some(mut killer)) = (self.master.take(), self.killer.take()) {
@@ -444,10 +442,11 @@ fn started(
         }
     };
     drop(pair.slave);
-    let pid = child.process_id().unwrap_or(0) as i32;
+    #[cfg(unix)]
+    let program = Program::new(child.process_id().unwrap_or(0) as i32);
     #[cfg(not(unix))]
     let killer = Some(child.clone_killer());
-    // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
+    // (Unix keeps the child and waits on its number; Windows hands the child to the pump to wait on)
     #[cfg(unix)]
     let (kept_child, waited) = (Some(child), None);
     #[cfg(not(unix))]
@@ -479,7 +478,8 @@ fn started(
         viewers: BTreeMap::new(),
         status: None,
         left: Instant::now(),
-        pid,
+        #[cfg(unix)]
+        program: program.clone(),
         master: Some(pair.master),
         input: Some(input),
         resized: Some(resized_tx),
@@ -492,7 +492,8 @@ fn started(
         resized: resized_rx,
         rows: rows.max(1) as usize,
         columns: columns.max(1) as usize,
-        pid,
+        #[cfg(unix)]
+        program,
         waited,
     };
     Ok((term, Some(pump)))
@@ -519,7 +520,8 @@ fn couldnt_start(
         viewers: BTreeMap::new(),
         status: Some(127),
         left: Instant::now(),
-        pid: 0,
+        #[cfg(unix)]
+        program: Program::new(0),
         master: None,
         input: None,
         resized: None,
@@ -561,8 +563,9 @@ struct Pump {
     resized: watch::Receiver<(usize, usize)>,
     rows: usize,
     columns: usize,
-    pid: i32,
-    /// (Windows: the child itself, waited on as it ends; Unix waits on pid)
+    #[cfg(unix)]
+    program: Program,
+    /// (Windows: the child itself, waited on as it ends; Unix waits on the program's number)
     waited: Option<Box<dyn portable_pty::Child + Send + Sync>>,
 }
 
@@ -570,7 +573,9 @@ impl Pump {
     /// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
     /// then its status, and its end said.
     async fn run(self, terminals: Arc<Terminals>, tid: String) {
-        let Self { mut reader, mut resized, rows, columns, pid, waited } = self;
+        #[cfg(unix)]
+        let program = self.program;
+        let Self { mut reader, mut resized, rows, columns, waited, .. } = self;
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
         tokio::task::spawn_blocking(move || {
             let mut buf = vec![0u8; 65536];
@@ -654,18 +659,18 @@ impl Pump {
             }
         }
         #[cfg(not(unix))]
-        let code = {
-            let _ = pid;
-            match waited {
-                Some(waited) => waited.await.ok().and_then(Result::ok).map_or(-1, |status| status.exit_code() as i32),
-                None => -1,
-            }
+        let code = match waited {
+            Some(waited) => waited.await.ok().and_then(Result::ok).map_or(-1, |status| status.exit_code() as i32),
+            None => -1,
         };
         #[cfg(unix)]
         let code = tokio::task::spawn_blocking(move || {
             let _ = waited;
             let mut status = 0;
-            if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            let pid = program.pid();
+            let ended = pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid;
+            program.collected();
+            if ended {
                 if libc::WIFEXITED(status) {
                     libc::WEXITSTATUS(status)
                 } else if libc::WIFSIGNALED(status) {

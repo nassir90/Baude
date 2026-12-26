@@ -330,6 +330,10 @@ mod terminals_shared;
 mod transcripts_read;
 
 #[cfg(unix)]
+#[path = "serve/panes.rs"]
+mod panes;
+
+#[cfg(unix)]
 #[path = "serve/subscribe_at_once.rs"]
 mod subscribe_at_once;
 

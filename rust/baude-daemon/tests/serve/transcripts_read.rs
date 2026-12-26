@@ -177,7 +177,7 @@ fn an_app_reads_the_inbox_as_a_chats_own_tools_do() {
     }
     let revised = tools(json!({"op": "inbox_revise", "ask": first, "body": "Which leaves?"}));
     assert_ne!(revised["op"], "error", "{revised}");
-    let withdrawn = tools(json!({"op": "inbox_withdraw", "ask": second}));
+    let withdrawn = tools(json!({"op": "inbox_withdraw", "ask": second, "session": chat}));
     assert_ne!(withdrawn["op"], "error", "{withdrawn}");
     let now = app(json!({"op": "inbox"}));
     assert_eq!(listed(&now), [first]);

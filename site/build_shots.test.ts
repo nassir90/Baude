@@ -15,6 +15,7 @@ import {
   publishApk,
   publishDaemon,
   stageApps,
+  stageHomepage,
   stageDaemon,
 } from "./build_shots.ts";
 
@@ -472,4 +473,16 @@ describe("publishApk", () => {
     await assert.rejects(publishApk(apk, out, null), /not publishing the Android app/);
     assert.deepEqual(fs.readdirSync(out), []);
   });
+});
+
+it("stages the homepage with local assets without changing the app feeds", () => {
+  const out = makeTmp("baude-homepage-");
+  const feed = path.join(out, "baude-apps.json");
+  fs.writeFileSync(feed, "existing");
+  stageHomepage(out);
+  const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+  for (const [, url] of html.matchAll(/(?:src|href)="([^"#]+)"/g)) {
+    if (!url.startsWith("https://")) assert.ok(fs.existsSync(path.join(out, url)), url);
+  }
+  assert.equal(fs.readFileSync(feed, "utf8"), "existing");
 });

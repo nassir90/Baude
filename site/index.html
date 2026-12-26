@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baude — A workspace for coding agents</title>
+  <meta name="description" content="Run coding agents, terminals and browsers side by side. Follow changes, test the result and work across machines with Baude.">
+  <link rel="icon" href="assets/baude.svg">
+  <script>
+    try {
+      const mode = localStorage.getItem('baude-theme')
+      if (mode === 'light' || mode === 'dark') document.documentElement.dataset.theme = mode
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></symbol>
+</svg>
+<button id="toggle" aria-controls="sidebar" aria-label="Toggle contents"><i aria-hidden="true">&#xe036;</i></button>
+<nav id="sidebar" aria-label="Table of contents">
+  <label class="search"><i aria-hidden="true">&#xe037;</i><input type="search" placeholder="Search sections" aria-label="Search sections"></label>
+  <div id="tree"></div>
+  <p id="empty" hidden>No matching sections</p>
+</nav>
+<main>
+<section id="baude" data-bot="Baude" class="workspace" aria-label="Baude workspace simulation">
+  <div class="intro">
+    <button class="theme" title="Switch theme" aria-label="Switch theme"><svg><use href="#moon"/></svg></button>
+    <div>
+      <h1><img src="assets/baude.svg" width="50" height="50" alt="">Baude</h1>
+      <p>Run coding agents, terminals and browsers side by side. Share a chat with your team or start a session on a teammate’s machine.</p>
+      <div class="links">
+        <a href="#platforms">Platforms</a>
+        <a href="#features">Features</a>
+        <a href="#teams">Teams</a>
+        <a href="https://github.com/nassir90/Baude">GitHub ↗</a>
+      </div>
+    </div>
+    <div class="controls">
+      <a href="https://blood-lang.org/" class="blood">Written in <img src="assets/blood.svg" width="78" height="22" alt="Blood"></a>
+      <button class="playback"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg><span>Pause</span></button>
+    </div>
+  </div>
+
+  <article class="agent build" aria-label="Coding agent">
+    <div class="surface">
+      <div class="thread">
+        <p class="user">What’s a good first project in Blood?</p>
+        <p>The starter project has a greeting, a test and a small program that prints the result.</p>
+        <p class="user">Create it and run the test.</p>
+        <div class="run"><i aria-hidden="true">&#xe032;</i><span>3 tool calls</span><span class="spinner"></span></div>
+        <p class="reply"></p>
+      </div>
+      <div class="composer"><i aria-hidden="true">&#xe024;</i><i class="stop" aria-hidden="true">&#xe02b;</i><i class="mic" aria-hidden="true">&#xe002;</i></div>
+      <div class="foot">
+        <span class="dots">•••</span><code>local</code><span class="path">~/projects/hello</span>
+        <span class="cost">$0.0125</span><span class="meter" style="--fill:15.0%">30k / 200k</span>
+      </div>
+    </div>
+  </article>
+  <article class="browser" aria-label="Browser">
+    <div class="surface">
+      <div class="address">
+        <i aria-hidden="true">&#xe01f;</i><i aria-hidden="true">&#xe01e;</i><i class="refresh">&#xe042;</i>
+        <a href="https://blood-lang.org/">https://blood-lang.org/</a><i aria-hidden="true">&#xe039;</i><i aria-hidden="true">&#xe008;</i>
+      </div>
+      <a class="page" href="https://blood-lang.org/" aria-label="Visit the Blood language website">
+        <div class="capture">
+          <img src="assets/blood-home.webp" alt="Blood language homepage" width="1080" height="1800">
+          <img src="assets/blood-terminal.webp" alt="" width="1080" height="1800">
+          <svg class="cursor" viewBox="-1 -1 19 27" aria-hidden="true"><path d="M0 0V21L5.5 16.1 9.1 24 12.5 22.6 9 14.9H16.1Z"/></svg>
+        </div>
+      </a>
+    </div>
+  </article>
+  <article class="term tests-pane" aria-label="Test runner">
+    <div class="surface">
+      <div class="console">
+        <div><b>➜</b> <strong>~/projects</strong></div>
+        <div><b>❯</b> blood new hello</div>
+        <div data-step="1">created Blood package <strong>'hello'</strong> in hello</div>
+        <p data-step="2">Next steps:<br>&nbsp; cd hello<br>&nbsp; blood check<br>&nbsp; blood test<br>&nbsp; blood run</p>
+        <div data-step="3"><b>❯</b> cd hello</div>
+        <div data-step="4"><b>❯</b> blood test</div>
+        <pre data-step="6"><b>ok</b> listed=0 picked=1 executed=1 <b>passed=1</b> failed=0 skipped=0 refused=0</pre>
+        <div data-step="7"><b>❯</b> blood run</div>
+        <div data-step="8">hello from hello</div>
+        <div data-step="9"><b>❯</b> </div>
+      </div>
+    </div>
+  </article>
+  <article class="agent check" aria-label="Browser testing agent">
+    <div class="surface">
+      <div class="thread">
+        <p class="user">How do I get started with Blood?</p>
+        <p>I’ve opened <a href="https://blood-lang.org/">blood-lang.org</a>. It has setup instructions for agents and for the terminal.</p>
+        <p class="user">Show me the terminal instructions.</p>
+        <div class="run"><i aria-hidden="true">&#xe032;</i><span>3 tool calls</span><span class="spinner"></span></div>
+        <p class="reply"></p>
+      </div>
+      <div class="composer"><i aria-hidden="true">&#xe024;</i><i class="stop" aria-hidden="true">&#xe02b;</i><i class="mic" aria-hidden="true">&#xe002;</i></div>
+      <div class="foot">
+        <span class="dots">•••</span><code>local</code><span class="path">~/projects/hello</span>
+        <span class="cost">$0.0085</span><span class="meter" style="--fill:8.0%">16k / 200k</span>
+      </div>
+    </div>
+  </article>
+  <article class="term changes" aria-label="Blood starter source in a terminal">
+    <div class="surface">
+      <div class="console">
+        <div><b>➜</b> <strong>~/projects/hello</strong></div>
+        <div><b>❯</b> cat main.blood</div>
+        <pre>namespace hello
+
+pub fn greet() -&gt; str {
+    "hello from hello\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "hello from hello\n"
+}</pre>
+        <div class="watch"><b>❯</b> </div>
+      </div>
+    </div>
+  </article>
+</section>
+<section id="platforms" class="content" data-bot="Platforms">
+  <h2>Platforms</h2>
+  <div class="gallery">
+    <figure>
+      <h3><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg>Desktop</h3>
+      <a href="assets/shots/desktop.webp"><img src="assets/shots/desktop.webp" loading="lazy" width="2200" height="1520" alt="Project files and source code in the Baude desktop app"></a>
+      <figcaption>macOS and Linux</figcaption>
+    </figure>
+    <figure>
+      <h3><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 19h2"/></svg>Mobile</h3>
+      <a href="assets/shots/android.webp"><img src="assets/shots/android.webp" loading="lazy" width="720" height="1600" alt="Chat and pane navigation in Baude for Android"></a>
+      <figcaption>Android</figcaption>
+    </figure>
+    <figure>
+      <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>Web</h3>
+      <a href="assets/shots/web.webp"><img src="assets/shots/web.webp" loading="lazy" width="2200" height="1520" alt="Code and a question from an agent in Baude’s web app"></a>
+      <figcaption>Connect to a Baude server in your browser.</figcaption>
+    </figure>
+  </div>
+</section>
+<section class="content" id="features" data-bot="Features">
+  <h2>Features</h2>
+  <section id="tools" data-chat>
+    <h3>Git, Inbox and Record</h3>
+    <div class="gallery">
+      <figure>
+        <a href="assets/shots/chat-light.webp"><img src="assets/shots/chat-light.webp" loading="lazy" decoding="async" width="1600" height="1000" alt="Git history beside a chat in Baude"></a>
+        <figcaption>Review commits and open diffs without leaving the chat.</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/shots/inbox-light.webp"><img src="assets/shots/inbox-light.webp" loading="lazy" decoding="async" width="1600" height="1000" alt="A question waiting for an answer in the Inbox"></a>
+        <figcaption>Answer agent questions and permission requests across sessions.</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/shots/record-light.webp"><img src="assets/shots/record-light.webp" loading="lazy" decoding="async" width="1600" height="1000" alt="A Record notebook with linked pages and a table"></a>
+        <figcaption>Keep project notes in Record. Link pages and ask an agent about your notebook.</figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="workspace" data-chat>
+    <h3>Workspace</h3>
+    <dl>
+      <div><dt>Split panes</dt><dd>Arrange chats, terminals and browsers in rows and columns. Drag a pane to move it, or ask Meta to lay them out.</dd></div>
+      <div><dt>Computer use</dt><dd>Watch an agent click through a site, type into forms and check its work in the browser.</dd></div>
+      <div><dt>Terminals</dt><dd>Run a shell alongside a chat. You and the agent can type in the same terminal.</dd></div>
+      <div><dt>Memory and tasks</dt><dd>Give a bot notes to keep between sessions and schedule work for it to run later.</dd></div>
+      <div><dt>Voice</dt><dd>Dictate a message or talk to an agent while you work.</dd></div>
+      <div><dt>Multiple agents</dt><dd>Give each session its own model and working directory. Keep a second agent on review while the first one edits.</dd></div>
+    </dl>
+  </section>
+</section>
+<section id="teams" class="content" data-bot="Teams">
+  <h2>Teams</h2>
+  <section id="shared-chats" data-chat>
+    <h3>Shared chats</h3>
+    <div class="gallery">
+      <figure>
+        <a href="assets/shots/typing-light.webp"><img src="assets/shots/typing-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="Sam and Mina working in the same Baude conversation"></a>
+        <figcaption>Invite a teammate into a running chat. See who’s typing and which person asked each question.</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/shots/ask-answered-light.webp"><img src="assets/shots/ask-answered-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="A private question beside the shared conversation"></a>
+        <figcaption>Ask a question on the side without interrupting the conversation everyone else is following.</figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="access" data-chat>
+    <h3>Access controls</h3>
+    <div class="gallery">
+      <figure>
+        <a href="assets/shots/share-light.webp"><img src="assets/shots/share-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="Sharing settings for a single chat"></a>
+        <figcaption>Share a single chat with a colleague. Let them follow along or give them permission to write.</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/shots/access-levels-light.webp"><img src="assets/shots/access-levels-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="Access levels for each person on a machine"></a>
+        <figcaption>Set access separately for each machine. A teammate can review a session without getting shell access.</figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="machines" data-chat>
+    <h3>Machines and usage</h3>
+    <div class="gallery">
+      <figure>
+        <a href="assets/shots/mesh-light.webp"><img src="assets/shots/mesh-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="Machines grouped by their operators in Mesh"></a>
+        <figcaption>Connect your machines and see which ones teammates have shared with you. Start a session where the project already lives.</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/shots/usage-light.webp"><img src="assets/shots/usage-light.webp" loading="lazy" decoding="async" width="1250" height="800" alt="Token usage by person and time period"></a>
+        <figcaption>Compare token usage by teammate. Switch between the week, month and year to see how usage changes.</figcaption>
+      </figure>
+    </div>
+  </section>
+</section>
+<footer>
+  <a href="https://github.com/nassir90/Baude">Baude on GitHub ↗</a>
+  <a href="https://github.com/nassir90/Baude/issues">Issues ↗</a>
+  <a href="https://github.com/nassir90/Baude/releases">Releases ↗</a>
+</footer>
+</main>
+<dialog id="viewer" aria-label="Screenshot viewer">
+  <img alt="">
+  <div><button aria-label="Previous screenshot">←</button><span></span><button aria-label="Next screenshot">→</button><button aria-label="Close">×</button></div>
+</dialog>
+</body>
+</html>

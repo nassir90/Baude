@@ -5,7 +5,7 @@
  * Takes the screenshot matrix (../screenshots/: <scene>-light.png and <scene>-dark.png, kept from earlier
  * renders: nothing in the repository makes these scenes now),
  * converts the scenes listed below to WebP in both themes (full size, and a smaller one for the grid),
- * makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
+ * keeps the existing screenshot URLs and square card for mpts.ie/apps, stages the homepage, and puts the Android
  * app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
  * itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), the theme index
  * (themes.json, and the theme packages beside it in themes/: publishThemes) the apps look at for their themes, the
@@ -125,15 +125,6 @@ function roundHalfEven(x: number): number {
   const d = x - f;
   if (d === 0.5) return f % 2 === 0 ? f : f + 1;
   return Math.round(x);
-}
-
-function htmlEscape(s: string): string {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#x27;");
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -853,6 +844,14 @@ export interface BuildOptions {
   appsDir?: string;
 }
 
+/** Refresh just the website in a staged deployment, leaving the app feeds and downloads intact. */
+export function stageHomepage(out = OUT): void {
+  fs.mkdirSync(out, { recursive: true });
+  for (const name of ["assets", "site.css", "site.js", "index.html"]) {
+    fs.cpSync(path.join(HERE, name), path.join(out, name), { recursive: true });
+  }
+}
+
 export async function main(options: BuildOptions = {}): Promise<void> {
   const matrix = options.matrix ?? MATRIX;
   const apk = options.apk ?? APK;
@@ -878,20 +877,12 @@ export async function main(options: BuildOptions = {}): Promise<void> {
 
   const shots = path.join(out, "shots");
   fs.mkdirSync(shots, { recursive: true });
-  const items: string[] = [];
-  for (const [name, caption] of SHOTS) {
-    let small: [number, number] = [0, 0];
+  for (const [name] of SHOTS) {
     for (const t of THEMES) {
       const src = path.join(matrix, `${name}-${t}.png`);
       await webp(src, path.join(shots, `${name}-${t}.webp`));
-      small = await webp(src, path.join(shots, `${name}-${t}-sm.webp`), GRID_WIDTH);
+      await webp(src, path.join(shots, `${name}-${t}-sm.webp`), GRID_WIDTH);
     }
-    const cap = htmlEscape(caption);
-    items.push(
-      `    <figure class="shot"><a href="shots/${name}-light.webp" data-name="${name}">` +
-        `<img src="shots/${name}-light-sm.webp" width="${small[0]}" height="${small[1]}" alt="${cap}" ` +
-        `loading="lazy" decoding="async"></a><figcaption>${cap}</figcaption></figure>`,
-    );
   }
 
   const [left, top, right, bottom] = CARD.box;
@@ -902,8 +893,7 @@ export async function main(options: BuildOptions = {}): Promise<void> {
     .jpeg({ quality: 88, progressive: true, optimiseCoding: true })
     .toFile(path.join(out, "card.jpg"));
 
-  const page = fs.readFileSync(path.join(HERE, "page.html"), "utf8").replace("<!-- SHOTS -->", items.join("\n"));
-  fs.writeFileSync(path.join(out, "index.html"), page, "utf8");
+  stageHomepage(out);
 
   if (!fs.existsSync(apk)) {
     die(`missing ${path.normalize(apk)}: run npm run build:apk first`);

@@ -23,6 +23,10 @@ pub struct Host {
     offers: str = ""
     /// Every session it lists, archived, drafts and all, in its order.
     pub sessions: Vec<wire.Session> = []
+    /// Exact wire rows of the last full list, empty for slots changed since.
+    receipts: Vec<str> = []
+    saved_rows: Vec<str> = []
+    edition: u64 = 0
     /// Its Inbox, once `inbox_listed`.
     pub inbox: Vec<wire.InboxAsk> = []
     pub inbox_listed: bool = false
@@ -125,6 +129,8 @@ pub struct App {
     pub older_pages: u64 = 0
     /// Goes up with every change to what hosts list, to whether they're there and to `prefs`: what's made of those is made again.
     pub listings: u64 = 0
+    /// Lists whose only visible changes were the chats' dots.
+    dots_only: u64 = 0
     /// Raised as Meta makes, replaces or takes back a theme: they're asked for again.
     pub themes_changed: u64 = 0
     /// Where the person is, as the shell says.
@@ -324,11 +330,13 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
     // (looked for once: where there's none, that's the whole line gone through, and a list of many chats is megabytes)
     let req = fields.req ?? size_at(c, "req")
     if a.people_told(i, op, req, c) || a.inbox_told(i, op, req, c) { return }
+    let with_server = false
     if op == "sessions" {
-        let server: Option<std.json.Cursor> = if fields.sessions is .Some(_) {
+        let server: Option<std.json.Cursor> = if fields.whole || fields.sessions is .Some(_) {
             if fields.server == "" { Option.None<std.json.Cursor> } else { Option.Some<std.json.Cursor>(std.json.Cursor.new(fields.server)) }
         } else { node_at(c, "server") }
         if server is .Some(s) {
+            with_server = true
             let whose = a.hosts[i].info.operator.clone()
             a.info(i, s)
             if a.hosts[i].info.operator != whose { a.ask_level(i) }
@@ -337,8 +345,21 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
         // Adding a host already saved its address. Keep its first chats promptly too,
         // including a member reached later or a placeholder read from the last start.
         let empty = a.hosts[i].sessions.is_empty()
-        if fields.sessions.take() is .Some(list) { a.hosts[i].list(move list, fields.whole) }
-        else { a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_)) }
+        let regroup = !a.hosts[i].listed || server is .Some(_)
+        if fields.compared && fields.edition == a.hosts[i].edition && fields.receipts.len() == a.hosts[i].sessions.len() {
+            for pair in move std.mem.take(mut fields.replacements) {
+                let (at, row) = move pair
+                if !regroup && !same_list_row(a.hosts[i].sessions[at], row) { regroup = true }
+                a.hosts[i].sessions[at] = move row
+            }
+            a.hosts[i].listed = true
+            a.hosts[i].edition += 1
+        } else if fields.sessions.take() is .Some(list) { regroup = a.hosts[i].list(move list, fields.whole) || regroup }
+        else { regroup = a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_)) || regroup }
+        if fields.whole {
+            a.hosts[i].receipts = std.mem.take(mut fields.receipts)
+            a.hosts[i].saved_rows = std.mem.take(mut fields.saved_rows)
+        }
         if a.lists_kept && empty && !a.hosts[i].sessions.is_empty() {
             a.hosts_due = first_of(a.hosts_due, a.now + FIRST_KEEP_MS)
         }
@@ -347,6 +368,7 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
         a.chats_gone(key)
         a.talks_listed(key)
         a.meta_unhold()
+        if !regroup { a.dots_only += 1 }
         a.listings += 1
     } else if op == "stopping" {
         a.hosts[i].stopped = .Some(wire.Stopping.read(c))
@@ -356,11 +378,11 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
             let chat = text_at(c, "session")
             a.cut_answered(key, chat, m)
             if text_at(m, "type") == "_said" { a.queue_said(key, chat, m) }
-            a.talk_heard(key, chat, m)
+            a.talk_heard(key, chat, m, fields.live.take())
         }
     } else if op == "exited" {
         a.talk_exited(key, wire.Exited.read(c))
-    } else if a.answered_ask(key, op, req, c, line) || a.outbox_answered(key, op, req, c) || a.talk_answered(key, op, req, c, mut fields) {
+    } else if a.answered_ask(key, op, req, c, line, fields.catalogue.take()) || a.outbox_answered(key, op, req, c) || a.talk_answered(key, op, req, c, mut fields) {
         // (an attach's answer has the chat's queue and draft too)
         if op == "attached" { a.queue_told(key, op, c) }
         return
@@ -370,17 +392,42 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
     if op == "turn_ended" { a.notice_end(key, c); a.login_after(key, c) }
     a.move_over(i)
     if op.starts_with("emission_") { a.phone_asked(key, op, c) }
-    if req == 0 { a.heard.push(Heard { host: key.clone(), op: move op, body: line.clone() }) }
+    if req == 0 {
+        let body = if fields.envelope == "" { line.clone() } else { std.mem.replace(mut fields.envelope, "") }
+        a.heard.push(Heard { host: key.clone(), op: move op, with_server, body: move body })
+    }
+}
+
+/// The client can set a mode or a provisional title before the host echoes it.
+/// An identical subsequent host row then still has to replace that slot.
+pub fn Host.local_row(mut h: Host, at: u64) {
+    h.edition += 1
+    if at < h.saved_rows.len() { h.saved_rows[at] = "" }
+    if at < h.receipts.len() { h.receipts[at] = "" }
 }
 
 /// What a `sessions` says taken in: the whole list, or (`!whole`) only what's changed and gone since the last.
-fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool) {
+fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool) -> bool {
     h.listed = true
-    if whole { h.sessions = std.mem.take(mut f.sessions); h.sessions.retain(|x| is_host_id(x.id)); return }
+    h.edition += 1
+    if whole || !f.gone.is_empty() { h.receipts.clear(); h.saved_rows.clear() }
+    if whole { h.sessions = std.mem.take(mut f.sessions); h.sessions.retain(|x| is_host_id(x.id)); return true }
+    let regroup = !f.gone.is_empty()
     if f.gone.len() > 0 { h.sessions.retain(|x| !f.gone.contains(x.id)) }
     for x in move f.changed {
-        if h.sessions.find_index(|y| y.id == x.id) is .Some(i) { h.sessions[i] = move x } else if is_host_id(x.id) { h.sessions.push(move x) }
+        if h.sessions.find_index(|y| y.id == x.id) is .Some(i) {
+            if !regroup && !same_list_row(h.sessions[i], x) { regroup = true }
+            if i < h.receipts.len() { h.receipts[i] = "" }
+            if i < h.saved_rows.len() { h.saved_rows[i] = saved_row(x) }
+            h.sessions[i] = move x
+        } else if is_host_id(x.id) {
+            regroup = true
+            h.receipts.clear()
+            if !h.saved_rows.is_empty() { h.saved_rows.push(saved_row(x)) }
+            h.sessions.push(move x)
+        }
     }
+    regroup
 }
 
 /// A new session starts where its host's newest chat is, till another folder's picked.

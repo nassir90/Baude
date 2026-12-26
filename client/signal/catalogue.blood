@@ -10,6 +10,15 @@ pub struct Table { pub server: str, pub engine: str, pub database: str, pub sche
 
 pub fn engine_name(engine: str) -> str { if engine == "arango" { "ArangoDB" } else { "Postgres" } }
 
+/// Parsed on the wire reader before delivery to the folder that asked.
+pub struct FolderIndex { pub entries: Map<str, Entry> = Map.new<str, Entry>(), pub busy: bool = false }
+
+pub fn folder_index(body: str) -> FolderIndex {
+    let list = FolderIndex { busy: client.flag_at(std.json.Cursor.new(body), "busy") } // (untyped: read items directly into the index)
+    read_catalogue(body, mut list.entries)
+    list
+}
+
 /// Adds what a `catalogue` answer lists, by name.
 pub fn read_catalogue(body: str, mut into: Map<str, Entry>) {
     let c = std.json.Cursor.new(body)

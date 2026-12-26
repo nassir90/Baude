@@ -1,0 +1,21 @@
+namespace client_tests
+
+test "host storage is identical through replacement, change and removal, and excludes transient status" {
+    let a = joined()
+    let b = joined()
+    for line in [
+        r#"{"op":"sessions","sessions":[{"id":"a","title":"clock","size":12,"state":"working"},{"id":"b","draft":true}]}"#,
+        r#"{"op":"sessions","changed":[{"id":"a","title":"sand","size":44}]}"#,
+        r#"{"op":"sessions","changed":[{"id":"c","title":"stone"}]}"#,
+        r#"{"op":"sessions","gone":["b"]}"#
+    ] {
+        a.deliver(packet(line))
+        b.line("here", line)
+        assert a.hosts_kept() == b.hosts_kept()
+        assert !a.hosts_kept().contains("working")
+    }
+    let body = "a\n\n一\\\"\n"
+    assert client.text_at(std.json.Cursor.new(a.file_data("saved", body)), "text") == body // (untyped: shell file envelope)
+    a.phone.here = true
+    assert a.file_data("saved", body) == "\nsaved\n${body}"
+}

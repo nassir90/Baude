@@ -341,7 +341,7 @@ fn keep_all(mut s: views.Model, tag: str = "keep") {
     let text = o.finish()
     if text == s.areas.composer.written { return }
     s.areas.composer.written = text.clone()
-    s.app.call(.Composer, tag, .Keep, "{\"name\":\"${KEPT}\",\"text\":${client.quoted(text)}}")
+    s.app.call(.Composer, tag, .Keep, s.app.file_data(KEPT, text))
 }
 
 /// Asked for as the first box is shown.

@@ -542,7 +542,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
         "recalled" => learn_models(mut s)
         "joined" => { read_limits(mut s); learn_models(mut s); ask_accounts(mut s, h.host) }
         "sessions" => {
-            if client.node_at(std.json.Cursor.new(h.body), "server") is .Some(_) { learn_models(mut s) }
+            if h.with_server { learn_models(mut s) }
             listed(mut s, h.host)
         }
         "claude" => mode_answered(mut s, h)

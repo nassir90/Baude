@@ -1,0 +1,37 @@
+namespace client_tests
+
+fn live_returns() -> str {
+    let source = "AAAA".repeat(25000)
+    let msg = r#"{"type":"user","uuid":"r","message":{"content":[{"type":"tool_result","tool_use_id":"job","content":[{"type":"text","text":"done"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DATA"}}]}]},"toolUseResult":{"other":"DATA"}}"#
+    "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":${msg.replace("DATA", source)}}"
+}
+
+fn open_call() -> str {
+    "half\n{\"type\":\"assistant\",\"uuid\":\"call\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"job\",\"name\":\"Bash\",\"input\":{\"command\":\"date\"}}]}}\n"
+}
+
+test "a prepared tool result has every picture, is heard whole, and waits in order for the initial page" {
+    let event = live_returns()
+    for before in [true, false] {
+        let a = joined()
+        a.see("here", "s1")
+        if before { a.deliver(packet(event)) }
+        a.line("here", "{\"op\":\"transcript\",\"req\":2,\"offset\":350848,\"next\":400000,\"size\":400000,\"data\":\"${b64(open_call())}\"}")
+        if !before { a.deliver(packet(event)) }
+        assert a.heard.any(|h| h.body == event)
+        a.deliver(packet(event))
+        let t = a.talks[0].talk
+        assert t.calls.len() == 1 && t.calls[0].state.came && t.calls[0].output == "done"
+        assert t.calls[0].pictures.len() == 1 && t.calls[0].pictures[0].data == "AAAA".repeat(25000)
+    }
+}
+
+test "a prepared result whose call is on the other side of a cut is reunited with the call" {
+    let a = joined()
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"${b64("half\n")}\"}")
+    a.deliver(packet(live_returns()))
+    a.line("here", "{\"op\":\"transcript\",\"req\":3,\"next\":350853,\"size\":400000,\"data\":\"${b64(open_call())}\"}")
+    let t = a.talks[0].talk
+    assert t.calls.len() == 1 && t.calls[0].pictures[0].data.len == 100000 && t.calls[0].output == "done"
+}

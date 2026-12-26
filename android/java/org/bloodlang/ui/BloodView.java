@@ -67,6 +67,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private static final int BLUR = 12, FOCUS = 13;
     private static final int TEXT = 8, EDGES = 257, PINCH = 259;
     private static final int FRAME = 1, SNAPSHOT = 4, DRAGGING = 16, BACK = 32, CAPTURE = 64, HOLDS = 128;
+    // Bit 6 is capture on DOWN, a request to prepare rows only on TICK.
+    private static final int REQ_AHEAD = 64, AHEAD = 267;
     private static final int RIGHT = 1 << 16;
     private static final int BEGAN = 2, CHANGED = 3, ENDED = 5, CANCELLED = 6;
     private static final int PRECISE = 1 << 22;
@@ -175,7 +177,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         surfaceLive = new boolean[] { true, false };
     }
 
-    private int windowChange, losses;
+    private volatile int windowChange;
+    private int losses;
     private android.widget.TextView failure;
 
     private void explain(String reason) {
@@ -809,7 +812,60 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 if (moving || (flags & FRAME) != 0) motion();
                 if (pending || (flags & FRAME) != 0 || moving) requestFrame();
             });
+            if ((flags & REQ_AHEAD) != 0) ahead.request(owner, live, change, ns);
         });
+    }
+
+    // Worker only. Queue behind input and WireQueue's slice. The native
+    // preparation may update the atlas but must never acquire or present.
+    private final Ahead ahead = new Ahead();
+    private final class Ahead implements Runnable {
+        private Handler owner;
+        private boolean[] live;
+        private int change;
+        private long deadline;
+
+        void request(Handler handler, boolean[] surface, int generation, long ns) {
+            cancel();
+            owner = handler;
+            live = surface;
+            change = generation;
+            deadline = ns + scroll.period() - 1_000_000;
+            owner.post(this);
+        }
+
+        void cancel() {
+            if (owner == null) return;
+            owner.removeCallbacks(this);
+            owner = null;
+            live = null;
+        }
+
+        @Override public void run() {
+            Handler handler = owner;
+            boolean[] surface = live;
+            owner = null;
+            live = null;
+            if (handler != worker || !visible || !ready || !configured || change != windowChange) return;
+            long now = System.nanoTime();
+            // The native slice is bounded to 3 ms. Try again on a later
+            // request if the tick or the wire work left too little time.
+            if (deadline - now < 3_000_000) {
+                scroll.ahead(0, false);
+                return;
+            }
+            synchronized (surface) {
+                if (!surface[LIVE]) return;
+                surface[BUSY] = true;
+            }
+            try {
+                event(token, AHEAD, 0, 0, 0, now, null, surface, reduced);
+            } finally {
+                finishGpuWork(surface);
+            }
+            long done = System.nanoTime();
+            scroll.ahead(done - now, done > deadline);
+        }
     }
 
     private void endFrame(long start, boolean done) {
@@ -840,6 +896,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private void cancelTouch(long ns) {
+        ahead.cancel();
         hints.stop();
         scroll.finish();
         if (!fling.isFinished()) {
@@ -1037,6 +1094,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private void handleTouch(MotionEvent e) {
+        ahead.cancel();
         long ns = e.getEventTime() * 1000000L;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {

@@ -39,7 +39,7 @@ import org.json.JSONObject;
 
 /** What the app asks of Android that isn't the wire: links, the clipboard, files. What each takes and answers is client/shell.blood's; the numbers are its `Do.at`. */
 final class Shell {
-    private static final int URL = 0, COPY = 1, PASTE = 2, PICK = 3, SAVE = 4, READ = 5, KEEP = 6, KEPT = 7, NOTIFY = 8, UNNOTIFY = 9, BADGE = 12, WEB = 16, LOOK = 17, PLAY = 14, CLIP = 18, SHOT = 19, SPEECH = 22, QUIT = 23, UPDATE = 25, PHONE = 26, BROWSER = 27;
+    private static final int URL = 0, COPY = 1, PASTE = 2, PICK = 3, SAVE = 4, READ = 5, KEPT = 7, NOTIFY = 8, UNNOTIFY = 9, BADGE = 12, WEB = 16, LOOK = 17, PLAY = 14, CLIP = 18, SHOT = 19, SPEECH = 22, QUIT = 23, UPDATE = 25, PHONE = 26, BROWSER = 27;
     private static final int FRAME = 12;
     private static final int PICKS = 1, SAVES = 2;
     /** What a message can carry of a file at most, and how far across its pictures are. */
@@ -105,6 +105,26 @@ final class Shell {
         } catch (java.util.concurrent.RejectedExecutionException closing) { }
     }
 
+    static final int KEEP = 6;
+
+    // Enqueue here, in the same order as reads and other writes, even on close.
+    void keep(String tag, byte[] packet, int start) {
+        answered(Kept.ONE, tag, () -> {
+            java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+            if (start < packet.length && packet[start] == '\n') {
+                int end = start + 1;
+                while (end < packet.length && packet[end] != '\n') ++end;
+                if (end == packet.length) throw new IOException("Missing file name");
+                kept.keep(new String(packet, start + 1, end - start - 1, utf8),
+                        new String(packet, end + 1, packet.length - end - 1, utf8));
+            } else {
+                JSONObject o = new JSONObject(new String(packet, start, packet.length - start, utf8));
+                kept.keep(o.getString("name"), o.getString("text"));
+            }
+            return new JSONObject();
+        });
+    }
+
     void take(int what, String tag, String data) {
         switch (what) {
             case URL: if (data.startsWith("{")) answered(work, tag, () -> hand(new JSONObject(data))); else answered(main::post, tag, () -> { visit(data); return new JSONObject(); }); break;
@@ -116,7 +136,6 @@ final class Shell {
             case READ:
                 answered(data.startsWith("{\"url\":") ? web : work, tag, () -> read(new JSONObject(data)));
                 break;
-            case KEEP: answered(Kept.ONE, tag, () -> { JSONObject o = new JSONObject(data); kept.keep(o.getString("name"), o.getString("text")); return new JSONObject(); }); break;
             case KEPT: answered(Kept.ONE, tag, () -> new JSONObject().put("text", kept.kept(new JSONObject(data).getString("name")))); break;
             case NOTIFY: answered(work, tag, () -> told.tell(new JSONObject(data))); break;
             case UNNOTIFY: answered(work, tag, () -> told.takeBack(new JSONObject(data))); break;

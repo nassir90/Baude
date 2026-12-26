@@ -104,6 +104,7 @@ pub struct Seat {
     // Keep host order stable through the drag, momentum and wheel notches.
     rolling: u64 = 0
     dots_at: u64 = 0
+    all_dots_at: u64 = 0
     widths: Vec<f32> = []
     back: bool = false
     /// Where it was in the page before this one, till there are rows enough to be there again.
@@ -181,7 +182,7 @@ fn made_now(s: views.Model, at: views.At) -> Made {
     let cwd = if !unmade && here.id == "" && here.area is .Chat && !s.app.new_host.is_empty() { folder_of_new(s) } else { "" }
     Made {
         cwd, papers: s.look.skin.papers.sort()
-        listings: if rolling(s, seat) { seat.made.listings } else { s.app.listings }, rev: seat.rev, host: here.host.clone(), chat: if unmade { over } else { here.id.clone() }, aside: unmade || w.narrow() || (front.area is .Inbox | .Meta) || front.what == "shared"
+        listings: if rolling(s, seat) { seat.made.listings } else { s.app.placements() }, rev: seat.rev, host: here.host.clone(), chat: if unmade { over } else { here.id.clone() }, aside: unmade || w.narrow() || (front.area is .Inbox | .Meta) || front.what == "shared"
         typed, sent, panes, hour: if s.app.prefs.grouping() is .Folder { 0 } else { s.app.now / 3600000 }, text: s.look.text, touch: s.look.touch
     }
 }
@@ -283,15 +284,17 @@ fn fresh(mut s: views.Model, at: views.At) {
     let i = s.seat(at)
     let m = made_now(s, at)
     if m == s.seats[i].sidebar.made {
+        dots(mut s, i)
         if rolling(s, s.seats[i].sidebar) {
-            if s.app.listings != m.listings { dots(mut s, i); s.wake_at(s.app.now + 180) }
+            if s.app.placements() != m.listings { s.wake_at(s.app.now + 180) }
             return
         }
         if !s.seats[i].sidebar.hand.waits || holds(s, at) { return }
     }
     s.seats[i].sidebar.rolling = 0
     s.seats[i].sidebar.dots_at = s.app.listings
-    m.listings = s.app.listings
+    s.seats[i].sidebar.all_dots_at = s.app.listings
+    m.listings = s.app.placements()
     starts_where_said(mut s)
     let own = s.app.now <= s.seats[i].sidebar.hand.loose
     let (rows, waits) = rows_for(s, at, m)
@@ -755,7 +758,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     // What's drawn goes some way past what's in sight: only a scroll nearly out of it draws again.
     if !turn && std.f32.abs(to - s.seats[i].sidebar.drawn) < OVER / 2.0 { return again }
     s.seats[i].sidebar.drawn = to
-    if s.seats[i].sidebar.made.listings != s.app.listings { s.seats[i].sidebar.dots_at = 0; dots(mut s, i) }
+    if s.seats[i].sidebar.all_dots_at != s.app.listings { s.seats[i].sidebar.dots_at = 0; dots(mut s, i) }
     widths(mut s, i)
     true
 }

@@ -278,7 +278,7 @@ fn mode_answered(mut s: views.Model, h: client.Heard) {
     if client.text_at(r, "next_permission_mode") == a.mode { return }
     if client.text_at(r, "subtype") == "success" {     // (untyped: the agent's own answer)
         // (its host's list says so a moment later: the header doesn't go back to the old one till then)
-        if s.app.host_at(a.host) is .Some(i) { if s.app.hosts[i].sessions.find_index(|c| c.id == a.chat) is .Some(j) { s.app.hosts[i].sessions[j].mode = a.mode.clone() } }
+        if s.app.host_at(a.host) is .Some(i) { if s.app.hosts[i].sessions.find_index(|c| c.id == a.chat) is .Some(j) { s.app.hosts[i].local_row(j); s.app.hosts[i].sessions[j].mode = a.mode.clone() } }
         noted(mut s, a.host, a.chat, .Mode(a.mode.clone()))
         return
     }

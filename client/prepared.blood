@@ -12,8 +12,17 @@ struct ReadPage {
 
 struct ReadFields {
     req: Option<u64> = .None
+    live: Option<ReadLive> = .None
+    envelope: str = ""
     page: Option<ReadPage> = .None
     sessions: Option<wire.Sessions> = .None
+    catalogue: Option<client.signal.FolderIndex> = .None
+    receipts: Vec<str> = []
+    saved_rows: Vec<str> = []
+    against: Vec<str> = []
+    edition: u64 = 0
+    compared: bool = false
+    replacements: Vec<(u64, wire.Session)> = []
     whole: bool = false
     server: str = ""
 }
@@ -29,11 +38,24 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
     let c = std.json.Cursor.new(line)
     let f = ReadFields { req: .Some(size_at(c, "req")) } // (untyped: common envelope of every reply)
     match text_at(c, "op") { // (untyped: dispatch before reading the reply's own type)
+        "claude" => { f.live = read_live(c) }
         "sessions" => {
-            f.sessions = .Some(wire.Sessions.read(c))
-            f.whole = node_at(c, "sessions") is .Some(_) // (untyped: an absent list and an empty one mean different things)
+            if node_at(c, "sessions") is .Some(rows) { // (untyped: an absent list and an empty one mean different things)
+                f.whole = true
+                let list = wire.Sessions {}
+                let each = rows
+                while next_of(mut each) is .Some(row) {
+                    let x = wire.Session.read(row)
+                    if !is_host_id(x.id) { continue }
+                    f.saved_rows.push(saved_row(x))
+                    list.sessions.push(move x)
+                    f.receipts.push(raw_of(row))
+                }
+                f.sessions = .Some(move list)
+            } else { f.sessions = .Some(wire.Sessions.read(c)) }
             if node_at(c, "server") is .Some(s) { f.server = raw_of(s) } // (untyped: the host also advertises offers outside Info)
         }
+        "catalogue" => { f.catalogue = .Some(client.signal.folder_index(line)) }
         "transcript" => {
             f.page = .Some(read_page(c))
         }
@@ -43,6 +65,11 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
 }
 
 pub fn App.deliver(mut a: App, move p: Prepared) {
+    if p.fields.live is .Some(_) && !a.lone.any(|x| x.key == p.host) {
+        let .Some(event) = p.fields.live.take() else { return }
+        p.fields.envelope = std.mem.replace(mut p.line, std.mem.replace(mut event.header, ""))
+        p.fields.live = .Some(move event)
+    }
     a.receive_line(p.host, p.line, mut p.fields)
 }
 
@@ -58,9 +85,15 @@ fn read_page(c: std.json.Cursor) -> ReadPage {
 /// Worker only. The unpublished parser is private to this request. The talk
 /// remains live and the same request is checked again before publishing.
 pub fn App.lend_older(mut a: App, mut p: Prepared) -> bool {
-    if p.fields.page is .None { return false }
+    if p.fields.page is .None && !p.fields.whole { return false }
     let .Some((h, w)) = a.way_at(p.host) else { return false }
     if a.hosts[h].on != .Some(w) { return false }
+    if p.fields.whole {
+        if a.hosts[h].receipts.is_empty() || a.hosts[h].receipts.len() != p.fields.receipts.len() { return false }
+        p.fields.against = std.mem.take(mut a.hosts[h].receipts)
+        p.fields.edition = a.hosts[h].edition
+        return true
+    }
     let req = p.fields.req ?? 0
     let .Some(i) = a.talks.find_index(|t| t.older && t.older_req == req && t.host == a.hosts[h].key) else { return false }
     let .Some(page) = p.fields.page.take() else { return false }
@@ -73,6 +106,17 @@ pub fn App.lend_older(mut a: App, mut p: Prepared) -> bool {
 /// Reader only. No window handle or borrow is held here, even across a
 /// multi-megabyte line split between successive reads.
 pub fn Prepared.parse_older(mut p: Prepared) {
+    if !p.fields.against.is_empty() {
+        let .Some(all) = p.fields.sessions.take() else { return }
+        let old = std.mem.take(mut p.fields.against)
+        let i: u64 = 0
+        for x in move all.sessions {
+            if old[i] != p.fields.receipts[i] { p.fields.replacements.push((i, move x)) }
+            i += 1
+        }
+        p.fields.compared = true
+        return
+    }
     let .Some(page) = p.fields.page.take() else { return }
     if page.older.take() is .Some(t) {
         page.parse(mut t, page.limit)

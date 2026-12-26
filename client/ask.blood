@@ -7,10 +7,10 @@ pub enum Area { Frame, Sidebar, Chat, Composer, Inbox, Git, Files, Work, Memory,
 
 /// An answer. `op` is the host's (wire/OPS.md says what `body` reads as), "err" with `error` when it refused, "lost" when the
 /// connection went first, or "native" for the shell's.
-pub struct Reply { pub area: Area, pub tag: str, pub host: str, pub op: str, pub body: str, pub error: str = "" }
+pub struct Reply { pub catalogue: Option<client.signal.FolderIndex> = .None, pub area: Area, pub tag: str, pub host: str, pub op: str, pub body: str, pub error: str = "" }
 
 /// Something a host said unasked: an event of wire/OPS.md.
-pub struct Heard { pub host: str, pub op: str, pub body: str }
+pub struct Heard { pub host: str, pub op: str, pub body: str, pub with_server: bool = false }
 
 /// `op` and `at`: what was asked, and when, till its first answer.
 struct Asked { req: u64, host: str, area: Area, tag: str, stays: bool, op: str = "", at: u64 = 0 }
@@ -98,7 +98,7 @@ pub fn App.called_back(mut a: App, id: str, body: str, error: str = "") {
 }
 
 /// True when the line answered something asked with `ask`.
-fn App.answered_ask(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str) -> bool {
+fn App.answered_ask(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str, move catalogue: Option<client.signal.FolderIndex> = .None) -> bool {
     if req == 0 { return false }
     let .Some(i) = a.asked.find_index(|x| x.req == req && x.host == host) else { return false }
     let w = a.asked[i].clone()
@@ -109,11 +109,12 @@ fn App.answered_ask(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor
     if w.tag == REPORT { a.reports.answered(!wrong); return true }
     if wrong { a.reports.refused(w.op, text_at(c, "code"), refused_by(c), a.now) }
     if w.tag.starts_with(FILE_SENT) { a.file_answered(w.tag, c, if wrong { .Some(refused_by(c)) } else { .None }); return true }
-    let body = line.clone()
+    let listed = w.area is .Signal && w.tag.ends_with(" listed") && catalogue is .Some(_)
+    let body = if listed { "" } else { line.clone() }
     if a.wholes.find_index(|x| x.req == req) is .Some(k) {
         if a.wholes.try_remove(k) is .Some(p) { if !wrong { let .Some(all) = a.piece_came(w.host, w, move p, line) else { return true }; body = move all } }
     }
-    a.replies.push(Reply { area: w.area, tag: w.tag.clone(), host: a.host_of(host), op: if wrong { "err" } else { op.clone() }, body: move body, error: if wrong { refused_by(c) } else { "" } })
+    a.replies.push(Reply { catalogue: move catalogue, area: w.area, tag: w.tag.clone(), host: a.host_of(host), op: if wrong { "err" } else { op.clone() }, body: move body, error: if wrong { refused_by(c) } else { "" } })
     true
 }
 

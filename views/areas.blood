@@ -105,7 +105,7 @@ pub fn settle(mut s: Model) {
                 .Memory => views.memory.replied(mut s, r)
                 .Record => views.record.replied(mut s, r)
                 .Browser => views.browser.replied(mut s, r)
-                .Signal => views.signal.replied(mut s, r)
+                .Signal => views.signal.replied(mut s, move r)
                 .Tasks => views.tasks.replied(mut s, r)
                 .Meta => views.meta.replied(mut s, r)
                 .Resources => views.resources.replied(mut s, r)

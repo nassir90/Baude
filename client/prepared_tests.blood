@@ -42,3 +42,52 @@ test "a prepared answer loses its place on disconnect and the list distinguishes
     other.deliver(packet("{\"op\":\"sessions\",\"server\":{\"id\":\"h1\",\"name\":\"New\"},\"sessions\":[]}"))
     assert other.hosts[0].sessions.is_empty() && other.hosts[0].info.name == "New"
 }
+
+test "a repeated list keeps its order and replaces a changed slot, even after a delta or a change during comparison" {
+    let a = joined()
+    let both = r#"{"op":"sessions","sessions":[{"id":"a","title":"A"},{"id":"b","title":"B"}]}"#
+    a.deliver(packet(both))
+    let swapped = packet(r#"{"op":"sessions","sessions":[{"id":"b","title":"B"},{"id":"a","title":"A"}]}"#)
+    assert a.lend_older(mut swapped)
+    swapped.parse_older()
+    a.deliver(move swapped)
+    assert a.hosts[0].sessions[0].id == "b"
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"b","title":"C"}]}"#)
+    let fresh = packet(r#"{"op":"sessions","sessions":[{"id":"b","title":"B"},{"id":"a","title":"A"}]}"#)
+    assert a.lend_older(mut fresh)
+    fresh.parse_older()
+    a.deliver(move fresh)
+    assert a.hosts[0].sessions[0].title == "B"
+    let last = packet(both)
+    assert a.lend_older(mut last)
+    last.parse_older()
+    a.line("here", r#"{"op":"sessions","gone":["b"]}"#)
+    a.deliver(move last)
+    assert a.hosts[0].sessions.len() == 2 && a.hosts[0].sessions[1].title == "B"
+}
+
+test "only status can change in place, titles, dates, drafts and new chats move the list" {
+    let a = joined()
+    a.line("here", r#"{"op":"sessions","sessions":[{"id":"one","title":"A","updated":1,"state":"idle"}]}"#)
+    let before = a.placements()
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"one","title":"A","updated":1,"state":"working"}]}"#)
+    assert a.placements() == before && a.hosts[0].sessions[0].state is .Working
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"one","title":"B","updated":1}]}"#)
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"one","title":"B","updated":2}]}"#)
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"one","title":"B","updated":2,"draft":true}]}"#)
+    a.line("here", r#"{"op":"sessions","changed":[{"id":"two"}]}"#)
+    assert a.placements() == before + 4
+}
+
+test "a repeated full row replaces a mode set locally" {
+    let a = joined()
+    let both = r#"{"op":"sessions","sessions":[{"id":"a","mode":"acceptEdits"}]}"#
+    a.deliver(packet(both))
+    a.hosts[0].local_row(0)
+    a.hosts[0].sessions[0].mode = "plan"
+    let repeat = packet(both)
+    assert a.lend_older(mut repeat)
+    repeat.parse_older()
+    a.deliver(move repeat)
+    assert a.hosts[0].sessions[0].mode == "acceptEdits"
+}

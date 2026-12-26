@@ -78,10 +78,10 @@ test "a chat its host hasn't measured yet opens on its last page too" {
     let rest = sent(mut a, "\"transcript\"")
     assert rest.contains("\"offset\":${9000000u64 - 262144}") && rest.contains("\"limit\":${262144u64 - 49152 + 12}")
     a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(rest), "req")},\"next\":${9000000u64 - 49152 + 12},\"size\":9000000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"u2\",\"message\":{\"content\":\"Before\"}}\n")}\"}")
-    // Further up, a step as long as that page first, then longer ones: a megabyte at once is seconds of a slow line.
+    // The next read ends exactly at the first whole line already held.
     a.out.clear()
     a.read_older("here", "s2")
-    assert sent(mut a, "\"transcript\"").contains("\"limit\":262144")
+    assert sent(mut a, "\"transcript\"").contains("\"offset\":${9000000u64 - 262144 + 5 - 262144},\"limit\":262144")
 }
 
 test "a chat opens on its last page, takes live messages, and drops a second copy of one" {
@@ -270,4 +270,27 @@ test "a host repeating a truncated piece cannot keep a file read going beyond it
     assert a.replies.len() == 1 && a.wholes.len() == 0
     let f = wire.File.read(std.json.Cursor.new(a.replies[0].body))
     assert f.truncated && f.data == ""
+}
+
+test "prefetch stops at a long cut line, and its retry keeps the visible row at the same key" {
+    let a = joined()
+    a.see("here", "s2")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"offset\":0,\"next\":49152,\"size\":2000000,\"data\":\"${b64("half\n")}\"}")
+    a.line("here", "{\"op\":\"transcript\",\"req\":3,\"next\":2000000,\"size\":2000000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"one\",\"message\":{\"content\":\"Last\"}}\n")}\"}")
+    a.line("here", "{\"op\":\"transcript\",\"req\":4,\"next\":1950853,\"size\":2000000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"two\",\"message\":{\"content\":\"Visible\"}}\n")}\"}")
+    let first = a.talks[0].talk.first
+    let at = a.talks[0].talk.start
+    a.out.clear()
+    a.read_older("here", "s2", true)
+    assert sent(mut a, "transcript").contains("\"limit\":262144,\"exact\":true")
+    a.out.clear()
+    let cut = "x".repeat(262143)
+    a.line("here", "{\"op\":\"transcript\",\"req\":5,\"next\":${at},\"size\":2000000,\"data\":\"${b64("${cut}\n")}\"}")
+    a.read_older("here", "s2", true)
+    assert !a.talks[0].older && sent(mut a, "transcript") == ""
+    a.read_older("here", "s2")
+    assert sent(mut a, "transcript").contains("\"offset\":${at - 524288},\"limit\":524288")
+    a.line("here", "{\"op\":\"transcript\",\"req\":6,\"next\":${at},\"size\":2000000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"three\",\"message\":{\"content\":\"Before\"}}\n")}\"}")
+    let t = a.talks[0].talk
+    assert t.pieces.len() == 3 && t.first + 1 == first && t.pieces[1].text == "Visible"
 }

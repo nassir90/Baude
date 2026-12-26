@@ -263,6 +263,8 @@ fn App.call_chats(mut a: App, host: str) {
             if a.hosts[h].sessions.find_index(|s| s.id == c.chat) is .Some(k) {
                 let its = a.hosts[h].sessions[k].title.trim()
                 if !its.is_empty() && its != c.title { continue }
+                if a.hosts[h].sessions[k].title == c.title { still.push(move c); continue }
+                a.hosts[h].local_row(k)
                 a.hosts[h].sessions[k].title = c.title.clone()
             }
         }
@@ -276,7 +278,10 @@ fn App.uncall_chat(mut a: App, host: str, chat: str) {
     let .Some(i) = a.outbox.called.find_index(|c| c.host == host && c.chat == chat) else { return }
     let .Some(c) = a.outbox.called.try_remove(i) else { return }
     if a.host_at(host) is .Some(h) {
-        if a.hosts[h].sessions.find_index(|s| s.id == chat && s.draft && s.title == c.title) is .Some(k) { a.hosts[h].sessions[k].title = "" }
+        if a.hosts[h].sessions.find_index(|s| s.id == chat && s.draft && s.title == c.title) is .Some(k) {
+            a.hosts[h].local_row(k)
+            a.hosts[h].sessions[k].title = ""
+        }
     }
     a.listings += 1
 }

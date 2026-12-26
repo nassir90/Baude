@@ -56,6 +56,8 @@ final class Scroll {
             t.before = skipped;
             t.at = System.currentTimeMillis();
             t.total = t.screen = 0;
+            t.ahead = t.noRoom = t.over = 0;
+            t.aheadNs = 0;
             t.vertical = t.timing = false;
             events = eventCpu = lines = bytes = sample = overhead = finger = 0;
             break;
@@ -160,6 +162,17 @@ final class Scroll {
         }
     }
 
+    void ahead(long elapsed, boolean late) {
+        Tape t = current;
+        if (t == null) return;
+        if (elapsed == 0) t.noRoom++;
+        else {
+            t.ahead++;
+            t.aheadNs += elapsed;
+            if (late) t.over++;
+        }
+    }
+
     void finish() {
         Tape t = current;
         current = null;
@@ -178,7 +191,8 @@ final class Scroll {
         boolean vertical, timing, pending;
         long down, at, token;
         int total, screen, before, skips, priority, mainPriority, reports;
-        long target;
+        long target, aheadNs;
+        int ahead, noRoom, over;
         final Runnable drain = () -> {
             poll(token);
             pending = false;
@@ -205,6 +219,7 @@ final class Scroll {
         JSONObject report() throws JSONException {
             int first = Math.max(0, total-CAP), n = total-first;
             JSONObject o = new JSONObject().put("scroll",1).put("at",at).put("screen",screen)
+                .put("ahead",ahead).put("aheadUs",aheadNs/1000).put("aheadLate",over).put("aheadSkipped",noRoom)
                 .put("hint",reports).put("hintUs",target/1000)
                 .put("priority",priority).put("mainPriority",mainPriority)
                 .put("skipped",skips).put("frames",total).put("omitted",first).put("timing",timing ? 1 : 0);

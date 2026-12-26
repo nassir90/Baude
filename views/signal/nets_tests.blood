@@ -1,0 +1,53 @@
+namespace views.signal
+
+fn requests(s: views.Model) -> u64 {
+    let n: u64 = 0
+    for o in s.app.out { if o.data.contains("\"catalogue\"") { n += 1 } }
+    n
+}
+
+test "a folder waits for a reply with names and a quiet screen, and keeps its links across chats" {
+    let s = views.Model.new(7, false)
+    s.native = true
+    s.app.phone.here = true
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"cwd\":\"/notes\"},{\"id\":\"two\",\"cwd\":\"/notes\"}]}")
+    reading(mut s, "here", "one")
+    s.areas.signal.nets[0].g = client.signal.Signal.of("here", "/notes", false)
+    said(mut s, "here", "one", 1, "The tide is out.")
+    s.app.tick(3000)
+    reading(mut s, "here", "one")
+    assert requests(s) == 0
+    said(mut s, "here", "one", 2, "Look at tide-log.")
+    assert requests(s) == 0
+    s.travelling = true
+    s.app.tick(4000)
+    reading(mut s, "here", "one")
+    s.travelling = false
+    reading(mut s, "here", "one")
+    assert requests(s) == 0
+    s.app.tick(10000)
+    reading(mut s, "here", "one")
+    assert requests(s) == 0
+    s.app.tick(16100)
+    s.step_ms = 16100
+    s.travelled_at = 15900
+    reading(mut s, "here", "one")
+    assert requests(s) == 0
+    s.app.tick(28000)
+    s.step_ms = 28000
+    reading(mut s, "here", "one")
+    assert requests(s) == 1
+    let req = client.size_at(std.json.Cursor.new(s.app.out[s.app.out.len() - 1].data), "req") // (untyped: echoed request number)
+    reading(mut s, "here", "two")
+    assert requests(s) == 1
+    let body = "{\"op\":\"catalogue\",\"req\":${req},\"items\":[{\"surface\":\"tide-log\",\"path\":\"/notes/tide-log\",\"entry\":{\"kind\":\"file\"}}]}"
+    s.app.deliver(client.prepare("here", std.bytes.of_str(body).view_of()))
+    views.settle(mut s)
+    assert s.areas.signal.nets[0].g.of_name("one", "tide-log") is .Some(_)
+    s.app.tick(32000)
+    reading(mut s, "here", "two")
+    assert requests(s) == 1
+}

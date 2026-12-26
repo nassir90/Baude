@@ -156,6 +156,22 @@ pub fn pulse(secs: f64, looked_at: bool) -> f64 {
 pub fn last_used(c: wire.Session) -> f64 { c.said ?? c.updated ?? c.created ?? 0.0 }
 pub fn made_at(c: wire.Session) -> f64 { c.created ?? last_used(c) }
 
+/// Which changes can affect a heading, position, visibility, search or the
+/// contents of a row other than its dot. Draft visibility depends on state.
+fn same_list_row(a: wire.Session, b: wire.Session) -> bool {
+    if a.draft || b.draft || a.id != b.id || a.title != b.title || a.cwd != b.cwd { return false }
+    if a.bot is .Some(x) {
+        let .Some(y) = b.bot else { return false }
+        if x.name != y.name || x.picture != y.picture { return false }
+    } else if b.bot is .Some(_) { return false }
+    a.group == b.group && a.updated == b.updated && last_used(a) == last_used(b) && made_at(a) == made_at(b)
+        && a.archived == b.archived && a.desktop == b.desktop && a.taken_up == b.taken_up && a.fork_from == b.fork_from
+        && a.spawned_by == b.spawned_by && a.account_disabled == b.account_disabled && a.held.is_empty() == b.held.is_empty()
+        && a.bot_child_archive_at == b.bot_child_archive_at
+}
+
+pub fn App.placements(a: App) -> u64 { a.listings - a.dots_only }
+
 /// A Bot is known by its name alone, never by its chat's title.
 pub fn chat_title(c: wire.Session) -> str {
     let name = if c.bot is .Some(b) { b.name } else { c.title }

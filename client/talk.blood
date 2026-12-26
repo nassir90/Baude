@@ -178,8 +178,8 @@ pub struct Talk {
     /// Held answers its host was told to give its agent, as they were given: their records have ids nobody here is told.
     given: Vec<Given> = []
     /// A call's ends whose start is further up than has been read.
-    orphans: Vec<str> = []
-    waiting: Vec<str> = []
+    orphans: Vec<ReadResult> = []
+    waiting: Vec<(str, Vec<ReadResult>)> = []
     /// Words that stayed though no message had them: left out if one comes after all.
     stayed: Vec<str> = []
     partial: Vec<u8> = []
@@ -608,11 +608,17 @@ priv fn with_answers(input: str, output: str) -> str {
 }
 
 fn Talk.finish_call(mut t: Talk, part: std.json.Cursor) {
-    let id = text_at(part, "tool_use_id")
-    let i = t.at(t.called.get_cloned_str(id) ?? 0) ?? t.pieces.len()
-    if i == t.pieces.len() { if id != "" { t.orphans.push(raw_of(part)) }; return }
-    let n = t.pieces[i].n
-    if t.calls[n].over { return }
+    t.finish_result(read_result(part, text_at(part, "tool_use_id")))
+}
+
+struct ReadResult {
+    id: str
+    failed: bool
+    output: str
+    pictures: Vec<Picture>
+}
+
+fn read_result(part: std.json.Cursor, id: str) -> ReadResult {
     let output = ""
     let shots: Vec<Picture> = []
     if node_at(part, "content") is .Some(c) {
@@ -624,7 +630,22 @@ fn Talk.finish_call(mut t: Talk, part: std.json.Cursor) {
             }
         }
     }
-    let failed = flag_at(part, "is_error")
+    ReadResult { id: id.clone(), failed: flag_at(part, "is_error"), output: move output, pictures: move shots }
+}
+
+fn Talk.finish_result(mut t: Talk, move r: ReadResult) {
+    let .Some(i) = t.at(t.called.get_cloned_str(r.id) ?? 0) else {
+        if r.id != "" { t.orphans.push(move r) }
+        return
+    }
+    let n = t.pieces[i].n
+    if !t.calls[n].over { t.apply_result(i, n, move r) }
+}
+
+fn Talk.apply_result(mut t: Talk, i: u64, n: u64, move r: ReadResult) {
+    let (id, failed) = (r.id.clone(), r.failed)
+    let output = std.mem.replace(mut r.output, "")
+    let shots = std.mem.take(mut r.pictures)
     t.calls[n].state.came = true
     t.calls[n].state.failed = failed
     t.calls[n].state.background = false
@@ -1096,14 +1117,24 @@ priv fn holds(content: std.json.Cursor, what: str) -> bool {
 }
 
 /// One record: a line of the transcript, or one of the same shape as it happened.
-pub fn Talk.take(mut t: Talk, line: str, live: bool) {
+pub fn Talk.take(mut t: Talk, line: str, live: bool) { t.record(line, live, []) }
+
+fn Talk.take_live(mut t: Talk, move line: str, move results: Vec<ReadResult>) {
+    if t.loaded { t.record(line, true, move results) }
+    else { t.waiting.push((move line, move results)) }
+}
+
+fn Talk.record(mut t: Talk, line: str, live: bool, move results: Vec<ReadResult>) {
     let c = std.json.Cursor.new(line)
     if !(kind_of(c) is .Object) { return }
     let kind = text_at(c, "type")
     let inner = text_at(c, "parent_tool_use_id") != "" && !t.side
     if live && !inner && t.retrying != "" && (kind is "stream_event" | "assistant" | "user" | "result" | "_said") { t.retrying = "" }
     if kind == "stream_event" { if !inner { if node_at(c, "event") is .Some(ev) { t.streamed(ev) } }; return }
-    if !t.side { t.work.take(line, live) }
+    if !t.side {
+        if results.is_empty() { t.work.take(line, live) }
+        else { for r in results { t.work.result(r.id, r.output, r.failed, false) } }
+    }
     if kind == "last-prompt" { if flag_at(c, "rewound") { t.rewind(text_at(c, "leafUuid")) }; return }
     t.pictures_open = false
     if kind == "_note" { let text = text_at(c, "text").trim(); if text != "" { t.note(text, Beside {}) }; return }
@@ -1138,6 +1169,7 @@ pub fn Talk.take(mut t: Talk, line: str, live: bool) {
             t.note(said, Beside { url })
         }
     } else if kind == "result" { t.ended(c) }
+    else if !results.is_empty() { for result in move results { t.finish_result(move result) } }
     else if user || kind == "assistant" { if msg is .Some(m) { if node_at(m, "content") is .Some(content) { t.turn(c, content, user, live, uuid) } } }
     if user { t.mark(before, uuid) }
     t.say_errors()
@@ -1273,13 +1305,16 @@ pub fn Talk.ready(mut t: Talk, working: bool) {
     }
     if !working { t.end_open(false) }
     t.loaded = true
-    for line in move std.mem.replace(mut t.waiting, []) { t.take(line, true) }
+    for message in move std.mem.take(mut t.waiting) {
+        let (line, results) = move message
+        t.record(line, true, move results)
+    }
 }
 
 priv fn whole_json(line: str) -> bool { try { let c = std.json.Cursor.new(line); let _ = c.skip_value()?; true } catch { _ => false } }
 
 /// Something its host said as it happened.
-pub fn Talk.live(mut t: Talk, line: str) { if t.loaded { t.take(line, true) } else { t.waiting.push(line.clone()) } }
+pub fn Talk.live(mut t: Talk, line: str) { if t.loaded { t.take(line, true) } else { t.waiting.push((line.clone(), [])) } }
 
 /// Its turn is over, by its host's word.
 pub fn Talk.idle(mut t: Talk) { t.settle(false, false); t.say_errors(); t.end_open(t.stopped); t.retrying = "" }
@@ -1291,7 +1326,7 @@ pub fn Talk.again(mut t: Talk) { t.old_errs = std.mem.replace(mut t.errs, []); t
 pub fn Talk.prepend(mut t: Talk, move old: Talk) {
     old.end_open(false)
     old.loaded = true
-    for part in t.orphans { old.finish_call(std.json.Cursor.new(part)) }
+    for part in move std.mem.take(mut t.orphans) { old.finish_result(move part) }
     let by = old.pieces.len()
     let first = t.first - by
     // The old ones' own numbers go after what's here, so nothing here moves.

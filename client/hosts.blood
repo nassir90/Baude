@@ -911,6 +911,8 @@ fn session_kept(mut o: str, s: wire.Session) {
     o.push("}")
 }
 
+fn saved_row(s: wire.Session) -> str { let row = ""; session_kept(mut row, s); row }
+
 pub fn App.hosts_kept(a: App) -> str {
     let o = "{\"hosts\":["
     let first = true
@@ -926,7 +928,11 @@ pub fn App.hosts_kept(a: App) -> str {
         word_kept(mut o, "over", h.over)
         if h.offers != "" { o.push(",\"offers\":"); o.push(h.offers) }
         o.push(",\"sessions\":[")
-        for i in 0..h.sessions.len() { if i > 0 { o.push(",") }; session_kept(mut o, h.sessions[i]) }
+        for i in 0..h.sessions.len() {
+            if i > 0 { o.push(",") }
+            if i < h.saved_rows.len() && h.saved_rows[i] != "" { o.push(h.saved_rows[i]) }
+            else { session_kept(mut o, h.sessions[i]) }
+        }
         o.push("]}")
     }
     o.push("],\"removed\":[")
@@ -947,7 +953,7 @@ fn App.keep_hosts(mut a: App) {
     a.hosts_listed = a.listings
     let text = a.hosts_kept()
     if text == a.hosts_text { return }
-    a.out.push(Out { kind: .Keep, data: "{\"name\":${quoted(HOSTS)},\"text\":${quoted(text)}}" })
+    a.out.push(Out { kind: .Keep, data: a.file_data(HOSTS, text) })
     a.hosts_text = move text
 }
 

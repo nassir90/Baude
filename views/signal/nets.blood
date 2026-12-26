@@ -9,6 +9,9 @@ struct Net {
     chats: Vec<Read> = []
     /// When its host's catalogue and its databases were asked for, 0 for never.
     listed: u64 = 0
+    due: u64 = 0
+    pending: bool = false
+    passive: bool = false
     based: u64 = 0
     /// The databases last listed, whose tables are read a few at a time; and which list it is.
     bases: Vec<Base> = []
@@ -50,6 +53,40 @@ fn net_of(s: views.Model, host: str, chat: str) -> Option<u64> {
 
 fn chat_in(s: views.Model, k: u64, chat: str) -> Option<u64> { s.areas.signal.nets[k].chats.find_index(|c| c.chat == chat) }
 
+/// The first visible replies and their glossary come first. Recheck at rest,
+/// including a host's request to wait for the rest of an unfinished listing.
+const QUIET_MS: u64 = 350
+
+/// Links alone can wait for sustained reading on a phone. Opening Signal
+/// explicitly brings the lookup forward to the first quiet opportunity.
+const READING_MS: u64 = 12000
+
+fn catalogue(mut s: views.Model, k: u64, on: bool) {
+    let n = s.areas.signal.nets[k]
+    if n.pending || !n.g.needs_names || n.listed != 0 { return }
+    let due = n.due
+    let now = s.now()
+    let passive = s.app.phone.here && !on
+    let delay = if passive { READING_MS } else { QUIET_MS }
+    if due == 0 || s.travelling || n.passive && !passive {
+        s.areas.signal.nets[k].passive = passive
+        s.areas.signal.nets[k].due = now + delay
+        s.wake_at(now + delay)
+        return
+    }
+    if now < due { s.wake_at(due); return }
+    // A whole gesture may have passed without this particular row being laid.
+    if s.travelled_at > 0 && s.step_ms < s.travelled_at + delay {
+        let after = now + (s.travelled_at + delay - s.step_ms)
+        s.areas.signal.nets[k].due = after
+        s.wake_at(after)
+        return
+    }
+    let (host, cwd) = (n.host.clone(), n.cwd.clone())
+    s.areas.signal.nets[k].pending = true
+    let _ = s.app.ask(host, .Signal, "net ${k} listed", wire.Catalogue { cwd: .Some(move cwd), wait: .Some(true) }.write())
+}
+
 /// A chat's shown: its folder's names are read, looked up as its switches say, and made its links. Asked as each frame's laid out.
 pub fn reading(mut s: views.Model, host: str, chat: str) {
     if chat == "" { return }
@@ -69,10 +106,7 @@ pub fn reading(mut s: views.Model, host: str, chat: str) {
             s.areas.signal.nets[k].chats[c].asked = now
             let _ = s.app.ask(host, .Signal, "net ${k} names ${chat}", wire.SignalNames { cwd: .Some(cwd.clone()), session: .Some(chat.clone()), cli_id: if cli == "" { .None } else { .Some(move cli) } }.write())
         }
-        if s.areas.signal.nets[k].listed == 0 || now > s.areas.signal.nets[k].listed + LISTED_MS {
-            s.areas.signal.nets[k].listed = now
-            let _ = s.app.ask(host, .Signal, "net ${k} listed", wire.Catalogue { cwd: .Some(cwd.clone()), wait: .Some(true) }.write())
-        }
+        catalogue(mut s, k, x.on)
         if x.on && (s.areas.signal.nets[k].based == 0 || now > s.areas.signal.nets[k].based + LISTED_MS) {
             s.areas.signal.nets[k].based = now
             let _ = s.app.ask(host, .Signal, "net ${k} servers", wire.Databases { what: .Servers }.write())
@@ -88,6 +122,7 @@ pub fn said(mut s: views.Model, host: str, chat: str, key: u64, text: str) {
     let .Some(k) = net_of(s, host, chat) else { return }
     let on = s.app.prefs.signal(chat).on
     s.areas.signal.nets[k].g.read(chat, key, text, on)
+    if (on || s.app.prefs.signal(chat).links) && s.app.there(host) && s.areas.signal.nets[k].due == 0 { catalogue(mut s, k, on) }
 }
 
 fn run(mut s: views.Model, tag: str, script: str, stdin: str) {
@@ -195,7 +230,7 @@ fn part_came(mut s: views.Model, k: u64, chat: str, out: str, checked: bool) {
 
 // ---- what's answered
 
-fn net_came(mut s: views.Model, r: client.Reply) {
+fn net_came(mut s: views.Model, r: client.Reply, move list: Option<client.signal.FolderIndex>) {
     let part = r.tag.splitn(" ", 4)
     let k = try { std.num.parse_u64(part[1])? } catch { _ => return }
     if k >= s.areas.signal.nets.len() || part.len() < 3 { return }
@@ -213,11 +248,19 @@ fn net_came(mut s: views.Model, r: client.Reply) {
             if chat_in(s, k, part[3]) is .Some(i) { s.areas.signal.nets[k].chats[i].glossary = x.glossary.clone() }
             s.areas.signal.nets[k].g.remembered(x, part[3].clone())
         }
-        "listed" => if r.error == "" {
-            s.areas.signal.nets[k].g.catalogued(r.body)
-            pump(mut s, k)
-            // (the rest of it is still being found)
-            if client.flag_at(std.json.Cursor.new(r.body), "busy") { let _ = s.app.ask(r.host, .Signal, r.tag, wire.Catalogue { cwd: .Some(s.areas.signal.nets[k].cwd.clone()), wait: .Some(true) }.write()) }
+        "listed" => {
+            s.areas.signal.nets[k].pending = false
+            let delay = LISTED_MS
+            if r.error == "" && r.op == "catalogue" {
+                let found = if list is .Some(x) { move x } else { client.signal.folder_index(r.body) }
+                let busy = found.busy
+                s.areas.signal.nets[k].g.listed(move found)
+                pump(mut s, k)
+                if !busy { s.areas.signal.nets[k].listed = std.num.max<u64>(s.now(), 1); return }
+                delay = QUIET_MS
+            } else if r.op == "lost" { delay = QUIET_MS }
+            s.areas.signal.nets[k].due = s.now() + delay
+            s.wake_at(s.now() + delay)
         }
         "servers" => {
             if r.error != "" { return }

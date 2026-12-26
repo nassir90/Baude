@@ -729,7 +729,10 @@ pub fn follow(mut s: views.Model, at: views.At, area: client.Area, host: str, ch
     let c = s.seats[i].chat
     if chat != "" {
         // Near the top of what's held, what came before is read.
-        if c.cells.len() > 0 && c.page.offset() < room.h.to_f64() * 1.5 { s.app.read_older(host, chat) }
+        let left = c.page.offset()
+        if c.cells.len() > 0 && left < room.h.to_f64() * 1.5 {
+            s.app.read_older(host, chat, left > room.h.to_f64() * 0.5)
+        }
         see_end(mut s, i, s.windows[s.window(at)].looked)
     }
     let was = s.seats[i].chat.clear

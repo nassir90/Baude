@@ -4,6 +4,8 @@ namespace client
 
 /// How much of a transcript is read at a time: its end first, then what's before it.
 const TAIL_PAGE: u64 = 262144
+/// A normal step backwards. A retry may reach further back to finish a cut line.
+const OLDER_PAGE: u64 = 262144
 const PAGE: u64 = 1048576
 /// What's read before a chat's first words are shown: a screenful or two. The rest of its last page comes behind it, so a chat on a slow or
 /// far host isn't blank till all of that has got here.
@@ -91,6 +93,9 @@ pub struct Chatting {
     before: Talk = Talk {}
     older_req: u64 = 0
     span: u64 = TAIL_PAGE
+    /// The person hasn't reached this page yet. A very long cut line
+    /// need not be fetched in full until they approach it.
+    ahead: bool = false
     left: u64 = 0
 }
 
@@ -335,9 +340,11 @@ fn App.read_from(mut a: App, i: u64, from: u64) {
 }
 
 /// Near the top of what's held: what came before.
-pub fn App.read_older(mut a: App, host: str, chat: str) {
+pub fn App.read_older(mut a: App, host: str, chat: str, ahead: bool = false) {
     let .Some(i) = a.talk_at(host, chat) else { return }
     if a.talks[i].older || !a.talks[i].talk.loaded || a.talks[i].talk.start == 0 || !a.talks[i].attached { return }
+    if ahead && a.talks[i].span > OLDER_PAGE { return }
+    a.talks[i].ahead = ahead
     a.talks[i].older = true
     a.older_from(i)
 }
@@ -351,7 +358,7 @@ fn App.older_from(mut a: App, i: u64) {
 
 fn App.ask_older(mut a: App, i: u64, from: u64) {
     let (host, chat, to) = (a.talks[i].host.clone(), a.talks[i].chat.clone(), a.talks[i].talk.start)
-    a.expect(host, chat, .Older, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()) }.write())
+    a.expect(host, chat, .Older, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()), exact: .Some(true) }.write())
     a.talks[i].older_req = a.req
 }
 
@@ -470,14 +477,17 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             if next < a.talks[i].talk.start && data.len() > 0 { a.ask_older(i, next); return true }
             let got = std.mem.replace(mut a.talks[i].before, Talk {})
             let start = a.talks[i].talk.start
-            if got.cut || got.pieces.is_empty() && got.start > 0 {
-                // Nothing whole in it yet: more at once.
-                if !got.cut { a.talks[i].talk.start = got.start }
-                if a.talks[i].span < start { a.talks[i].span *= 4; a.older_from(i); return true }
+            if (got.cut || got.start == start) && a.talks[i].span < start {
+                // Only the suffix of one line. Reach behind its beginning.
+                a.talks[i].span *= 2
+                if a.talks[i].ahead { a.talks[i].older = false; return true }
+                a.older_from(i)
+                return true
             }
-            // (what came behind the first words was the rest of that page: the first step up from there is one as long, not a megabyte)
-            a.talks[i].span = if a.talks[i].span < TAIL_PAGE { TAIL_PAGE } else { PAGE }
+            a.talks[i].span = OLDER_PAGE
+            let further = got.pieces.is_empty() && got.start > 0 && got.start < start
             a.talks[i].talk.prepend(move got)
+            if further { a.older_from(i); return true }
             a.older_pages += 1
             a.read_titles(i)
             a.talks[i].older = false
@@ -635,7 +645,7 @@ pub fn App.asked_whole(a: App, host: str, chat: str, request: str) -> Option<str
 }
 
 /// What an agent said, as its host passes it on.
-fn App.talk_heard(mut a: App, host: str, chat: str, m: std.json.Cursor) {
+fn App.talk_heard(mut a: App, host: str, chat: str, m: std.json.Cursor, move ready: Option<ReadLive>) {
     let .Some(i) = a.talk_at(host, chat) else { return }
     if !a.talks[i].attached { return }
     let kind = text_at(m, "type")
@@ -649,7 +659,9 @@ fn App.talk_heard(mut a: App, host: str, chat: str, m: std.json.Cursor) {
     let extending = kind == "stream_event" && a.talks[i].talk.loaded && a.talks[i].talk.stream.len() == 1
     let was = if extending { a.talks[i].talk.stream[0].text.len } else { 0 }
     let count = a.talks[i].extensions
-    a.talks[i].talk.live(raw_of(m))
+    if ready.take() is .Some(event) {
+        a.talks[i].talk.take_live(raw_of(m), std.mem.take(mut event.results))
+    } else { a.talks[i].talk.live(raw_of(m)) }
     a.read_titles(i)
     a.changed_talk(i)
     if extending && a.talks[i].talk.stream.len() == 1 && a.talks[i].talk.stream[0].text.len > was {

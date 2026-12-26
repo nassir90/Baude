@@ -21,6 +21,8 @@ pub struct Signal {
     strong: Set<str> = Set.new<str>()
     pub defined: Vec<Defined> = []
     ready: bool = false
+    /// A reply in sight contained a name a folder listing could resolve.
+    pub needs_names: bool = false
     catalogue: Map<str, Entry> = Map.new<str, Entry>()
     pub tables: Vec<Table> = []
     said: Vec<Said> = []
@@ -63,7 +65,9 @@ fn Signal.look(mut g: Signal, i: u64) {
     let (chat, on) = (g.said[i].chat.clone(), g.said[i].on)
     let agents: Vec<str> = [d.name.clone() for d in g.defined if d.kind == "subagent"]
     let skills: Vec<str> = [d.name.clone() for d in g.defined if d.kind == "skill"]
-    let found = candidates(g.said[i].text, agents, skills, |n| if g.catalogue.lookup(n) is .Some(e) { e.sort() } else { "" })
+    let checked = false
+    let found = scan(g.said[i].text, agents, skills, |n| if g.catalogue.lookup(n) is .Some(e) { e.sort() } else { "" }, mut checked)
+    if checked { g.needs_names = true }
     let names: Vec<str> = []
     for c in found {
         names.push(c.surface.clone())
@@ -85,6 +89,7 @@ fn Signal.want(mut g: Signal, w: Want, on: bool) {
     if !known && !on && g.missed.contains(w.surface) { return }
     if !known {
         if g.own(w) is .Some(r) { g.put(r); return }
+        g.needs_names = true
         if g.catalogue.lookup(w.surface) is .Some(e) {
             let r = e.found(w.surface, g.tables)
             g.put(r)
@@ -151,6 +156,15 @@ pub fn Signal.came(mut g: Signal, text: str) {
 /// Its host's catalogue came, or its databases' tables: what was missing is looked at again, and names only they have.
 pub fn Signal.catalogued(mut g: Signal, body: str) {
     read_catalogue(body, mut g.catalogue)
+    g.again_known()
+}
+
+pub fn Signal.listed(mut g: Signal, move list: FolderIndex) {
+    // Keep table names and anything already received from an unfinished listing.
+    if g.catalogue.len() > 0 {
+        g.catalogue.for_each(|key, entry| { if !list.entries.contains_str(key) { list.entries.insert(key.clone(), entry.clone()) } })
+    }
+    g.catalogue = move list.entries
     g.again_known()
 }
 

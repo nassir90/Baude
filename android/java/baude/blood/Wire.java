@@ -122,6 +122,11 @@ final class Wire implements BloodView.Outbox {
     @Override public void take(byte[] m) {
         int split = 5 + ByteBuffer.wrap(m).order(ByteOrder.LITTLE_ENDIAN).getInt(1);
         String host = new String(m, 5, split - 5, StandardCharsets.UTF_8);
+        if (m[0] == ASKS + Shell.KEEP) {
+            Shell s = shell;
+            if (s != null) s.keep(host, m, split);
+            return;
+        }
         byte[] data = java.util.Arrays.copyOfRange(m, split, m.length);
         switch (m[0]) {
             case 0: open(host, data); break;

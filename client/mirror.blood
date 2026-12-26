@@ -159,6 +159,6 @@ fn App.mirror_keep(mut a: App, host: str, chat: str) {
     let name = mirror_name(a, host, chat)
     if a.mirrors[i].changed && a.mirrors[i].whole() > 0 && name != "" {
         a.mirrors[i].changed = false
-        a.out.push(Out { kind: .Keep, data: "{\"name\":${quoted(name)},\"text\":${quoted(a.mirrors[i].write())}}" })
+        a.out.push(Out { kind: .Keep, data: a.file_data(name, a.mirrors[i].write()) })
     }
 }

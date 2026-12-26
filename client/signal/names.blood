@@ -501,6 +501,12 @@ fn put_name(mut out: Vec<Candidate>, mut seen: Map<str, u64>, c: Candidate) {
 
 /// The names in a reply worth looking up, in the order it says them. `has` gives the kind of a name the folder's catalogue has, or "".
 pub fn candidates(text: str, agents: Vec<str>, skills: Vec<str>, has: |str| -> str) -> Vec<Candidate> {
+    let checked = false
+    scan(text, agents, skills, has, mut checked)
+}
+
+/// Also report names that can only be recognized by a folder lookup.
+fn scan(text: str, agents: Vec<str>, skills: Vec<str>, has: |str| -> str, mut checked: bool) -> Vec<Candidate> {
     let out: Vec<Candidate> = []
     let seen: Map<str, u64> = Map.new<str, u64>()
     let blocks: Vec<(u64, u64)> = []
@@ -514,6 +520,7 @@ pub fn candidates(text: str, agents: Vec<str>, skills: Vec<str>, has: |str| -> s
             let key = name_key(said)
             let tool = tool_kind(said, before, after, agents, skills)
             let hint = if is_kube_name(said) { kube_hint(before, after) } else { "" }
+            if tool == "" && hint == "" && key != "" { checked = true }
             let known = has(key)
             let kind = kind_of(said)
             if tool != "" { put_name(mut out, mut seen, Candidate { surface: said, kind: tool, strong: true }) }
@@ -535,7 +542,7 @@ pub fn candidates(text: str, agents: Vec<str>, skills: Vec<str>, has: |str| -> s
             if e == at { at += 1; continue }
             let w = said[at..e].clone()
             if e + 5 <= said.len && std.text.matches_at(said, e, " tool") && is_tool(w) && (e + 5 == said.len || !wordy(said.byte(e + 5))) { put_name(mut out, mut seen, Candidate { surface: "${w} tool", kind: "tool", strong: true }) }
-            else if distinctive(w) { let kind = has(w); if kind != "" { put_name(mut out, mut seen, Candidate { surface: w, kind, strong: true }) } }
+            else if distinctive(w) { checked = true; let kind = has(w); if kind != "" { put_name(mut out, mut seen, Candidate { surface: w, kind, strong: true }) } }
             at = e
         }
     }

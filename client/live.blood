@@ -1,0 +1,49 @@
+/// The wire reader can do the expensive part of reading a live record without
+/// access to an App. The worker still decides whether it belongs, and where.
+/// Untyped: the agent’s transcript records inside msg have no wire type.
+namespace client
+
+struct ReadLive { header: str, results: Vec<ReadResult> = [] }
+
+/// A message of just tool returns has no prompt or outside sender. Keep the
+/// parsed fields even when the call itself is still on the way.
+fn read_returns(c: std.json.Cursor) -> Option<Vec<ReadResult>> {
+    if flag_at(c, "isCompactSummary") || flag_at(c, "isSynthetic") { return .None }
+    let msg = node_at(c, "message")?
+    let each = node_at(msg, "content")?
+    let found: Vec<ReadResult> = []
+    while next_of(mut each) is .Some(p) {
+        if text_at(p, "type") != "tool_result" || node_at(p, "text") is .Some(_) { return .None }
+        let r = read_result(p, text_at(p, "tool_use_id"))
+        found.push(move r)
+    }
+    if found.is_empty() { .None } else { .Some(move found) }
+}
+
+fn read_live(c: std.json.Cursor) -> Option<ReadLive> {
+    let m = node_at(c, "msg")? // (untyped: agent records inside the live envelope)
+    let kind = text_at(m, "type")
+    if kind is "assistant" | "system" | "stream_event" | "result" | "control_request" | "control_response" | "control_cancel_request" | "keep_alive" | "last-prompt" | "frame-link" | "_note" | "_stderr" | "_said" { return .None }
+    let results = if kind == "user" { read_returns(m) ?? [] } else { [] }
+    let chat = text_at(c, "session")
+    let header = "{\"op\":\"claude\",\"session\":${quoted(chat)},\"msg\":{"
+    let it = m
+    let comma = false
+    loop {
+        let field = try { it.next_field()? } catch { _ => return .None }
+        let .Some(f) = field else { break }
+        // Progress carries a nested agent transcript, a file snapshot its
+        // backups, and a user record often carries a second copy of a result.
+        if f.key_eq("toolUseResult") || f.key_eq("tool_use_result") || f.key_eq("snapshot") || f.key_eq("data") { continue }
+        if kind == "attachment" && f.key_eq("attachment") && text_at(f.value, "type") != "queued_command" { continue }
+        if comma { header.push(",") }
+        comma = true
+        header.push(quoted(try { f.key_str()? } catch { _ => return .None }))
+        header.push(":")
+        if f.key_eq("message") && (kind != "user" || !results.is_empty()) {
+            header.push("{\"id\":${quoted(text_at(f.value, "id"))},\"content\":[]}")
+        } else { header.push(raw_of(f.value)) }
+    }
+    header.push("}}")
+    .Some(ReadLive { header: move header, results: move results })
+}

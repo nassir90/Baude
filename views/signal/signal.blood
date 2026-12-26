@@ -91,8 +91,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
 }
 
 /// What this area asked for with `s.app.ask(…, .Signal, tag, …)` or `s.app.call(.Signal, tag, …)`.
-pub fn replied(mut s: views.Model, r: client.Reply) {
-    if r.tag.starts_with("net ") { net_came(mut s, r); return }
+pub fn replied(mut s: views.Model, move r: client.Reply) {
+    if r.tag.starts_with("net ") { let list = r.catalogue.take(); net_came(mut s, r, move list); return }
     if r.tag.starts_with("runs ") { runs_came(mut s, r); return }
     if r.tag == "tools" { tools_came(mut s, r); return }
     let (at, what) = views.asked(r.tag)

@@ -54,6 +54,9 @@ pub struct Model {
     pub step_ms: u64 = 0
     /// When a button or a finger last went down, by the same clock and by the event's own time, however late it's handled; 0: not known.
     pub pressed_ms: u64 = 0
+    /// Direct manipulation and the momentum after it. Optional host work waits for rest.
+    pub travelling: bool = false
+    pub travelled_at: u64 = 0
     /// The other operators' pictures (people.blood).
     people: People = People {}
     /// How often the look and each area changed: what's drawn again (`stamp`).

@@ -33,6 +33,13 @@ fn App.prefs_again(mut a: App, text: str) {
     if a.prefs_read { a.prefs_came("{\"text\":${quoted(text)}}", "") }
 }
 
+pub fn App.file_data(a: App, name: str, text: str) -> str {
+    // Android's private bridge hands the bytes to the serial file writer. Only
+    // the first newline is framing. The file, including any NULs, is untouched.
+    if a.phone.here && !name.contains("\n") { return "\n${name}\n${text}" }
+    "{\"name\":${quoted(name)},\"text\":${quoted(text)}}" // (untyped: private shell file envelope)
+}
+
 /// Call it after changing `prefs`: what's made of them is made again, and they're saved.
 pub fn App.keep_prefs(mut a: App) {
     a.listings += 1

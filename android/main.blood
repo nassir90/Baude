@@ -374,6 +374,18 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     let _ = reduce_motion
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     s.model.step_ms = now_ns / 1000000
+    if kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL || kind == ui.engine.EV_BLUR {
+        s.model.travelled_at = s.model.step_ms
+    }
+    if kind == ui.engine.EV_DOWN { s.model.travelling = true }
+    else if kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR { s.model.travelling = false }
+    else if kind == ui.engine.EV_SCROLL {
+        let phase = ui.engine.wheel_phase(mods)
+        let glide = ui.engine.wheel_momentum_phase(mods)
+        if !(phase is .None && glide is .None) {
+            s.model.travelling = !(phase is .Ended | .Cancelled || glide is .Ended | .Cancelled)
+        }
+    }
     let held = false
     while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
     if kind == ui.engine.EV_DOWN { s.travel = kit.page.Travel {}; s.model.pressed_ms = s.model.step_ms; s.down = true }

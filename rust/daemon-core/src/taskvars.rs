@@ -310,7 +310,7 @@ fn models(server: &Server) -> Vec<Item> {
 
 /// This host, the mesh's members, and those reached lately but not now.
 fn hosts(server: &Server) -> Vec<Item> {
-    let view = server.mesh.view(server);
+    let view = server.mesh.state().view();
     let inactive = view.inactive.unwrap_or_default();
     let mut out = vec![Item {
         value: server.id().to_owned(),

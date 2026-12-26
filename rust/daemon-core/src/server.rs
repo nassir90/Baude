@@ -344,7 +344,7 @@ pub(crate) struct Server {
     pub made: Option<i64>,
     pub sessions: BTreeMap<String, Session>,
     pub connections: BTreeMap<u64, Connection>,
-    pub mesh: Mesh,
+    pub mesh: Arc<crate::mesh::Meshed>,
     pub access: Access,
     pub health: crate::health::Health,
     /// BaudeInternal#603's modules' own state (sign-ins, catalogues, telemetry): hostsetup.rs.
@@ -353,10 +353,6 @@ pub(crate) struct Server {
     pub dirty: bool,
     /// Info to be made again and said at the next look: set without the lock too.
     pub info_dirty: Arc<crate::flag::Flag>,
-    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
-    /// written the first time the mesh changes and again only if what it says does.
-    pub endpoints: PathBuf,
-    pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     /// The host's going: set once, read without the lock too.
     pub stopped: Arc<crate::flag::Flag>,
     pub restart: bool,
@@ -506,22 +502,6 @@ impl Server {
         }
     }
 
-    /// This host as it says itself to another (its hello in the mesh).
-    pub fn hello(&self) -> wire::HostHello {
-        wire::HostHello {
-            id: self.id().to_owned(),
-            name: Some(self.name().to_owned()),
-            group: self.identity.group.clone(),
-            host: Some(self.host.clone()),
-            version: Some(constants::VERSION.into()),
-            bonjour: self.mesh.bonjour.clone(),
-            dial: None,
-            key: Some(self.mesh.public_key()),
-            addresses: Some(self.mesh.addresses()).filter(|a| !a.is_empty()),
-            parts: Some(true),
-        }
-    }
-
     /// The apps subscribed here (heads on this machine, not through the mesh): each client and commit once, with
     /// when its commit was made (git here, if it has it).
     pub fn heads(&self) -> Vec<wire::Head> {
@@ -555,7 +535,7 @@ impl Server {
             .chain(self.sessions.values().filter_map(|s| s.meta.group.as_deref()))
             .filter(|g| !g.is_empty())
             .collect();
-        let mesh = self.mesh.view(self);
+        let mesh = self.mesh.state().view();
         let newest = mesh.newest.clone().flatten();
         let behind_by = |commit: Option<&str>| {
             Some(behind(&self.checkout, commit, newest.as_deref()).map(|n| (n as i64).into()))
@@ -664,8 +644,10 @@ impl Server {
             .is_some_and(|c| c.head.is_some() && c.subscribed)
         {
             self.info_dirty.set();
-            Mesh::publish(self);
-            Mesh::changed(self);
+            let heads = self.heads();
+            let mut mesh = self.mesh.state();
+            mesh.say(|own| own.heads = heads);
+            mesh.changed();
         }
         if self.restart_holds.remove(&conn) {
             self.info_dirty.set();
@@ -793,7 +775,7 @@ impl Server {
             && self.last_connection.elapsed() >= self.exit
             && self.connections.is_empty()
             && !running
-            && self.mesh.is_empty()
+            && self.mesh.state().is_empty()
             && !crate::tasks::keeps_host(self)
             && !crate::terminal::running(self)
         {
@@ -1290,14 +1272,15 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: b
             connection.changes = changes;
             connection.shows_chats = subscribe.shows_chats == Some(true);
             if head_changed {
-                Mesh::publish(&mut server);
+                let heads = server.heads();
+                server.mesh.state().say(|own| own.heads = heads);
             }
             if first {
                 // (with nobody subscribed the look publishes nothing, so the last Info may be an old one)
                 server.info_dirty.set();
                 server.setup.claude_lookup.notify_one();
                 // (this machine's providers looked at again for a head that's come, and the mesh told)
-                Mesh::changed(&mut server);
+                server.mesh.state().changed();
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
             // taken here (pointers: #1683), the listing made from them, filtered and sent off the lock: it was the
@@ -1930,10 +1913,25 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sessions = load_sessions(&options.state);
     crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
+    let (info_dirty, halted): (Arc<crate::flag::Flag>, Arc<crate::flag::Flag>) = Default::default();
+    let me = crate::mesh::Me {
+        id: identity.id.clone().unwrap_or_default(),
+        name: identity.name.clone().unwrap_or_default(),
+        group: identity.group.clone(),
+        host: host.clone(),
+        commit: commit.clone(),
+        made,
+        dir: options.state.clone(),
+        checkout: checkout.clone(),
+        socket: options.socket.clone(),
+        endpoints: endpoints.clone(),
+        info_dirty: info_dirty.clone(),
+        stopped: halted.clone(),
+    };
     let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
-        mesh: Mesh::load(&options.state, options.isolated())?,
+        mesh: Arc::new(crate::mesh::Meshed::new(Mesh::load(&options.state, options.isolated())?, me)),
         access: Access::load(&options.state),
         sessions,
         inbox,
@@ -1953,10 +1951,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         agents,
         next: 0,
         dirty: false,
-        info_dirty: Arc::default(),
-        endpoints: endpoints.clone(),
-        endpoints_told: None,
-        stopped: Arc::default(),
+        info_dirty,
+        stopped: halted,
         restart: false,
         restart_requested: false,
         restart_holds: BTreeSet::new(),

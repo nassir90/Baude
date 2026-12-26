@@ -206,7 +206,7 @@ pub(crate) fn program(model: Option<&str>) -> &'static str {
 pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
     // (another member's, run there: while it's in the mesh)
     if let Some((member, _)) = crate::models::proxied(model) {
-        return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
+        return server.mesh.state().view().members.iter().flatten().any(|m| m.id == member);
     }
     match program(model) {
         // (Claude's: always: one with no claude here starts, and its turn says what's missing)
@@ -2947,7 +2947,7 @@ fn sent_by(server: &Server, conn: u64, msg: &Value) -> Option<baude_wire::types:
         return None;
     };
     said.host = Some(origin.member.clone());
-    let name = server.mesh.name(server.id(), server.name(), &origin.member);
+    let name = server.mesh.state().name(server.id(), server.name(), &origin.member);
     if name != shorten(&origin.member, 8) {
         said.host_name = Some(name);
     }

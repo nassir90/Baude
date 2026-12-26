@@ -435,6 +435,11 @@ impl Deciders {
     }
 
     /// This host's, as the mesh is told of them: no URL.
+    /// The deciders this host's record says it has, for the mesh.
+    pub(crate) fn published(&self) -> Vec<wire::Decider> {
+        self.published.lock().unwrap().clone()
+    }
+
     fn published_of(listed: &[wire::Decider]) -> Vec<wire::Decider> {
         listed
             .iter()
@@ -519,23 +524,12 @@ pub(crate) fn from_record(said: &[wire::Decider]) -> Vec<wire::Decider> {
 /// This host's deciders as they are now: the mesh told if that's news.
 fn changed(host: &Host, listed: &[wire::Decider]) {
     let decs = Deciders::published_of(listed);
-    let mut server = host.lock().unwrap();
-    let news = {
-        let mut published = server.deciders.published.lock().unwrap();
-        let news = *published != decs;
-        if news {
-            *published = decs;
-        }
-        news
-    };
-    if news {
-        crate::mesh::Mesh::publish(&mut server);
+    // (held till the mesh has them: two changes at once told in turn)
+    let mut published = host.fixed.deciders.published.lock().unwrap();
+    if *published != decs {
+        published.clone_from(&decs);
+        host.fixed.mesh.state().say(|own| own.deciders = decs);
     }
-}
-
-/// The deciders this host's record says it has, for the mesh.
-pub(crate) fn published(server: &Server) -> Vec<wire::Decider> {
-    server.deciders.published.lock().unwrap().clone()
 }
 
 fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -> wire::DecidersReply {
@@ -560,13 +554,12 @@ fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -
     if what != W::List || failed.is_none() {
         changed(host, &own);
     }
-    let server = host.lock().unwrap();
-    let here = server.name().to_owned();
+    let crate::ownwatch::Fixed { id: me, name: here, mesh, .. } = &host.fixed;
     let mut listed: Vec<wire::Decider> = own
         .into_iter()
         .map(|d| wire::Decider { host: Some(None), host_name: Some(Some(here.clone())), ..d })
         .collect();
-    for (member, name, decs) in server.mesh.member_deciders(server.id(), &here) {
+    for (member, name, decs) in mesh.state().member_deciders(me, here) {
         listed.extend(decs.into_iter().map(|d| wire::Decider {
             value: Some(format!("{name}/{}", d.id)),
             host: Some(Some(member.clone())),
@@ -628,10 +621,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
     };
     let gone = |host_name: &str| say_with("deciders.host_gone", &[("host", host_name.into())]);
     if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != *me {
-        let member = {
-            let server = host.lock().unwrap();
-            server.mesh.member_named(me, here, &member_name)
-        };
+        let member = host.fixed.mesh.state().member_named(me, here, &member_name);
         let Some(member) = member else {
             return Ok(unavailable(&which, &member_name, gone(&member_name)));
         };

@@ -476,13 +476,14 @@ async fn find(host: &Host, known: Option<&str>) -> (Option<Keeper>, bool) {
         return (Some(Keeper { id: me, name: host.fixed.name.clone() }), true);
     }
     let (me, members, sure) = {
-        let server = host.lock().unwrap();
-        let members: Vec<Keeper> = server.mesh.nearest(server.id()).into_iter()
-            .map(|id| Keeper { name: server.mesh.name(server.id(), server.name(), &id), id })
+        let crate::ownwatch::Fixed { id: own, name, mesh, .. } = &host.fixed;
+        let mesh = mesh.state();
+        let members: Vec<Keeper> = mesh.nearest(own).into_iter()
+            .map(|id| Keeper { name: mesh.name(own, name, &id), id })
             .collect();
-        let sure = !members.is_empty() || !server.mesh.has_outs();
-        let sure = sure && known.is_none_or(|k| k == server.id() || members.iter().any(|m| m.id == k));
-        (server.id().to_owned(), members, sure)
+        let sure = !members.is_empty() || !mesh.has_outs();
+        let sure = sure && known.is_none_or(|k| k == own || members.iter().any(|m| m.id == k));
+        (own.clone(), members, sure)
     };
     let mut sure = sure;
     for member in members.into_iter().filter(|m| m.id != me) {

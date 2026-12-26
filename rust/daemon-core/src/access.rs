@@ -265,7 +265,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request) -> baude
         .and_then(|sid| server.sessions.get(sid))
         .map(own_rules)
         .filter(|own| own.manage_read.is_some() || own.manage_write.is_some());
-    let view = server.mesh.view(server);
+    let view = server.mesh.state().view();
     let mut members = Vec::new();
     let mut listed = BTreeSet::from([server.id().to_owned()]);
     let reached = view.members.iter().flatten().map(|m| (Some(m.id.clone()), m.name.clone()));

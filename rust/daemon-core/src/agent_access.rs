@@ -151,7 +151,7 @@ pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String
         held.push(held_reason("agent_access.queue", cap));
     }
     let replies = server.inbox.held_for(server, session);
-    if let Some(line) = inbox_hold(&replies, &server.mesh, server.id(), server.name()) {
+    if let Some(line) = inbox_hold(&replies, &server.mesh.state(), server.id(), server.name()) {
         held.push(line);
     }
     if let Some(cap) = session

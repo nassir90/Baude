@@ -3473,7 +3473,7 @@ fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
         let mut reader = BufReader::new(sock.take(8 << 20));
         let mut line = Vec::new();
         while reader.read_until(b'\n', &mut line).await.ok()? > 0 {
-            if let Some(Frame { jpeg: Some(jpeg), w, h }) = given::parse(&line) {
+            if let Some(given::Object(Frame { jpeg: Some(jpeg), w, h })) = given::parse(&line) {
                 return Some(wire::PeekReplyBrowser { jpeg, w: w.map(Into::into), h: h.map(Into::into) });
             }
             line.clear();
@@ -3928,8 +3928,6 @@ pub(crate) fn resolve_asks(
 mod tests {
     use super::*;
 
-    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
-    /// or nothing's there.
     #[test]
     fn a_chats_size_counts_its_messages_and_pictures() {
         let dir = tempfile::tempdir().unwrap();
@@ -3951,6 +3949,8 @@ not JSON
         assert_eq!(chat_size(None).unwrap(), (0, 0, 0));
     }
 
+    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
+    /// or nothing's there.
     #[test]
     fn a_peek_is_the_first_picture_sent() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

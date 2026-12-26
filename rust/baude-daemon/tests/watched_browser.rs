@@ -227,6 +227,17 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
             tool(client, json!({"op": "navigate", "url": format!("{site}/second")})).await;
             frame(&watch, &mut said, "the second page", |f| like(middle(&f.jpeg).0, BLUE)).await;
 
+            // (two more tabs, and back to it: each opens its own page)
+            let mut tabs = Vec::new();
+            for _ in 0..2 {
+                tabs.push(tool(client, json!({"op": "new_tab", "url": site})).await["tab"].clone());
+            }
+            frame(&watch, &mut said, "a third tab", |f| like(middle(&f.jpeg).0, GREEN)).await;
+            for tab in tabs {
+                tool(client, json!({"op": "close_tab", "tab": tab})).await;
+            }
+            frame(&watch, &mut said, "the second page again", |f| like(middle(&f.jpeg).0, BLUE)).await;
+
             // (shown larger: the frames asked for at that size)
             watch.resize((1000, 900));
             let larger = frame(&watch, &mut said, "the second page, larger", |f| f.w > 640 || f.h > 480).await;
@@ -244,11 +255,19 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
         })
     }));
     drop(runtime);
-    if ran.is_err() {
-        for entry in std::fs::read_dir(home.join("data/baude/emission")).into_iter().flatten().flatten() {
-            if entry.path().extension().is_some_and(|x| x == "log") {
-                println!("{}:\n{}", entry.path().display(), std::fs::read_to_string(entry.path()).unwrap_or_default());
-            }
+    let logs: Vec<(PathBuf, String)> = std::fs::read_dir(home.join("data/baude/emission"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "log"))
+        .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap_or_default()))
+        .collect();
+    let refused = logs.iter().flat_map(|(_, log)| log.lines()).filter(|line| line.contains("already borrowed")).count();
+    println!("Emission's window kept from what it was sent: {refused} times");
+    if ran.is_err() || refused > 0 {
+        for (path, log) in &logs {
+            println!("{}:\n{log}", path.display());
         }
     }
     let left = std::panic::catch_unwind(|| gone(&profiles::bot_profile_id(BOT)));
@@ -256,6 +275,7 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
         std::panic::resume_unwind(why);
     }
     left.unwrap();
+    assert!(!logs.is_empty() && refused == 0, "Emission's window answers while a page is made: {refused} refused");
     #[cfg(windows)]
     a_second_launch_goes_to_the_first(home, &emission, &site, &_asked);
 }

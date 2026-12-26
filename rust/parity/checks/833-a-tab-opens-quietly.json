@@ -1,0 +1,7 @@
+{
+ "id": "833-a-tab-opens-quietly",
+ "rows": [],
+ "feature": "Opening a tab in Emission on Windows leaves its window working (BaudeInternal#833)",
+ "check": "Given Emission open on Windows, when a tab is opened (by a person, by a link, or by a Bot), then its page opens, the window goes on drawing and answering while the page is being made, and nothing is said of a RefCell already borrowed in its log. When the tab is closed before its page is made, then no page is left. When more tabs are asked for meanwhile, then they're in the strip in the order they were asked for.",
+ "gpui": ".github/workflows/windows-check.yml (cargo test -p baude-daemon --test watched_browser, with BAUDE_TEST_EMISSION the built Emission)"
+}

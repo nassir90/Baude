@@ -13,12 +13,12 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::{
+    given,
     outbox::Answerer,
     server::{Host, Server},
-    state::{number, truthy},
+    state::number,
     wording::{say, say_with},
 };
 
@@ -177,6 +177,17 @@ fn unreachable(url: &str, why: &str) -> String {
     }
 }
 
+/// Why a decider refused, as its answer says it (its detail: text, or JSON shown as it is).
+fn refusal(answer: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        #[serde(default, deserialize_with = "given::truthy_as")]
+        detail: Option<given::Said>,
+    }
+    let given::Object(Refusal { detail }) = given::parse(answer)?;
+    detail.map(|given::Said(why)| why)
+}
+
 /// The server's JSON answer (body: POSTed as JSON). Err(Unavailable) if it doesn't answer; Err(Refused) for a 4xx.
 fn fetch<T: serde::de::DeserializeOwned>(
     url: &str,
@@ -217,16 +228,7 @@ fn fetch<T: serde::de::DeserializeOwned>(
     let status = answer.status();
     let data = answer.body_mut().read_to_vec().unwrap_or_default();
     if status.as_u16() >= 400 {
-        let said = serde_json::from_slice::<Value>(if data.is_empty() { b"{}" } else { &data })
-            .ok()
-            .map(|v| v["detail"].clone())
-            .unwrap_or(Value::Null);
-        let reason = status.canonical_reason().unwrap_or_default();
-        let text = match &said {
-            Value::String(s) => s.clone(),
-            v if truthy(v) => crate::text::json_str(v),
-            _ => reason.to_owned(),
-        };
+        let text = refusal(&data).unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_owned());
         let code = status.as_u16();
         if (400..500).contains(&code) && ![404, 408, 429].contains(&code) {
             return Err(Failed::Refused(format!("{code}: {text}")));
@@ -706,5 +708,15 @@ mod tests {
             kept,
             [("spam".into(), "Spam".into(), "http://localhost:8000".into()), ("unnamed".into(), "unnamed".into(), "http://h:2".into())]
         );
+    }
+
+    #[test]
+    fn a_refusal_says_the_deciders_own_reason() {
+        let why = |answer: &str| refusal(answer.as_bytes());
+        assert_eq!(why(r#"{"detail": "not yours"}"#).as_deref(), Some("not yours"));
+        assert_eq!(why(r#"{"detail": [{"msg": "too long"}]}"#).as_deref(), Some(r#"[{"msg":"too long"}]"#));
+        for none in ["", "no", r#"["x"]"#, "{}", r#"{"detail": ""}"#, r#"{"detail": null}"#] {
+            assert_eq!(why(none), None, "{none}");
+        }
     }
 }

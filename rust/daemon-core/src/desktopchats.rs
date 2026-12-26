@@ -10,8 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
-
+use crate::given;
 use crate::state::{find_transcript, home, xdg};
 
 /// Desktop's list read again this often at most.
@@ -26,6 +25,16 @@ fn desktop_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("Claude")
 }
 
+/// One of Desktop's own chat files, as far as a folder check needs it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    #[serde(default, deserialize_with = "given::text")]
+    cli_session_id: Option<String>,
+    #[serde(default, deserialize_with = "given::string")]
+    cwd: Option<String>,
+}
+
 /// {cli session id: its folder} of Desktop's own list (claude-code-sessions/*/*/local_*.json).
 fn index() -> Vec<(String, Option<String>)> {
     let base = desktop_dir().join("claude-code-sessions");
@@ -37,18 +46,13 @@ fn index() -> Vec<(String, Option<String>)> {
                 if !(name.starts_with("local_") && name.ends_with(".json")) {
                     continue;
                 }
-                let Some(entry) = fs::read(file.path())
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                else {
+                let read = fs::read(file.path()).ok().and_then(|b| given::parse(&b));
+                let Some(given::Object(Listed { cli_session_id: Some(cli), cwd })) = read else {
                     continue;
                 };
-                if let Some(cli) = entry["cliSessionId"].as_str().filter(|c| !c.is_empty()) {
-                    let cwd = entry["cwd"].as_str().map(str::to_owned);
-                    match out.iter_mut().find(|(c, _)| c == cli) {
-                        Some(kept) => kept.1 = cwd,
-                        None => out.push((cli.to_owned(), cwd)),
-                    }
+                match out.iter_mut().find(|(c, _)| *c == cli) {
+                    Some(kept) => kept.1 = cwd,
+                    None => out.push((cli, cwd)),
                 }
             }
         }

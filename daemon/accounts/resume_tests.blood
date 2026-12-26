@@ -26,7 +26,7 @@ fn turned(mut h: daemon.Host, error: bool, text: str) needs { daemon.Here, daemo
 fn resumed_at(h: daemon.Host, id: str) -> Option<f64> { if h.chats.at(id) is .Some(i) { h.chats.all[i].meta.resume_at } else { .None } }
 
 test "a turn a limit stopped is carried on a minute after it resets, later each time that fails, not after three; one that gets through starts afresh" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = resuming("${dir.path()}")
@@ -64,7 +64,7 @@ test "a turn a limit stopped is carried on a minute after it resets, later each 
 }
 
 test "a resume is let go of when its subscription no longer has one, and none's kept for a chat on another" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = resuming("${dir.path()}")
@@ -80,7 +80,7 @@ test "a resume is let go of when its subscription no longer has one, and none's 
 }
 
 test "Codex's own notes keep a chat's thread, and drop one Codex has no record of" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = resuming("${dir.path()}")
@@ -93,7 +93,7 @@ test "Codex's own notes keep a chat's thread, and drop one Codex has no record o
 }
 
 test "an account picked for a chat that's busy is taken up when its turn's over" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = resuming("${dir.path()}")

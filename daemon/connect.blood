@@ -6,7 +6,7 @@ const START_MS: u64 = 20_000
 
 /// Passes this process's input and output to the host at `socket`, starting one if there's none, till it's done. Why it
 /// couldn't, "" if it could.
-fn connected(socket: str, exe: str, auto_update: bool) -> str needs { std.sys.Host, Native } {
+fn connected(socket: str, exe: str, auto_update: bool) -> str needs { std.sys.Host, Native, OnDisk } {
     let fd = dialled(socket)
     if fd < 0 {
         let dir = state_home()
@@ -19,7 +19,7 @@ fn connected(socket: str, exe: str, auto_update: bool) -> str needs { std.sys.Ho
         for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
         let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
         // (a session of its own, so it outlives this one; what it has to say goes on its log)
-        let pid = Native.spawn(args.view_of(), env.view_of(), c("").view_of(), c(join(dir, "host.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16, 0, 0, mut to, mut from, mut errs)
+        let pid = OnDisk.spawn(args.view_of(), env.view_of(), c("").view_of(), c(join(dir, "host.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16, 0, 0, mut to, mut from, mut errs)
         if pid < 0 { return why(pid) }
         let waited: u64 = 0
         while fd < 0 {

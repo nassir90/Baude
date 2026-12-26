@@ -15,6 +15,8 @@ const SILENT_MS: u64 = 16_000
 const JOBS: u64 = 8
 /// Threads for answers written as they're read, a model's mostly: each is taken for as long as one lasts.
 const STREAMS: u64 = 4
+/// Threads that start programs and make sockets' files: a folder on a disk that hangs takes one, and nobody else waits.
+const STARTS: u64 = 4
 /// Read of one descriptor in a turn, so that one that never stops saying doesn't keep the others waiting.
 const GULP: u64 = 262_144
 /// How long it takes no more in after one that couldn't be: with no file left for it, it'd be told of it again and again.
@@ -24,9 +26,18 @@ struct Job { id: u64, tag: str, doing: Doing }
 enum Doing {
     Work { work: Work },
     Fetch { part: Part, request: Request },
+    Begin { of: Beginning },
 }
+/// What's begun away from the loop.
+enum Beginning {
+    Program { args: Vec<u8>, envs: Vec<u8>, folders: Vec<u8>, file: str, secret: str, flags: i32, rows: u32, cols: u32 },
+    Listen { host: str, port: u32 },
+    Dial { path: str },
+}
+/// Its pid or its descriptor (below 0: an errno), and a program's own descriptors.
+struct Made { got: i32, to: i32 = -1, from: i32 = -1, err: i32 = -1 }
 struct Back { id: u64, tag: str, what: What }
-enum What { Got { got: Got }, Came { part: Part, came: Came }, Wrote { bad: Vec<(u64, str)>, short: bool } }
+enum What { Got { got: Got }, Came { part: Part, came: Came }, Wrote { bad: Vec<(u64, str)>, short: bool }, Began { made: Made } }
 
 /// The requests nobody waits for any more, till they've stopped (0: all of them, as the host's stopping).
 /// `busy`: the threads that haven't left yet.
@@ -47,7 +58,7 @@ fn say_back(back: std.sync.Channel<Back>, wake: std.sys.Waker, id: u64, tag: str
 
 /// Takes jobs till there are to be no more.
 fn worker(jobs: std.sync.Channel<Job>, back: std.sync.Channel<Back>, wake: std.sys.Waker, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, envs: std.sync.Channel<std.sys.EnvMap>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native, OnDisk } {
     let env = envs.recv() ?? return
     provide { std.sys.Env.Fixed(move env) } {
         loop {
@@ -59,6 +70,7 @@ fn worker(jobs: std.sync.Channel<Job>, back: std.sync.Channel<Back>, wake: std.s
                     let answer = provide { ToLoop(back, wake, id, part, tag.clone(), unwanted) } { fetch_told(request) }
                     .Came { part, came: .Http { answer: move answer } }
                 }
+                .Begin { of } => .Began { made: make_begin(of) }
             }
             let _ = back.try_send(Back { id, tag, what: move what })
             wake.wake()
@@ -67,9 +79,22 @@ fn worker(jobs: std.sync.Channel<Job>, back: std.sync.Channel<Back>, wake: std.s
     std.sync.Shared.with_mutex<Unwanted, ()>(unwanted, |mut u: Unwanted| { u.busy -= 1 })
 }
 
+/// A program started, a socket listened on or dialled: whatever of it goes to the disk is waited for here.
+fn make_begin(of: Beginning) -> Made needs { Native, OnDisk } {
+    match of {
+        .Program { args, envs, folders, file, secret, flags, rows, cols } => {
+            let (to, from, err): (i32, i32, i32) = (-1, -1, -1)
+            let got = OnDisk.spawn(args.view_of(), envs.view_of(), folders.view_of(), c(file).view_of(), std.bytes.of_str(secret).view_of(), flags, rows, cols, mut to, mut from, mut err)
+            Made { got, to, from, err }
+        }
+        .Listen { host, port } => { let bound: u32 = 0; Made { got: OnDisk.listen(c(host).view_of(), port, mut bound) } }
+        .Dial { path } => Made { got: Native.dial(c(path).view_of(), 0) }
+    }
+}
+
 /// Writes what it's given, in order, till there's to be no more: `disk.blood`.
 fn writer(puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, wake: std.sys.Waker, envs: std.sync.Channel<std.sys.EnvMap>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native, OnDisk } {
     let env = envs.recv() ?? return
     provide { std.sys.Env.Fixed(move env) } {
         let last = Written {}
@@ -93,20 +118,21 @@ fn writer(puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, wake: 
 }
 
 /// Runs till it's told to stop. Whether it's to be started again.
-pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Native } fails { std.sys.IoError } {
+pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk } fails { std.sys.IoError } {
     let poll = std.sys.Poll.open()?
     let signals = Native.signals()
     std.sys.Poll.register(mut poll, signals, std.sys.Token { raw: SIGNALS }, std.sys.Interest.of(.Readable))?
     let wake = poll.waker(std.sys.Token { raw: WAKE })?
     let jobs = std.sync.Channel.new<Job>(0)
     let streams = std.sync.Channel.new<Job>(0)
+    let starts = std.sync.Channel.new<Job>(0)
     let back = std.sync.Channel.new<Back>(0)
     let puts = std.sync.Channel.new<Vec<Put>>(0)
-    let unwanted = std.sync.Shared.new_mutex<Unwanted>(Unwanted { busy: JOBS + STREAMS })
+    let unwanted = std.sync.Shared.new_mutex<Unwanted>(Unwanted { busy: JOBS + STREAMS + STARTS })
     // (the environment itself can't be shared by threads: each has a copy)
     let envs = std.sync.Channel.new<std.sys.EnvMap>(0)
     let ended = scope {
-        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(JOBS + STREAMS + 1)
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(JOBS + STREAMS + STARTS + 1)
         let _ = envs.try_send(std.sys.Env.snapshot())
         let w: std.tasks.Task<(), std.tasks.NoError> = fork { writer(puts, back, wake, envs) }
         workers.push_linear(move w)
@@ -120,10 +146,16 @@ pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Nati
             let t: std.tasks.Task<(), std.tasks.NoError> = fork { worker(streams, back, wake, unwanted, envs) }
             workers.push_linear(move t)
         }
-        let r: std.Result<bool, std.sys.IoError> = try { .Ok(turns(mut h, mut poll, signals, jobs, streams, puts, back, unwanted)?) } catch { e => .Err(e) }
+        for _ in 0..STARTS {
+            let _ = envs.try_send(std.sys.Env.snapshot())
+            let t: std.tasks.Task<(), std.tasks.NoError> = fork { worker(starts, back, wake, unwanted, envs) }
+            workers.push_linear(move t)
+        }
+        let r: std.Result<bool, std.sys.IoError> = try { .Ok(turns(mut h, mut poll, signals, jobs, streams, starts, puts, back, unwanted)?) } catch { e => .Err(e) }
         no_more(unwanted, 0)
         jobs.close()
         streams.close()
+        starts.close()
         puts.close()
         // (the writer has written all there was. Another thread may be at a program that takes a minute: nobody hears what it finds, so the host goes
         // without it, and what it started ends by itself)
@@ -137,6 +169,7 @@ pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Nati
     }
     jobs.release()
     streams.release()
+    starts.release()
     puts.release()
     back.release()
     envs.release()
@@ -166,8 +199,8 @@ fn clock(mut h: Host) needs { std.sys.Clock } {
     h.mono = std.sys.Clock.now() / 1_000_000
 }
 
-fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>) -> bool
-    needs { std.sys.Host, Native } fails { std.sys.IoError } {
+fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, starts: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>) -> bool
+    needs { std.sys.Host, Native, OnDisk } fails { std.sys.IoError } {
     clock(mut h)
     let events: Vec<std.sys.PollEvent> = []
     let buf = Vec.filled<u8>(65536, 0)
@@ -177,12 +210,12 @@ fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Cha
     // (the HTTP requests that are out: nothing's heard of one that was ended)
     let asking: Vec<u64> = []
     loop {
-        act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+        act(mut h, mut poll, jobs, streams, starts, unwanted, mut asking)
         if h.stopped && ending == 0 { ending = h.mono + (GRACE_S + 2) * 1000 }
         if h.stopped { count_down(mut h) }
-        if ending > 0 && (h.mono >= ending || daemon.chats.running(h) + daemon.mesh.agents_left(h) == 0) { break }
+        if ending > 0 && (h.mono >= ending || daemon.chats.running(h) + daemon.mesh.agents_left(h) == 0 && !beginning(h)) { break }
         daemon.mesh.turn(mut h)
-        act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+        act(mut h, mut poll, jobs, streams, starts, unwanted, mut asking)
         send_puts(mut h, puts)
         settle(mut h, mut poll)
         events.clear()
@@ -198,6 +231,7 @@ fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Cha
             h.disk.begin()
             match move what {
                 .Wrote { bad, short } => { h.disk.short = short; written(mut h, bad) }
+                .Began { made: b } => has_begun(mut h, id, b)
                 .Got { got: g } => {
                     let (part, began) = (whose(g), std.sys.Clock.now().to_i64())
                     got(mut h, tag, move g)
@@ -215,7 +249,7 @@ fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Cha
         reap(mut h)
         if h.mono >= looked + LOOK_MS { looked = h.mono; h.disk.begin(); look(mut h); h.try_short() }
     }
-    write_out(mut h, mut poll, jobs, streams, puts, back, unwanted, mut asking)
+    write_out(mut h, mut poll, jobs, streams, starts, puts, back, unwanted, mut asking)
     farewell(mut h)
     h.restart
 }
@@ -266,18 +300,18 @@ fn release_held(mut h: Host, i: u64) {
 }
 
 /// All that's been asked is written before the host leaves, however long the disk takes.
-fn write_out(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>,
-             unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { std.sys.Host, Native } {
+fn write_out(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, starts: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>,
+             unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { std.sys.Host, Native, OnDisk } {
     loop {
         if h.disk.done() == h.disk.asked {
-            act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+            act(mut h, mut poll, jobs, streams, starts, unwanted, mut asking)
             if h.disk.done() == h.disk.asked { return }
         }
         // A final action can queue another write. Send it before waiting for its completion.
         send_puts(mut h, puts)
         let b = back.recv() ?? return
-        let Back { what, .. } = move b
-        if what is .Wrote { bad, .. } { written(mut h, bad) }
+        let Back { id, what, .. } = move b
+        match move what { .Wrote { bad, .. } => written(mut h, bad), .Began { made: b } => has_begun(mut h, id, b), _ => {} }
     }
 }
 
@@ -296,22 +330,34 @@ fn until(h: Host, look: u64, ending: u64) -> u64 {
 }
 
 /// Everything asked for since the last time, in order. (What a part's told of one may ask for more.)
-fn act(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { Here, std.sys.Poll, Native } {
+fn act(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, starts: std.sync.Channel<Job>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { Here, std.sys.Poll, Native } {
     while h.todo.len() > 0 {
         let all = std.mem.replace(mut h.todo, [])
         for d in move all {
             // (what's to begin, after what was written before it)
             if h.disk.done() < h.disk.asked && begins(h, d) { h.disk.later.push((h.disk.asked, move d)); continue }
             match move d {
-                .Start { id, command } => launch(mut h, id, move command)
-                .Dial { id, to } => dial(mut h, id, to)
-                .Listen { id, on } => listen(mut h, id, on)
-                .Signal { id, signal } => { let p = h.pid_of(id); if p > 0 { let _ = Native.signal(p.to_i32(), signal) } }
-                .SignalOne { id, signal } => { let p = h.pid_of(id); if p > 0 { let _ = Native.signal_one(p.to_i32(), signal) } }
+                .Start { id, command } => launch(mut h, starts, id, move command)
+                .Dial { id, to } => dial(mut h, starts, id, to)
+                .Listen { id, on } => listen(mut h, starts, id, on)
+                .Signal { id, signal } => {
+                    let i = h.stream_at(id)
+                    if i < h.streams.len() {
+                        if h.streams[i].beginning { h.streams[i].signals.push(signal) }
+                        else if h.streams[i].pid > 0 { let _ = Native.signal(h.streams[i].pid.to_i32(), signal) }
+                    }
+                }
+                .SignalOne { id, signal } => {
+                    let i = h.stream_at(id)
+                    // (just begun, it's all there is of its group)
+                    if i < h.streams.len() && h.streams[i].beginning { h.streams[i].signals.push(signal) }
+                    else { let p = h.pid_of(id); if p > 0 { let _ = Native.signal_one(p.to_i32(), signal) } }
+                }
                 .CloseInput { id } => { let i = h.stream_at(id); if i < h.streams.len() { h.streams[i].closing = true } }
                 .Resize { id, rows, cols } => {
                     let i = h.stream_at(id)
-                    if i < h.streams.len() && h.streams[i].to >= 0 { let _ = Native.resize(h.streams[i].to, rows.to_u32(), cols.to_u32()) }
+                    if i < h.streams.len() && h.streams[i].beginning { h.streams[i].size = .Some((rows.to_u32(), cols.to_u32())) }
+                    else if i < h.streams.len() && h.streams[i].to >= 0 { let _ = Native.resize(h.streams[i].to, rows.to_u32(), cols.to_u32()) }
                 }
                 .End { id } => {
                     if asking.any(|a| a == id) { asking.retain(|a| a != id); no_more(unwanted, id) }
@@ -339,7 +385,10 @@ fn begins(h: Host, d: Do) -> bool {
     }
 }
 
-fn launch(mut h: Host, id: u64, move c: Command) needs { Here, Native } {
+/// Whether a program's still being started, or is to be.
+fn beginning(h: Host) -> bool { h.streams.any(|s: Stream| s.beginning) || h.disk.later.any(|x: (u64, Do)| x.1 is .Start { .. }) }
+
+fn launch(mut h: Host, starts: std.sync.Channel<Job>, id: u64, move c: Command) {
     let i = h.stream_at(id)
     if i == h.streams.len() { return }
     let env: Map<str, str> = if c.clear { Map.new<str, str>() } else { h.vars.clone() }
@@ -353,23 +402,54 @@ fn launch(mut h: Host, id: u64, move c: Command) needs { Here, Native } {
         (if c.pty is .Some(_) { 32 } else { 0 })
     let (rows, cols) = c.pty ?? (0, 0)
     let file = if c.err is .File(path) { path.clone() } else { "" }
-    let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
-    let pid = Native.spawn(args.view_of(), envs.view_of(), folders(c).view_of(), daemon.c(file).view_of(), std.bytes.of_str(c.secret).view_of(), flags, rows.to_u32(), cols.to_u32(), mut to, mut from, mut errs)
-    if pid < 0 {
-        daemon.accounts.count_program(mut h, c.argv[0], 0.0, "unstarted")
+    h.streams[i].program = c.argv[0].clone()
+    h.streams[i].began = h.mono
+    away(mut h, starts, i, .Program { args, envs, folders: folders(c), file, secret: c.secret.clone(), flags, rows: rows.to_u32(), cols: cols.to_u32() })
+}
+
+fn away(mut h: Host, starts: std.sync.Channel<Job>, i: u64, move of: Beginning) {
+    h.streams[i].beginning = true
+    let _ = starts.try_send(Job { id: h.streams[i].id, tag: "", doing: .Begin { of: move of } })
+}
+
+/// It has begun, or couldn't: what it was to be told meanwhile, it's told. One nobody wants any more is ended.
+fn has_begun(mut h: Host, id: u64, b: Made) needs { Here, Native } {
+    let i = h.stream_at(id)
+    let program = b.from >= 0
+    if i == h.streams.len() {
+        if program {
+            let _ = Native.signal(b.got, 9)
+            h.orphans.push(b.got)
+            if b.to >= 0 && b.to != b.from { Native.close(b.to) }
+            Native.close(b.from)
+            if b.err >= 0 { Native.close(b.err) }
+        } else if b.got >= 0 { Native.close(b.got) }
+        return
+    }
+    h.streams[i].beginning = false
+    if b.got < 0 {
+        if h.streams[i].program == "" { return lost(mut h, id, why(b.got)) }
+        daemon.accounts.count_program(mut h, h.streams[i].program, 0.0, "unstarted")
         let whole = h.streams[i].whole
         let (part, tag) = (h.streams[i].part, h.streams[i].tag.clone())
         cut(mut h, i)
-        if whole { came(mut h, part, tag, .Ran { ran: Ran { code: -1, failed: why(pid) } }) }
-        else { child(mut h, part, id, tag, .Failed { why: why(pid) }) }
+        if whole { came(mut h, part, tag, .Ran { ran: Ran { code: -1, failed: why(b.got) } }) }
+        else { child(mut h, part, id, tag, .Failed { why: why(b.got) }) }
         return
     }
-    h.streams[i].pid = pid.to_i64()
-    h.streams[i].program = c.argv[0].clone()
-    h.streams[i].began = h.mono
-    h.streams[i].to = to
-    h.streams[i].from = from
-    h.streams[i].err = errs
+    if !program {
+        h.streams[i].from = b.got
+        if h.streams[i].kind == .Listener { return say(mut h, id, .Opened) }
+        h.streams[i].to = b.got
+        h.streams[i].dialling = true
+        return
+    }
+    h.streams[i].pid = b.got.to_i64()
+    h.streams[i].to = b.to
+    h.streams[i].from = b.from
+    h.streams[i].err = b.err
+    if h.streams[i].size is .Some(z) { let _ = Native.resize(b.to, z.0, z.1) }
+    for s in std.mem.take(mut h.streams[i].signals) { let _ = Native.signal(b.got, s) }
     if !h.streams[i].whole { say(mut h, id, .Opened) }
 }
 
@@ -388,10 +468,10 @@ fn address(at: str) -> Option<(str, u32)> {
     .Some((if host.starts_with("[") { host[1..host.len - 1].clone() } else { host.clone() }, port))
 }
 
-fn dial(mut h: Host, id: u64, to: str) needs { Here, Native } {
+fn dial(mut h: Host, starts: std.sync.Channel<Job>, id: u64, to: str) needs { Here, Native } {
     let i = h.stream_at(id)
     if i == h.streams.len() { return }
-    let (host, port) = address(to) ?? (to.clone(), 0)
+    let .Some((host, port)) = address(to) else { return away(mut h, starts, i, .Dial { path: to.clone() }) }
     let fd = Native.dial(c(host).view_of(), port)
     if fd < 0 { return lost(mut h, id, why(fd)) }
     h.streams[i].from = fd
@@ -399,16 +479,12 @@ fn dial(mut h: Host, id: u64, to: str) needs { Here, Native } {
     h.streams[i].dialling = true
 }
 
-fn listen(mut h: Host, id: u64, on: str) needs { Here, Native } {
+fn listen(mut h: Host, starts: std.sync.Channel<Job>, id: u64, on: str) {
     let i = h.stream_at(id)
     if i == h.streams.len() { return }
-    let bound: u32 = 0
     let (host, port) = address(on) ?? (on.clone(), 4294967295)
-    let fd = Native.listen(c(host).view_of(), port, mut bound)
-    if fd < 0 { return lost(mut h, id, why(fd)) }
-    h.streams[i].from = fd
     h.streams[i].local = on.starts_with("/")
-    say(mut h, id, .Opened)
+    away(mut h, starts, i, .Listen { host, port })
 }
 
 /// It couldn't be: its part's told, and it's gone.
@@ -696,12 +772,23 @@ fn overdue(mut h: Host) needs { Here, Native } {
         tick(mut h, t.0, t.1)
         let _ = daemon.accounts.count_turn(mut h, "${part_name(t.0)}.tick ${daemon.accounts.tag_kind(t.1)}", began)
     }
+    let late: Vec<u64> = []
     for i in 0..h.streams.len() {
         if h.streams[i].rests > 0 && h.streams[i].rests <= h.mono { h.streams[i].rests = 0 }
         if h.streams[i].due == 0 || h.streams[i].due > h.mono { continue }
         h.streams[i].due = 0
         h.streams[i].timed_out = true
+        if h.streams[i].beginning { late.push(h.streams[i].id); continue }
         let _ = Native.signal(h.streams[i].pid.to_i32(), 9)
+    }
+    // (one that couldn't even begin in its time: ended if it ever does)
+    for id in late {
+        let i = h.stream_at(id)
+        if i == h.streams.len() { continue }
+        let .Some(s) = h.streams.try_remove(i) else { continue }
+        daemon.accounts.count_program(mut h, s.program, (h.mono - s.began).to_f64() / 1000.0, "timeout")
+        h.disk.begin()
+        came(mut h, s.part, s.tag, .Ran { ran: Ran { code: -9, timed_out: true } })
     }
     let silent = [c.id for c in h.conns if c.stream != 0 && silent_stream(h, c.stream)]
     for conn in silent { bye(mut h, conn) }

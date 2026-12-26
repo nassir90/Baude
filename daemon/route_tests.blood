@@ -26,7 +26,7 @@ test "every request the schema has is one here" {
 }
 
 test "what isn't a request is refused with its number, and what isn't an object ends the connection" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let h = with(.None)
         assert answer(mut h, "{\"op\":\"nonsense\",\"req\":7}") == "{\"req\":7,\"op\":\"error\",\"error\":\"unsupported operation\",\"code\":\"unsupported_operation\",\"detail\":\"no request \\\"nonsense\\\"\"}"
         assert answer(mut h, "{\"op\":\"input\",\"req\":8}").contains("\"code\":\"invalid_data_type\"")
@@ -55,7 +55,7 @@ test "a level has all those before it, and somebody else gets no more than the l
 }
 
 test "somebody below a request's level is told which it needs, and one not proven gets nothing" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let h = with(.Some(sam(true)))
         give(mut h, "operator:$SAM", "host_read")
         let no = answer(mut h, "{\"op\":\"quit\",\"req\":1}")
@@ -80,7 +80,7 @@ test "rules from before operators become a grant for each machine they were abou
 }
 
 test "even the first reply of a large failed batch is refused" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = with(.None)
         for i in 0..300 {
             h.disk.begin()
@@ -96,7 +96,7 @@ test "even the first reply of a large failed batch is refused" {
 }
 
 test "incoming pings cannot keep a socket that stopped taking replies alive" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = with(.None)
         let id = h.stream(.Core, "", .Socket, true)
         h.conns[0].stream = id
@@ -114,7 +114,7 @@ test "incoming pings cannot keep a socket that stopped taking replies alive" {
 }
 
 test "the five seconds for an interrupted turn are independent of wall clock changes" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = Host.blank()
         let c = daemon.chats.Chat { agent: .Some(daemon.chats.Agent { child: 7 }), busy: true }
         c.meta.id = "turn"
@@ -134,25 +134,28 @@ test "the five seconds for an interrupted turn are independent of wall clock cha
 }
 
 test "the final actions send their writes before waiting for the writer" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = Host.blank()
         h.halt(false)
         let poll = std.sys.Poll.open()?
         let jobs = std.sync.Channel.new<Job>(0)
         let streams = std.sync.Channel.new<Job>(0)
+        let starts = std.sync.Channel.new<Job>(0)
         let puts = std.sync.Channel.new<Vec<Put>>(0)
         let back = std.sync.Channel.new<Back>(0)
         let unwanted = std.sync.Shared.new_mutex<Unwanted>(Unwanted {})
         let asking: Vec<u64> = []
         // A closed reply channel makes a wait with no work sent observable without hanging the check.
         back.close()
-        write_out(mut h, mut poll, jobs, streams, puts, back, unwanted, mut asking)
+        write_out(mut h, mut poll, jobs, streams, starts, puts, back, unwanted, mut asking)
         let sent = puts.try_recv() is .Ok(batch) && batch.len() > 0
         jobs.close()
         streams.close()
+        starts.close()
         puts.close()
         jobs.release()
         streams.release()
+        starts.release()
         puts.release()
         back.release()
         std.sync.Shared.release_mutex<Unwanted>(move unwanted)

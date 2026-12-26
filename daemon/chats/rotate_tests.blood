@@ -53,7 +53,7 @@ fn ask(mut h: daemon.Host, line: str) needs { daemon.Here, daemon.Away } {
 }
 
 test "a rotated Bot keeps its place, its name and its memory, and its thread its conversation" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let dir = "${tmp.path()}"
@@ -86,7 +86,7 @@ test "a rotated Bot keeps its place, its name and its memory, and its thread its
 }
 
 test "a demoted conversation is a chat of its own under the Bot" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let h = with_bot("${tmp.path()}", "")
@@ -100,7 +100,7 @@ test "a demoted conversation is a chat of its own under the Bot" {
 }
 
 test "a rotation cut short is finished if the Bot was kept, else undone" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         for done in [true, false] {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close_quiet()

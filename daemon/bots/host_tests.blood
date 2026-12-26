@@ -44,7 +44,7 @@ fn at(line: str, key: str) -> str { daemon.text_at(daemon.cursor(line), key) }
 fn read(path: str) -> str needs { daemon.Here, daemon.Away } { try { std.sys.Fs.read_text(path)? } catch { _ => "!none" } }
 
 test "a chat made a Bot has a folder of its name, a picture and docs, and keeps them when it's named anew" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -76,7 +76,7 @@ test "a chat made a Bot has a folder of its name, a picture and docs, and keeps 
 fn is_a_bot(h: daemon.Host, id: str) -> bool { if h.chats.at(id) is .Some(i) { h.chats.all[i].meta.is_bot() } else { false } }
 
 test "a folder a crash left half moved is moved as the host starts, and one of before names gets one" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -107,7 +107,7 @@ fn told(mut h: daemon.Host, id: str) -> (str, str) needs { daemon.Here, daemon.A
 }
 
 test "whose each chat is, and what its agent's told of them" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -132,7 +132,7 @@ test "whose each chat is, and what its agent's told of them" {
 fn bot_named(x: Option<daemon.bots.BotRef>) -> str { if x is .Some(b) { b.id.clone() } else { "" } }
 
 test "a Bot's finished child is archived ten minutes after it was last at work" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = hosting("${dir.path()}", FAMILY)

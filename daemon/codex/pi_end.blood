@@ -2,7 +2,7 @@
 namespace daemon.codex
 
 /// What a pi-claude of ours may use: all of the machine, on one thread.
-pub bundle Alone = { std.sys.Host, daemon.Native }
+pub bundle Alone = { std.sys.Host, daemon.Native, daemon.OnDisk }
 
 /// Ms between tries where there's no room for what's said.
 const AWHILE: i64 = 20

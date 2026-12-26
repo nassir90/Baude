@@ -32,7 +32,7 @@ priv fn lay(root: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.
 }
 
 test "what's downloaded: the Hugging Face cache's, LM Studio's and a folder of settings.json's, whole ones to talk to" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let home = daemon.real(".tmp/models-home")
         std.sys.Fs.make_dir_all(home)?
         home = daemon.real(".tmp/models-home")

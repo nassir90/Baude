@@ -121,6 +121,8 @@ pub struct App {
     prefs_read: bool = false
     /// How often they've come from the file, changed.
     pub prefs_news: u64 = 0
+    /// Completed prepends across all open chats.
+    pub older_pages: u64 = 0
     /// Goes up with every change to what hosts list, to whether they're there and to `prefs`: what's made of those is made again.
     pub listings: u64 = 0
     /// Raised as Meta makes, replaces or takes back a theme: they're asked for again.
@@ -287,6 +289,11 @@ pub fn App.sign_out(mut a: App) {
 // ---- what comes in
 
 pub fn App.line(mut a: App, key: str, line: str) {
+    let fields = ReadFields {}
+    a.receive_line(key, line, mut fields)
+}
+
+fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
     if a.lone_line(key, line) { return }
     let c = std.json.Cursor.new(line)
     if !(kind_of(c) is .Object) {
@@ -315,10 +322,13 @@ pub fn App.line(mut a: App, key: str, line: str) {
     if a.hosts[i].on != .Some(w) { return }
     let key = a.hosts[i].key.clone()
     // (looked for once: where there's none, that's the whole line gone through, and a list of many chats is megabytes)
-    let req = size_at(c, "req")
+    let req = fields.req ?? size_at(c, "req")
     if a.people_told(i, op, req, c) || a.inbox_told(i, op, req, c) { return }
     if op == "sessions" {
-        if node_at(c, "server") is .Some(s) {
+        let server: Option<std.json.Cursor> = if fields.sessions is .Some(_) {
+            if fields.server == "" { Option.None<std.json.Cursor> } else { Option.Some<std.json.Cursor>(std.json.Cursor.new(fields.server)) }
+        } else { node_at(c, "server") }
+        if server is .Some(s) {
             let whose = a.hosts[i].info.operator.clone()
             a.info(i, s)
             if a.hosts[i].info.operator != whose { a.ask_level(i) }
@@ -327,7 +337,8 @@ pub fn App.line(mut a: App, key: str, line: str) {
         // Adding a host already saved its address. Keep its first chats promptly too,
         // including a member reached later or a placeholder read from the last start.
         let empty = a.hosts[i].sessions.is_empty()
-        a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_))
+        if fields.sessions.take() is .Some(list) { a.hosts[i].list(move list, fields.whole) }
+        else { a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_)) }
         if a.lists_kept && empty && !a.hosts[i].sessions.is_empty() {
             a.hosts_due = first_of(a.hosts_due, a.now + FIRST_KEEP_MS)
         }
@@ -349,7 +360,7 @@ pub fn App.line(mut a: App, key: str, line: str) {
         }
     } else if op == "exited" {
         a.talk_exited(key, wire.Exited.read(c))
-    } else if a.answered_ask(key, op, req, c, line) || a.outbox_answered(key, op, req, c) || a.talk_answered(key, op, req, c, line) {
+    } else if a.answered_ask(key, op, req, c, line) || a.outbox_answered(key, op, req, c) || a.talk_answered(key, op, req, c, mut fields) {
         // (an attach's answer has the chat's queue and draft too)
         if op == "attached" { a.queue_told(key, op, c) }
         return

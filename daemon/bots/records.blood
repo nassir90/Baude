@@ -68,7 +68,7 @@ pub fn BookChange.read(c: std.json.Cursor) -> BookChange {
 
 // ---- its files
 
-pub fn read_records(dir: str) -> Records needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+pub fn read_records(dir: str) -> Records needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let text = try { text_in("${dir}/records.json")? } catch { e => fail wrong("records.json: ${e.text}") }
     let .Some(all) = text else { return Records {} }
     if !daemon.is_json(all) { fail wrong("records.json: it isn't JSON") }
@@ -95,7 +95,7 @@ fn save_records(dir: str, r: Records) needs { Files, std.sys.Clock } fails { dae
 }
 
 /// records.json copied to backups/ first, as Record does: not twice in ten minutes, the oldest of fifty taken away.
-fn back_up(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, daemon.Native } {
+fn back_up(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let path = "${dir}/records.json"
     if !there(path) { return }
     let folder = "${dir}/backups"
@@ -235,7 +235,7 @@ pub fn digest(id: str, name: str, pages: std.BTreeMap<str, str>) -> str { hashed
 pub fn RecordBook.digest(b: RecordBook) -> str { digest(b.id, b.name, if b.pages is .Some(p) { p.clone() } else { std.BTreeMap.new<str, str>() }) }
 
 /// All the notebooks here, in a word; "" with no store.
-pub fn records_stamp(dir: str) -> str needs { std.sys.Fs, daemon.Native } {
+pub fn records_stamp(dir: str) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     if !there("${dir}/records.json") { return "" }
     let r = try { read_records(dir)? } catch { _ => return "" }
     let all: Vec<str> = []

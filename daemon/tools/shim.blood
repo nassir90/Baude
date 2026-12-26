@@ -27,7 +27,7 @@ pub fn shell_arguments(args: Vec<str>) -> str fails { Fail } {
 
 /// What a call's result says on stdout: its text as it is (a tool's JSON is text, for jq), an image saved in `dir` and its
 /// path, anything else as JSON; and whether the tool said it failed.
-pub fn shell_result(result: std.json.Value, dir: str) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native } {
+pub fn shell_result(result: std.json.Value, dir: str) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let out: Vec<str> = []
     if daemon.js.some(result, "content") is .Some(.List { items }) {
         for n in 0..items.len() {
@@ -58,7 +58,7 @@ pub fn shell_result(result: std.json.Value, dir: str) -> (str, bool) needs { std
 }
 
 /// `name` run with `args`.
-pub fn shim(name: str, args: Vec<str>) -> u8 needs { std.sys.Host, daemon.Native, std.os.Libc } {
+pub fn shim(name: str, args: Vec<str>) -> u8 needs { std.sys.Host, daemon.Native, daemon.OnDisk, std.os.Libc } {
     let help = args.len() == 1 && (args[0] == "--help" || args[0] == "-h")
     let f = daemon.Fields.new()
     f.text("tool", name)
@@ -86,7 +86,7 @@ pub fn shim(name: str, args: Vec<str>) -> u8 needs { std.sys.Host, daemon.Native
 }
 
 /// One line said to a chat's socket, and the one it answers with.
-fn shell_ask(socket: str, line: str) -> str needs { std.sys.Host, daemon.Native, std.os.Libc } fails { Fail } {
+fn shell_ask(socket: str, line: str) -> str needs { std.sys.Host, daemon.Native, daemon.OnDisk, std.os.Libc } fails { Fail } {
     let own = try { std.os.unix_connect(socket)? } catch { std.os.Errno { code } => {
         if code == std.os.EACCES || code == std.os.EPERM {
             fail Fail { text: "the sandbox this command runs in doesn't let it reach $socket (Codex's: run the chat in Full access, or call the MCP tool)" }

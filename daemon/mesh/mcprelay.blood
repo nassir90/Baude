@@ -67,7 +67,7 @@ fn RelayOn.lines_down(mut r: RelayOn) {
 }
 
 /// Runs it to the end: "" when either side ended, or why it couldn't.
-pub fn mcp_relay(socket: str, run: str, name: str, token: str) -> str needs { std.sys.Host, daemon.Native } {
+pub fn mcp_relay(socket: str, run: str, name: str, token: str) -> str needs { std.sys.Host, daemon.Native, daemon.OnDisk } {
     let fd = daemon.dialled(socket)
     if fd < 0 { return daemon.why(fd) }
     let r = RelayOn.new()
@@ -97,7 +97,7 @@ fn Side.ask(mut s: Side, mut poll: std.sys.Poller, want: u8) needs { std.sys.Pol
     s.asks = want
 }
 
-fn relayed(fd: i32, mut r: RelayOn) -> str needs { std.sys.Host, daemon.Native } fails { std.sys.IoError } {
+fn relayed(fd: i32, mut r: RelayOn) -> str needs { std.sys.Host, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     let poll = std.sys.Poll.open()?
     let (input, output, host) = (Side { fd: 0 }, Side { fd: 1 }, Side { fd })
     let events: Vec<std.sys.PollEvent> = []

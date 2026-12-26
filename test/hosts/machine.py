@@ -470,7 +470,8 @@ def database_rows(t):
     _ask(t, "databases", what="query", sql="select 1", **at)
     _ask(t, "databases", what="schema", container="harbour-db", database="none", but=["took"])
     _ask(t, "databases", what="schema", container="chatter", database="tides")
-    t.eq("what psql was given", *[[[re.sub(r"\n\s*\n", "\n", a) for a in json.loads(x)] for x in (_home(s).parent / "asked.txt").read_text().splitlines()] for s in t.sides])
+    # (some are asked at once: which comes first is chance)
+    t.eq("what psql was given", *[sorted([re.sub(r"\n\s*\n", "\n", a) for a in json.loads(x)] for x in (_home(s).parent / "asked.txt").read_text().splitlines()) for s in t.sides])
 
 
 def catalogue(t):

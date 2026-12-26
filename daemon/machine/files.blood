@@ -108,7 +108,7 @@ fn transcript_at(known: str, finder: Option<daemon.chats.Finder>) -> str needs {
 }
 
 /// A piece of a file, or why not.
-pub fn read_piece(a: FileAsk, mut linked: Linked) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+pub fn read_piece(a: FileAsk, mut linked: Linked) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     if !a.path.starts_with("/") { return file_error(a.path, words.host_errors.not_absolute()) }
     let real = daemon.real(a.path)
     if !a.any && !a.places.has(real) {

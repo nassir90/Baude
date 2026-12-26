@@ -183,7 +183,7 @@ fn Piece.answer(p: Piece, move going: Option<Going>) -> Took needs { daemon.Away
 }
 
 /// Taken: what's written of it, and how far the file's got.
-pub fn Piece.take(p: Piece, move going: Option<Going>) -> Took needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+pub fn Piece.take(p: Piece, move going: Option<Going>) -> Took needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let folder = try { made_folder(p.root, p.chat)? } catch { e => return Took { why: p.unkept(e), going: move going } }
     let part = "${folder}/.${p.id}.part"
     if whole_file(folder, p.id) is .Some(w) {
@@ -338,8 +338,8 @@ pub fn sweep_files(root: str, now: f64) needs { std.sys.Fs } {
 }
 
 /// What's free on a path's disk, none if it can't be told.
-fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native } {
-    let n = daemon.Native.free(daemon.c(path).view_of())
+fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
+    let n = daemon.OnDisk.free(daemon.c(path).view_of())
     if n < 0 { .None } else { .Some(n.to_u64()) }
 }
 
@@ -351,7 +351,7 @@ fn size_said(bytes: u64) -> str {
 
 /// A message to an agent that takes no PDF as such (Codex, Antigravity, pi, Apple's): each kept as a file, its place said in
 /// its stead.
-fn documents_as_files(root: str, host: str, chat: str, msg: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { No } {
+fn documents_as_files(root: str, host: str, chat: str, msg: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { No } {
     let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
     if content == "" || !content.contains("\"document\"") || daemon.kind_of(daemon.cursor(content)) != .Array { return msg.clone() }
     let out: Vec<str> = []

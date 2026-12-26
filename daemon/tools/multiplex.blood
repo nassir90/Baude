@@ -150,7 +150,7 @@ fn term_heard(mut h: daemon.Host, n: u64, stream: u64, got: Heard) needs { daemo
 }
 
 /// Ours, by the name its command has: never the Rust app's, which would open its window and be waited for in vain.
-priv fn own_multiplex() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+priv fn own_multiplex() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let given = std.sys.Env.var("BAUDE_MULTIPLEX_BIN") ?? ""
     if given != "" && daemon.is_file(given) { given } else { companion("multiplex-blood") }
 }

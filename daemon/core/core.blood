@@ -31,8 +31,9 @@ pub struct State {
     /// Another host answers there, and when it's next asked whether it still does.
     pub ousted: bool = false
     pub ask_at: u64 = 0
-    /// The way to its socket is being made again.
+    /// The way to its socket is being made again; its file's being looked at.
     making: bool = false
+    looking: bool = false
     /// When there last was a connection or a running agent (ms on `h.mono`).
     pub used: u64 = 0
     /// The menu bar item's program (0 for none), and what it was last told.
@@ -51,8 +52,8 @@ pub struct State {
     pub seen_oom: bool = false
 }
 
-pub enum Work { Look { look: Look }, Update { ask: FeedLook }, Keep { keep: ToKeep }, Picture { who: daemon.Who, dir: str, id: str, hash: str }, Room { path: str }, Stayed { dir: str }, Paths { who: daemon.Who, line: str, dir: str, home: str, paths: Vec<str> } }
-pub enum Got { Looked { health: Health }, Update { found: FeedLooked }, Kept { kept: Kept }, Picture { who: daemon.Who, line: str }, Room { why: str }, Paths { who: daemon.Who, line: str, secret: bool }, Nothing }
+pub enum Work { Look { look: Look }, Update { ask: FeedLook }, Keep { keep: ToKeep }, Picture { who: daemon.Who, dir: str, id: str, hash: str }, Room { path: str }, Socket { path: str, was: u64, ask: bool }, Stayed { dir: str }, Paths { who: daemon.Who, line: str, dir: str, home: str, paths: Vec<str> } }
+pub enum Got { Looked { health: Health }, Update { found: FeedLooked }, Kept { kept: Kept }, Picture { who: daemon.Who, line: str }, Room { why: str }, Socket { now: u64, asked: bool, why: str }, Paths { who: daemon.Who, line: str, secret: bool }, Nothing }
 
 pub const PING_MS: u64 = 5_000
 const ASK_MS: u64 = 5_000
@@ -98,10 +99,11 @@ pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { 
     if tag == "socket" { listening(mut h, move ev) } else if tag == "menu" { menu_told(mut h, move ev) }
 }
 pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
-    match move got { .Job { got: g } => match move g { .Looked { health } => take_health(mut h, move health), .Update { found } => update_done(mut h, found), .Kept { kept } => profile_kept(mut h, kept), .Picture { who, line } => h.reply_line(who, line), .Room { why } => listen_again(mut h, why), .Paths { who, line, secret } => daemon.paths_looked(mut h, who, line, secret), .Nothing => {} }, _ => {} }
+    match move got { .Job { got: g } => match move g { .Looked { health } => take_health(mut h, move health), .Update { found } => update_done(mut h, found), .Kept { kept } => profile_kept(mut h, kept), .Picture { who, line } => h.reply_line(who, line), .Room { why } => listen_again(mut h, why), .Socket { now, asked, why } => socket_looked(mut h, now, asked, why), .Paths { who, line, secret } => daemon.paths_looked(mut h, who, line, secret), .Nothing => {} }, _ => {} }
 }
 pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } { if tag == "health" { look_at_health(mut h, "") } }
 pub fn work(move w: Work) -> Got needs { daemon.Away } { match move w { .Look { look } => .Looked { health: looked(look) }, .Update { ask } => .Update { found: look_there(ask) }, .Keep { keep } => .Kept { kept: keep_profile(keep) }, .Picture { who, dir, id, hash } => .Picture { who, line: picture_line(dir, id, hash) },
+    .Socket { path, was, ask } => { let now = inode(path); let asked = ask && now != 0 && was != 0 && now != was; .Socket { now, asked, why: if asked { daemon.answered(path) } else { "" } } }
     .Room { path } => .Room { why: try { room_for(path)?; "" } catch { e => daemon.os_text(e, path) } }, .Stayed { dir } => { stayed_up(dir); .Nothing }
     .Paths { who, line, dir, home, paths } => { let secret = paths.any(|p| daemon.chats.secret(dir, home, p)); .Paths { who, line, secret } } } }
 pub fn gone(mut h: daemon.Host, conn: u64) {
@@ -418,26 +420,33 @@ fn quit(mut h: daemon.Host, who: daemon.Who, if_idle: bool, restart: bool) needs
 // Its socket
 
 /// Makes the way for it: a path short enough, a folder that's this user's alone, and none there from before.
-pub fn room_for(path: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+pub fn room_for(path: str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     if path.len > 100 { fail std.sys.io(.Invalid, path) }
     let folder = daemon.parent(path)
     daemon.own_dir(if folder == "" { "." } else { folder })?
     try { std.sys.Fs.remove(path)? } catch { e => { if !(e.kind is .NotFound) { fail e } } }
 }
 
-fn inode(path: str) -> u64 needs { daemon.Native } { daemon.Native.inode(daemon.c(path).view_of()) }
+fn inode(path: str) -> u64 needs { daemon.OnDisk } { daemon.OnDisk.inode(daemon.c(path).view_of()) }
 
 /// Listened on again when its file was taken away, or what's in its place is nobody's.
-pub fn keep_socket(mut h: daemon.Host) needs { daemon.Here } {
+pub fn keep_socket(mut h: daemon.Host) { if h.core.inode != 0 { look_at_socket(mut h) } }
+
+fn look_at_socket(mut h: daemon.Host) {
     let path = h.options.socket.clone()
-    if path == "" || h.core.inode == 0 { return }
-    let now = inode(path)
+    if path == "" || h.core.looking || h.core.making { return }
+    h.core.looking = true
+    let _ = h.job("socket", .Core { work: .Socket { path, was: h.core.inode, ask: h.mono >= h.core.ask_at } })
+}
+
+fn socket_looked(mut h: daemon.Host, now: u64, asked: bool, why: str) needs { daemon.Here } {
+    h.core.looking = false
+    if h.core.inode == 0 { h.core.inode = now; return }
     if now == h.core.inode { return }
     // (one that answers there is left alone, and asked again a while on: this one listens there when it's gone)
     if now != 0 {
-        if h.mono < h.core.ask_at { return }
+        if !asked { return }
         h.core.ask_at = h.mono + ASK_MS
-        let why = daemon.answered(path)
         if why != "" {
             if !h.core.ousted { std.sys.Stdio.eprintln("baude-server: $why") }
             h.core.ousted = true
@@ -447,7 +456,7 @@ pub fn keep_socket(mut h: daemon.Host) needs { daemon.Here } {
     h.core.ousted = false
     if h.core.making { return }
     h.core.making = true
-    let _ = h.put_work("room", .Core { work: .Room { path } })
+    let _ = h.put_work("room", .Core { work: .Room { path: h.options.socket.clone() } })
 }
 
 /// The way to it's made again, or why not.
@@ -462,7 +471,7 @@ fn listen_again(mut h: daemon.Host, why: str) needs { std.sys.Stdio } {
 fn listening(mut h: daemon.Host, move ev: daemon.Ev) needs { daemon.Here } {
     match ev {
         .Opened => {
-            h.core.inode = inode(h.options.socket)
+            look_at_socket(mut h)
             if h.core.said { return }
             h.core.said = true
             daemon.print("{\"socket\":${wire.quoted(h.options.socket)},\"id\":${wire.quoted(h.id)},\"group\":${wire.quoted(h.group)}}")
@@ -476,7 +485,7 @@ fn listening(mut h: daemon.Host, move ev: daemon.Ev) needs { daemon.Here } {
 }
 
 /// As the host leaves: its socket's file, and where its links were told of, if they're still its own.
-pub fn leave(h: daemon.Host) needs { std.sys.Fs, daemon.Native } {
+pub fn leave(h: daemon.Host) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let path = h.options.socket.clone()
     if path == "" { return }
     if h.core.inode != 0 && inode(path) == h.core.inode { try { std.sys.Fs.remove(path)? } catch { _ => {} } }

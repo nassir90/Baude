@@ -10,7 +10,7 @@ pub struct CliError { pub why: str }
 /// A host's connection: `to` and `from` the same for a socket, a program's two pipes for ssh.
 struct HostLine { to: i32, from: i32, got: std.bytes.Bytes = std.bytes.Bytes.new(), looked: u64 = 0 }
 
-fn HostLine.open(socket: str, ssh: str) -> HostLine needs { std.sys.Host, Native } fails { CliError } {
+fn HostLine.open(socket: str, ssh: str) -> HostLine needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     if ssh == "" {
         let bad = daemon.mesh.not_own_socket(socket)
         let fd = if bad == "" { dialled(socket) } else { -1 }
@@ -24,7 +24,7 @@ fn HostLine.open(socket: str, ssh: str) -> HostLine needs { std.sys.Host, Native
     for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
     let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
     // (what ssh has to say goes where this program's does)
-    let pid = Native.spawn(args.view_of(), env.view_of(), c("").view_of(), c("/dev/stderr").view_of(), Vec.new<u8>().view_of(), 2 | 16, 0, 0, mut to, mut from, mut errs)
+    let pid = OnDisk.spawn(args.view_of(), env.view_of(), c("").view_of(), c("/dev/stderr").view_of(), Vec.new<u8>().view_of(), 2 | 16, 0, 0, mut to, mut from, mut errs)
     if pid < 0 { fail CliError { why: why(pid) } }
     HostLine { to, from }
 }
@@ -112,7 +112,7 @@ fn said_place(v: std.json.Value) -> str {
 }
 
 /// One command, its arguments after its name: what it prints.
-fn commanded(command: str, args: Vec<str>, socket: str) needs { std.sys.Host, Native } fails { CliError } {
+fn commanded(command: str, args: Vec<str>, socket: str) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let (host, member, archived) = ("", "", false)
     let rest: Vec<str> = []
     let i: u64 = 0
@@ -191,7 +191,7 @@ fn mesh_said(got: std.json.Value) needs { std.sys.Stdio } {
 }
 
 /// `quit [--socket PATH]`: the host there told to stop, its chats kept.
-fn quitted(socket: str) needs { std.sys.Host, Native } fails { CliError } {
+fn quitted(socket: str) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let line = try { HostLine.open(socket, "")? } catch { CliError { .. } => { print("no host process is running here"); return } }
     line.put("{\"op\":\"quit\",\"req\":1}")?
     while line.next(10_000) is .Some(text) {

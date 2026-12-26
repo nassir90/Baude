@@ -200,7 +200,7 @@ pub fn fix_kept(key: str) -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// A field of it set (JSON), or taken away ("").
-pub fn keep_fix(key: str, set: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+pub fn keep_fix(key: str, set: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let raw = fix_kept(key)
     for s in set { raw = if s.1 == "" { daemon.without_field(raw, s.0) } else { daemon.set_field(raw, s.0, s.1) } }
     try { let _ = daemon.write_whole("${fix_folder(key)}/fix.json", raw, 0, true)? } catch { e => std.sys.Stdio.eprintln("baude-server: fix ${key}: it couldn't be kept") }

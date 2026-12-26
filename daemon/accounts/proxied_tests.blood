@@ -12,7 +12,7 @@ test "a host's tools are named as if they ran here" {
 }
 
 test "pi's session is written as it's added to elsewhere, and read again" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let at = folder()
         defer { std.sys.Fs.remove_tree(at) ?? () }
         let s = Session { root: "$at/sessions", id: "s1", cwd: at.clone() }

@@ -8,8 +8,8 @@ const HOME_PAGE: str = "Home.md"
 const OLD_MEMORY: str = "memory.md"
 const DOC_MOST: u64 = 1048576
 
-bundle Files = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native }
-bundle Gits = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, std.sys.Process, std.sys.Env, std.sys.Clock }
+bundle Files = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk }
+bundle Gits = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk, std.sys.Process, std.sys.Env, std.sys.Clock }
 
 fn wrong(text: str) -> daemon.Said { daemon.Said { text: text.clone() } }
 
@@ -18,7 +18,7 @@ fn save_page(path: str, text: str, mode: u32) needs { Files } fails { daemon.Sai
 }
 
 /// A file's text; none if it isn't there.
-pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let bytes = try { std.sys.Fs.read(path)? } catch { e => { if e.kind is .NotFound { return .None }; fail wrong(daemon.os_text(e, path)) } }
     try { .Some(std.text.from_utf8_slice(bytes.view_of())?) } catch { std.Malformed { at } => fail wrong("invalid utf-8 sequence of 1 bytes from index ${at}") }
 }
@@ -66,7 +66,7 @@ fn fold_memory(old: str, home: str, snapshot: str) -> bool needs { Files } fails
 }
 
 /// The pages as they were last accepted (docs.seen.json): each one's text, by its path. None if it isn't there, or isn't that.
-fn read_seen(snapshot: str) -> Option<std.BTreeMap<str, str>> needs { std.sys.Fs, daemon.Native } {
+fn read_seen(snapshot: str) -> Option<std.BTreeMap<str, str>> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let text = (try { text_in(snapshot)? } catch { _ => .None }) ?? ""
     if !daemon.is_json(text) || !daemon.is_object(daemon.cursor(text)) { return .None }
     let out = std.BTreeMap.new<str, str>()
@@ -216,7 +216,7 @@ pub fn Review.open(docs: str) -> Review needs { Files } fails { daemon.Said } {
 }
 
 /// Each page changed, and how, as the wire has them (JSON).
-pub fn Review.changes(r: Review) -> str needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+pub fn Review.changes(r: Review) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let out = std.BTreeMap.new<str, str>()
     for (k, v) in r.current.entries_cloned() {
         if r.was_moved(k) || r.skipped.contains(k) { continue }
@@ -236,7 +236,7 @@ pub fn Review.changes(r: Review) -> str needs { std.sys.Fs, daemon.Native } fail
 /// A page and its change. `change`: "" for none; `revision` "" for one that's skipped.
 pub struct Changed { pub name: str = "", pub text: Option<str> = .None, pub seen: Option<str> = .None, pub change: str = "", pub source: Option<str> = .None, pub revision: str = "" }
 
-pub fn Review.read(r: Review, name: str, path: str) -> Changed needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+pub fn Review.read(r: Review, name: str, path: str) -> Changed needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let text = text_in(path)?
     if r.skipped.contains(name) { return Changed { name: name.clone(), text } }
     let source = r.source_of(name)
@@ -351,7 +351,7 @@ pub fn bot_docs(mut s: Shelf, asked: DocsAsk) -> str needs { Gits } fails { daem
 }
 
 /// What a write makes of a page: its text, or, where it says what it was written from, that put together with what's come since.
-fn merged(path: str, asked: DocsAsk) -> Option<str> needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+fn merged(path: str, asked: DocsAsk) -> Option<str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let .Some(base) = asked.was else { return asked.text.clone() }
     let .Some(edit) = asked.text else { return .None }
     let now = text_in(path)?

@@ -132,7 +132,7 @@ fn files_in(root: str, base: str, mut out: Vec<str>) needs { std.sys.Fs } fails 
     }
 }
 
-fn unchanged(at: str, files: std.BTreeMap<str, str>) -> bool needs { std.sys.Fs, daemon.Native } {
+fn unchanged(at: str, files: std.BTreeMap<str, str>) -> bool needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let there: Vec<str> = []
     try { files_in(at, at, mut there)? } catch { _ => return false }
     there.retain(|p| p != SHARED_MARK)
@@ -180,10 +180,10 @@ pub fn write_skills(skills: Vec<Skill>, folders: Vec<str>, manifest: str) needs 
 }
 
 /// This host's own pages read (a job): their paths and texts, Home's among them. `docs`: its docs folder.
-pub fn own_pages(docs: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native } { page_texts(docs, SHARED_PAGES_MOST, true) }
+pub fn own_pages(docs: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } { page_texts(docs, SHARED_PAGES_MOST, true) }
 
 /// The pages under docs, hidden ones left out, with their texts; `odd`: one that can't be read is there, empty.
-fn page_texts(docs: str, most: u64, odd: bool) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native } {
+fn page_texts(docs: str, most: u64, odd: bool) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let out = std.BTreeMap.new<str, str>()
     for p in pages_in(docs) {
         if p.folder || !p.path.ends_with(".md") || daemon.base_name(p.path).starts_with(".") || out.len() >= most { continue }

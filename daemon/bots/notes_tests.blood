@@ -24,7 +24,7 @@ fn noted_said(mut h: daemon.Host, line: str) -> str needs { daemon.Here, daemon.
 }
 
 test "notebooks are listed to a Record that hasn't them as they are, Bots' docs among them" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -42,7 +42,7 @@ test "notebooks are listed to a Record that hasn't them as they are, Bots' docs 
 }
 
 test "changes from another's Record are put together with what's here, the rest of its store kept" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -60,7 +60,7 @@ test "changes from another's Record are put together with what's here, the rest 
 }
 
 test "a change to a Bot's docs is made whole or not at all" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -90,7 +90,7 @@ fn proposed(mut d: daemon.bots.EditDesk, op: str, rest: str) -> str needs { std.
 }
 
 test "an edit goes where its text is, and takes in those it touches" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let d = desk("é one two one")
         assert proposed(mut d, "edit_propose", r#""old_text":"one","new_text":"1""#) == "!old_text is in the page 2 times: give more of what's around it, so it's there once."
         assert proposed(mut d, "edit_propose", r#""old_text":"four","new_text":"1""#).starts_with("!old_text isn't in the page as it is now")
@@ -115,7 +115,7 @@ test "an edit goes where its text is, and takes in those it touches" {
 }
 
 test "an edit whose text is gone from the page says so, and those from before the host kept them are taken in" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let d = desk("one two")
         let _ = proposed(mut d, "edit_propose", r#""old_text":"two","new_text":"2""#)
         d.books = desk("one three").books

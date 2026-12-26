@@ -73,6 +73,8 @@ pub struct Chatting {
     woken: bool = false
     /// Goes up as anything in it changes.
     pub turn: u64 = 0
+    /// Consecutive changes that only extend a single streaming block.
+    pub extensions: u64 = 0
     next: u64 = 0
     size: u64 = 0
     /// Where the page asked for starts: before `next` where what's held is held against what its host has.
@@ -87,6 +89,7 @@ pub struct Chatting {
     /// When it was last rotated, 0 for never, as its host listed it: what's held is of the conversation since.
     rotated: f64 = 0.0
     before: Talk = Talk {}
+    older_req: u64 = 0
     span: u64 = TAIL_PAGE
     left: u64 = 0
 }
@@ -291,6 +294,7 @@ fn App.from_its_end(mut a: App, i: u64, size: u64) {
     a.talks[i].span = TAIL_PAGE
     a.talks[i].talk = Talk { start: from, cut: from > 0, cuts, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()), waiting: std.mem.replace(mut a.talks[i].talk.waiting, []) }
     a.talks[i].before = Talk { start: from }
+    a.talks[i].older = false
 }
 
 /// A chat's sign-in moved on its host.
@@ -348,6 +352,7 @@ fn App.older_from(mut a: App, i: u64) {
 fn App.ask_older(mut a: App, i: u64, from: u64) {
     let (host, chat, to) = (a.talks[i].host.clone(), a.talks[i].chat.clone(), a.talks[i].talk.start)
     a.expect(host, chat, .Older, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()) }.write())
+    a.talks[i].older_req = a.req
 }
 
 @derive(Copy, Eq)
@@ -355,15 +360,19 @@ enum Want { Page, Older, Attach, Keep, Senders, TakeUp }
 struct Wanted { req: u64, host: str, chat: str, want: Want }
 
 /// Something in it changed: what's drawn of it is made level.
-pub fn App.changed_talk(mut a: App, i: u64) { a.talks[i].turn += 1 }
+pub fn App.changed_talk(mut a: App, i: u64) {
+    a.talks[i].turn += 1
+    a.talks[i].extensions = 0
+}
 
 /// An answer to one of these. True if it was.
-fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str) -> bool {
+fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, mut fields: ReadFields) -> bool {
     if req == 0 { return false }
     let .Some(w) = a.wanted.find_index(|x| x.req == req && x.host == host) else { return false }
     let (chat, want) = (a.wanted[w].chat.clone(), a.wanted[w].want)
     let _ = a.wanted.try_remove(w)
     let .Some(i) = a.talk_at(host, chat) else { return true }
+    if want is .Older && (!a.talks[i].older || a.talks[i].older_req != req) { return true }
     a.changed_talk(i)
     // (lost by its host: nothing's said of it while it's being taken up again, and it's all asked for anew then)
     if a.talks[i].taking && !(want is .TakeUp) { return true }
@@ -396,9 +405,9 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             a.talks[i].requests = got.asks.clone()
         }
         .Page => {
-            let data = bytes_of(c)
-            let next = size_at(c, "next")
-            let size = size_at(c, "size")
+            let page = fields.transcript(c)
+            let (next, size) = (page.next, page.size)
+            let data = std.mem.take(mut page.data)
             // Shorter than what was read: not the file it was.
             if size < a.talks[i].next { a.start_over(i, size); return true }
             // Listed before its host had measured it: longer than was thought, so it's its end that's read, not all of it from its start.
@@ -445,16 +454,17 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             if a.talks[i].was is .Some(w) { if w.account is .Some(x) { if x.id != "" { a.tell(host, wire.Accounts { what: .Use, session: .Some(chat.clone()), id: .Some(x.id.clone()) }.write()) } } }
             a.join_talk(i)
         }
-        .Keep => a.kept_page(host, chat, c)
+        .Keep => a.kept_page(host, chat, c, fields.transcript(c))
         .Senders => {
             for x in wire.SendersReply.read(c).senders { if x.1.kind is .Operator && x.1.operator != "" { let _ = a.talks[i].talk.whose.put(x.0.clone(), x.1.operator.clone()) } }
         }
         .Older => {
-            let data = bytes_of(c)
-            let next = size_at(c, "next")
-            // (a line longer than what's asked for comes whole, on past where what's held begins: that part's here already)
-            let past = next - std.num.min<u64>(next, a.talks[i].talk.start)
-            a.talks[i].before.page(data.view_of()[0..data.len() - std.num.min<u64>(past, data.len())])
+            let page = fields.transcript(c)
+            let next = page.next
+            let limit = a.talks[i].talk.start
+            if page.older.take() is .Some(t) { a.talks[i].before = move t }
+            else { page.parse(mut a.talks[i].before, limit) }
+            let data = std.mem.take(mut page.data)
             // (come in one piece)
             if next == a.talks[i].talk.start && data.len() == std.num.min<u64>(a.talks[i].span, next) { a.mirror_older(host, chat, next, data.view_of()) }
             if next < a.talks[i].talk.start && data.len() > 0 { a.ask_older(i, next); return true }
@@ -468,12 +478,12 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             // (what came behind the first words was the rest of that page: the first step up from there is one as long, not a megabyte)
             a.talks[i].span = if a.talks[i].span < TAIL_PAGE { TAIL_PAGE } else { PAGE }
             a.talks[i].talk.prepend(move got)
+            a.older_pages += 1
             a.read_titles(i)
             a.talks[i].older = false
             a.old_found(host, chat)
         }
     }
-    let _ = line.len
     true
 }
 
@@ -588,9 +598,9 @@ fn App.ask_kept(mut a: App, host: str, chat: str, from: u64) {
 }
 
 /// What was read to be kept: only a transcript's end is, so more than that is passed over.
-fn App.kept_page(mut a: App, host: str, chat: str, c: std.json.Cursor) {
-    let data = bytes_of(c)
-    let (from, next, size) = (size_at(c, "offset"), size_at(c, "next"), size_at(c, "size"))
+fn App.kept_page(mut a: App, host: str, chat: str, c: std.json.Cursor, move page: ReadPage) {
+    let data = std.mem.take(mut page.data)
+    let (from, next, size) = (size_at(c, "offset"), page.next, page.size)
     if next != from + data.len() { return }
     a.mirror_page(host, chat, from, data.view_of())
     if next < size && data.len() > 0 { a.ask_kept(host, chat, std.num.max<u64>(next, if size > MIRROR_MOST { size - MIRROR_MOST } else { 0 })) }
@@ -636,9 +646,15 @@ fn App.talk_heard(mut a: App, host: str, chat: str, m: std.json.Cursor) {
     }
     if kind is "control_cancel_request" | "control_response" | "keep_alive" { return }
     if kind is "stream_event" | "assistant" { a.sent_heard(host, chat) }
+    let extending = kind == "stream_event" && a.talks[i].talk.loaded && a.talks[i].talk.stream.len() == 1
+    let was = if extending { a.talks[i].talk.stream[0].text.len } else { 0 }
+    let count = a.talks[i].extensions
     a.talks[i].talk.live(raw_of(m))
     a.read_titles(i)
     a.changed_talk(i)
+    if extending && a.talks[i].talk.stream.len() == 1 && a.talks[i].talk.stream[0].text.len > was {
+        a.talks[i].extensions = count + 1
+    }
     a.talks[i].heard = a.now
     if a.talks[i].unkept == 0 { a.talks[i].unkept = std.num.max<u64>(a.now, 1) }
     if kind is "stream_event" | "assistant" && a.talks[i].talk.loaded && !a.talks[i].reading && a.leaving_sought(host, chat) { a.read_on(i) }
@@ -777,4 +793,4 @@ pub fn App.seen_to_end(mut a: App, host: str, chat: str) {
     a.tell(host, wire.Seen { session: chat.clone(), upto }.write())
 }
 
-priv fn bytes_of(c: std.json.Cursor) -> Vec<u8> { from_base64(text_at(c, "data")) }
+fn bytes_of(c: std.json.Cursor) -> Vec<u8> { from_base64(text_at(c, "data")) }

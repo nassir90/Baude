@@ -22,7 +22,7 @@ fn reading_of(m: daemon.Message, rev: i64) -> Option<Reading> {
 }
 
 /// Its answer.
-fn Reading.answer(r: Reading, id: str, dir: str, finder: Finder) -> str needs { std.sys.Fs, daemon.Native } {
+fn Reading.answer(r: Reading, id: str, dir: str, finder: Finder) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     match r {
         .Page { offset, limit } => "{\"op\":\"transcript\",\"session\":${daemon.quoted(id)},${read_page(finder.find(), offset, limit)}}",
         .Subagents { only, metas, have, limit } => "{\"op\":\"subagents\",\"session\":${daemon.quoted(id)},${read_subagents(if finder is .Kept { .. } { .None } else { finder.find() }, only, metas, have, limit)}}",

@@ -4,7 +4,7 @@ namespace daemon.codex
 priv fn folder(name: str) -> str { ".tmp/codex-tests/$name" }
 
 /// A made-up App Server: a script that answers each request it reads, by its method.
-priv fn stand_in(dir: str, answers: str) -> AppServer needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+priv fn stand_in(dir: str, answers: str) -> AppServer needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     let script = "#!/bin/sh\necho \"START $$*\" >> \"$$LOG\"\nwhile IFS= read -r line; do\n  echo \"$$line\" >> \"$$LOG\"\n  id=$$(printf %s \"$$line\" | sed -n 's/^{\"id\":\\([0-9]*\\).*/\\1/p')\n  case \"$$line\" in\n$answers\n  esac\ndone\n"
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text("$dir/log", "")?
@@ -21,7 +21,7 @@ const HELLO: str = "  *'\"method\":\"initialize\"'*) echo \"{\\\"id\\\":$$id,\\\
 priv fn log_of(server: AppServer) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("${server.home}/log")? } catch { _ => "" } }
 
 test "the App Server lists its models a page at a time, and is refused what it asks" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = stand_in(folder("models"), "$HELLO\n  *'\"cursor\":\"two\"'*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"data\\\":[{\\\"model\\\":\\\"b\\\"}]}}\" ;;\n  *'\"method\":\"model/list\"'*) echo noise; echo '{\"id\":\"x\",\"method\":\"what/now\"}'; echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"data\\\":[{\\\"model\\\":\\\"a\\\"},5],\\\"nextCursor\\\":\\\"two\\\"}}\" ;;")?
         let got = list_models(s, 10)?
         let log = log_of(s)
@@ -35,7 +35,7 @@ test "the App Server lists its models a page at a time, and is refused what it a
 priv fn why_not(s: AppServer, seconds: u64) -> str needs { daemon.Away } { try { let _ = list_models(s, seconds)?; "" } catch { Failed { why } => why } }
 
 test "one that ends, or says nothing in its time, says so" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let ends = stand_in(folder("ends"), "$HELLO\n  *model/list*) exit 3 ;;")?
         assert why_not(ends, 10) == "App Server exited (3)"
         let quiet = stand_in(folder("quiet"), HELLO)?
@@ -46,7 +46,7 @@ test "one that ends, or says nothing in its time, says so" {
 }
 
 test "a plan's limits: from the App Server without a sign-in file, none for one that isn't a plan" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let says = "$HELLO\n  *rateLimits/read*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"rateLimits\\\":{\\\"primary\\\":{\\\"usedPercent\\\":100,\\\"resetsAt\\\":1900000000}}}}\" ;;"
         let s = stand_in(folder("limits"), says)?
         assert answer(.CodexLimits { server: s.clone() }) == "{\"fresh\":{\"primary\":{\"usedPercent\":100,\"resetsAt\":1900000000}}}"
@@ -66,7 +66,7 @@ test "a plan's limits: from the App Server without a sign-in file, none for one 
 }
 
 test "a picture's its bytes, its type by its name" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = folder("picture")
         std.sys.Fs.make_dir_all(dir)?
         std.sys.write_text("$dir/a.JPG", "abc")?
@@ -76,7 +76,7 @@ test "a picture's its bytes, its type by its name" {
 }
 
 test "agy's subagents are found by their records, and read on from where they were" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = folder("records")
         std.sys.Fs.make_dir_all("$dir/s1/.system_generated/subagents")?
         std.sys.Fs.make_dir_all("$dir/c1/.system_generated/logs")?

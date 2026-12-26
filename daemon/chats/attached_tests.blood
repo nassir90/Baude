@@ -37,7 +37,7 @@ test "a file's name is made a safe one" {
 }
 
 test "a file comes in pieces, and is whole only at the end" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let dir = "${tmp.path()}"
@@ -68,7 +68,7 @@ test "a file comes in pieces, and is whole only at the end" {
 }
 
 test "no link leads out of a chat's folder" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let dir = "${tmp.path()}/state"
@@ -97,7 +97,7 @@ test "no link leads out of a chat's folder" {
 }
 
 test "a disk keeps its floor, and one that isn't what was sent, or is given up or left, is let go of" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let dir = "${tmp.path()}"
@@ -124,7 +124,7 @@ test "a disk keeps its floor, and one that isn't what was sent, or is given up o
 }
 
 test "one id is one file, and what's named is what's in it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let dir = "${tmp.path()}"

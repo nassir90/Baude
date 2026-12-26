@@ -25,19 +25,19 @@ fn launcher(exe: str, name: str, first: str = "") -> str {
 }
 
 /// What's at a path, `.None` for nothing.
-fn bytes_at(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, Native } fails { CliError } {
+fn bytes_at(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, Native, OnDisk } fails { CliError } {
     try { .Some(std.sys.Fs.read(path)?) } catch { e => if e.kind is .NotFound { .None } else { fail CliError { why: os_text(e, path) } } }
 }
 fn is_ours(bytes: Vec<u8>) -> bool { bytes.view_of().starts_with(std.bytes.of_str(OUR_MARK).view_of()) }
 
 /// A file put in place whole: a program that's running is never written over where it is.
-fn put_file(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, Native } fails { CliError } {
+fn put_file(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, OnDisk } fails { CliError } {
     try { let _ = write_whole(path, bytes, mode, true)?; set_mode(path, mode)? } catch { e => fail CliError { why: os_text(e, path) } }
 }
 
 /// The themes that come with the program (Claude, IceWM, XP), which it reads from a folder beside it: put beside the new one,
 /// whole or not at all. What's said of it, for without them they're missing from Settings with no other word.
-fn put_themes(from: str, to: str) -> str needs { std.sys.Host, Native } fails { CliError } {
+fn put_themes(from: str, to: str) -> str needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let names = try { [e.name.clone() for e in std.sys.Fs.list(from)?] } catch { _ => Vec.new<str>() }
     if names.len() == 0 {
         let kept = try { std.sys.Fs.list(to)?.len() > 0 } catch { _ => false }
@@ -54,7 +54,7 @@ fn put_themes(from: str, to: str) -> str needs { std.sys.Host, Native } fails { 
 }
 
 /// `install [--force]`: what it did, line by line.
-fn install(args: Vec<str>, exe: str) -> str needs { std.sys.Host, Native } fails { CliError } {
+fn install(args: Vec<str>, exe: str) -> str needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let force = false
     for a in args { if a == "--force" { force = true } else { fail CliError { why: "unrecognized argument: $a" } } }
     let said: Vec<str> = []
@@ -93,7 +93,7 @@ fn install(args: Vec<str>, exe: str) -> str needs { std.sys.Host, Native } fails
 }
 
 /// `uninstall`: the launcher gone, and what `install --force` wrote over put back. The program's left in the data folder.
-fn uninstall() -> str needs { std.sys.Host, Native } fails { CliError } {
+fn uninstall() -> str needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let dir = installed_in()
     let (path, kept) = (join(bins(), "baude-headless"), join(dir, "baude-headless.replaced"))
     let there = bytes_at(path)?

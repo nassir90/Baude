@@ -15,7 +15,7 @@ fn wrote_now(mut h: daemon.Host) -> str {
 }
 
 test "a sample has each process's CPU since the last, the disks' bytes a second, and forgets an app that's gone" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.now = 1780000000.0
         h.mono = 1000
@@ -47,7 +47,7 @@ test "a sample has each process's CPU since the last, the disks' bytes a second,
 }
 
 test "the host's ops are counted, and written with the time they were counted over" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.now = 1780000060.0
         h.accounts.tel.on = true
@@ -65,7 +65,7 @@ test "the host's ops are counted, and written with the time they were counted ov
 }
 
 test "an error answered is kept with who sent it, and those alike are one" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.now = 1780000000.0
         h.accounts.tel.on = true
@@ -85,7 +85,7 @@ test "an error answered is kept with who sent it, and those alike are one" {
 }
 
 test "programs are counted by their file's name, with how their runs failed, and a part's turn only when it's long" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.accounts.tel.on = true
         count_program(mut h, "/usr/bin/git", 0.5, "")

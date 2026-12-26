@@ -44,7 +44,7 @@ pub fn Chat.file(c: Chat, init: str) -> str {
 }
 
 /// As the host starts: whether it's written (one with no file is).
-priv fn write(dir: str, c: Chat, init: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+priv fn write(dir: str, c: Chat, init: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     if !c.kept() { return true }
     let path = chat_path(dir, c.meta.id)
     try { daemon.write_whole(path, c.file(init), 0, false)? } catch { e => { std.sys.Stdio.eprintln("baude-server: ${path}: ${e}"); false } }

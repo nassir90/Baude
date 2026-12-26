@@ -96,7 +96,7 @@ pub fn mcp_expanded(text: str) -> str needs { std.sys.Env } {
     out
 }
 
-fn mcp_file() -> Vec<McpFound> needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+fn mcp_file() -> Vec<McpFound> needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } fails { Fail } {
     let own = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
     let path = daemon.join(if own != "" { own } else { daemon.home() }, ".claude.json")
     if !daemon.is_file(path) { return [] }
@@ -105,7 +105,7 @@ fn mcp_file() -> Vec<McpFound> needs { std.sys.Fs, std.sys.Env, daemon.Native } 
 }
 
 /// (a job) mcp_servers' answer.
-fn mcp_listed() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+fn mcp_listed() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } fails { Fail } {
     let all: Vec<str> = []
     for f in mcp_file()? {
         let one = daemon.Fields.new()
@@ -127,7 +127,7 @@ pub fn mcp_pick(all: Vec<McpFound>, name: str, project: str) -> McpFound fails {
 }
 
 /// (a job) What's to be run for a call.
-fn mcp_run(name: str, project: str) -> McpRun needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+fn mcp_run(name: str, project: str) -> McpRun needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let f = try { mcp_pick(mcp_file()?, name, project)? } catch { Fail { text } => return McpRun { why: text } }
     let command = f.command ?? ""
     if command == "" {

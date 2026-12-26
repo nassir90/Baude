@@ -36,7 +36,7 @@ test "a host's told of what it may use of the others', and only as it changes" {
     for i in 1..3 { s.hosts[i].publish() }
     provide { std.sys.Random.Live } { s.link(0, 1); s.link(1, 2) }
     assert s.hosts[0].member_deciders() == [(sim_id(2), "alpha", "{\"name\":\"a\"}"), (sim_id(2), "alpha", "{\"name\":\"b\"}"), (sim_id(1), "Zeta", "{\"name\":\"z\"}")]
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.mesh.ready = true
         h.mesh.m = s.hosts[0].clone()

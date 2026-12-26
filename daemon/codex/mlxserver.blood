@@ -30,18 +30,18 @@ pub fn Where.keep(w: Where, pid: i64) needs { std.sys.Fs } {
 
 /// The run lock, which joining, the keeper and counting its users agree under; below 0 where it can't be had. Let go of as
 /// it's closed.
-pub fn Where.run_lock(w: Where, within_ms: u64) -> i32 needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+pub fn Where.run_lock(w: Where, within_ms: u64) -> i32 needs { std.sys.Fs, std.sys.Clock, daemon.Native, daemon.OnDisk } {
     try { std.sys.Fs.make_dir_all(daemon.join(w.run_dir(), "users"))? } catch { _ => return -1 }
     let ends = now_ms() + within_ms
     loop {
-        let fd = daemon.Native.lock(daemon.c(daemon.join(w.run_dir(), "lock")).view_of(), daemon.c("${daemon.Native.pid()}").view_of())
+        let fd = daemon.OnDisk.lock(daemon.c(daemon.join(w.run_dir(), "lock")).view_of(), daemon.c("${daemon.Native.pid()}").view_of())
         if fd != daemon.Native.again() || now_ms() >= ends { return fd }
         std.sys.Clock.sleep(std.time.millis(20))
     }
 }
 
 /// How many use the server: the files of processes that run.
-pub fn Where.users(w: Where) -> u64 needs { std.sys.Fs, daemon.Native } {
+pub fn Where.users(w: Where) -> u64 needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let n: u64 = 0
     for name in names(daemon.join(w.run_dir(), "users")) {
         let end = name.find("-") ?? name.len

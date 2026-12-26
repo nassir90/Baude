@@ -14,6 +14,7 @@ const REPORT: str = "\u{1}report"
 struct Count { kind: wire.TelemetryCountKind, name: str, n: i64, seconds: f64, most: f64 }
 
 pub struct Reports {
+    scrolls: Vec<str> = []
     /// The app's process and which app it is, as its shell says; no process where there's none to tell of (a web page).
     pub pid: i64 = 0
     pub record: bool = false
@@ -269,6 +270,7 @@ fn App.turn_told(mut a: App, host: str, chat: str) {
 
 /// With each tick.
 fn App.report(mut a: App) {
+    a.send_scroll()
     if a.reports.pid == 0 { return }
     let .Some(i) = a.host_at(a.reports.to()) else { return }
     if !(a.hosts[i].link is .Joined) { return }
@@ -311,4 +313,34 @@ fn hex(n: u64) -> str {
     let out = ""
     for i in 0..16u64 { let d = (n >> ((15 - i) * 4)) & 15; out.push("0123456789abcdef"[d..d + 1]) }
     out
+}
+
+/// Numbers from the phone's render worker, separate from the phone-local
+/// reports. Only a directly joined SSH host of our own gets a copy. No trace
+/// (that would attach the local host id). The quiet reply needs no routing.
+pub fn App.scroll_report(mut a: App, move summary: str) {
+    if summary.len > 4608 { return }
+    if a.reports.scrolls.len() == 500 { let _ = a.reports.scrolls.try_remove(0) }
+    a.reports.scrolls.push(move summary)
+    a.send_scroll()
+}
+
+fn App.send_scroll(mut a: App) {
+    if a.reports.scrolls.is_empty() { return }
+    let owner = a.you()
+    let .Some(i) = a.hosts.find_index(|h| h.by_hand && h.by_ssh() && h.link is .Joined &&
+        (h.info.operator == "" || h.info.operator == owner && h.level is .Some(.HostWrite))) else { return }
+    let .Some(w) = a.hosts[i].on else { return }
+    let .Some(line) = a.reports.scrolls.try_remove(0) else { return }
+    let at = seconds(a.now)
+    let counts = wire.TelemetryCounters { app: .Phone, at, r#from: at }
+    let start = 0u64
+    while start < line.len {
+        let end = line.floor_char_boundary(std.num.min<u64>(line.len, start + 192))
+        counts.counts.push(wire.TelemetryCount { kind: .Callback, name: "scroll1:${line[start..end]}", count: 1 })
+        start = end
+    }
+    a.quiet += 1
+    let report = wire.Telemetry { app: .Phone, req: .Some((QUIET + a.quiet).to_i64()), counters: .Some(move counts) }
+    a.say_on(a.hosts[i].ways[w].key.clone(), report.write())
 }

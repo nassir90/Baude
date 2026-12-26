@@ -81,6 +81,7 @@ pub struct Stand { pub key: u64 = 0, pub part: u32 = 0, pub place: kit.text.Plac
 pub struct Found { pub from: At, pub to: At }
 
 pub struct Page {
+    pub measured: u64 = 0
     pub rows: Vec<Row> = []
     /// Space over the first row and under the last.
     pub lead: f32 = 12.0
@@ -448,6 +449,7 @@ fn Page.ready(mut p: Page, i: u64, lay: |mut Row, f32| -> ()) -> bool {
     if p.rows[i].laid == p.epoch { return false }
     let was = p.rows[i].h
     let w = p.w
+    p.measured += 1
     lay(mut p.rows[i], w)
     p.rows[i].laid = p.epoch
     p.set_h(i, was)
@@ -563,4 +565,30 @@ fn Page.show(mut p: Page, g: At, l: look.Look) {
         p.go(std.num.max<f64>(if k < p.rows[g.row].parts.len() { at - view / 3.0 } else if at < now { at } else { std.num.min<f64>(at, at + tall - view) }, 0.0))
     }
     p.rolled = p.now
+}
+
+/// Travel of the content under a finger. Heights above the viewport are
+/// estimates until laid out, so a change of absolute offset can be spurious.
+/// Measure how far the previous top row moved, including across a prepend.
+pub struct Travel {
+    count: u64 = 0
+    index: u64 = 0
+    key: u64 = 0
+    y: f32 = 0.0
+    distance: f64 = 0.0
+}
+
+pub fn Travel.sample(mut t: Travel, p: Page) -> f64 {
+    let n = p.rows.len()
+    if p.top >= n || p.sums.len() != n + 1 { t.count = 0; return t.distance }
+    if t.count > 0 {
+        let i = t.index
+        if n > t.count && p.rows[i].key != t.key { i += n - t.count }
+        if i < n && p.rows[i].key == t.key { t.distance += (t.y - p.top_of(i)).to_f64() }
+    }
+    t.count = n
+    t.index = p.top
+    t.key = p.rows[p.top].key
+    t.y = -p.into
+    t.distance
 }

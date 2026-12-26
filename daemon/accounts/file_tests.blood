@@ -19,7 +19,7 @@ d.execute(\"insert into switches values ('a1',1,1)\"); d.execute(\"insert into a
 import os; os._exit(0)"
 
 test "accounts kept by the Rust host are read, its WAL included, and it reads what's written here" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, daemon.OnDisk } {
         let dir = std.os.temp_dir("/tmp", "accounts")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         assert read(dir)?.stamp == 0 && !there(file_in(dir))
@@ -43,7 +43,7 @@ print(d.execute('pragma integrity_check').fetchone()[0], d.execute('select id,pr
 }
 
 test "a file made here is this user's alone, and sqlite opens it" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, daemon.OnDisk } {
         let dir = std.os.temp_dir("/tmp", "accounts")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         let root = "${dir}/config/baude/accounts"

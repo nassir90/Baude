@@ -33,7 +33,7 @@ fn raised(mut h: daemon.Host, more: str = "") -> str needs { daemon.Here, daemon
 }
 
 test "a chat's own tools raise an ask, and every app that may read the chat is told it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -56,7 +56,7 @@ test "a chat's own tools raise an ask, and every app that may read the chat is t
 }
 
 test "an ask's pictures are kept by what's in them, given back, and swept once nothing has them" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -75,7 +75,7 @@ test "an ask's pictures are kept by what's in them, given back, and swept once n
 }
 
 test "a press answers it, and a chat's wait is told how; one that's changed or isn't waiting isn't pressed" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -98,7 +98,7 @@ test "a press answers it, and a chat's wait is told how; one that's changed or i
 }
 
 test "a wait ends with its chat's turn, its time or its connection, and what isn't told by it is told the chat" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -123,7 +123,7 @@ test "a wait ends with its chat's turn, its time or its connection, and what isn
 }
 
 test "written to in words, once however often it's sent, and its chat answers in its thread" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -146,7 +146,7 @@ test "written to in words, once however often it's sent, and its chat answers in
 }
 
 test "dismissed, withdrawn and removed; a chat that's gone stops what waits" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -171,7 +171,7 @@ test "dismissed, withdrawn and removed; a chat that's gone stops what waits" {
 }
 
 test "an ask's draft is its operator's own" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -191,7 +191,7 @@ test "an ask's draft is its operator's own" {
 }
 
 test "one who may only read an ask's chat sees it and answers nothing; one who may not isn't told there is one" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -211,7 +211,7 @@ test "one who may only read an ask's chat sees it and answers nothing; one who m
 }
 
 test "an answer is kept with the operator it's by, never as a Bot's" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -226,7 +226,7 @@ test "an answer is kept with the operator it's by, never as a Bot's" {
 }
 
 test "a model's questions are an ask of its chat's, closed as they're answered in the chat" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")
@@ -241,7 +241,7 @@ test "a model's questions are an ask of its chat's, closed as they're answered i
 }
 
 test "a model's answer to an ask is a proposal: what fits of it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = inboxed("${dir.path()}")

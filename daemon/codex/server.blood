@@ -170,7 +170,7 @@ pub fn image_type(path: str) -> str {
     "image/png"
 }
 
-priv fn picture(path: str) -> std.json.Value needs { std.sys.Fs, daemon.Native } {
+priv fn picture(path: str) -> std.json.Value needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let odd = ""
     let data = try {
         if std.sys.Fs.stat(path)?.len > MOST_IMAGE { odd = "${daemon.base_name(path)} is too large to show"; Vec.new<u8>() }

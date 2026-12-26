@@ -13,7 +13,7 @@ fn hosting(files: Vec<(str, str)>, dir: str) -> daemon.Host needs { daemon.Here,
 }
 
 test "the chats kept are read, one that's no chat's left alone, and saved as they were with who wrote what" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -36,7 +36,7 @@ test "the chats kept are read, one that's no chat's left alone, and saved as the
 }
 
 test "a chat's its operator's, and its tools do no more than who started it and its policy leave" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = hosting([

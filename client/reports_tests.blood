@@ -214,3 +214,23 @@ test "what a host never keeps is told three times and then let go of" {
     a.tick(2100)
     assert reported(mut a).len() == 0
 }
+
+test "scrolls wait for a direct SSH host and carry no trace even when tracing is supported" {
+    let a = App.new(1, true)
+    a.tick(1000)
+    a.scroll_report("{\"scroll\":1}")
+    assert reported(mut a).is_empty()
+    let _ = a.add_host("sam@attic")
+    a.opened("ssh:sam@attic")
+    a.line("ssh:sam@attic", said(false, 5))
+    let i = a.host_at("h1") ?? 0
+    a.hosts[i].info.operator = "owner"
+    a.hosts[i].level = .Some(.HostRead)
+    a.send_scroll()
+    assert reported(mut a).is_empty()
+    a.hosts[i].level = .Some(.HostWrite)
+    a.send_scroll()
+    let lines = reported(mut a)
+    assert lines.len() == 1 && lines[0].contains("scroll1:") && !lines[0].contains("trace")
+    assert !lines[0].contains("attic") && !lines[0].contains("owner")
+}

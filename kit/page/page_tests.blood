@@ -435,3 +435,18 @@ test "a vertical finger drag keeps the same point on the scrollbar" {
     let _ = p.on(.Cancel, hand)
     assert !p.holds_thumb()
 }
+
+test "scroll travel ignores new estimates and prepended rows" {
+    let p = filled(200)
+    let t = kit.page.Travel {}
+    step(mut p)
+    assert t.sample(p) == 0.0
+    for i in 1..16u64 {
+        p.scroll(-50.0)
+        step(mut p)
+        assert (t.sample(p) + i.to_f64() * 50.0).abs() < 0.5
+    }
+    p.insert(0, [said(1, "Older")])
+    step(mut p)
+    assert (t.sample(p) + 750.0).abs() < 0.5
+}

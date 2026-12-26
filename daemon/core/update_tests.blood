@@ -25,7 +25,7 @@ test "a package's address is beside the feed's, https or this computer's, and no
 
 test "a build that isn't the installed one looks for nothing, and says there's nowhere to look" {
     let h = daemon.Host.blank()
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         assert !begin_look(mut h) && h.todo.len() == 0
         updates_look(mut h)
         assert h.todo.len() == 0 && update_state(h, .None) == "null"

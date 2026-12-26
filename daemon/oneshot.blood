@@ -140,12 +140,12 @@ fn say_input(line: HostLine, mut req: u64, session: str, message: str) needs { N
 }
 
 /// The command: how it ends.
-fn oneshot(args: Vec<str>, socket: str) -> u8 needs { std.sys.Host, Native } {
+fn oneshot(args: Vec<str>, socket: str) -> u8 needs { std.sys.Host, Native, OnDisk } {
     Native.no_pipe_signal()
     try { one_turn(oneshot_asked(args)?, socket)? } catch { CliError { why } => { std.sys.Stdio.eprintln("baude-oneshot: $why"); 2 } }
 }
 
-fn one_turn(a: Oneshot, socket: str) -> u8 needs { std.sys.Host, Native } fails { CliError } {
+fn one_turn(a: Oneshot, socket: str) -> u8 needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let line = HostLine.open(socket, a.host)?
     if a.member != "" { line.through(a.member)? }
     // (hello first: its answer says which host this is, for the first line out)

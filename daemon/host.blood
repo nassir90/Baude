@@ -287,6 +287,10 @@ pub struct Stream {
     to: i32 = -1
     err: i32 = -1
     pub pid: i64 = 0
+    /// Asked to begin and not known to have (a start is a thread's: a disk may hold it up), and what it's to be told once it has.
+    beginning: bool = false
+    signals: Vec<i32> = []
+    size: Option<(u32, u32)> = .None
     got: std.bytes.Bytes = std.bytes.Bytes.new()
     seen: u64 = 0
     got_err: std.bytes.Bytes = std.bytes.Bytes.new()

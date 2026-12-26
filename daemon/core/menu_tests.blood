@@ -37,7 +37,7 @@ test "a name with a line's end in it stays one line of the item's" {
 }
 
 test "a chat picked goes to the Baude here that connected last, and Quit ends the host" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.core.menu = 7
         let chat = "5d000000-0000-4000-8000-000000000001"

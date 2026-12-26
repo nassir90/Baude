@@ -1,0 +1,88 @@
+/// The reader owns each large reply until the worker takes it. Only the worker
+/// borrows an App, to hand off a pending page parser and to check delivery.
+namespace client
+
+struct ReadPage {
+    data: Vec<u8>
+    limit: u64 = 0
+    next: u64
+    size: u64
+    older: Option<Talk> = .None
+}
+
+struct ReadFields {
+    req: Option<u64> = .None
+    page: Option<ReadPage> = .None
+    sessions: Option<wire.Sessions> = .None
+    whole: bool = false
+    server: str = ""
+}
+
+pub struct Prepared {
+    host: str
+    line: str
+    fields: ReadFields
+}
+
+pub fn prepare(host: str, data: [u8]) -> Prepared {
+    let line = std.text.from_utf8_lossy(data)
+    let c = std.json.Cursor.new(line)
+    let f = ReadFields { req: .Some(size_at(c, "req")) } // (untyped: common envelope of every reply)
+    match text_at(c, "op") { // (untyped: dispatch before reading the reply's own type)
+        "sessions" => {
+            f.sessions = .Some(wire.Sessions.read(c))
+            f.whole = node_at(c, "sessions") is .Some(_) // (untyped: an absent list and an empty one mean different things)
+            if node_at(c, "server") is .Some(s) { f.server = raw_of(s) } // (untyped: the host also advertises offers outside Info)
+        }
+        "transcript" => {
+            f.page = .Some(read_page(c))
+        }
+        _ => {}
+    }
+    Prepared { host: host.clone(), line: move line, fields: move f }
+}
+
+pub fn App.deliver(mut a: App, move p: Prepared) {
+    a.receive_line(p.host, p.line, mut p.fields)
+}
+
+fn ReadFields.transcript(mut f: ReadFields, c: std.json.Cursor) -> ReadPage {
+    if f.page.take() is .Some(p) { return move p }
+    read_page(c)
+}
+
+fn read_page(c: std.json.Cursor) -> ReadPage {
+    ReadPage { data: bytes_of(c), next: size_at(c, "next"), size: size_at(c, "size") } // (untyped: same lenient byte offsets as talk_answered)
+}
+
+/// Worker only. The unpublished parser is private to this request. The talk
+/// remains live and the same request is checked again before publishing.
+pub fn App.lend_older(mut a: App, mut p: Prepared) -> bool {
+    if p.fields.page is .None { return false }
+    let .Some((h, w)) = a.way_at(p.host) else { return false }
+    if a.hosts[h].on != .Some(w) { return false }
+    let req = p.fields.req ?? 0
+    let .Some(i) = a.talks.find_index(|t| t.older && t.older_req == req && t.host == a.hosts[h].key) else { return false }
+    let .Some(page) = p.fields.page.take() else { return false }
+    page.limit = a.talks[i].talk.start
+    page.older = .Some(std.mem.replace(mut a.talks[i].before, Talk {}))
+    p.fields.page = .Some(move page)
+    true
+}
+
+/// Reader only. No window handle or borrow is held here, even across a
+/// multi-megabyte line split between successive reads.
+pub fn Prepared.parse_older(mut p: Prepared) {
+    let .Some(page) = p.fields.page.take() else { return }
+    if page.older.take() is .Some(t) {
+        page.parse(mut t, page.limit)
+        page.older = .Some(move t)
+    }
+    p.fields.page = .Some(move page)
+}
+
+fn ReadPage.parse(page: ReadPage, mut t: Talk, limit: u64) {
+    // A long line may run past the start of what's already held.
+    let past = page.next - std.num.min<u64>(page.next, limit)
+    t.page(page.data.view_of()[0..page.data.len() - std.num.min<u64>(past, page.data.len())])
+}

@@ -11,7 +11,7 @@ test "a permission handed to another chat is said in the chat's own words, a lon
 }
 
 test "a chat's task handed over: refused without one, or without a model to hand it to" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let h = hosting([("a.json", "{\"id\":\"a\",\"cwd\":\"/\",\"title\":\"Clock\"}")], "${tmp.path()}")

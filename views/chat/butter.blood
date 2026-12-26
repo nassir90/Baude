@@ -85,3 +85,8 @@ pub fn Butter.sample(mut b: Butter, s: views.Model, w: ui.Scene<views.Msg>, now:
         i += 1
     }
 }
+
+pub fn scroll_sample(s: views.Model, pane: u32, mut travel: kit.page.Travel) -> (u64, f64, u64) {
+    let p = s.seats[s.seat(views.At { pane })].chat.page
+    (p.rows.len(), travel.sample(p), p.measured)
+}

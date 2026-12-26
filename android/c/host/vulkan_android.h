@@ -24,6 +24,8 @@
 extern "C" {
 #endif
 
+int blood_vk_times(BloodAndroidRenderer *r, int64_t *pairs);
+
 // Render thread only. NULL renderer asks about the last failed creation.
 const char *blood_vk_issue(const BloodAndroidRenderer *r);
 

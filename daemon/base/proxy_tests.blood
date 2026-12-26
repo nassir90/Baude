@@ -30,7 +30,7 @@ fn head_of(peer: std.os.Fd) -> str needs { std.sys.Net } {
 }
 
 test "a request goes by the proxy in a tunnel, a redirect to another host in one of its own; a refusal is said" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, OnDisk } {
         let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move here) ?? () }
         let port = std.sys.Net.local_port(here)?.to_u64()
@@ -64,7 +64,7 @@ test "a request goes by the proxy in a tunnel, a redirect to another host in one
 }
 
 test "this machine's own servers, and NO_PROXY's, are asked straight" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, OnDisk } {
         let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move here) ?? () }
         let port = std.sys.Net.local_port(here)?

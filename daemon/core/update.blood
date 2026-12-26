@@ -62,12 +62,12 @@ pub fn read_installed(dir: str) -> Installed needs { std.sys.Fs } {
 fn number_in(v: std.json.Value, key: str) -> u64 { let n = daemon.js.opt_int(v, key) ?? 0; if n > 0 { n.to_u64() } else { 0 } }
 
 /// Written back whole: a reader never sees half of it.
-pub fn write_installed(dir: str, i: Installed) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+pub fn write_installed(dir: str, i: Installed) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     let _ = daemon.write_whole(daemon.join(dir, "install.json"), i.raw.encode(), 0o600, true)?
 }
 
 /// `install`'s: the program it put there. Where it updates from stays as it was, "feed" said by hand; what went before is over.
-pub fn set_installed(dir: str, exe: str, code: u64, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+pub fn set_installed(dir: str, exe: str, code: u64, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     let i = read_installed(dir)
     daemon.js.put(mut i.raw, "exe", daemon.js.s(exe))
     daemon.js.put(mut i.raw, "version_code", daemon.js.n(code))
@@ -126,7 +126,7 @@ fn put_back(dir: str, to: str) -> bool needs { daemon.Starting } {
 }
 
 /// A program copied to its place whole.
-fn copied(from: str, to: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+fn copied(from: str, to: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(from)?
     let _ = daemon.write_whole(to, bytes.view_of(), 0o755, true)?
     daemon.set_mode(to, 0o755)?

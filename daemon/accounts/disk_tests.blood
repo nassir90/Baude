@@ -1,7 +1,7 @@
 namespace daemon.accounts
 
 test "Baude's folders are measured, a link in them not followed, and one cut short says so" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, daemon.OnDisk } {
         let home = ".tmp/disk-test-${daemon.hex(try { std.sys.Random.bytes(6)? } catch { _ => Vec.new<u8>() })}"
         let data = "$home/data/baude"
         let made: Result<(), std.sys.IoError> = try {

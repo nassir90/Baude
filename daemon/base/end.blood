@@ -82,12 +82,12 @@ pub struct NotBegun { pub why: str }
 pub const MOST_SECRET: u64 = 16_384
 
 /// Starts a program. `detached`: it outlives this one.
-pub fn begin(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool) -> Begun needs { Native } fails { NotBegun } {
+pub fn begin(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool) -> Begun needs { Native, OnDisk } fails { NotBegun } {
     begin_with(argv, env, cwd, errs, input, detached, "")?
 }
 
 /// The same with something only it may know, read from its descriptor 3.
-pub fn begin_with(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool, secret: str) -> Begun needs { Native } fails { NotBegun } {
+pub fn begin_with(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool, secret: str) -> Begun needs { Native, OnDisk } fails { NotBegun } {
     let args: Vec<u8> = []
     for a in argv { put(mut args, a) }
     let envs: Vec<u8> = []
@@ -95,7 +95,7 @@ pub fn begin_with(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, inpu
     let file = match errs { .File { path } => path.clone(), .Drop | .Taken => "" }
     let flags = (if detached { 1 } else { 0 }) | (if input { 2 } else { 0 }) | (match errs { .File { .. } => 16, .Drop => 4, .Taken => 0 })
     let (to, from, err): (i32, i32, i32) = (-1, -1, -1)
-    let pid = Native.spawn(args.view_of(), envs.view_of(), c(cwd).view_of(), c(file).view_of(), std.bytes.of_str(secret).view_of(), flags, 0, 0, mut to, mut from, mut err)
+    let pid = OnDisk.spawn(args.view_of(), envs.view_of(), c(cwd).view_of(), c(file).view_of(), std.bytes.of_str(secret).view_of(), flags, 0, 0, mut to, mut from, mut err)
     if pid < 0 { fail NotBegun { why: why(pid) } }
     Begun { pid, end: End { from, to }, errs: End { from: err } }
 }

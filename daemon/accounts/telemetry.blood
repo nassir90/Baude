@@ -450,6 +450,7 @@ priv fn keep_told(mut h: daemon.Host, c: std.json.Cursor) needs { daemon.Here } 
     let app = daemon.text_at(c, "app")
     let own = app == "baude" || app == "record"
     if !own && app != "phone" && app != "emission" { return }
+    if app == "phone" && scroll_report(mut h, c) { return }
     heard_from(mut h, daemon.int_at(c, "pid"), app)
     if own {
         let (said, was) = (daemon.text_at(c, "profile_error"), h.accounts.tel.troubles.get_cloned_str(app) ?? "")
@@ -507,6 +508,28 @@ priv fn follow_front(mut h: daemon.Host, pid: i64, x: std.json.Cursor) {
     } else if kind == "chat_left" && same { let _ = h.accounts.tel.fronts.try_remove(at); h.info_changed() }
 }
 
+/// A single phone scroll. Counter names are limited to 200 bytes on older hosts.
+/// Recognise the envelope only after HostWrite, independently of general collection.
+priv fn scroll_report(mut h: daemon.Host, c: std.json.Cursor) -> bool needs { daemon.Here } {
+    let .Some(counts) = daemon.node_at(c, "counters") else { return false } // (untyped: look only for counters on a possibly long telemetry line)
+    let .Some(it) = daemon.node_at(counts, "counts") else { return false } // (untyped: read just the names without materialising all counts)
+    let out = std.text.Builder.new()
+    let n = 0u64
+    while daemon.next_of(mut it) is .Some(x) {
+        let part = daemon.text_at(x, "name") // (untyped: only the name is needed from each counter)
+        if !part.starts_with("scroll1:") { return n != 0 }
+        n += 1
+        if n > 24 || part.len > 200 { return true }
+        out.push_str(part[8..part.len])
+    }
+    if n == 0 { return false }
+    let line = out.finish()
+    if daemon.int_at(daemon.cursor(line), "scroll") == 1 && !line.contains("\n") && !line.contains("\r") { // (untyped: the phone summary is kept as received)
+        if daemon.js.parse(line) is .Some(_) { keep_rows(mut h, [("scroll", h.now, line)]) }
+    }
+    true
+}
+
 /// Rows (a kind, a time, a line) put on their days' files by a job; the day's first also clears away what's too old.
 priv fn keep_rows(mut h: daemon.Host, rows: Vec<(str, f64, str)>) needs { daemon.Here } {
     if rows.len() == 0 { return }
@@ -514,7 +537,7 @@ priv fn keep_rows(mut h: daemon.Host, rows: Vec<(str, f64, str)>) needs { daemon
     h.accounts.tel.putting = true
     let files: Vec<(str, str)> = []
     for r in rows {
-        let path = "${r.0}/${day_of(r.1)}.jsonl"
+        let path = if r.0 == "scroll" { "scroll.jsonl" } else { "${r.0}/${day_of(r.1)}.jsonl" }
         let at = files.find_index({ f => f.0 == path }) ?? files.len()
         if at == files.len() { files.push((path, "")) }
         files[at] = (files[at].0.clone(), "${files[at].1}${r.2}\n")
@@ -565,7 +588,17 @@ pub fn write_rows(dir: str, files: Vec<(str, str)>, today: str) needs { daemon.A
         try {
             daemon.make_private_dir(dir)?
             daemon.make_private_dir(daemon.parent(path))?
-            daemon.add_text(path, f.1)?
+            if f.0 == "scroll.jsonl" {
+                let text = text_of(path)
+                text.push(f.1)
+                let start = text.len
+                let rows = 0u64
+                while start > 0 {
+                    if text.byte(start - 1) == 10 { rows += 1; if rows > 500 { break } }
+                    start -= 1
+                }
+                let _ = daemon.write_whole(path, text[start..text.len], 0, false)?
+            } else { daemon.add_text(path, f.1)? }
         } catch { _ => {} }
     }
     let .Some(now) = day_number(today) else { return }

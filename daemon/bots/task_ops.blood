@@ -191,6 +191,10 @@ fn task_line(h: daemon.Host, s: u64, i: u64, script: bool) -> str needs { daemon
 
 /// A run and its log, read by a job (4 MB of it at most).
 fn show_run(mut h: daemon.Host, who: daemon.Who, chat: str, s: u64, run: str, pictures: bool) needs { daemon.Here } {
+    // (its script's being started, off the loop: its process is said once it's known)
+    if h.bots.tasks.held(run) is .Some(g) {
+        if h.bots.tasks.going[g].child != 0 && h.bots.tasks.going[g].pid == 0 { h.bots.tasks.going[g].early.push(Early { who: who.clone(), pictures }); return }
+    }
     flush_logs(mut h)
     let .Some(r) = h.bots.tasks.stores[s].runs.get_cloned(run) else { return h.fail(who, words.host_errors.no_run()) }
     let f = daemon.Fields.op("task_run")

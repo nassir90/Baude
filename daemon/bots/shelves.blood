@@ -191,7 +191,7 @@ fn leaf_for(p: Placing) -> str needs { std.sys.Fs } {
 }
 
 /// It put there: the one it has moved, or one made.
-fn put_there(p: Placing) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native } fails { daemon.Said } {
+fn put_there(p: Placing) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
     let to = "${p.root}/${p.leaf}"
     try { if daemon.is_dir(p.before) { std.sys.Fs.rename(p.before, to)? } else { daemon.make_private_dir(to)? } } catch { e => fail wrong(daemon.os_text(e, "")) }
 }
@@ -369,7 +369,7 @@ fn picture_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
     let _ = h.job("picture", .Bots { work: .Picture { who: who.clone(), chat: id, path } })
 }
 
-fn picture_line(chat: str, path: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native } {
+fn picture_line(chat: str, path: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let f = daemon.Fields.op("bot_picture")
     f.text("session", chat)
     try { f.text("picture", std.enc.base64_str(std.sys.Fs.read(path)?, .Standard)) } catch { e => {

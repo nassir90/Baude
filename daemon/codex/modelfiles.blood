@@ -195,7 +195,7 @@ pub fn range_of(range: str, size: u64) -> Option<(u64, i64)> {
     .Some((std.text.parse_u64(from) ?? 9_000_000_000_000_000_000, if end < last { end } else { last }))
 }
 
-priv fn file_served(path: str, range: str, kind: str) -> Served needs { std.sys.Fs, daemon.Native } {
+priv fn file_served(path: str, range: str, kind: str) -> Served needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let size = try { std.sys.Fs.stat(path)?.len } catch { e => return not_served(500, daemon.os_text(e, path)) }
     let headers: Vec<(str, str)> = [("Content-Type", kind.clone()), ("Accept-Ranges", "bytes")]
     let .Some((from, end)) = range_of(range, size) else {
@@ -210,7 +210,7 @@ priv fn file_served(path: str, range: str, kind: str) -> Served needs { std.sys.
 }
 
 /// What a path is answered with, `range` its Range header ("" for none).
-pub fn Where.serve(w: Where, path: str, range: str) -> Served needs { std.sys.Fs, daemon.Native } {
+pub fn Where.serve(w: Where, path: str, range: str) -> Served needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let p: Vec<str> = [x.clone() for x in (path.split("?").get_cloned(0) ?? "").split("/")]
     let n = p.len()
     try {

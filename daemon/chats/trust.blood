@@ -11,7 +11,7 @@ fn claude_configs(p: daemon.accounts.Places) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// trust_folder: why it wasn't done, "" for done.
-fn trust(p: daemon.accounts.Places, asked: str, config: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+fn trust(p: daemon.accounts.Places, asked: str, config: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let path = daemon.real(config)
     if daemon.base_name(path) != ".claude.json" || !claude_configs(p).any(|c| c == path) { return "${config} isn't one of this host's Claude configs" }
     if asked == "" { return "? isn't this chat's folder" }
@@ -21,7 +21,7 @@ fn trust(p: daemon.accounts.Places, asked: str, config: str, cwd: str) -> str ne
 
 fn stamp(path: str) -> (i64, u64) needs { std.sys.Fs } { try { let s = daemon.stat_of(path)?; (s.modified.ns, s.len) } catch { _ => (0, 0) } }
 
-fn write_trust(path: str, asked: str, config: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+fn write_trust(path: str, asked: str, config: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     for _ in 0..5u64 {
         let before = stamp(path)
         let had = if daemon.is_file(path) { try { std.sys.Fs.read_text(path)? } catch { _ => return "${path} can't be read" } } else { "{}" }

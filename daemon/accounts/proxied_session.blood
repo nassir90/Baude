@@ -95,7 +95,7 @@ priv fn head_at(path: str) -> Option<str> needs { std.sys.Fs } {
 
 /// What pi said of its session there (JSON: its header, the entries from a place on): false if it's of no use (another
 /// session's, entries missing before it, or not written). One that starts the session again is written beside it.
-pub fn Session.take(mut s: Session, said: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+pub fn Session.take(mut s: Session, said: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } {
     let c = daemon.cursor(said)
     let head = daemon.raw_at(c, "header")
     if head == "" || !daemon.is_object(daemon.cursor(head)) { return false }
@@ -122,7 +122,7 @@ pub fn Session.take(mut s: Session, said: str) -> bool needs { std.sys.Fs, std.s
     !s.whole
 }
 
-priv fn Session.write(s: Session, head: str, new: Vec<str>, appending: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+priv fn Session.write(s: Session, head: str, new: Vec<str>, appending: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(s.root)?
     let text = ""
     if appending {

@@ -320,7 +320,7 @@ priv fn piece_read(mut h: daemon.Host, tag: str, data: str, n: u64, why: str) {
     next_piece(mut h, tag)
 }
 
-priv fn read_piece(file: str, at: u64, most: u64) -> Got needs { std.sys.Fs, daemon.Native } {
+priv fn read_piece(file: str, at: u64, most: u64) -> Got needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     try {
         let fd = std.sys.Fs.open(file, .Read)?
         defer { std.sys.Fs.close(move fd) ?? () }

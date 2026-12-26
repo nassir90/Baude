@@ -1478,6 +1478,42 @@ def _by_ssh(p, port, keys, print_, fresh=False, user=None):
 FAR = "Mend the attic window"               # (a chat on Attic, which only Workshop's mesh reaches)
 
 
+def scroll_phone(p):
+    """The first SSH host keeps the phone's measurements even with collection off, including a chat on the second host."""
+    p.sh(f"am force-stop {p.app}; pm clear {p.app}; pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
+    folder = p.rig.root / "data/baude/server/telemetry"
+    path = folder / "scroll.jsonl"
+    with contextlib.closing(p.rig.host()) as h:
+        h.ask("telemetry_set", on=False)
+    with _sshd(p) as (port, keys, fingerprint, _):
+        _by_ssh(p, port, keys, fingerprint, fresh=True)
+        p.see("Juniper", 60)
+        p.see("Willow", 60)
+        p.sh("settings put system peak_refresh_rate 120; settings put system min_refresh_rate 120")
+        for screen in [1, 2]:
+            if screen == 2:
+                p.go("Four hundred turns upstairs")
+                p.see("Night 400", 40)
+            for ms in [550, 170, 400]:
+                y, end = (500, 220) if screen == 1 else (200, 530)
+                p.sh(f"input swipe {p.px(160,y)} {p.px(160,end)} {ms}")
+                time.sleep(2)
+            if not path.exists():
+                raise Wrong(f"no measurements at {path}, {list(p.rig.root.rglob('scroll.jsonl'))}")
+            rows = [r for r in map(json.loads, path.read_text().splitlines()) if r['screen'] == screen]
+            for r in rows:
+                print(screen, {k:r.get(k) for k in ('hz','frames','glide','travel','timing','shown','hookMeanNs','hooks','input','trail','dragError','glideError')}, flush=True)
+
+            if len(rows)<3 or not any(r['travel'] and r['glide'] for r in rows):
+                raise Wrong("missing drag or glide")
+            for r in rows[-3:]:
+                assert len(r['worst'])==5 and r['hookMeanNs'] < 1e7/r['hz'] and r['rows'] > 0
+                if r.get("trail") and r["trail"][0] > 60000:
+                    raise Wrong(f"content didn't follow the drag: {r['trail']}")
+                assert not any(word in str(r) for word in ('Juniper','Workshop','Attic','Willow','lamp','upstairs'))
+        assert not (p.rig.root / "attic/data/baude/server/telemetry/scroll.jsonl").exists()
+
+
 def ssh_edge(p):
     """Cold SSH listing and long transcripts at 14,800 bytes/s: both hosts stay up five minutes, then notice silence."""
     def network(speed, delay):
@@ -3262,8 +3298,8 @@ def main(argv):
             if want == ["cold_starts"]:
                 p = Phone(rig, serial, sign_in=False)
                 return cold_starts(p)
-            if want in (["ssh_edge"], ["put_away"]):
-                {"ssh_edge": ssh_edge, "put_away": put_away}[want[0]](Phone(rig, serial, sign_in=False))
+            if want in (["ssh_edge"], ["put_away"], ["scroll_phone"]):
+                {"scroll_phone": scroll_phone, "ssh_edge": ssh_edge, "put_away": put_away}[want[0]](Phone(rig, serial, sign_in=False))
                 print(f"passed    {want[0]}")
                 return 0
             if want == ["ssh_notifications"]:

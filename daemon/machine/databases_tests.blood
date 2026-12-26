@@ -43,7 +43,7 @@ test "a query's refused for what it is, not run" {
 }
 
 test "the databases of a stand-in docker: its servers, a schema, rows, and none when it can't be asked" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = folder("docker")
         std.sys.Fs.write_atomic("$dir/docker", "#!/bin/sh\necho \"$$*\" >> $dir/asked\ncase \"$$*\" in\n'ps -q') echo a1;;\ninspect*) echo '\"/pg\" \"postgres:16\" [\"PG_MAJOR=16\",\"POSTGRES_USER=app\"]';;\n*pg_database*) echo shop;;\n*json_build_object*) echo '{\"tables\":[{\"s\":\"public\",\"t\":\"users\",\"rows\":2,\"kind\":\"r\"}],\"columns\":[{\"s\":\"public\",\"t\":\"users\",\"c\":\"id\",\"type\":\"integer\",\"null\":false}]}';;\n*'limit 50'*) echo '[{\"id\":1,\"token\":\"x\"}]';;\n*) echo 'psql: no' >&2; exit 2;;\nesac\n")?
         daemon.set_mode("$dir/docker", 0o700)?

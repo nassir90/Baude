@@ -111,7 +111,7 @@ fn phone_pdf(asked: str, result: str) -> str needs { daemon.Away } fails { Fail 
     daemon.set_field(daemon.set_field(out, "path", daemon.quoted(path)), "bytes", "${data.len()}")
 }
 
-fn pdf_path(asked: str, title: str, url: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+fn pdf_path(asked: str, title: str, url: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } fails { Fail } {
     let path = daemon.join("${daemon.home()}/Downloads", daemon.expand(asked))
     if asked == "" { path = "${daemon.home()}/Downloads" }
     if asked == "" || asked.ends_with("/") || daemon.is_dir(path) {

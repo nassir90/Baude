@@ -12,7 +12,7 @@ fn given_here() -> Given needs { std.sys.Env } {
 
 /// Why this program mayn't serve or connect there, "" if it may. One that's installed may anywhere. Any other only where
 /// both places are given, and neither is one a host has by itself, in the home folder HOME says or the user's real one.
-pub fn misplaced(exe: str, state: str, socket: str, given: Given) -> str needs { std.sys.Fs, std.sys.Env, Native } {
+pub fn misplaced(exe: str, state: str, socket: str, given: Given) -> str needs { std.sys.Fs, std.sys.Env, Native, OnDisk } {
     let own = own_home()
     if own != "" && exe != "" && under(real(exe), real(join(own, ".local/share/baude/daemon"))) { return "" }
     let how = "This build isn't installed: it serves and connects only with a data folder (--state or XDG_DATA_HOME) and a socket (--socket or BAUDE_RUNTIME_DIR) of its own"
@@ -41,16 +41,16 @@ pub fn answered(path: str) -> str needs { Native } {
 }
 
 /// The lock beside its socket, held till this process ends, and nobody on the socket. Not a byte of it's touched before.
-fn hold_socket(path: str) needs { std.sys.Fs, std.sys.Clock, Native } fails { Unservable } {
+fn hold_socket(path: str) needs { std.sys.Fs, std.sys.Clock, Native, OnDisk } fails { Unservable } {
     let folder = parent(path)
     let own = if folder == "" { "." } else { folder.clone() }
     try { own_dir(own)? } catch { e => {
-        let theirs = is_dir(own) && Native.owner(c(own).view_of()) != Native.uid().to_i64()
+        let theirs = is_dir(own) && OnDisk.owner(c(own).view_of()) != Native.uid().to_i64()
         fail Unservable { why: if theirs { "$own isn't a folder of this user's own" } else { os_text(e, folder) } }
     } }
     let left: u64 = 500
     loop {
-        let fd = Native.lock(c("$path.lock").view_of(), c("${Native.pid()}").view_of())
+        let fd = OnDisk.lock(c("$path.lock").view_of(), c("${Native.pid()}").view_of())
         if fd >= 0 { break }
         if fd != Native.again() { fail Unservable { why: "$path.lock: ${why(fd)} (os error ${0 - fd})" } }
         if left < 50 { fail Unservable { why: "another host has $path: it's left as it is" } }

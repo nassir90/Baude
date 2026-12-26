@@ -20,7 +20,7 @@ test "what's said of a name the glossary has" {
 }
 
 test "a glossary's names for a folder: its scope's before the repository's, and those a chat mentioned" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let at = daemon.real(folder("glossary"))
         std.sys.Fs.make_dir_all("$at/.baude")?
         let db = bsqlite.Database.open_rw("$at/.baude/signal.db")?

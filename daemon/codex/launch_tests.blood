@@ -3,14 +3,14 @@ namespace daemon.codex
 priv fn vars(of: Vec<(str, str)>) -> Map<str, str> { env_and(Map.new<str, str>(), of) }
 
 /// A program of a test's own to be found.
-priv fn program_at(path: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+priv fn program_at(path: str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(daemon.parent(path))?
     std.sys.write_text(path, "#!/bin/sh\n")?
     daemon.set_mode(path, 0o755)?
 }
 
 test "codex and agy: the one that's named, else PATH's, else where agy's installers put it; none that are hidden" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = daemon.real(folder("found"))
         program_at("$dir/bin/codex")?
         program_at("$dir/own/codex")?
@@ -61,7 +61,7 @@ priv fn host_with(codex: str, agy: str) -> daemon.Host {
 }
 
 test "a chat's Codex: its command, its account's models looked for, its effort one its model has" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = host_with("/b/codex", "/b/agy")
         let got = try { codex_start(mut h, Start { cwd: "/w", model: "codex/default", mode: "plan" }, [("MESH", "1")])? } catch { e => { assert e.why == ""; return } }
         assert std.text.join(got.command.argv, " ") == "/b/codex app-server --listen stdio://"
@@ -80,7 +80,7 @@ test "a chat's Codex: its command, its account's models looked for, its effort o
 }
 
 test "agy's refused where a sandbox is demanded, and nothing's started" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = host_with("/b/codex", "/b/agy")
         let why = try { let _ = agy_start(mut h, AgyStart { cwd: "/w", model: "antigravity/default" }, .Workspace, [], "")?; "" } catch { e => e.why.clone() }
         assert why.starts_with("Antigravity has no sandbox") && h.todo.len() == 0
@@ -90,7 +90,7 @@ test "agy's refused where a sandbox is demanded, and nothing's started" {
 }
 
 test "agy signed out: its models are gone, and it's said to be; one that comes back is news" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = host_with("", "/b/agy")
         agy_said(mut h, "", daemon.js.parse("[{\"value\":\"antigravity/g\"}]") ?? daemon.js.null())
         assert h.codex.agy_signed_in && h.codex.agy_checked && h.info_dirty

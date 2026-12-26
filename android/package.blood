@@ -22,9 +22,13 @@ Package {
             "blood_android_editor",
             "blood_android_reader",
             "blood_app_out",
+            "blood_prepare_line",
+            "blood_lend_older",
+            "blood_parse_older",
+            "blood_discard_line",
             "blood_android_register_view",
             "JNI_OnLoad",
-            "arc4random",
+            "arc4random", "scroll_mark", "scroll_sample",
         ]
         common: Link {
             c_sources: [

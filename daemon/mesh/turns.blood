@@ -141,13 +141,13 @@ pub fn ssh_argv(given: str, dest: str, strict: bool) -> Vec<str> {
 
 /// Why a socket isn't one to connect to: it, and the folder it's in, must be this user's own, and nobody else's to write.
 /// "" for one that is.
-pub fn not_own_socket(path: str) -> str needs { std.sys.Fs, daemon.Native } {
+pub fn not_own_socket(path: str) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let dir = daemon.parent(path)
     let bad = "$path isn't this user's own: not connected to"
     let folder: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(dir)?) } catch { _ => .None }
     let .Some(folder) = folder else { return daemon.os_text(std.sys.io(.NotFound, dir), dir) }
     let mine = daemon.Native.uid().to_i64()
-    let owner = daemon.Native.owner(daemon.c(path).view_of())
+    let owner = daemon.OnDisk.owner(daemon.c(path).view_of())
     if owner < 0 { return daemon.os_text(std.sys.io(.NotFound, path), path) }
-    if owner != mine || daemon.Native.owner(daemon.c(dir).view_of()) != mine || (folder.mode & 0o022) != 0 || !(folder.kind is .Dir) { bad } else { "" }
+    if owner != mine || daemon.OnDisk.owner(daemon.c(dir).view_of()) != mine || (folder.mode & 0o022) != 0 || !(folder.kind is .Dir) { bad } else { "" }
 }

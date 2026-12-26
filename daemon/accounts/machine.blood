@@ -30,7 +30,7 @@ pub fn look_at_machine(home: str, pids: Vec<i64>, own: bool) -> Looked needs { d
     let buf = Vec.filled<u8>(65536, 0)
     let list: str = ""
     for p in pids { list.push("$p ") }
-    let n = daemon.Native.machine(daemon.c(home).view_of(), daemon.c(list).view_of(), mut buf.view_of_mut())
+    let n = daemon.OnDisk.machine(daemon.c(home).view_of(), daemon.c(list).view_of(), mut buf.view_of_mut())
     let out = Looked {}
     let (tick, page) = said_by_native(mut out, if n > 0 { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) } else { "" })
     if std.os.linux() { look_at_proc(mut out, "", pids, tick, page, own) }

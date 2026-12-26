@@ -87,6 +87,7 @@ struct Made { cwd: str = "", listings: u64 = 0, rev: u64 = 0, host: str = "", ch
 
 /// What one window's bar keeps.
 pub struct Seat {
+    measured: u64 = 0
     rows: Vec<client.Row> = []
     tops: Vec<f32> = []
     /// The cards they're on, under a theme that has some, and the one each chat had before a search.

@@ -9,7 +9,7 @@ priv fn programs_folder() -> str needs { daemon.Here, daemon.Away } fails { std.
 }
 
 test "a transcript with no answer in it is known" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let at = "${programs_folder()?}/t.jsonl"
         for (text, none) in [("", true), ("{\"type\":\"user\"}\n\n{\"type\":\"user\"}\n", true), ("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n", false), ("{\"type\":\"user\"}\n{\"type\"", false)] {
             std.sys.write_text(at, text)?
@@ -32,7 +32,7 @@ priv fn kept_lines(h: daemon.Host, id: str) -> str needs { std.sys.Fs } {
 }
 
 test "a chat's transcript kept here: what's sent at a turn goes in where its agent takes it in" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.dir = programs_folder()?
         daemon.keep("${h.dir}/sessions/c.json", "{\"id\":\"c\",\"cwd\":\"/w\",\"model\":\"codex/gpt\"}")
@@ -106,7 +106,7 @@ const HELD: str = ",\"policy\":{\"sandbox\":\"workspace\",\"level\":\"baude_writ
 const ONLY_READS: str = ",\"policy\":{\"sandbox\":\"read_only\",\"level\":\"host_read\"}"
 
 test "a Codex chat with a policy runs in its sandbox, with nothing of the host's that signs in" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         for (policy, sandbox, held) in [(HELD, Sandbox.Workspace, true), (ONLY_READS, Sandbox.ReadOnly, true), ("", Sandbox.None, false)] {
             let h = with_chat("codex/default", policy)?
             assert started(mut h) == ""
@@ -125,7 +125,7 @@ test "a Codex chat with a policy runs in its sandbox, with nothing of the host's
 }
 
 test "no program without a sandbox runs a chat that's to be held in one, nor Codex one for somebody with less than Host Write" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let sams = ",\"operator\":\"$SAM\",\"started_by\":{\"id\":\"m2\",\"verified\":true,\"operator\":\"$SAM\"}"
         for (model, more) in [
             ("antigravity/default", HELD), ("ollama/tiny:1b", HELD), ("mlx-qwen3-4b", HELD), ("apple", HELD), ("antigravity/default", ONLY_READS),
@@ -144,7 +144,7 @@ test "no program without a sandbox runs a chat that's to be held in one, nor Cod
 }
 
 test "a PDF sent to a program that takes none is kept as a file, and its place said" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let root = programs_folder()?
         let msg = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"read it\"},{\"type\":\"document\",\"title\":\"../a plan.pdf\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERg==\"}}]}}"
         let got = documents_as_files(root, "desk", "tea", msg)?

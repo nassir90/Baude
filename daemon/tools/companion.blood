@@ -3,7 +3,7 @@ namespace daemon.tools
 
 /// One's program: `BAUDE_<NAME>_BIN` (a dash of its name a `_`), else the one beside this program, in the apps installed from the site, or on PATH. ""
 /// if there's none.
-pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let own = std.sys.Env.var("BAUDE_${std.text.upper(name.replace("-", "_"))}_BIN") ?? ""
     if own != "" && daemon.is_file(own) { return own }
     let names = ["${name}-gpui", name.clone()]

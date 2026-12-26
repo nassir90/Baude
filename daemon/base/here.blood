@@ -5,8 +5,8 @@ namespace daemon
 pub bundle Here = { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, Native }
 
 /// As the host starts, before anybody's served: its files are read here, once.
-pub bundle Starting = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, Native }
+pub bundle Starting = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, Native, OnDisk }
 
 /// In a job, on a thread of its own: it may wait. Programs are run here with `std.sys.command`; the environment is the
 /// host's as it was at its start.
-pub bundle Away = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, Native }
+pub bundle Away = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, Native, OnDisk }

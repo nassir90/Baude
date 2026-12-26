@@ -1,0 +1,44 @@
+namespace client_tests
+
+fn packet(line: str) -> client.Prepared { client.prepare("here", std.bytes.of_str(line).view_of()) }
+
+test "an older page split in a message can be read away from the window and joined once behind live news" {
+    let a = joined()
+    a.see("here", "s1")
+    a.deliver(packet("{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"u\",\"message\":{\"content\":\"Last\"}}\n")}\"}"))
+    let left = "half\n{\"type\":\"user\",\"uuid\":\"b\",\"message\":{\"content\":\"Bef"
+    let first = packet("{\"op\":\"transcript\",\"req\":3,\"next\":200000,\"size\":400000,\"data\":\"${b64(left)}\"}")
+    assert a.lend_older(mut first)
+    first.parse_older()
+    a.deliver(move first)
+    assert a.talks[0].older
+    let right = "ore\"}}\n"
+    let last = packet("{\"op\":\"transcript\",\"req\":4,\"next\":350853,\"size\":400000,\"data\":\"${b64(right)}\"}")
+    assert a.lend_older(mut last)
+    a.line("here", heard_words("new"))
+    last.parse_older()
+    a.deliver(move last)
+    assert !a.talks[0].older
+    assert a.talks[0].talk.pieces.len() == 2
+    assert a.talks[0].talk.pieces[0].text == "Before"
+    assert a.talks[0].talk.pieces[1].text == "Last"
+    assert a.talks[0].talk.stream[0].text == "new"
+}
+
+test "a prepared answer loses its place on disconnect and the list distinguishes empty from omitted" {
+    let a = joined()
+    let update = packet("{\"op\":\"sessions\",\"changed\":[{\"id\":\"s1\",\"size\":400000,\"title\":\"Tick\"}]}")
+    a.deliver(move update)
+    assert a.hosts[0].sessions.len() == 3 && a.hosts[0].sessions[0].title == "Tick"
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    let page = packet("{\"op\":\"transcript\",\"req\":3,\"next\":350848,\"size\":400000,\"data\":\"${b64("cut\n{\"type\":\"user\",\"message\":{\"content\":\"Old\"}}\n")}\"}")
+    assert a.lend_older(mut page)
+    page.parse_older()
+    a.closed("here", "gone")
+    a.deliver(move page)
+    assert a.talks[0].talk.pieces.is_empty()
+    let other = joined()
+    other.deliver(packet("{\"op\":\"sessions\",\"server\":{\"id\":\"h1\",\"name\":\"New\"},\"sessions\":[]}"))
+    assert other.hosts[0].sessions.is_empty() && other.hosts[0].info.name == "New"
+}

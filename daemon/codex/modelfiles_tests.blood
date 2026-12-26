@@ -11,7 +11,7 @@ priv fn put_in(root: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { s
 priv fn header(s: Served, name: str) -> str { for (k, v) in s.headers { if k == name { return v.clone() } }; "" }
 
 test "a model's files by their paths, and nothing else" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         std.sys.Fs.make_dir_all(".tmp/files-home")?
         let home = daemon.real(".tmp/files-home")
         let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

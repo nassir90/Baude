@@ -8,7 +8,7 @@ const RUN_PICTURES_GIVEN: u64 = 8
 const RUN_PICTURES_BYTES: u64 = 8_388_608
 
 /// A run's reply, with its log's last lines and, if they're asked for, the last of its pictures.
-fn run_log_line(said: str, base: str, pictures: bool) -> str needs { std.sys.Fs, daemon.Native } {
+fn run_log_line(said: str, base: str, pictures: bool) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let all: Vec<str> = []
     for l in daemon.splitlines((try { text_in("${base}.log")? } catch { _ => .None }) ?? "") { if daemon.is_json(l) { all.push(l.clone()) } }
     if all.len() > LOG_SHOWN { all.drop_front(all.len() - LOG_SHOWN) }
@@ -142,7 +142,7 @@ fn names_output(transcript: str, file: str) -> bool needs { std.sys.Fs } {
     found
 }
 
-fn output_line(finder: Option<daemon.chats.Finder>, path: str, most: u64) -> str needs { std.sys.Fs, daemon.Native } {
+fn output_line(finder: Option<daemon.chats.Finder>, path: str, most: u64) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let f = daemon.Fields.op("file")
     f.text("path", path)
     let transcript = if finder is .Some(x) { x.find() ?? "" } else { "" }

@@ -1,0 +1,55 @@
+namespace views.chat
+
+test "matching in place, across a prepend and across a cut preserves only the matching laid cells" {
+    let c: Vec<Cell> = []
+    let p = kit.page.Page {}
+    assert matched(mut c, mut p, [Cell { key: 3, kind: .Said }, Cell { key: 4, kind: .Reply }])
+    c[0].made = 61
+    c[1].made = 72
+    assert matched(mut c, mut p, [Cell { key: 3, kind: .Said }, Cell { key: 4, kind: .Reply, stamp: 1 }, Cell { key: 5, kind: .Note }])
+    assert c[0].made == 61 && c[1].made == 0 && p.rows[2].sort == 2
+    c[1].made = 83
+    assert matched(mut c, mut p, [Cell { key: 1, kind: .Run }, Cell { key: 3, kind: .Said }, Cell { key: 4, kind: .Reply, stamp: 1 }, Cell { key: 5, kind: .Note }])
+    assert c[1].made == 61 && c[2].made == 83 && p.rows[2].sort == 2
+    assert matched(mut c, mut p, [Cell { key: 1, kind: .Run }, Cell { key: 4, kind: .Reply, stamp: 1 }, Cell { key: 5, kind: .Note }])
+    assert c[1].made == 83 && p.rows[1].key == 4 && p.rows[1].sort == 1
+    assert matched(mut c, mut p, [Cell { key: 1, kind: .Run }])
+    assert c.len() == 1 && p.rows.len() == 1
+    assert !matched(mut c, mut p, [Cell { key: 1, kind: .Run }])
+}
+
+fn more_words(mut s: views.Model, text: str) {
+    s.app.line("here", "{\"op\":\"claude\",\"session\":\"one\",\"msg\":{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"text\":\"${text}\"}}}}")
+    views.settle(mut s)
+}
+
+test "two stream updates between frames only invalidate their row, a list change still reconciles the whole chat" {
+    let s = views.Model.new(7, false)
+    let at = views.At { pane: 1 }
+    let i = s.seat(at)
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"state\":\"working\"}]}")
+    s.app.see("here", "one")
+    s.app.talks[0].talk.ready(true)
+    enter(mut s, at, "here", "one")
+    more_words(mut s, "A")
+    let _ = level(mut s, at, box, 1)
+    more_words(mut s, "b")
+    more_words(mut s, "c")
+    assert extended(s, s.seats[i].chat, s.app.talks[0], box.h)
+    let _ = level(mut s, at, box, 2)
+    assert s.seats[i].chat.cells.len() == 1
+    let stamp = s.seats[i].chat.cells[0].stamp
+    s.seats[i].chat.mark = 0
+    let _ = level(mut s, at, box, 3)
+    assert s.seats[i].chat.cells[0].stamp == stamp
+    assert s.app.talks[0].talk.stream[0].text == "Abc"
+    more_words(mut s, "d")
+    s.app.listings += 1
+    assert !extended(s, s.seats[i].chat, s.app.talks[0], box.h)
+    let _ = level(mut s, at, box, 4)
+    assert s.seats[i].chat.cells[0].stamp != stamp
+}

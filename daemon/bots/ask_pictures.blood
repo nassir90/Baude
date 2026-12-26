@@ -101,7 +101,7 @@ fn keep_files(folder: str, m: daemon.Message) -> AskFiles needs { Files } {
 }
 
 /// One of an ask's pictures as an app's sent it.
-fn ask_picture_line(path: str, mime: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native } {
+fn ask_picture_line(path: str, mime: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let data = try { std.sys.Fs.read(path)? } catch { e => return .Err(daemon.os_text(e, "")) }
     let f = daemon.Fields.op("inbox_picture_data")
     f.text("mime", mime)

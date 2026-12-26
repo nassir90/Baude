@@ -11,7 +11,7 @@ test "a pull request is kept and listed" {
 }
 
 test "a repository read through gh: kept with its ETag, the same again, no issues, too many requests, signed out" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = folder("items")
         std.sys.Fs.write_atomic("$dir/body", GH_BODY)?
         std.sys.Fs.write_atomic("$dir/gh", "#!/bin/sh\necho \"$$*\" >> $dir/asked\n[ -e $dir/out ] && exit 4\n[ -e $dir/limit ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nRetry-After: 90\\r\\n\\r\\n{}'; exit 1; }\ncase \"$$*\" in\n*None-Match*state=all*) printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: W/\"a\"\\r\\n\\r\\n'; exit 1;;\n*o/quiet/issues*) printf 'HTTP/2.0 410 Gone\\r\\n\\r\\n{}'; exit 1;;\n*) printf 'HTTP/2.0 200 OK\\r\\nEtag: W/\"a\"\\r\\nX-Ratelimit-Remaining: 4000\\r\\n\\r\\n'; cat $dir/body;;\nesac\n")?

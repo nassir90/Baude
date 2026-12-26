@@ -91,7 +91,7 @@ fn Safe.at(s: Safe, path: str) -> str { "https://127.0.0.1:${s.port}$path" }
 fn Safe.heard(s: Safe) -> Vec<str> needs { std.sys.Fs } { [l.clone() for l in (std.sys.Fs.read_text("${s.dir}/asked") ?? "").split("\n") if l != ""] }
 
 test "https: refused without its certificate, taken with it, and no key on any command line" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let s = safe_server("keys")?
         let key: Vec<(str, str)> = [("Authorization", "Bearer made-up-key"), ("X-Api-Key", "made-up-too"), ("X-Odd", "a \"quoted\\\" one")]
         let refused = s.ask(Request { url: s.at("/echo"), headers: key.clone(), timeout_ms: 8000 }, s.plain)
@@ -119,7 +119,7 @@ test "https: refused without its certificate, taken with it, and no key on any c
 }
 
 test "https: redirects, the key not taken to another host, nor what's sent, nor any of it to http" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let s = safe_server("redirects")?
         let key: Vec<(str, str)> = [("Authorization", "Bearer made-up-key"), ("X-Api-Key", "made-up-too"), ("Accept", "text/plain")]
         let away = s.ask(Request { url: s.at("/away"), headers: key.clone(), timeout_ms: 8000 }, s.trusted)
@@ -138,7 +138,7 @@ test "https: redirects, the key not taken to another host, nor what's sent, nor 
 }
 
 test "https: any status, a large body, and the limits of size and time" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let s = safe_server("limits")?
         let busy = s.ask(Request { url: s.at("/busy"), timeout_ms: 8000 }, s.trusted)
         assert busy.status == 429 && busy.text() == "slow" && header_of(busy, "retry-after") == "7"
@@ -168,7 +168,7 @@ layer Keeps(kept: std.sync.Shared<std.sync.Mutex<Kept>>): Told needs { std.sys.C
 }
 
 test "https: an answer told as it comes, its redirect not; one let go of is no longer asked" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, OnDisk } {
         let s = safe_server("parts")?
         let kept = std.sync.Shared.new_mutex<Kept>(Kept {})
         let a = Answer {}
@@ -191,7 +191,7 @@ test "https: an answer told as it comes, its redirect not; one let go of is no l
 }
 
 test "https by a proxy: a tunnel asked of it with its password, which the host isn't given, and its refusal said" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, OnDisk } {
         let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move here) ?? () }
         let port = std.sys.Net.local_port(here)?.to_u64()

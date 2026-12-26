@@ -3,13 +3,8 @@ namespace daemon
 
 pub shareable extern service Native {
     fn uid() -> u32 = "host_uid";
-    fn chmod(path: [u8], mode: u32) -> i32 = "host_chmod";
-    /// Whose a path is (not what a link leads to), -1 if it isn't there.
-    fn owner(path: [u8]) -> i64 = "host_owner";
     /// Remembers a path a full disk refused (`refused` 1; answers 1 the first time), or forgets it (0).
     fn refused(path: [u8], refused: i32) -> i32 = "host_refused";
-    fn inode(path: [u8]) -> u64 = "host_inode";
-    fn spawn(args: [u8], envs: [u8], cwd: [u8], file: [u8], secret: [u8], flags: i32, rows: u32, cols: u32, mut to: i32, mut from: i32, mut errs: i32) -> i32 = "host_spawn";
     fn ended(pid: i32, mut code: i32) -> i32 = "host_ended";
     fn signal(pid: i32, sig: i32) -> i32 = "host_signal";
     /// The program alone, not its group.
@@ -28,9 +23,7 @@ pub shareable extern service Native {
     fn close(fd: i32) = "host_close";
     fn dial(to: [u8], port: u32) -> i32 = "host_dial";
     fn there(fd: i32) -> i32 = "host_there";
-    fn listen(on: [u8], port: u32, mut bound: u32) -> i32 = "host_listen";
     fn accept(from: i32, local: u32) -> i32 = "host_accept";
-    fn lock(path: [u8], pid: [u8]) -> i32 = "host_lock";
     fn why(code: i32, mut into: [u8]) -> i32 = "host_why";
     fn host_name(mut into: [u8]) -> i32 = "host_name";
     fn exe(mut into: [u8]) -> i32 = "host_exe";
@@ -39,11 +32,28 @@ pub shareable extern service Native {
     fn own_home(mut into: [u8]) -> i32 = "host_own_home";
     fn set_env(entry: [u8]) -> i32 = "host_set_env";
     fn pid() -> i32 = "host_pid";
-    fn become(args: [u8], envs: [u8]) -> i32 = "host_become";
     /// This machine's addresses, a line each: interface, up, alone in its network (/32), address.
     fn addresses(mut into: [u8]) -> i32 = "host_addresses";
     /// This process's input and output passed to and from a socket, till its other end closes.
     fn carry(fd: i32) -> i32 = "host_carry";
+    /// Whether a process is there, whoever's it is.
+    fn alive(pid: i64) -> i32 = "host_alive";
+    /// native/menubar.c: the item in the Mac's menu bar, till its input ends; drawn to a file and never shown if `picture` says one.
+    fn menu_bar(picture: [u8]) -> i32 = "host_menu_bar";
+    fn arm() -> i32 = "host_arm";
+    fn at_screen() -> i32 = "host_at_screen";
+}
+
+/// What of it goes to the disk, so it may take seconds: never on the loop (`Here` hasn't it).
+pub shareable extern service OnDisk {
+    fn chmod(path: [u8], mode: u32) -> i32 = "host_chmod";
+    /// Whose a path is (not what a link leads to), -1 if it isn't there.
+    fn owner(path: [u8]) -> i64 = "host_owner";
+    fn inode(path: [u8]) -> u64 = "host_inode";
+    fn spawn(args: [u8], envs: [u8], cwd: [u8], file: [u8], secret: [u8], flags: i32, rows: u32, cols: u32, mut to: i32, mut from: i32, mut errs: i32) -> i32 = "host_spawn";
+    fn listen(on: [u8], port: u32, mut bound: u32) -> i32 = "host_listen";
+    fn lock(path: [u8], pid: [u8]) -> i32 = "host_lock";
+    fn become(args: [u8], envs: [u8]) -> i32 = "host_become";
     /// native/machine.c: this machine, a line of "what value…" each. The home folder and the processes ("1 2 "), a 0 after each.
     fn machine(home: [u8], pids: [u8], mut into: [u8]) -> i32 = "host_machine";
     /// What a path takes on its disk, and its files: links not followed, no other file system entered, nothing opened but
@@ -51,12 +61,6 @@ pub shareable extern service Native {
     fn weigh(path: [u8], files_most: i64, seconds: i64, mut bytes: i64, mut files: i64) -> i32 = "host_weigh";
     /// Bytes this user may still fill of a path's disk, -1 if it can't be told.
     fn free(path: [u8]) -> i64 = "host_free";
-    /// Whether a process is there, whoever's it is.
-    fn alive(pid: i64) -> i32 = "host_alive";
-    /// native/menubar.c: the item in the Mac's menu bar, till its input ends; drawn to a file and never shown if `picture` says one.
-    fn menu_bar(picture: [u8]) -> i32 = "host_menu_bar";
-    fn arm() -> i32 = "host_arm";
-    fn at_screen() -> i32 = "host_at_screen";
 }
 
 /// A text as C has it: its bytes and a 0.

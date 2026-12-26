@@ -88,7 +88,7 @@ priv fn step(hub: str, of: std.json.Value, mut at: CopyAt, piece: str) -> str ne
 }
 
 test "a copy goes on from where it stopped, config.json last, and nothing here already is asked for again" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         // (a folder of its own each time: nothing's deleted)
         let hub = ".tmp/copy-tests/${daemon.new_id()}"
         let text = "weights, all of them"
@@ -128,7 +128,7 @@ priv fn server_asked(url: str, key_env: str, agreed: str) -> (str, str, str) nee
 }
 
 test "a server needs a plain URL, and asks before a key or another machine" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         for bad in ["lab.example/v1", "ftp://lab.example", "http://me:pass@lab.example/v1", "http://lab.example/v1?key=1"] { assert server_asked(bad, "", "").2 != "" }
         assert server_asked("http://127.0.0.1:1/v1", "NO_SUCH_VARIABLE_HERE", "").2.contains("NO_SUCH_VARIABLE_HERE")
         let far = server_asked("https://lab.example/v1", "", "")

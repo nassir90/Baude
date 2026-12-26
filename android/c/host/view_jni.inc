@@ -3,6 +3,46 @@
 #include <android/native_window_jni.h>
 #include "vulkan_android.h"
 
+#include "scroll.h"
+
+_Thread_local bool scroll_active;
+_Thread_local int64_t scroll_frame[15];
+
+bool scroll_mark(uint32_t stage) {
+    if (!scroll_active) return false;
+    int64_t start = scroll_clock(CLOCK_MONOTONIC);
+    if (stage == 14 || stage == 15) { scroll_frame[14] += stage == 14 ? -start : start; return true; }
+    scroll_frame[stage] = start;
+    scroll_frame[stage+1] = scroll_clock(CLOCK_THREAD_CPUTIME_ID);
+    scroll_frame[14] += scroll_clock(CLOCK_MONOTONIC) - start;
+    return true;
+}
+
+void scroll_sample(uint64_t screen, uint64_t rows, int64_t offset, uint64_t measured, uint64_t pages, uint64_t listings) {
+    scroll_frame[7] = screen;
+    scroll_frame[8] = rows;
+    scroll_frame[9] = offset;
+    scroll_frame[10] = measured;
+    scroll_frame[11] = pages;
+    scroll_frame[12] = listings;
+}
+
+static void view_scroll(JNIEnv *env, jclass cls, jlongArray frame, jint at) {
+    (void)cls;
+    scroll_active = frame == NULL;
+    if (scroll_active) memset(scroll_frame, 0, sizeof(scroll_frame));
+    else (*env)->SetLongArrayRegion(env, frame, at, 15, scroll_frame);
+}
+
+static jint view_times(JNIEnv *env, jclass cls, jlong token, jlongArray times) {
+    (void)cls;
+    BloodAndroidHost *s = blood_android_host_from_token(token);
+    int64_t pairs[32];
+    int n = s && s->renderer ? blood_vk_times(s->renderer, pairs) : 0;
+    if (n) (*env)->SetLongArrayRegion(env, times, 0, n*2, pairs);
+    return n;
+}
+
 // A trap invalidates the app. Preserve its diagnostic in Android's crash record.
 static void view_check_trap(void) {
     if (!blood_last_trap_code()) return;
@@ -184,6 +224,47 @@ static jbyteArray view_app_out(JNIEnv *env, jclass cls, jlong token) {
     return view_bytes(env, token, blood_app_out);
 }
 
+extern uint64_t blood_prepare_line(const uint8_t *, uint64_t);
+extern bool blood_discard_line(uint64_t);
+
+static jlong view_prepare(JNIEnv *env, jclass cls, jbyteArray line) {
+    (void)cls;
+    jsize n = (*env)->GetArrayLength(env, line);
+    jbyte *data = (*env)->GetByteArrayElements(env, line, NULL);
+    if (!data) return 0;
+    uint64_t id = blood_prepare_line((const uint8_t *)data, n);
+    (*env)->ReleaseByteArrayElements(env, line, data, JNI_ABORT);
+    view_check_trap();
+    return (jlong)id;
+}
+
+extern bool blood_lend_older(uint64_t, uint64_t);
+extern bool blood_parse_older(uint64_t);
+
+static jboolean view_lend(JNIEnv *env, jclass cls, jlong token, jlong id) {
+    (void)env;
+    (void)cls;
+    BloodAndroidHost *s = blood_android_host_from_token(token);
+    if (!s) return JNI_FALSE;
+    bool lent = blood_lend_older(s->handle, (uint64_t)id);
+    view_check_trap();
+    return lent;
+}
+
+static void view_parse(JNIEnv *env, jclass cls, jlong id) {
+    (void)env;
+    (void)cls;
+    blood_parse_older((uint64_t)id);
+    view_check_trap();
+}
+
+static void view_discard(JNIEnv *env, jclass cls, jlong id) {
+    (void)env;
+    (void)cls;
+    blood_discard_line((uint64_t)id);
+    view_check_trap();
+}
+
 static jobject view_typeface(JNIEnv *env, jclass cls, jlong token, jint face) {
     (void)cls;
     BloodAndroidHost *s = blood_android_host_from_token(token);
@@ -198,6 +279,8 @@ int32_t blood_android_register_view(uint64_t java_vm) {
     jclass cls = (*env)->FindClass(env, "org/bloodlang/ui/BloodView");
     if (!cls) return JNI_ERR;
     const JNINativeMethod methods[] = {
+        {"scrollFrame", "([JI)V", view_scroll},
+        {"scrollTimes", "(J[J)I", view_times},
         {"open", "(Landroid/content/Context;[B)J", view_open},
         {"typeface", "(JI)Landroid/graphics/Typeface;", view_typeface},
         {"close", "(J)V", view_close},
@@ -206,6 +289,10 @@ int32_t blood_android_register_view(uint64_t java_vm) {
         {"event", "(JIIIIJ[B[ZZ)I", view_event},
         {"readerState", "(J)[B", view_reader},
         {"editorState", "(J)[B", view_editor},
+        {"prepareLine", "([B)J", view_prepare},
+        {"lendOlder", "(JJ)Z", view_lend},
+        {"parseOlder", "(J)V", view_parse},
+        {"discardLine", "(J)V", view_discard},
         {"appOut", "(J)[B", view_app_out},
         {"save", "(J)[B", view_save},
     };

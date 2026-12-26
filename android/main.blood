@@ -2,6 +2,7 @@
 namespace android
 
 struct App {
+    travel: kit.page.Travel = kit.page.Travel {}
     bench: views.chat.Butter = views.chat.Butter {}
     model: views.Model
     surface: ui.android.Surface<views.Msg>
@@ -340,25 +341,47 @@ priv fn said(mut s: App, data: [u8], split: u64) {
     if op == "front" { s.model.looked_at(views.FIRST, client.flag_at(c, "on")); s.model.tell_front() } // (untyped: from before the rule)
 }
 
+extern service Scroll {
+    fn mark(stage: u32) -> bool = "scroll_mark";
+    fn sample(screen: u64, rows: u64, offset: i64, measured: u64, pages: u64, listings: u64) = "scroll_sample";
+}
+
+priv fn sample_scroll(s: views.Model, scale: f32, mut travel: kit.page.Travel) needs { Scroll } {
+    if s.windows.is_empty() || s.seats.is_empty() { return }
+    let win = s.windows[0]
+    if win.over.len() > 0 { return }
+    let pane = win.now()
+    if !win.at_home {
+        let .Some(i) = win.pane(pane) else { return }
+        if win.at_side() || !(win.panes[i].page.area is .Chat) { return }
+    }
+    let (rows, offset, measured) = if win.at_home { views.sidebar.scroll_sample(s) } else { views.chat.scroll_sample(s, pane, mut travel) }
+    Scroll.sample(if win.at_home { 1 } else { 2 }, rows, (offset * scale.to_f64() * 1000.0).to_i64(), measured, s.app.older_pages, s.app.listings)
+}
+
 @export("blood_android_event")
 pub fn event(
     handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
-) -> u32 needs { ui.WindowHost } {
+) -> u32 needs { ui.WindowHost, Scroll } {
     let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
     defer { std.hot.box_put<Vec<App>>(handle, move owned) }
     run_event(mut owned[0], handle, kind, mods, a, b, now_ns, reduce_motion, text)
 }
 
-priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost } {
+priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost, Scroll } {
     let _ = reduce_motion
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     s.model.step_ms = now_ns / 1000000
     let held = false
     while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
-    if kind == ui.engine.EV_DOWN { s.model.pressed_ms = s.model.step_ms; s.down = true }
+    if kind == ui.engine.EV_DOWN { s.travel = kit.page.Travel {}; s.model.pressed_ms = s.model.step_ms; s.down = true }
     else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_SCROLL) { s.down = false; s.surface.inner.window.invalidate() }
     if kind == ui.android.EV_EXTERNAL {
-        if a == 111 && text.len() >= 12 {
+        if a == 113 {
+            s.model.app.scroll_report(std.text.from_utf8_lossy(text))
+            return 0
+        } else if a == 112 { deliver(mut s.model, text) }
+        else if a == 111 && text.len() >= 12 {
             s.model.kit.pictures.decode_ns += std.bytes.load_u64_le(text, 4)
             s.model.kit.pictures.received(text[12..text.len()])
             s.surface.inner.window.invalidate()
@@ -458,6 +481,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
             if started != 0 { upload += std.perf.now_ns() - since }
         }
+        let recording = Scroll.mark(0)
         let passes = 1u32
         s.surface.step(s.model, handle)
         let scale = density(handle)
@@ -486,7 +510,13 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         follow_box(mut s)
         s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
         let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }
+        if recording { let _ = Scroll.mark(2) }
         s.surface.show(handle)
+        if recording {
+            let _ = Scroll.mark(14)
+            sample_scroll(s.model, scale, mut s.travel)
+            let _ = Scroll.mark(15)
+        }
         if started != 0 {
             let shown = std.perf.now_ns()
             s.bench.sample(s.model, s.surface.inner.window, shown, scale, passes, laid - started, shown - laid, upload)

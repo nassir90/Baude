@@ -28,9 +28,9 @@ pub fn weighing(h: daemon.Host) -> Weighing {
 priv fn inside(path: str, dir: str) -> bool { path == dir || path.starts_with("$dir/") }
 
 /// A path's bytes and files, and whether that's only part of it.
-priv fn weigh(path: str, mut left: Allowed) -> (i64, i64, bool) needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+priv fn weigh(path: str, mut left: Allowed) -> (i64, i64, bool) needs { std.sys.Fs, std.sys.Clock, daemon.Native, daemon.OnDisk } {
     let (bytes, files): (i64, i64) = (0, 0)
-    let stopped = daemon.Native.weigh(daemon.c(path).view_of(), left.files, (left.ends - daemon.now()).ceil().to_i64(), mut bytes, mut files)
+    let stopped = daemon.OnDisk.weigh(daemon.c(path).view_of(), left.files, (left.ends - daemon.now()).ceil().to_i64(), mut bytes, mut files)
     left.files -= files
     (bytes, files, stopped != 0)
 }
@@ -39,9 +39,9 @@ priv fn weigh(path: str, mut left: Allowed) -> (i64, i64, bool) needs { std.sys.
 priv fn partly(name: str, part: bool) -> str { if part { "$name (partly measured: at least this much)" } else { name.clone() } }
 
 /// The job: the wire's TelemetryDisk.
-pub fn disk_used(w: Weighing) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native } { disk_within(w, WEIGH_FILES, WEIGH_S.to_f64()) }
+pub fn disk_used(w: Weighing) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native, daemon.OnDisk } { disk_within(w, WEIGH_FILES, WEIGH_S.to_f64()) }
 
-fn disk_within(w: Weighing, files_most: i64, seconds: f64) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+fn disk_within(w: Weighing, files_most: i64, seconds: f64) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native, daemon.OnDisk } {
     let left = Allowed { files: files_most, ends: daemon.now() + seconds }
     let host = daemon.real(w.host)
     let folders: Vec<str> = []

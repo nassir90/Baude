@@ -15,7 +15,7 @@ fn told(mut h: daemon.Host, i: u64) -> str { daemon.next_line(mut h, i) ?? "" }
 fn out_of(req: u64, text: str) -> str { "{\"req\":$req,${out_line(text)[1..out_line(text).len]}" }
 
 test "a terminal: opened, written to both ways, left and come back to, ended" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.home = "/tmp"
         for id in [5u64, 6] { h.conns.push(daemon.Conn { id }) }
@@ -70,7 +70,7 @@ test "a terminal: opened, written to both ways, left and come back to, ended" {
 }
 
 test "a terminal nobody comes back to is told to end; one that can't run says why" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.conns.push(daemon.Conn { id: 5 })
         term(mut h, 5, "terminal", "{\"argv\":[\"/bin/cat\"]}")
@@ -94,7 +94,7 @@ test "a terminal nobody comes back to is told to end; one that can't run says wh
 }
 
 test "a closed terminal's program is told again, it alone, till it's gone" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         h.conns.push(daemon.Conn { id: 5 })
         term(mut h, 5, "terminal", "{\"argv\":[\"/bin/cat\"]}")

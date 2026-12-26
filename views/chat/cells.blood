@@ -301,32 +301,39 @@ fn matched(mut cells: Vec<Cell>, mut page: kit.page.Page, move want: Vec<Cell>) 
         for k in head..has - tail { rows.push(kit.page.Row { key: want[k].key, h: guess(want[k]) }) }
         if head == page.rows.len() { for r in move rows { page.push(move r) } } else { page.insert(head, move rows) }
     }
-    // Those that stay keep what was made of them.
-    let old = std.mem.replace(mut cells, [])
-    let kept: Vec<Cell> = []
-    let k: u64 = 0
-    let start = has - tail
-    let rest = had - tail
-    let was: Vec<Cell> = []
-    for c in move old { if k < head || k >= rest { was.push(move c) }; k += 1 }
-    let from: u64 = 0
-    let i: u64 = 0
-    for w in move want {
-        if i < head || i >= start {
-            let c = std.mem.replace(mut was[from], Cell { key: 0, kind: .Said })
-            from += 1
-            if c.stamp != w.stamp || c.last != w.last {
-                c.stamp = w.stamp; c.kind = w.kind; c.piece = w.piece; c.many = w.many; c.open = w.open; c.open_out = w.open_out; c.shuts = w.shuts; c.shuts_out = w.shuts_out; c.in_run = w.in_run; c.last = w.last; c.ask = w.ask; c.by = w.by; c.post = w.post.clone(); c.who = w.who.clone()
-                page.changed(i)
-                changed = true
+    // Keep the laid cells in place for an edit or append. For an insertion
+    // or removal, want already has space for both surviving runs.
+    if head == std.num.min<u64>(had, has) {
+        for i in 0..head {
+            if refresh(mut cells[i], want[i]) { page.changed(i); changed = true }
+        }
+        if has < had { cells.truncate(has) }
+        else {
+            for i in head..has {
+                cells.push(std.mem.replace(mut want[i], Cell { key: 0, kind: .Said }))
+                page.rows[i].sort = i.to_u32()
             }
-            kept.push(move c)
-        } else { kept.push(move w) }
-        i += 1
+        }
+        return changed
     }
-    cells = move kept
-    for n in 0..cells.len() { page.rows[n].sort = n.to_u32() }
+    for i in 0..has {
+        page.rows[i].sort = i.to_u32()
+        if i >= head && i < has - tail { continue }
+        let k = if i < head { i } else { had - (has - i) }
+        if refresh(mut cells[k], want[i]) { page.changed(i); changed = true }
+        std.mem.swap(mut cells[k], mut want[i])
+    }
+    cells = move want
     changed
+}
+
+fn refresh(mut c: Cell, w: Cell) -> bool {
+    if c.stamp == w.stamp && c.last == w.last && c.kind == w.kind && c.in_run == w.in_run && c.ask == w.ask { return false }
+    c.stamp = w.stamp; c.kind = w.kind; c.piece = w.piece; c.many = w.many; c.open = w.open; c.open_out = w.open_out
+    c.shuts = w.shuts; c.shuts_out = w.shuts_out; c.in_run = w.in_run; c.last = w.last
+    c.ask = w.ask; c.by = w.by; c.post = w.post.clone(); c.who = w.who.clone()
+    c.made = 0
+    true
 }
 
 /// How tall a row is, near enough, till it's laid.

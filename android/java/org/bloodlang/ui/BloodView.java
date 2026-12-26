@@ -33,6 +33,9 @@ import java.util.concurrent.TimeUnit;
 
 /** Load the application's Blood library before constructing this view. */
 public final class BloodView extends FrameLayout implements SurfaceHolder.Callback {
+    static native void scrollFrame(long[] frame, int at);
+    static native int scrollTimes(long token, long[] times);
+    private final Scroll scroll = new Scroll(this);
     private static native long open(Context context, byte[] state);
     private static native android.graphics.Typeface typeface(long token, int face);
     private static native void close(long token);
@@ -44,6 +47,10 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private static native byte[] editorState(long token);
     private static native byte[] save(long token);
     private static native byte[] appOut(long token);
+    private static native long prepareLine(byte[] data);
+    private static native boolean lendOlder(long token, long id);
+    private static native void parseOlder(long id);
+    private static native void discardLine(long id);
 
     /** Baude: takes what the app asks for, on the app thread. */
     public interface Outbox { void take(byte[] message); }
@@ -153,6 +160,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         Handler owner = new Handler(thread.getLooper());
         owner.post(() -> token = open(getContext(), restored));
         worker = owner;
+        incoming = inbox(owner);
         reduced = !android.animation.ValueAnimator.areAnimatorsEnabled();
         lastFontScale = 0;
         reportTextScale();
@@ -311,6 +319,9 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         updateBack();
         stopFrames();
         Handler owner = worker;
+        WireQueue old = incoming;
+        incoming = null;
+        old.close();
         worker = null;
         owner.post(() -> {
             snapshot();
@@ -570,6 +581,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private int dispatch(Handler owner, int kind, int mods, int a, int b, long ns, byte[] bytes) {
+        scroll.eventStart();
         int flags = event(token, kind, mods, a, b, ns, bytes, null, reduced);
         carry();
         if ((flags & SNAPSHOT) != 0) snapshot();
@@ -581,6 +593,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if ((flags & FRAME) != 0) post(() -> {
             if (worker == owner) requestFrame();
         });
+        scroll.eventEnd();
         return flags;
     }
 
@@ -604,14 +617,55 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         return postEvent(code, data, () -> true);
     }
 
+    private volatile WireQueue incoming;
+    private static final java.util.concurrent.ExecutorService readerPool =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(null, r, "BloodWire", 8L << 20));
+
+    private WireQueue inbox(Handler owner) {
+        return new WireQueue() {
+            @Override void post(Runnable r) { owner.post(r); }
+            @Override void parse(Runnable r) { readerPool.execute(r); }
+            @Override long prepare(byte[] data) { return prepareLine(data); }
+            @Override boolean lend(long id) { return worker == owner && token != 0 && lendOlder(token, id); }
+            @Override void readOlder(long id) { parseOlder(id); }
+            @Override void discard(long id) { discardLine(id); }
+            @Override boolean moving() {
+                return worker == owner && visible && ready && (fingerDown || velocity != null || !fling.isFinished());
+            }
+            @Override void request() {
+                main.post(() -> {
+                    if (worker != owner) return;
+                    if (visible && ready) requestFrame();
+                    else owner.post(this::afterFrame);
+                });
+            }
+            @Override void deliver(int code, byte[] data, long id) {
+                if (worker != owner || token == 0) {
+                    if (id != 0) discardLine(id);
+                    return;
+                }
+                if (code == 2) scroll.line(data);
+                if (id != 0) {
+                    data = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(id).array();
+                    code = 112;
+                }
+                dispatch(owner, 265, 0, code, 0, System.nanoTime(), data);
+            }
+        };
+    }
+
     /** Test ownership on the app thread, in order with opens and drops. */
     public boolean postEvent(int code, byte[] data, java.util.function.BooleanSupplier current) {
         Handler owner = worker;
-        if (owner == null) return false;
-        long ns = System.nanoTime();
+        WireQueue q = incoming;
+        if (owner == null || q == null) return false;
         byte[] copy = data == null ? null : data.clone();
+        // Keep connection changes, progress and liveness checks in wire order.
+        // Local events (including startup fonts and leaving) must not wait for a read.
+        if (code <= 5 || code == 11 || code == 100) return q.offer(code, copy, current);
         return owner.post(() -> {
-            if (worker == owner && token != 0 && current.getAsBoolean()) dispatch(owner, 265, 0, code, 0, ns, copy);
+            if (worker == owner && token != 0 && current.getAsBoolean())
+                dispatch(owner, 265, 0, code, 0, System.nanoTime(), copy);
         });
     }
 
@@ -625,7 +679,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     // Vote only on our UI surface. Films keep their own cadence. A held
     // finger keeps its vote even when it pauses between moves.
-    private boolean fingerDown, voted;
+    private volatile boolean fingerDown;
+    private boolean voted;
     private final Runnable idleRate = () -> vote(false);
 
     private void vote(boolean active) {
@@ -695,6 +750,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void drawFrame(long ns) {
         scheduled = false;
         if (!visible || !ready) return;
+        if (getDisplay() != null && (voted || fingerDown)) scroll.refresh(getDisplay());
         if (inFlight) {
             lateVsync = ns;
             scheduled = true;
@@ -715,10 +771,14 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         boolean[] live = surfaceLive;
         Handler owner = worker;
         owner.post(() -> {
+            scroll.begin(ns, !fling.isFinished());
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
             int flags = visible && ready && configured ? tick(ns, live) : 0;
+            WireQueue q = incoming;
+            if (q != null && owner == worker) q.afterFrame();
             if ((flags & (1 << 28)) != 0) {
+                scroll.end(token, true);
                 String why = windowIssue(token);
                 main.post(() -> {
                     if (worker != owner) return;
@@ -734,6 +794,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             byte[] tree = reader.enabled && visible && ready ? readerState(token) : null;
             byte[] state = (flags & 2) != 0 ? editorState(token) : null;
             android.graphics.Typeface font = state == null ? null : typeface(token, state[68] & 255);
+            scroll.end(token, velocity == null && !moving);
             post(() -> {
                 if (worker != owner) return;
                 if (visible && ready && surfaceLive == live) {
@@ -767,10 +828,15 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private void stopTouch() {
         long ns = System.nanoTime();
-        if (worker != null) worker.post(() -> cancelTouch(ns));
+        WireQueue q = incoming;
+        if (worker != null) worker.post(() -> {
+            cancelTouch(ns);
+            if (q != null) q.afterFrame();
+        });
     }
 
     private void cancelTouch(long ns) {
+        scroll.finish();
         if (!fling.isFinished()) {
             fling.cancel();
             send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
@@ -972,6 +1038,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             cancelTouch(ns);
             x = e.getX();
             y = e.getY();
+            scroll.down(ns);
             downAt = e.getEventTime();
             fromX = x;
             fromY = y;
@@ -1021,6 +1088,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 }
                 send(SCROLL, PRECISE | (scrolling ? CHANGED : BEGAN) << 16,
                         dp(e.getX()) - dp(x), dp(e.getY()) - dp(y), ns, null);
+                scroll.move(ns, e.getY() - fromY, e.getX() - fromX);
                 scrolling = true;
                 x = e.getX();
                 y = e.getY();

@@ -1,7 +1,7 @@
 /// A Bot's folder made for each test in a temporary one, with git's own history in it.
 namespace daemon_tests
 
-bundle DocsTest = { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, daemon.Native }
+bundle DocsTest = { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, daemon.Native, daemon.OnDisk }
 
 fn a_shelf(name: str) -> daemon.bots.Shelf needs { DocsTest } {
     let root = daemon.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "bots-docs-${name}")
@@ -19,7 +19,7 @@ fn put_doc(s: daemon.bots.Shelf, name: str, text: str) needs { DocsTest } { try 
 fn doc_now(s: daemon.bots.Shelf, name: str) -> str needs { DocsTest } { (try { daemon.bots.text_in("${s.folder}/docs/${name}")? } catch { _ => .None }) ?? "!none" }
 
 test "a page is written, listed, read and kept in its history" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("write")
     assert docs_said(mut s, r#"{"session":"b1","action":"write","path":"Plan.md","text":"one"}"#) == r#"{"op":"bot_docs","path":"Plan.md","text":"one","session":"b1"}"#
     assert s.stamp != "" && daemon.is_dir("${s.folder}/.git")
@@ -33,7 +33,7 @@ test "a page is written, listed, read and kept in its history" {
 }
 
 test "a page gone refuses a stale edit; one with no base still writes" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("stale")
     let _ = docs_said(mut s, r#"{"action":"list"}"#)
     assert docs_said(mut s, r#"{"action":"write","path":"Plan.md","was":"original","text":"mine"}"#) == "!the Bot document changed since it was read"
@@ -45,7 +45,7 @@ test "a page gone refuses a stale edit; one with no base still writes" {
 }
 
 test "writes merge independent lines and refuse competing ones" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("merge")
     let _ = docs_said(mut s, r#"{"action":"list"}"#)
     for page in ["Home.md", "Plan.md"] {
@@ -59,7 +59,7 @@ test "writes merge independent lines and refuse competing ones" {
 }
 
 test "a Bot's changes are shown, taken and turned down" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("review")
     let _ = docs_said(mut s, r#"{"action":"list","review":true}"#)
     put_doc(s, "New.md", "new")
@@ -82,7 +82,7 @@ test "a Bot's changes are shown, taken and turned down" {
 }
 
 test "an old memory is folded into Home" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("fold")
     try { let _ = daemon.write_whole("${s.folder}/memory.md", "likes tea\n", 0, true)? } catch { _ => {} }
     put_doc(s, "Home.md", "Home\n")
@@ -97,7 +97,7 @@ fn memory_said(mut s: daemon.bots.Shelf, json: str) -> str needs { DocsTest } {
 }
 
 test "a memory's written only over what was read" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("memory")
     let first = memory_said(mut s, r#"{"session":"b1"}"#)
     assert daemon.text_at(daemon.cursor(first), "op") == "memory" && daemon.raw_at(daemon.cursor(first), "seen") == "\"\""
@@ -115,7 +115,7 @@ fn marked_said(mut s: daemon.bots.Shelf, json: str) -> str needs { DocsTest } {
 }
 
 test "bookmarks go on the Bot's page, the person's own" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("marks")
     let _ = marked_said(mut s, r#"{"quote":"Spacing halves the time.","note":"Check.","source_label":"A chat","source_link":"chat:3bd7"}"#)
     let second = marked_said(mut s, r#"{"title":" Second  one","quote":"b"}"#)
@@ -128,7 +128,7 @@ test "bookmarks go on the Bot's page, the person's own" {
 }
 
 test "a Bookmarks page the Bot made stays its to be accepted" {
-    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
     let s = a_shelf("botmarks")
     let _ = docs_said(mut s, r#"{"action":"list","review":true}"#)
     put_doc(s, "Bookmarks.md", "# Bookmarks\n\nThe Bot's.\n")

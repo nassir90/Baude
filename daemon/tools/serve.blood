@@ -5,7 +5,7 @@
 namespace daemon.tools
 
 /// What a tool's call may use: nothing of the host's own.
-pub bundle Hands = { daemon.Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.os.Libc }
+pub bundle Hands = { daemon.Native, daemon.OnDisk, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.os.Libc }
 
 /// Why a call failed, as its agent reads it.
 @derive(Show) pub struct Fail { pub text: str }

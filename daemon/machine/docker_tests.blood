@@ -54,7 +54,7 @@ test "why Docker can't be asked, and what starts it" {
 test "an object as YAML" { assert yaml_of(r#"[{"Id":"x","Config":{"Env":["A=1","B: 2"],"Labels":{},"Cmd":null,"Tty":false,"Port":8080,"Empty":[],"Word":"yes","Num":"1.5e3","Nested":[{"a":[1,{"b":"c d"}]},[]]}}]"#) == "- Id: x\n  Config:\n    Env:\n      - \"A=1\"\n      - \"B: 2\"\n    Labels: {}\n    Cmd: null\n    Tty: false\n    Port: 8080\n    Empty: []\n    Word: \"yes\"\n    Num: \"1.5e3\"\n    Nested:\n      - a:\n          - 1\n          - b: c d\n      - []\n" }
 
 test "a command's words and how it ended" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         assert command_ran(["/bin/echo", "hi"], 5.0) == ("hi\n", 0)
         assert command_ran(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], 0.0) == ("out\nerr\n", 3)
         assert command_ran(["/nonexistent/x"], 0.0) == ("No such file or directory (os error 2): /nonexistent/x", 127)

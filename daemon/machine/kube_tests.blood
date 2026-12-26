@@ -96,7 +96,7 @@ test "Home's totals: what's asked for, used and to be had, by namespace and by n
 test "a watch's events are put in its list" {
     let (events, rest) = watch_events(WATCHED)
     assert events.len() == 7 && rest == r#"{"type":"ADDED","object":{"metadata":{"na"#
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let l = KubeWatch { page: KubePage { title: "Pods", resource: "pods" } }
         let k = KubeKept {}
         assert watched_rows(mut l, WATCHED, .None, mut k) != "" && l.rest == rest && l.seen == 7

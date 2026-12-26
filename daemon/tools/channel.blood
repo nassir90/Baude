@@ -24,19 +24,19 @@ pub linear struct Channel {
 }
 
 /// Refuses a socket that isn't this person's alone.
-fn own_socket(path: str) needs { std.sys.Fs, daemon.Native } fails { Fail } {
+fn own_socket(path: str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { Fail } {
     let slash = path.len
     while slash > 0 && path.byte(slash - 1) != '/' { slash -= 1 }
     let dir = if slash == 0 { "." } else if slash == 1 { "/" } else { path[0..slash - 1].clone() }
     let folder = try { std.sys.Fs.stat(dir)? } catch { e => fail Fail { text: daemon.os_text(e, dir) } }
     let socket = try { std.sys.Fs.stat(path)? } catch { e => fail Fail { text: daemon.os_text(e, path) } }
     let mine = daemon.Native.uid().to_i64()
-    if !(folder.kind is .Dir) || daemon.Native.owner(daemon.c(dir)) != mine || daemon.Native.owner(daemon.c(path)) != mine || folder.mode & 0o022 != 0 || socket.mode & 0o170000 != 0o140000 {
+    if !(folder.kind is .Dir) || daemon.OnDisk.owner(daemon.c(dir)) != mine || daemon.OnDisk.owner(daemon.c(path)) != mine || folder.mode & 0o022 != 0 || socket.mode & 0o170000 != 0o140000 {
         fail Fail { text: "$path isn't this user's own: not connected to" }
     }
 }
 
-fn connect(path: str) -> Channel needs { std.sys.Fs, daemon.Native, std.sys.Poll, std.sys.Net, std.os.Libc } fails { Fail } {
+fn connect(path: str) -> Channel needs { std.sys.Fs, daemon.Native, daemon.OnDisk, std.sys.Poll, std.sys.Net, std.os.Libc } fails { Fail } {
     own_socket(path)?
     let fd = try { std.os.unix_connect(path)? } catch { std.os.Errno { code } => fail Fail { text: "${daemon.why(code)} (os error $code)" } }
     let poll = try {

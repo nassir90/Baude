@@ -30,7 +30,7 @@ test "only the word serve serves" {
 }
 
 test "a build that isn't installed is kept off the places a host has by itself" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = daemon.real("${dir.path()}")

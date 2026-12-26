@@ -60,8 +60,9 @@ own)`; a file that's all such says it at its top, `/// Untyped: …`.
 
 **No files on the loop.** The disk may take seconds. What's read is a job (or kept in memory once read), but for what's read before
 the host serves: `Here` has no `std.sys.Fs`, so the compiler refuses a file on the loop; `Starting` has it for a part's `start`, and
-`Away` for a job. (What `Native` still does there: a program's start, with its folder and its lines' file, and a
-look at its own socket's file. That's next.) `test/host.py stuck` holds a file up and times `hello`. A write is `h.keep(path, text)`, or `h.put(…)`
+`Away` for a job. The host's own C calls that go to the disk are `OnDisk`, which `Here` hasn't
+either; a program is started, and a socket's file made, by one of four threads (loop.blood `Beginning`), and what's asked of it
+meanwhile (a signal, a size, its input) waits for it. `test/host.py stuck` holds a file up and times `hello`. A write is `h.keep(path, text)`, or `h.put(…)`
 for the other kinds (daemon/disk.blood): one thread does them, in order. What a reply promises to be kept is `h.must_put(…,
 refusal)`: the reply goes once it's on the disk, or says the refusal, and the part's `unkept` puts back what it had.
 

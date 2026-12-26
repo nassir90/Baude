@@ -18,7 +18,7 @@ test "a page with a description in its header is a skill, the pages under it its
 }
 
 test "skills are written out, taken away again, and what isn't Shared's is left" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -35,7 +35,7 @@ test "skills are written out, taken away again, and what isn't Shared's is left"
 }
 
 test "this host's own pages are every agent's to be told, as they're written" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"

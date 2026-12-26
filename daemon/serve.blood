@@ -8,7 +8,7 @@ pub struct Unservable { pub why: str }
 const BINS: [str; 7] = ["~/.local/bin", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin", "/snap/bin"]
 
 /// This process's PATH with those of them that are there last. Before any thread's begun.
-fn widen_path() needs { std.sys.Fs, std.sys.Env, Native } {
+fn widen_path() needs { std.sys.Fs, std.sys.Env, Native, OnDisk } {
     let have: Vec<str> = []
     for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") { if p != "" { have.push(p.clone()) } }
     let n = have.len()
@@ -20,7 +20,7 @@ fn widen_path() needs { std.sys.Fs, std.sys.Env, Native } {
 }
 
 /// The data folder's lock, held till this process ends: a host that's ending is waited for.
-fn lock_of(dir: str, host: str) needs { std.sys.Fs, std.sys.Clock, Native } fails { Unservable } {
+fn lock_of(dir: str, host: str) needs { std.sys.Fs, std.sys.Clock, Native, OnDisk } fails { Unservable } {
     try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail Unservable { why: os_text(e, dir) } }
     let name: str = ""
     for i in 0..host.len {
@@ -33,7 +33,7 @@ fn lock_of(dir: str, host: str) needs { std.sys.Fs, std.sys.Clock, Native } fail
     let stopping = join(dir, ".stopping")
     let left = if is_file(stopping) { (GRACE_S + 10) * 1000 } else { 500 }
     loop {
-        let fd = Native.lock(c(path).view_of(), c("${Native.pid()}").view_of())
+        let fd = OnDisk.lock(c(path).view_of(), c("${Native.pid()}").view_of())
         if fd >= 0 { break }
         if fd != Native.again() { fail Unservable { why: "${why(fd)} (os error ${0 - fd})" } }
         if left < 50 { fail Unservable { why: "a host process is running here already ($dir)" } }
@@ -77,17 +77,17 @@ fn git_says(checkout: str, args: Vec<str>) -> str needs { std.sys.Process, std.s
 }
 
 /// The program an update put in its place, or this one again, with the same arguments. It comes back only if it couldn't be.
-pub fn start_again(exe: str, args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, Native } {
+pub fn start_again(exe: str, args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, Native, OnDisk } {
     let all: Vec<u8> = []
     put(mut all, exe)
     for a in args { put(mut all, a) }
     let env: Vec<u8> = []
     for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
-    std.sys.Stdio.eprintln("baude-headless: couldn't start again: ${why(Native.become(all.view_of(), env.view_of()))}")
+    std.sys.Stdio.eprintln("baude-headless: couldn't start again: ${why(OnDisk.become(all.view_of(), env.view_of()))}")
 }
 
 /// Runs the host till it's told to end: whether it's to be started again.
-pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks, Native } fails { Unservable } {
+pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk } fails { Unservable } {
     let host = hostname()
     let h = Host { host, exe: exe.clone(), args: args.clone(), dir: real(options.state), home: home(), pid: Native.pid().to_i64(), options: move options }
     lock_of(h.dir, h.host)?

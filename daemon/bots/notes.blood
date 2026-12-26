@@ -207,7 +207,7 @@ fn notes_seen(mut h: daemon.Host, got: NotesSeen) {
 
 // ---- off the loop
 
-pub fn notes_look(l: NotesLook) -> NotesSeen needs { std.sys.Fs, daemon.Native } {
+pub fn notes_look(l: NotesLook) -> NotesSeen needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let key = docs_key(l.docs)
     let written = "${written_at("${l.dir}/records.json")} $key"
     if written == l.was { return NotesSeen {} }

@@ -17,7 +17,7 @@ fn item_of(items: str, name: str) -> str {
 fn work_out(mut h: daemon.Host) needs { daemon.Here, daemon.Away } { for _ in 0..20 { if h.todo.len() == 0 { return }; work_off(mut h) } }
 
 test "a folder's names: files, branches, what its manifests, charts and overlays define" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = Shop { dir: daemon.real(folder("names")) }
         let _ = s.git(["init", "-q", "-b", "main"])
         std.sys.Fs.make_dir_all("${s.dir}/chart/templates")?
@@ -48,7 +48,7 @@ test "a folder's names: files, branches, what its manifests, charts and overlays
 }
 
 test "the contexts of a kubeconfig, what made their clusters, and what runs in a local one" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = daemon.real(folder("clusters"))
         std.sys.Fs.write_atomic("$dir/config", "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n  name: k3d-dev\n- cluster:\n    server: https://AB.gr7.eu-west-1.eks.amazonaws.com\n  name: arn:aws:eks:eu-west-1:000000000000:cluster/prod\ncontexts:\n- context:\n    cluster: k3d-dev\n  name: k3d-dev\ncurrent-context: k3d-dev\n")?
         std.sys.Fs.write_atomic("$dir/kubectl", "#!/bin/sh\ncase \"$$*\" in\n*deployments*) echo '{\"items\":[{\"metadata\":{\"name\":\"web\",\"namespace\":\"shop\"}}]}';;\n*) echo '{}';;\nesac\n")?
@@ -71,7 +71,7 @@ test "the contexts of a kubeconfig, what made their clusters, and what runs in a
 }
 
 test "the catalogue asked for: only a chat's folder, one that waits, and GitHub's list with it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = Shop { dir: daemon.real(folder("asked")) }
         let _ = s.git(["init", "-q", "-b", "main"])
         let _ = s.git(["remote", "add", "origin", "https://github.com/o/r.git"])

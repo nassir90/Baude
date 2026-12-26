@@ -45,7 +45,7 @@ fn read_of(mut h: daemon.Host, line: str) -> str needs { daemon.Here, daemon.Awa
 }
 
 test "a folder's entries, folders first, what git ignores said" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = Shop { dir: folder("list") }
         let _ = s.git(["init", "-q"])
         s.write("b.txt", "12345")
@@ -70,7 +70,7 @@ test "a folder's entries, folders first, what git ignores said" {
 }
 
 test "a file's pieces, in a chat's folder or linked by it, and nowhere else" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let at = folder("read")
         std.sys.Fs.make_dir_all("$at/in")?
         std.sys.Fs.write_atomic("$at/in/a.txt", "hello world")?
@@ -114,7 +114,7 @@ test "a folder of a chat listed only is read, but never the whole disk or home b
 }
 
 test "git's log, card, diff and page" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = shop("replies")
         let h = host_in(s.dir)
         let head = s.git(["rev-parse", "HEAD"])
@@ -144,7 +144,7 @@ test "git's log, card, diff and page" {
 }
 
 test "GitHub's pull requests, asked of a stand-in gh" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let s = shop("pulls")
         let _ = s.git(["remote", "add", "origin", "git@github.com:example/shop.git"])
         let at = stand_in("ghpulls", "case \"$$1 $$2\" in\n'auth status') exit 0;;\n'api user') echo '{\"login\": \"ada\"}';;\n'pr list') echo '[{\"number\": 4, \"title\": \"T\", \"state\": \"OPEN\", \"isDraft\": true, \"headRefName\": \"topic\", \"url\": \"u\"}]';;\n'pr view') echo 'GraphQL: Could not resolve to a PullRequest' >&2; exit 1;;\n*) echo '[]';;\nesac")

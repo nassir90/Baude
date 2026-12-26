@@ -227,21 +227,28 @@ failed:
     _exit(127);
 }
 
+static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
+
 // Starts a program: its pid, and our ends of its pipes (-1 for one it hasn't; a terminal's one is *in and *out).
 // A secret is what it reads from its descriptor 3. A second folder after the first in `cwd` is where it is when the first can't be.
 int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, size_t envs_len, const char *cwd, size_t cwd_len, const char *file, size_t file_len,
                    const uint8_t *secret, size_t secret_len, int32_t flags, uint32_t rows, uint32_t cols, int32_t *in, int32_t *out, int32_t *e) {
     (void)file_len;
-    int i[2] = {-1, -1}, o[2] = {-1, -1}, x[2] = {-1, -1}, s[2] = {-1, -1}, say[2] = {-1, -1}, master = -1, once = -1, why = 0, pid = -1;
+    int i[2] = {-1, -1}, o[2] = {-1, -1}, x[2] = {-1, -1}, s[2] = {-1, -1}, say[2] = {-1, -1}, master = -1, once = -1, why = 0, pid = -1, held = 0;
     char tty[128] = "";
     *in = *out = *e = -1;
+    // (a disk may hold this up, and the lock isn't held meanwhile)
+    if (flags & ERR_FILE && !(flags & TERMINAL)) x[1] = open(file, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     char **argv = strings(args, args_len), **env = strings(envs, envs_len), **at = 0;
     if (!argv || !env || !argv[0]) { why = argv && env ? EINVAL : ENOMEM; goto done; }
     if (!(at = places(argv[0], env))) { why = ENOMEM; goto done; }
+    // (several threads start programs: none's forked between another's descriptor and its close-on-exec)
+    pthread_mutex_lock(&starting);
+    held = 1;
     if (pipe_of(say)) goto failed;
     if (flags & TERMINAL) {
         struct winsize size = {.ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols};
-        if ((master = posix_openpt(O_RDWR | O_NOCTTY)) < 0 || grantpt(master) || unlockpt(master)) goto failed;
+        if ((master = posix_openpt(O_RDWR | O_NOCTTY)) < 0 || fcntl(master, F_SETFD, FD_CLOEXEC) || grantpt(master) || unlockpt(master)) goto failed;
         const char *name = ptsname(master);
         if (!name || strlen(name) >= sizeof tty) goto failed;
         strcpy(tty, name);
@@ -255,7 +262,7 @@ int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, si
     } else {
         if ((flags & INPUT) && pipe_of(i)) goto failed;
         if (pipe_of(o)) goto failed;
-        if (flags & ERR_FILE) x[1] = open(file, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (flags & ERR_FILE) {}
         else if (flags & ERR_MERGED) x[1] = fcntl(o[1], F_DUPFD_CLOEXEC, 3);
         else if (!(flags & ERR_DROP) && pipe_of(x)) goto failed;
     }
@@ -267,7 +274,8 @@ int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, si
     }
     pid = fork();
     if (pid < 0) goto failed;
-    if (!pid) child(argv, env, at, cwd, strlen(cwd) + 1 < cwd_len ? cwd + strlen(cwd) + 1 : 0, flags, i[0], o[1], x[1], s[0], tty, say[1]);
+    if (pid) { pthread_mutex_unlock(&starting); held = 0; }
+    else child(argv, env, at, cwd, strlen(cwd) + 1 < cwd_len ? cwd + strlen(cwd) + 1 : 0, flags, i[0], o[1], x[1], s[0], tty, say[1]);
     // (its group here too: a signal to it now mustn't miss)
     if (!(flags & (NEW_SESSION | TERMINAL))) setpgid(pid, pid);
     shut(&say[1]);
@@ -288,6 +296,7 @@ int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, si
 failed:
     why = errno ? errno : EIO;
 done:
+    if (held) pthread_mutex_unlock(&starting);
     shut(&i[0]); shut(&i[1]); shut(&o[0]); shut(&o[1]); shut(&x[0]); shut(&x[1]); shut(&s[0]); shut(&s[1]); shut(&say[0]); shut(&say[1]);
     shut(&master); shut(&once);
     free(argv); free(env); free(at);

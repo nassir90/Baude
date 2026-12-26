@@ -144,6 +144,7 @@ fn widths(mut s: views.Model, i: u64) {
     let to = std.num.min<u64>(s.seats[i].sidebar.widths.len(), row_at(s.seats[i].sidebar.tops, s.seats[i].sidebar.drawn + std.num.max<f32>(s.seats[i].sidebar.at.h, 200.0) + OVER) + 1)
     for k in from..to {
         if s.seats[i].sidebar.widths[k] >= 0.0 { continue }
+        if is_row(s.seats[i].sidebar.rows[k]) || s.seats[i].sidebar.rows[k].kind is .Group { s.seats[i].sidebar.measured += 1 }
         let r = s.seats[i].sidebar.rows[k]
         if r.kind is .Group {
             s.seats[i].sidebar.widths[k] = s.side.wide(r.title, kit.TEXT * 0.85, look.SANS_BOLD)

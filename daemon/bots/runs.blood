@@ -40,6 +40,17 @@ pub struct Held {
     late: bool = false
     kill_at: u64 = 0
     warned: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    /// Who asked for it while its script was being started: told once its process is known.
+    early: Vec<Early> = []
+}
+
+struct Early { who: daemon.Who, pictures: bool }
+
+/// Whoever asked for a run as its script was being started, told now.
+fn tell_early(mut h: daemon.Host, chat: str, run: str, early: Vec<Early>) needs { daemon.Here } {
+    for e in early {
+        if store_at(mut h, chat) is .Some(s) { show_run(mut h, e.who, chat, s, run, e.pictures) } else { h.fail(e.who, words.host_errors.no_run()) }
+    }
 }
 
 /// A run's log as it's being written: what isn't in its file yet, how long that is, its last lines.
@@ -92,6 +103,7 @@ pub fn unkept(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     if p.run != "" {
         if h.bots.tasks.held(p.run) is .Some(g) {
             let child = h.bots.tasks.going[g].child
+            for e in h.bots.tasks.going[g].early.clone() { h.fail(e.who, words.host_errors.no_run()) }
             let _ = h.bots.tasks.going.try_remove(g)
             h.cancel(.Bots, "run ${p.run}")
             if child != 0 { h.kill(child) }
@@ -355,6 +367,9 @@ fn run_said(mut h: daemon.Host, run: str, id: u64, move ev: daemon.Ev) needs { d
             h.bots.tasks.going[g].pid = pid
             if run_of(h, chat, run) is .Some(was) { let r = was; r.pid = .Some(pid); r.pgid = .Some(pid); keep_run(mut h, chat, r) }
             if h.bots.tasks.going[g].stop != "" { end_script(mut h, g) }
+            let early = h.bots.tasks.going[g].early.clone()
+            h.bots.tasks.going[g].early = []
+            tell_early(mut h, chat, run, early)
         }
         .Failed { why } => run_ended(mut h, run, .None, "${why}: ${daemon.quoted(if h.bots.tasks.going[g].task.runtime == "shell" { "/bin/sh" } else { python_of(h) })}"),
         .Line { text } => run_line(mut h, run, LogLine { kind: "out", text }),
@@ -387,7 +402,7 @@ fn run_ended(mut h: daemon.Host, run: str, code: Option<i64>, error: str) needs 
     let _ = h.bots.tasks.going.try_remove(g)
     h.cancel(.Bots, "run ${run}")
     for k in h.bots.tasks.polled.keys_cloned() { if k.starts_with("${chat} ") { let _ = h.bots.tasks.polled.remove(k) } }
-    let .Some(s) = store_at(mut h, chat) else { run_over(mut h, run); h.changed(); return }
+    let .Some(s) = store_at(mut h, chat) else { run_over(mut h, run); tell_early(mut h, chat, run, was.early); h.changed(); return }
     let secrets = masks(h.bots.tasks.stores[s], run)
     let r = h.bots.tasks.stores[s].runs.get_cloned(run) ?? KeptRun { id: run.clone(), task: t.id.clone() }
     let bot = t.runtime == "bot"
@@ -403,6 +418,7 @@ fn run_ended(mut h: daemon.Host, run: str, code: Option<i64>, error: str) needs 
     if was.stopped_on is .Some(_) { r.stopped_on = was.stopped_on.clone() }
     put_run(mut h, s, r)
     run_over(mut h, run)
+    tell_early(mut h, chat, run, was.early)
     std.sys.Stdio.eprintln("baude-server: task ${daemon.quoted(t.name)} of ${chat}: ${r.status}${if error == "" { "" } else { " (${why})" }}")
     h.changed()
     if hand {

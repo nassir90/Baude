@@ -56,9 +56,9 @@ fn look_now(mut s: views.Model) {
 }
 
 /// A number that changes with anything a chat's rows are made of.
-fn mark(s: views.Model, seat: Seat, h: f32) -> u64 {
+fn mark(s: views.Model, seat: Seat, h: f32, previous: bool = false) -> u64 {
     let m = mixed(s.app.listings, s.app.outbox.kept)
-    if s.app.talk_at(seat.host, seat.chat) is .Some(t) { m = mixed(m, s.app.talks[t].turn + 1) }
+    if s.app.talk_at(seat.host, seat.chat) is .Some(t) { m = mixed(m, (if previous { seat.matched_turn } else { s.app.talks[t].turn }) + 1) }
     m = mixed(m, s.areas.chat.turn)
     if login_of(s, seat.host, seat.chat).0 is .Some(k) { m = mixed(m, login_mark(k)) }
     m = mixed(m, views.inbox.turn(s))
@@ -300,6 +300,17 @@ fn sealed(x: Around) -> u64 {
     m
 }
 
+/// The one live text block got longer. It was already visible as a row,
+/// so extending it cannot change grouping or make a blank block appear.
+/// Compare every other input to the list against this seat's own last turn.
+fn extended(s: views.Model, seat: Seat, t: client.Chatting, h: f32) -> bool {
+    if seat.matched_turn >= t.turn || t.turn - seat.matched_turn > t.extensions { return false }
+    if seat.cells.is_empty() || t.talk.stream.len() != 1 || !seat.folding.is_empty() { return false }
+    let c = seat.cells[seat.cells.len() - 1]
+    if c.key != t.talk.next_key() || !(c.kind is .Reply | .Thinking) { return false }
+    seat.mark == mark(s, seat, h, true)
+}
+
 /// Its rows made level with what's known now, and laid for the room there is. True when what's drawn isn't right any more.
 fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     let i = s.seat(at)
@@ -313,8 +324,18 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     let now = mark(s, s.seats[i].chat, room.h)
     let changed = false
     let talk = s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat)
-    if s.seats[i].chat.mark != now {
+    if s.seats[i].chat.mark != now && talk is .Some(k) && extended(s, s.seats[i].chat, s.app.talks[k], room.h) {
+        let n = s.seats[i].chat.cells.len() - 1
+        let rev = s.app.talks[k].talk.stream[0].rev
+        s.seats[i].chat.cells[n].stamp = mixed(mixed(rev, bit(s.seats[i].chat.cells[n].open)), 0)
+        s.seats[i].chat.cells[n].made = 0
+        s.seats[i].chat.page.changed(n)
         s.seats[i].chat.mark = now
+        s.seats[i].chat.matched_turn = s.app.talks[k].turn
+        changed = true
+    } else if s.seats[i].chat.mark != now {
+        s.seats[i].chat.mark = now
+        s.seats[i].chat.matched_turn = if talk is .Some(k) { s.app.talks[k].turn } else { 0 }
         let x = gather(mut s, at, room.h)
         x.seal = sealed(x)
         let want = if talk is .Some(t) { listed(s.app.talks[t].talk, s.app.hidden_from(s.seats[i].chat.host, s.seats[i].chat.chat), s.seats[i].chat, x, tail_of(x)) } else { tail_of(x) }

@@ -165,7 +165,7 @@ priv fn write_title(mut h: daemon.Host, id: str, who: daemon.Who, title: str, by
 }
 
 /// Whether the title's in its transcript, its size then, and why it couldn't be put there.
-fn put_title(to: ToScan, line: str) -> (Option<u64>, str) needs { std.sys.Fs, daemon.Native } {
+fn put_title(to: ToScan, line: str) -> (Option<u64>, str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let .Some(path) = to.finder.find() else { return (.None, "") }
     if line != "" {
         try { daemon.add_text(path, line)? } catch { e => return (.None, daemon.os_text(e, path)) }

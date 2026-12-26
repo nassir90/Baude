@@ -31,7 +31,7 @@ test "stop_on is kept as given, each once, or refused" {
 }
 
 test "a Bot's tasks and runs are read back as they were kept, a run's old dry mark left out" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -72,7 +72,7 @@ fn script(mut h: daemon.Host, said: Vec<str>, code: i64) needs { daemon.Here, da
 }
 
 test "a task is set, shown with its script only when it's asked for, run, and its log read" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"
@@ -105,7 +105,7 @@ test "a task is set, shown with its script only when it's asked for, run, and it
 }
 
 test "a run's script is known by its token, its secrets masked, and stopped on a text it stops on" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = hosting("${dir.path()}", BOT)
@@ -130,7 +130,7 @@ test "a run's script is known by its token, its secrets masked, and stopped on a
 }
 
 test "a schedule that's come due runs its task, once, and isn't run while it's paused" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let h = hosting("${dir.path()}", BOT)
@@ -155,7 +155,7 @@ test "a schedule that's come due runs its task, once, and isn't run while it's p
 }
 
 test "a task of another operator's runs for them while they may, and is this host's own once its own user saves it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let d = "${dir.path()}"

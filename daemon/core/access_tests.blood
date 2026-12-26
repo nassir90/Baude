@@ -62,7 +62,7 @@ fn did(mut h: daemon.Host, tag: str, move w: daemon.Work) needs { daemon.Away } 
 fn has(line: str, part: str) needs { std.sys.Stdio } { if !line.contains(part) { std.sys.Stdio.eprintln("no $part\nin $line"); assert false } }
 
 test "a level is tried, given, kept, logged and undone" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -98,7 +98,7 @@ fn barred(path: str) needs { daemon.Away } fails { std.sys.IoError } {
 }
 
 test "a level that can't be kept was never given, and isn't in the log" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -116,7 +116,7 @@ test "a level that can't be kept was never given, and isn't in the log" {
 }
 
 test "of two changes to one level, the first failing leaves the second" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, sam) = hosting("${dir.path()}")
@@ -134,7 +134,7 @@ test "of two changes to one level, the first failing leaves the second" {
 }
 
 test "a chat's shared by whoever's it is, for that chat alone, and kept with it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -155,7 +155,7 @@ test "a chat's shared by whoever's it is, for that chat alone, and kept with it"
 }
 
 test "refused a chat somebody else started, it's told that a share would do; one there isn't is said to be gone" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, sam) = hosting("${dir.path()}")
@@ -171,7 +171,7 @@ test "refused a chat somebody else started, it's told that a share would do; one
 }
 
 test "rules that can't be read let nobody in, and are left as they are" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         for broken in ["{\"grants\": [{\"who\"", "[]", "null"] {
             let dir = std.r#test.TempDir.new()?
             defer dir.close_quiet()
@@ -188,7 +188,7 @@ test "rules that can't be read let nobody in, and are left as they are" {
 }
 
 test "an operator's made with a name, and changed where their key is" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -211,7 +211,7 @@ test "an operator's made with a name, and changed where their key is" {
 }
 
 test "who's at a chat is told to those who may read it" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, sam) = hosting("${dir.path()}")
@@ -241,7 +241,7 @@ fn running(mut h: daemon.Host, id: str) -> u64 {
 }
 
 test "an agent with less round it than it'd now get is stopped as its operator's level is lowered" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -264,7 +264,7 @@ test "an agent with less round it than it'd now get is stopped as its operator's
 }
 
 test "what's read is each reader's own, and the host's own user's till there's an operator is whoever may do it all's" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, sam) = hosting("${dir.path()}")
@@ -278,7 +278,7 @@ test "what's read is each reader's own, and the host's own user's till there's a
 }
 
 test "an older host's rules are made grants, none where they left nothing, and a machine that's gone holds no chat" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = "${dir.path()}"
@@ -308,7 +308,7 @@ test "an older host's rules are made grants, none where they left nothing, and a
 }
 
 test "what a restart waits for, and what this host is, are told only as far as somebody may see" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, sam) = hosting("${dir.path()}")
@@ -340,7 +340,7 @@ test "what a restart waits for, and what this host is, are told only as far as s
 }
 
 test "a chat changed as another window comes is told to those there already" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let (h, _sam) = hosting("${dir.path()}")

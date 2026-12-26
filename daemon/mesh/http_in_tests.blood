@@ -79,7 +79,7 @@ test "an answer's head keeps what a client goes by" {
 }
 
 test "the proxy drops a stalled reader before queuing more model bytes" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         let id = h.dial(.Mesh, "proxy", "", true)
         h.mesh.proxy.asks.push(AskOn { stream: id, at: .Rest, got: std.bytes.Bytes.new(), by: 100 })
@@ -93,7 +93,7 @@ test "the proxy drops a stalled reader before queuing more model bytes" {
 }
 
 test "a header over the limit is refused even when its end comes in the same read" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         let id = h.dial(.Mesh, "proxy", "", true)
         let got = bytes_of("GET / HTTP/1.1\r\nX: ${"x".repeat(ASK_HEAD_MAX)}\r\n\r\n")

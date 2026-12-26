@@ -1,0 +1,41 @@
+/// Called on the wire reader, without an app or window handle. Only this owned
+/// value crosses threads. A closed connection gives it back without delivery.
+namespace android
+
+@export("blood_prepare_line")
+pub fn prepare_line(data: [u8]) -> u64 {
+    if data.len() < 4 { return 0 }
+    let at = 4 + std.bytes.load_u32_le(data, 0).to_u64()
+    if at > data.len() { return 0 }
+    let host = std.text.from_utf8_lossy(data[4..at])
+    let p = client.prepare(host, data[at..data.len()])
+    match move std.hot.try_box_new_shared<client.Prepared>(move p) { .Ok(id) => id, .Err(_) => 0 }
+}
+
+@export("blood_discard_line")
+pub fn discard_line(id: u64) -> bool { std.hot.try_box_drop<client.Prepared>(id) }
+
+fn deliver(mut s: views.Model, data: [u8]) {
+    if data.len() != 8 { return }
+    if std.hot.try_box_into_inner<client.Prepared>(std.bytes.load_u64_le(data, 0)) is .Some(p) {
+        s.app.deliver(move p)
+        views.settle(mut s)
+    }
+}
+
+@export("blood_lend_older")
+pub fn lend_older(handle: u64, id: u64) -> bool {
+    let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return false }
+    defer { std.hot.box_put<Vec<App>>(handle, move owned) }
+    let .Some(p) = std.hot.try_box_take<client.Prepared>(id) else { return false }
+    defer { std.hot.box_put<client.Prepared>(id, move p) }
+    owned[0].model.app.lend_older(mut p)
+}
+
+@export("blood_parse_older")
+pub fn parse_older(id: u64) -> bool {
+    let .Some(p) = std.hot.try_box_take<client.Prepared>(id) else { return false }
+    p.parse_older()
+    std.hot.box_put<client.Prepared>(id, move p)
+    true
+}

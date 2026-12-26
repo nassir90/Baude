@@ -89,11 +89,11 @@ fn pi_serve(here: Where) -> str needs { Alone } {
     let server = here.mlx_server()
     if server.len == 0 { return "mlx_vlm.server isn't installed" }
     let free: u32 = 0
-    let probe = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), 0, mut free)
+    let probe = daemon.OnDisk.listen(daemon.c("127.0.0.1").view_of(), 0, mut free)
     if probe < 0 { return daemon.why(probe) }
     daemon.Native.close(probe)
     let bound: u32 = 0
-    let door = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), here.mlx_port().to_u32(), mut bound)
+    let door = daemon.OnDisk.listen(daemon.c("127.0.0.1").view_of(), here.mlx_port().to_u32(), mut bound)
     if door < 0 { return daemon.why(door) }
     try { std.sys.Fs.make_dir_all(daemon.join(here.pi_dir(), "logs"))? } catch { e => return daemon.os_text(e, "") }
     // (its input, a pipe from here, is read meanwhile and the server stopped when it closes: when this ends, however. sh

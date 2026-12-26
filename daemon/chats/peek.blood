@@ -130,7 +130,7 @@ pub fn lines_of(line: str) -> Option<str> {
 /// A program of this person's asked in one line at its socket, and what `take` makes of the first line it says that's any use:
 /// "" if it isn't there, or said none in that long.
 fn first_said(socket: str, ask: str, wait: u64, take: |str| -> Option<str>) -> str needs { daemon.Away } {
-    if !daemon.is_dir(daemon.parent(socket)) || daemon.Native.owner(daemon.c(daemon.parent(socket)).view_of()) != daemon.Native.uid().to_i64() { return "" }
+    if !daemon.is_dir(daemon.parent(socket)) || daemon.OnDisk.owner(daemon.c(daemon.parent(socket)).view_of()) != daemon.Native.uid().to_i64() { return "" }
     let end = std.sys.Clock.now() + wait
     let fd = try { std.sys.Unix.connect(socket)? } catch { _ => return "" }
     let said = try { listen_to(fd, ask, end, take)? } catch { _ => "" }

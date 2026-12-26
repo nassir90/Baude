@@ -45,7 +45,7 @@ pub fn pi_main(argv: Vec<str>) -> u8 needs { Alone } {
 
 /// Why this program mayn't run there, "" if it may: one that isn't installed keeps off this user's own pi folder and MLX's
 /// server, so it's given a data folder of its own, and a port where it's to use that server (`mlx`).
-fn pi_misplaced(exe: str, here: Where, mlx: bool) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+fn pi_misplaced(exe: str, here: Where, mlx: bool) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let own = daemon.own_home()
     if own != "" && exe != "" && daemon.under(daemon.real(exe), daemon.real(daemon.join(own, ".local/share/baude/daemon"))) { return "" }
     let how = "This build isn't installed: it runs only with a data folder (XDG_DATA_HOME) and a port for MLX's server (BAUDE_MLX_PORT) of its own"

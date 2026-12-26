@@ -29,6 +29,7 @@
 #endif
 
 #include "vulkan_android.h"
+#include "scroll.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -169,6 +170,8 @@ struct BloodAndroidRenderer {
     VkFormat swapchain_format, view_format;
     VkSurfaceTransformFlagBitsKHR pre_transform;
     VkExtent2D extent;
+    bool timing;
+    PFN_vkGetPastPresentationTimingGOOGLE past;
     bool has_mutable_swapchain, swapchain_dirty;
     bool surface_lost, surface_recreate_pending, device_lost, quad_cap_logged, text_disabled;
     VkSwapchainKHR swapchain;
@@ -471,7 +474,7 @@ static VkResult vk_create_surface(BloodAndroidRenderer *r) {
     return rc;
 }
 
-static bool vk_dev_check_exts(const BloodAndroidRenderer *r, VkPhysicalDevice pd, bool *out_mutable) {
+static bool vk_dev_check_exts(const BloodAndroidRenderer *r, VkPhysicalDevice pd, bool *out_mutable, bool *timing) {
     *out_mutable = false;
     uint32_t n = 0u;
     if (r->vk.EnumerateDeviceExtensionProperties(pd, NULL, &n, NULL) != VK_SUCCESS || n == 0u) return false;
@@ -480,6 +483,7 @@ static bool vk_dev_check_exts(const BloodAndroidRenderer *r, VkPhysicalDevice pd
     VkResult res = r->vk.EnumerateDeviceExtensionProperties(pd, NULL, &n, exts);
     bool found = (res == VK_SUCCESS || res == VK_INCOMPLETE) && vk_has_ext(exts, n, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     if (found) {
+        *timing = vk_has_ext(exts, n, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
         *out_mutable = vk_has_ext(exts, n, VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME) &&
                        vk_has_ext(exts, n, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
     }
@@ -506,8 +510,8 @@ static bool vk_pick_physical_device(BloodAndroidRenderer *r) {
                   : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 3
                   : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 2
                   : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER ? 1 : 0;
-        bool has_mut = false;
-        if (props.apiVersion < VK_API_VERSION_1_1 || score <= best_score || !vk_dev_check_exts(r, devs[i], &has_mut)) continue;
+        bool has_mut = false, timing = false;
+        if (props.apiVersion < VK_API_VERSION_1_1 || score <= best_score || !vk_dev_check_exts(r, devs[i], &has_mut, &timing)) continue;
         uint32_t qn = 0u;
         r->vk.GetPhysicalDeviceQueueFamilyProperties(devs[i], &qn, NULL);
         VkQueueFamilyProperties *qfs = vk_alloc_n(qn, sizeof(*qfs));
@@ -518,7 +522,7 @@ static bool vk_pick_physical_device(BloodAndroidRenderer *r) {
             if (qfs[qi].queueCount > 0u && (qfs[qi].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0u &&
                 r->vk.GetPhysicalDeviceSurfaceSupportKHR(devs[i], qi, r->surface, &sup) == VK_SUCCESS && sup == VK_TRUE) {
                 best_score = score; best_pd = devs[i]; best_qf = qi;
-                best_max_dim = props.limits.maxImageDimension2D; best_mutable = has_mut;
+                best_max_dim = props.limits.maxImageDimension2D; best_mutable = has_mut; r->timing = timing;
                 break;
             }
         }
@@ -1380,20 +1384,29 @@ static BloodAndroidRenderer *blood_vk_create(ANativeWindow *window, uint32_t w_p
     setup_issue = "The driver could not create the Vulkan graphics device, buffers or shader layout.";
 
     const float prio = 1.0f;
-    static const char *const k_dev_exts[3] = {
+    const char *k_dev_exts[4] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
         VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME,
         VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
     };
+    unsigned count = r->has_mutable_swapchain ? 3u : 1u;
+    if (r->timing) k_dev_exts[count++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
     const VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = r->queue_family, .queueCount = 1u, .pQueuePriorities = &prio };
-    const VkDeviceCreateInfo dci = {
+    VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1u, .pQueueCreateInfos = &qci,
-        .enabledExtensionCount = r->has_mutable_swapchain ? 3u : 1u, .ppEnabledExtensionNames = k_dev_exts,
+        .enabledExtensionCount = count, .ppEnabledExtensionNames = k_dev_exts,
     };
     const VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, sizeof(VkQuadPushConstants) };
     const VkPipelineLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &r->pixel_layout, .pushConstantRangeCount = 1u, .pPushConstantRanges = &pcr };
     VkDevice dev_tmp = VK_NULL_HANDLE;
-    if (r->vk.CreateDevice(r->phys_device, &dci, NULL, &dev_tmp) != VK_SUCCESS) goto fail;
+    if (r->vk.CreateDevice(r->phys_device, &dci, NULL, &dev_tmp) != VK_SUCCESS) {
+        if (!r->timing) goto fail;
+        r->timing = false;
+        dci.enabledExtensionCount--;
+        if (r->vk.CreateDevice(r->phys_device, &dci, NULL, &dev_tmp) != VK_SUCCESS) goto fail;
+    }
+    if (r->timing) r->past = (PFN_vkGetPastPresentationTimingGOOGLE)
+        r->vk.GetDeviceProcAddr(dev_tmp, "vkGetPastPresentationTimingGOOGLE");
     r->device = dev_tmp;
     if (!vk_load_device(r)) goto fail;
     r->vk.GetDeviceQueue(r->device, r->queue_family, 0u, &r->queue);
@@ -1536,6 +1549,19 @@ done:
     return ok;
 }
 
+int blood_vk_times(BloodAndroidRenderer *r, int64_t *pairs) {
+    if (!r->past || !r->swapchain || r->device_lost || r->surface_lost) return 0;
+    VkPastPresentationTimingGOOGLE past[16];
+    uint32_t n = 16;
+    VkResult result = r->past(r->device, r->swapchain, &n, past);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) return 0;
+    for (unsigned i = 0; i < n; i++) {
+        pairs[2*i] = past[i].presentID;
+        pairs[2*i+1] = past[i].actualPresentTime;
+    }
+    return n;
+}
+
 static uint64_t blood_vk_present(
     BloodAndroidRenderer *r, const QuadInst *q, uint32_t nq, const TriInst *tri, uint32_t nt,
     const IconRun *icons, uint32_t ni, const TextRun *runs, uint32_t nr, const uint8_t *bytes,
@@ -1563,7 +1589,9 @@ static uint64_t blood_vk_present(
         r->device_lost = true;
         return 0uLL;
     }
+    scroll_wait(-1);
     VkResult rc = r->vk.WaitForFences(r->device, 1u, &f->in_flight, VK_TRUE, UINT64_MAX);
+    scroll_wait(1);
     if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto drop; }
     if ((r->surface_lost || r->surface == VK_NULL_HANDLE || r->swapchain == VK_NULL_HANDLE || r->swapchain_dirty) &&
         !vk_recreate_swapchain(r)) goto drop;
@@ -1614,8 +1642,10 @@ static uint64_t blood_vk_present(
         if (!vk_reset_acquire_fence(r, f)) goto drop;
     }
     uint32_t img_idx = 0u;
+    scroll_wait(-1);
     VkResult acq = r->vk.AcquireNextImageKHR(
         r->device, r->swapchain, BLOOD_VK_ACQUIRE_TIMEOUT_NS, f->image_available, f->acquire_fence, &img_idx);
+    scroll_wait(1);
     if (acq == VK_TIMEOUT || acq == VK_NOT_READY) goto drop;
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         vk_note_err(r, acq);
@@ -1667,12 +1697,23 @@ static uint64_t blood_vk_present(
         goto drop;
     }
     if (r->text_pass != NULL && !r->text_disabled && tprep.has_upload) blood_vk_text_commit_submit(r->text_pass, true);
+    static _Thread_local uint32_t sequence;
+    VkPresentTimeGOOGLE stamp = { .presentID = ++sequence, .desiredPresentTime = 0 };
+    VkPresentTimesInfoGOOGLE times = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
+        .swapchainCount = 1, .pTimes = &stamp };
     const VkPresentInfoKHR pres_ci = {
+        .pNext = scroll_active && r->past ? &times : NULL,
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1u, .pWaitSemaphores = &r->render_finished[img_idx],
         .swapchainCount = 1u, .pSwapchains = &r->swapchain, .pImageIndices = &img_idx,
     };
+    scroll_wait(-1);
     VkResult pres = r->vk.QueuePresentKHR(r->queue, &pres_ci);
+    scroll_wait(1);
+    if (scroll_active && (pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR)) {
+        scroll_frame[6] = stamp.presentID;
+        scroll_frame[13] = r->past != NULL;
+    }
     r->frame_index = (r->frame_index + 1u) % BLOOD_VK_FRAMES;
     if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
         vk_note_err(r, pres);

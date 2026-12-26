@@ -14,7 +14,7 @@ test "a local model's chat started: pi-claude's flags, and apple-claude's" {
 }
 
 test "neither runs where a sandbox is demanded" {
-    provide { std.sys.Host, daemon.Native } {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let h = daemon.Host.blank()
         let held = LocalStart { program: "pi", model: "ollama/a", session: "s", within: .Workspace }
         let why = try { let _ = local_start(h, held, "")?; "" } catch { Refused { why } => why }

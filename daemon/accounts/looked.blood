@@ -19,7 +19,7 @@ pub struct Sights {
 
 pub struct Waiting { pub who: daemon.Who, pub line: str, pub login: bool }
 
-pub fn look_at(l: ToLook) -> Sights needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+pub fn look_at(l: ToLook) -> Sights needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let s = Sights { agy: daemon.codex.agy_exe(l.on.vars, l.on.home) }
     for key in ["claude", "codex", "antigravity"] { s.programs.insert(key.clone(), daemon.deps.program_info(l.on, key)) }
     if l.folder != "" {

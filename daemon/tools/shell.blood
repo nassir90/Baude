@@ -208,7 +208,7 @@ fn clear_shell(dir: str) needs { std.sys.Fs } { try { std.sys.Fs.remove_tree(dir
 fn sweep_shells() needs { daemon.Starting } {
     let agents = "${daemon.runtime_dir()}/agents"
     if agents.len + 24 >= 100 { agents = "/tmp/baude-${daemon.Native.uid()}/agents" }
-    if daemon.Native.owner(daemon.c(agents).view_of()) != daemon.Native.uid().to_i64() { return }
+    if daemon.OnDisk.owner(daemon.c(agents).view_of()) != daemon.Native.uid().to_i64() { return }
     for e in (try { std.sys.Fs.list(agents)? } catch { _ => [] }) {
         // (one whose host still answers at its socket isn't left over)
         let dir = "${agents}/${e.name}"

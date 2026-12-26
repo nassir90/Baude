@@ -3,6 +3,7 @@ import os, time
 
 import host
 from hosts.codex import _begun, _ends
+from hosts.feedback import _with_gh
 
 
 def _took(c, **m):
@@ -86,3 +87,39 @@ def read(t):
             before.rename(path)
     if not waited:
         t.bad.append(f"nothing waited for its file, so nothing's shown: {stuck}")
+
+
+def begun(t):
+    "a program that can't begin for a file that hangs holds up nobody, nor another's start; one stopped meanwhile never runs on"
+    _with_gh(t)
+    x, c = t.sides[1], t.conns[1]
+    item = next(i for i in c.ask({"op": "fixes", "what": "list"})["items"] if i["number"] == 11)
+    log = x.root / "data/baude/fixes/11/log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # (a round's own lines go to its log, opened as it's started: a pipe nobody reads holds that)
+    os.mkfifo(log)
+    try:
+        asks, other = host.Conn(x), host.Conn(x)
+        got = asks.ask({"op": "fixes", "what": "reply", "item": item, "text": "And the lamp"})
+        time.sleep(0.5)
+        slow = max(_took(other, op="hello")[0] for _ in range(40) if not time.sleep(0.03))
+        if slow >= 50:
+            t.bad.append(f"hello took {slow:.0f} ms while a start was stuck")
+        went = other.ask({"op": "start", "cwd": x.env["HOME"], "attach": True, "prompt": "Hello there"})
+        s = (went.get("session") or {}).get("id")
+        end, said = time.time() + 15, []
+        while time.time() < end and not any(m.get("msg", {}).get("type") == "result" for m in said):
+            said += other.told(0.2)
+        if not any(m.get("msg", {}).get("type") == "result" for m in said):
+            t.bad.append(f"another chat couldn't begin meanwhile: {went}")
+    finally:
+        fd = os.open(log, os.O_RDWR | os.O_NONBLOCK)
+    time.sleep(1)
+    try:
+        wrote = os.read(fd, 1 << 16)
+    except BlockingIOError:
+        wrote = b""
+    os.close(fd)
+    began = (log.parent / "fix.json").exists()
+    if not wrote and not began:
+        t.bad.append(f"it never began, so nothing's shown: {got}")

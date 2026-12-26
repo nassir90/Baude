@@ -461,9 +461,13 @@ pub fn upstream() -> Option<String> {
 
 /// A commit's short hash and when it was made (seconds since 1970), None outside a checkout.
 pub fn version(commit: Option<&str>) -> Option<(String, i64)> {
-    let made = git(&checkout(), &["log", "-1", "--format=%h%x1f%ct", commit?])?;
-    let (short, stamp) = made.split_once('\x1f')?;
-    Some((short.to_owned(), stamp.parse().ok()?))
+    let commit = commit?;
+    let asked = git(&checkout(), &["log", "-1", LOG_FORMAT, commit]);
+    let found = match &asked {
+        Some(log) => commits(log).next(),
+        None => commits(BUILT_COMMITS).find(|(c, _)| same_commit(&c.short, commit)),
+    };
+    found.map(|(c, _)| (c.short, c.made))
 }
 
 /// One commit of the changelog: its short hash, when made, its subject.
@@ -474,25 +478,53 @@ pub struct Commit {
     pub subject: String,
 }
 
-/// The commits a version has, newest first, merges left out.
+/// A released app's own commits, newest first (build.rs, as LOG_FORMAT): it has no checkout to ask. Empty in any other.
+const BUILT_COMMITS: &str = include_str!(concat!(env!("OUT_DIR"), "/commits.txt"));
+
+/// How git log is asked for commits(): short hash, when made, its parents' short hashes, subject.
+const LOG_FORMAT: &str = "--format=%h%x1f%ct%x1f%p%x1f%s";
+
+/// A log's commits, each with its parents' short hashes.
+fn commits(log: &str) -> impl Iterator<Item = (Commit, Vec<&str>)> {
+    log.lines().filter_map(|line| {
+        let mut parts = line.splitn(4, '\x1f');
+        let (short, stamp, parents, subject) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let commit = Commit { short: short.to_owned(), made: stamp.parse().ok()?, subject: subject.to_owned() };
+        Some((commit, parents.split(' ').filter(|p| !p.is_empty()).collect()))
+    })
+}
+
+/// Whether a commit's short hash and another's, short or whole, are the same one's.
+fn same_commit(short: &str, other: &str) -> bool {
+    let other = other.trim();
+    other.len() >= 7 && (other.starts_with(short) || short.starts_with(other))
+}
+
+/// The commits a version has, newest first, merges left out: from the checkout, else those a released app was built with.
 pub fn changelog(commit: Option<&str>) -> Vec<Commit> {
     let Some(commit) = commit else { return vec![] };
-    let out = git(
-        &checkout(),
-        &["log", "--no-merges", "--format=%h%x1f%ct%x1f%s", commit],
-    )
-    .unwrap_or_default();
-    out.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\x1f');
-            let (short, stamp, subject) = (parts.next()?, parts.next()?, parts.next()?);
-            Some(Commit {
-                short: short.to_owned(),
-                made: stamp.parse().ok()?,
-                subject: subject.to_owned(),
-            })
-        })
-        .collect()
+    match git(&checkout(), &["log", "--no-merges", LOG_FORMAT, commit]) {
+        Some(log) => commits(&log).map(|(c, _)| c).collect(),
+        None => commits_of(BUILT_COMMITS, commit),
+    }
+}
+
+/// The commits of a whole log that commit has, itself and what came before it, in the log's order, merges left out.
+fn commits_of(log: &str, commit: &str) -> Vec<Commit> {
+    let mut all: Vec<_> = commits(log).map(Some).collect();
+    let at: std::collections::HashMap<String, usize> =
+        all.iter().enumerate().filter_map(|(i, c)| Some((c.as_ref()?.0.short.clone(), i))).collect();
+    let mut kept = std::collections::BTreeMap::new();
+    let mut next: Vec<usize> =
+        all.iter().position(|c| c.as_ref().is_some_and(|(c, _)| same_commit(&c.short, commit))).into_iter().collect();
+    while let Some(i) = next.pop() {
+        let Some((commit, parents)) = all[i].take() else { continue };
+        next.extend(parents.iter().filter_map(|p| at.get(*p)));
+        if parents.len() < 2 {
+            kept.insert(i, commit);
+        }
+    }
+    kept.into_values().collect()
 }
 
 /// How the changelog and the Version row say when a commit was made: "5 December 2026, 14:03".
@@ -622,6 +654,21 @@ fn changelog_starts_with_fifty_and_expands_to_every_entry() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A released app's log: a merge of two lines from one commit, and a commit on none of them.
+    const LOG: &str = "ddddddd\x1f5\x1fbbbbbbb ccccccc\x1fMerge it\neeeeeee\x1f4\x1fbbbbbbb\x1fElsewhere\nccccccc\x1f3\x1faaaaaaa\x1fRight: a \x1f in it\nbbbbbbb\x1f2\x1faaaaaaa\x1fLeft\naaaaaaa\x1f1\x1f\x1fFirst";
+
+    /// Given a released app's commits, when one's changelog is asked for by its whole hash or its short one, then it's what
+    /// that commit has, newest first, without merges or what came after it; and none for one it doesn't know.
+    #[test]
+    fn a_releases_changelog_is_what_its_commit_has() {
+        let has = |commit: &str| commits_of(LOG, commit).into_iter().map(|c| (c.short, c.made)).collect::<Vec<_>>();
+        let row = |short: &str, made| (short.to_owned(), made);
+        assert_eq!(has("ddddddd0123456789"), [row("ccccccc", 3), row("bbbbbbb", 2), row("aaaaaaa", 1)]);
+        assert_eq!(has("eeeeeee"), [row("eeeeeee", 4), row("bbbbbbb", 2), row("aaaaaaa", 1)]);
+        assert_eq!(commits_of(LOG, "ccccccc")[0].subject, "Right: a \x1f in it");
+        assert!(has("fffffff").is_empty() && has("").is_empty() && has("aaa").is_empty());
+    }
 
     #[test]
     fn accents_have_colours() {

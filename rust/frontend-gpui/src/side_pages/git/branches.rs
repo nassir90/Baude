@@ -18,6 +18,7 @@ use gpui_kit::input::{Input, InputState};
 use super::{GitPage, Look, Menu, State, popover, send, split::{self, Split}, tip_of};
 use crate::{
     host_list,
+    pick_list::{Keys, Starts, found, words},
     ui::{column, icon, row},
 };
 
@@ -59,7 +60,8 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
         .bg(theme.foreground.opacity(0.08))
         .hover(|el| el.bg(theme.foreground.opacity(0.12)))
         .cursor_pointer()
-        .tooltip(tip_of(tip))
+        // (not over the list it opens)
+        .when(!open, |el| el.tooltip(tip_of(tip)))
         .child(icon("links/branch.svg").text_color(theme.foreground))
         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
         .when(more > 0, |el| el.child(div().flex_none().text_color(theme.muted_foreground).child(format!("+{more}"))))
@@ -73,6 +75,8 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
                     return cx.notify();
                 }
                 page.state.menu = Some(Menu::Branches);
+                // (from its top)
+                page.state.branches = Default::default();
                 host_list::opened(&search, &say("git.search_branches", &[]), window, cx);
                 cx.notify();
             }
@@ -112,32 +116,46 @@ fn dressed(row: Stateful<Div>, b: &BranchRow, look: &Look) -> Stateful<Div> {
 }
 
 /// The branches, in the column and in the picker's list: a search, those shown, a rule, the rest (only those in sight
-/// drawn: there can be hundreds).
-fn list(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Div {
+/// drawn: there can be hundreds). The arrows light one, Enter shows it, with Ctrl or ⌘ adds it (pick_list::Keys).
+fn list(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Stateful<Div> {
     let search = search(page, window, cx);
-    let wanted = search.read(cx).value().to_lowercase();
-    let found = |n: &usize| wanted.is_empty() || lists.branches[*n].label.to_lowercase().contains(&wanted);
+    let typed = words(&search.read(cx).value());
+    let found = |n: &usize| found(&lists.branches[*n].label, &typed);
     let (shown, rest): (Vec<usize>, Vec<usize>) = (0..lists.branches.len()).filter(found).partition(|n| lists.branches[*n].picked);
-    let picked: Vec<_> = shown.iter().map(|n| branch(*n, &lists.branches[*n], look, cx)).collect();
+    let revs = shown.iter().chain(&rest).map(|n| (lists.branches[*n].rev.clone(), true)).collect();
+    // (nothing lit as it opens: those shown are shaded already)
+    let keys = Keys::of("git-branches", Some(&search), typed, revs, Starts { quiet: true, ..Default::default() }, window, cx);
+    let lit = keys.lit.as_ref().and_then(|rev| shown.iter().chain(&rest).position(|n| lists.branches[*n].rev == *rev));
+    if let Some(at) = lit.filter(|_| keys.moved) {
+        match at.checked_sub(shown.len()) {
+            None => keys.scroll.scroll_to_item(at),
+            Some(at) => page.state.branches.scroll_to_item(at, gpui::ScrollStrategy::Nearest),
+        }
+    }
+    let picked: Vec<_> = shown.iter().enumerate().map(|(at, n)| branch(*n, &lists.branches[*n], lit == Some(at), look, cx)).collect();
+    let lit = lit.and_then(|at| at.checked_sub(shown.len()));
     let rule = !shown.is_empty() && !rest.is_empty();
     let (metrics, skin, lists) = (look.metrics, look.skin.clone(), Arc::clone(lists));
     let count = rest.len();
     let draw = cx.processor(move |page: &mut GitPage, range: std::ops::Range<usize>, _, cx| {
         let look = Look::new(&skin, metrics, page.width, cx);
-        range.map(|at| branch(rest[at], &lists.branches[rest[at]], &look, cx)).collect::<Vec<_>>()
+        range.map(|at| branch(rest[at], &lists.branches[rest[at]], lit == Some(at), &look, cx)).collect::<Vec<_>>()
     });
-    column()
-        .size_full()
-        .text_size(px(host_list::TEXT))
+    let (me, scroll) = (cx.entity(), keys.scroll.clone());
+    let list = column().id("git-branches").size_full().text_size(px(host_list::TEXT));
+    keys.bind(list, move |rev, add, _, cx| me.update(cx, |page, cx| pick(page, rev, add, cx)))
         .child(div().flex_none().pb(px(4.)).child(crate::fields::search_field(Input::new(&search), cx)))
-        .child(column().id("git-branches-shown").flex_none().max_h(relative(0.5)).overflow_y_scroll().children(picked))
+        .child(column().id("git-branches-shown").flex_none().max_h(relative(0.5)).overflow_y_scroll().track_scroll(&scroll).children(picked))
         .when(rule, |el| el.child(host_list::rule(&look.theme)))
-        .child(div().flex_1().min_h_0().child(uniform_list("git-branch-list", count, draw).size_full()))
+        .child(div().flex_1().min_h_0().child(uniform_list("git-branch-list", count, draw).track_scroll(&page.state.branches).size_full()))
 }
 
-fn branch(n: usize, b: &BranchRow, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+fn branch(n: usize, b: &BranchRow, lit: bool, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let rev = b.rev.clone();
-    let row = host_list::option(("git-branch", n), b.picked, &look.theme).w_full().child(div().flex_1().min_w_0().truncate().child(b.label.clone()));
+    let row = host_list::option(("git-branch", n), b.picked, &look.theme)
+        .when(lit, |el| el.bg(host_list::lit_bg(b.picked, &look.theme)))
+        .w_full()
+        .child(div().flex_1().min_w_0().truncate().child(b.label.clone()));
     let row = dressed(row, b, look)
         .on_click(cx.listener(move |page, e: &gpui::ClickEvent, _, cx| {
             let m = e.modifiers();

@@ -61,16 +61,6 @@ pub fn parse_remote_href(href: &str) -> Option<(String, String, PathBuf)> {
     (!host.is_empty() && Path::new(&path).is_absolute()).then(|| (host, session, PathBuf::from(path)))
 }
 
-/// A web page in the person's own browser (the desktop's default for it).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn open_in_browser(url: &str) {
-    if let Some(why) = crate::links::kept_in() {
-        return eprintln!("{why}: {url}");
-    }
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(url).spawn().map(baude_children::leave);
-}
-
 /// A web page in Emission, Baude's own browser (on its Default profile): the one that has it open, else Emission
 /// started with it (beside this app, else its command in ~/.local/bin). Blocks for as long as an open Emission takes
 /// to answer (a few seconds at most): call it off the interface's thread.

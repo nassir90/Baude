@@ -542,28 +542,6 @@ pub fn pictures_beside(path: &str) -> (Vec<String>, usize) {
     (paths, at)
 }
 
-/// The system's opener for a path: a folder opened in the file manager, a file shown in its folder (FilesPage.launch:
-/// Gtk.FileLauncher's open_containing_folder) or, with reveal false, opened in its app.
-pub fn launch(path: &str, reveal: bool) {
-    let is_dir = Path::new(path).is_dir();
-    #[cfg(target_os = "macos")]
-    let cmd = if !is_dir && reveal {
-        Command::new("open").args(["-R", path]).spawn()
-    } else {
-        Command::new("open").arg(path).spawn()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let cmd = {
-        let target = if !is_dir && reveal {
-            parent(path)
-        } else {
-            path.to_owned()
-        };
-        Command::new("xdg-open").arg(target).spawn()
-    };
-    let _ = cmd.map(baude_children::leave);
-}
-
 /// The header's title and its caption (the folder it's in, with ~): the root's in the tree, the gallery's folder in
 /// the gallery.
 pub fn header(folder: &str, home: Option<&str>) -> (String, String) {

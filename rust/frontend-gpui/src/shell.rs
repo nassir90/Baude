@@ -1966,7 +1966,7 @@ impl Shell {
         }
         // (file:PATH: a file opened as a click on it in Files would: a picture large among its folder's)
         if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
-            shell.side.files.update(cx, |files, _| files.open_file(path));
+            shell.side.files.update(cx, |files, cx| files.open_file(path, cx));
         }
         // (as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
         let scenes = |of: &str| launch.scene.iter().filter_map(|s| s.strip_prefix(of).map(str::to_owned)).collect::<Vec<_>>();

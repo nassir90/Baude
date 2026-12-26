@@ -119,7 +119,12 @@ impl Answerer {
         self.queue(answer.into().to_json())
     }
 
-    /// The same for one whose JSON's made already.
+    /// Is its connection there still?
+    pub fn open(&self) -> bool {
+        self.tx.upgrade().is_some_and(|tx| !tx.is_closed())
+    }
+
+    /// The same as send for one whose JSON's made already.
     pub fn queue(&self, answer: Value) -> Result<(), Gone> {
         let tx = self.tx.upgrade().filter(|tx| !tx.is_closed()).ok_or(Gone)?;
         Sender { tx, newest: self.newest.clone() }.send(answer)

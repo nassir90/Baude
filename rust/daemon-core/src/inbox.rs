@@ -332,6 +332,11 @@ impl KeptAsk {
         if self.quiet() { (Status::Waiting, None) } else { (self.status, self.answer.as_ref()) }
     }
 
+    /// Is it waiting still, as its asker's told?
+    pub(crate) fn waiting(&self) -> bool {
+        self.asker_sees().0 == Status::Waiting
+    }
+
     /// The number of its latest version.
     fn version_n(&self) -> i64 {
         self.last().map_or(self.versions.len() as i64, |v| v.n)
@@ -350,8 +355,6 @@ pub(crate) struct Inbox {
     proposing: BTreeMap<String, String>,
     /// A chat's ask's id -> how many of its model's inbox_waits wait on it.
     waiters: BTreeMap<String, usize>,
-    /// A chat's id -> how many of its turns have ended (or its agent gone): a wait ends with its turn.
-    turns: BTreeMap<String, u64>,
     /// A chat's ask's id -> why it couldn't be sent its answer, as last logged.
     untold: BTreeMap<String, String>,
     /// An ask changed: waits look again.
@@ -916,9 +919,9 @@ fn tell(server: &Server, aid: &str, removed: bool) {
 }
 
 fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
-    server.inbox.changed.notify_waiters();
     let session = server.sessions.get(&ask.session);
     let _telling = server.inbox.asks.telling();
+    server.inbox.changed.notify_waiters();
     for (&conn, c) in &server.connections {
         if !c.subscribed || !server.allowed(conn, "manage_read", session) {
             continue;
@@ -1339,22 +1342,16 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
         crate::tasks::run_waiting(server, &rid, true);
     }
     let changed = server.inbox.changed.clone();
+    let going = crate::tasks::going(server, &rid);
     let host = host.clone();
     tokio::spawn(async move {
         loop {
             let notified = changed.notified();
+            if !host.fixed.asks.waiting(&aid)
+                || going.as_ref().is_none_or(|run| run.ending())
+                || end.is_some_and(|e| tokio::time::Instant::now() >= e)
             {
-                let server = host.lock().unwrap();
-                let waiting = server
-                    .inbox
-                    .get(&aid)
-                    .is_some_and(|a| a.asker_sees().0 == Status::Waiting);
-                if !waiting
-                    || crate::tasks::run_stopping(&server, &rid)
-                    || end.is_some_and(|e| tokio::time::Instant::now() >= e)
-                {
-                    break;
-                }
+                break;
             }
             let until = end.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_millis(500));
             tokio::select! {
@@ -2362,7 +2359,7 @@ pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, 
 /// chat with an answer to be told, the watch woken. Its model's waits end.
 pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, said: &crate::agentmsg::Said) -> bool {
     let sid = session.session_id().to_owned();
-    *server.inbox.turns.entry(sid.clone()).or_default() += 1;
+    server.inbox.asks.published.turn_over(&sid);
     server.inbox.changed.notify_waiters();
     let key = session.meta.start_key.as_deref().unwrap_or_default().to_owned();
     let aid = server.inbox.proposing.remove(&key);
@@ -2384,7 +2381,7 @@ pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, sa
 /// A session asked to answer an ask ended first: failed; its model's waits on its own asks end.
 pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
     let sid = session.session_id().to_owned();
-    *server.inbox.turns.entry(sid).or_default() += 1;
+    server.inbox.asks.published.turn_over(&sid);
     server.inbox.changed.notify_waiters();
     if let Some(aid) = server.inbox.proposing.remove(session.meta.start_key.as_deref().unwrap_or_default()) {
         proposed(server, &aid, None, Some(say("tasks.agent_gone", &[])));
@@ -2488,22 +2485,18 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
     }
     .clamp(0.0, WAIT_MAX_S);
     let sid = server.inbox.get(&aid).unwrap().session.clone();
-    let began = server.inbox.turns.get(&sid).copied().unwrap_or(0);
+    let began = server.inbox.asks.published.turns(&sid);
     *server.inbox.waiters.entry(aid.clone()).or_default() += 1;
     let changed = server.inbox.changed.clone();
+    let (asks, to) = (host.fixed.asks.clone(), server.connections[&conn].tx.answerer());
     let host = host.clone();
     tokio::spawn(async move {
         let end = tokio::time::Instant::now() + Duration::from_secs_f64(timeout);
         loop {
             let notified = changed.notified();
-            {
-                let server = host.lock().unwrap();
-                let live = server.connections.contains_key(&conn)
-                    && server.inbox.turns.get(&sid).copied().unwrap_or(0) == began;
-                let waiting = server.inbox.get(&aid).is_some_and(|a| a.asker_sees().0 == Status::Waiting);
-                if !waiting || !live || tokio::time::Instant::now() >= end {
-                    break;
-                }
+            let live = to.open() && asks.turns(&sid) == began;
+            if !asks.waiting(&aid) || !live || tokio::time::Instant::now() >= end {
+                break;
             }
             tokio::select! {
                 () = notified => {}
@@ -2512,7 +2505,7 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
             }
         }
         let mut server = host.lock().unwrap();
-        let live = server.connections.contains_key(&conn) && server.inbox.turns.get(&sid).copied().unwrap_or(0) == began;
+        let live = server.connections.contains_key(&conn) && asks.turns(&sid) == began;
         // A live tool wait must not consume a held answer or see its
         // combined text. Normal delivery can still send the permitted part.
         let denied = server.inbox.get(&aid).filter(|a| a.tell)

@@ -262,3 +262,45 @@ fn an_app_reads_tasks_as_a_chats_own_tools_do() {
     assert_eq!(same(list)["tasks"], json!([]));
     assert_eq!(same(one)["op"], "error");
 }
+
+/// A script's run ends as it's told to: at a line with a text of its stop_on, at its time limit, or by itself, all its
+/// lines in its log in their order.
+#[test]
+fn a_run_ends_at_its_line_its_limit_or_its_end() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let bot = CHATS[0];
+    let meta = json!({"id": bot, "cwd": home.path(), "title": "Tea", "created": 1, "bot": {"name": "Brewer"}});
+    std::fs::write(sessions.join(format!("{bot}.json")), meta.to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut app = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let mut over = |script: &str, more: Value| {
+        let mut task = json!({"name": "Steep", "runtime": "shell", "script": script, "notify_failure": false});
+        task.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let saved = app(json!({"op": "tasks", "session": bot, "set": task}));
+        let started = app(json!({"op": "run_task", "session": bot, "id": saved["saved"]}));
+        let began = std::time::Instant::now();
+        loop {
+            let shown = app(json!({"op": "task_run", "session": bot, "run": started["run"]["id"]}));
+            if shown["run"]["status"] != "running" {
+                return (shown, began.elapsed());
+            }
+            assert!(began.elapsed() < Duration::from_secs(50), "{shown}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let (done, _) = over("i=0; while [ $i -lt 300 ]; do echo $i; i=$((i+1)); done", json!({}));
+    assert_eq!(done["run"]["status"], "done", "{done}");
+    let lines: Vec<&str> = done["log"].as_array().unwrap().iter().filter(|line| line["kind"] == "out").map(|line| line["text"].as_str().unwrap()).collect();
+    assert_eq!(lines, (0..300).map(|n| n.to_string()).collect::<Vec<_>>());
+    let (stopped, took) = over("echo warm; echo it boils over; sleep 60", json!({"stop_on": ["boils"]}));
+    assert_eq!(stopped["run"]["status"], "stopped", "{stopped}");
+    assert_eq!((&stopped["run"]["stopped_on"]["pattern"], &stopped["run"]["stopped_on"]["line"]), (&json!("boils"), &json!("it boils over")));
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    let (late, took) = over("sleep 60", json!({"timeout_s": 10}));
+    assert_eq!(late["run"]["status"], "failed", "{late}");
+    assert!(late["run"]["error"].as_str().unwrap().contains("10"), "{late}");
+    assert!(took >= Duration::from_secs(9), "{took:?}");
+}

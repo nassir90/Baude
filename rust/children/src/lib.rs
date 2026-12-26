@@ -5,6 +5,8 @@
 use std::process::Child;
 
 pub mod shell;
+#[cfg(unix)]
+pub mod terminal;
 
 /// A program left to run on its own (a browser, an editor): collected when it ends.
 pub fn leave(mut child: Child) {

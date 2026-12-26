@@ -45,10 +45,8 @@ pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request)
             let chats = fixed.chats.all().to_vec();
             made(to, crate::sessions::file_read(chats, fixed.dir.clone(), false, asked.clone()));
         }
-        Request::Inbox(_) | Request::InboxPictureGet(_) => {
-            let Some(answer) = crate::inbox::read(fixed.asks.load(), &fixed.dir, request) else { return false };
-            made(to, answer);
-        }
+        Request::Inbox(_) => crate::inbox::list(fixed.asks.clone(), to.clone(), req()),
+        Request::InboxPictureGet(asked) => return crate::inbox::picture_read(&fixed.asks, &fixed.dir, to, asked, req()),
         Request::Memory(_) | Request::BotDocs(_) | Request::Bookmarks(_) if !crate::docs::writes(request) => {
             return docs(host, to, request);
         }

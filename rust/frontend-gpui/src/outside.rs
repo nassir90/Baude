@@ -1,5 +1,5 @@
 //! What's opened in the person's own programs: a page in their browser, a file in its app, a folder in the file manager.
-//! The system's own way, on every system: GPUI's, where that does it.
+//! The system's own way, on every system.
 
 use std::path::{Path, PathBuf};
 
@@ -39,19 +39,10 @@ pub fn reveal(path: &str, cx: &App) {
     {
         return open(&folder.to_string_lossy(), cx);
     }
-    if let Some(why) = client_core::links::kept_in() {
-        return eprintln!("{why}: {path}");
+    match client_core::links::kept_in() {
+        Some(why) => eprintln!("{why}: {path}"),
+        None => cx.reveal_path(&there),
     }
-    // (GPUI's opened the folder with nothing picked in it, as opened_outside.rs found)
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // (the quotes where Explorer reads them, which arg wouldn't leave there: a path has none of its own)
-        let picked = format!("/select,\"{}\"", there.display());
-        let _ = std::process::Command::new("explorer").raw_arg(picked).spawn().map(baude_children::leave);
-    }
-    #[cfg(not(windows))]
-    cx.reveal_path(&there);
 }
 
 /// path as the system has it.

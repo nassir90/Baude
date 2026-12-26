@@ -31,7 +31,10 @@ use tokio::{
     time::sleep,
 };
 
+mod runs;
 mod store;
+use runs::{Over, Turns, Wait};
+pub(crate) use runs::Held;
 pub(crate) use store::{Published, Store, publish_stores};
 
 use crate::filelines::FileLines;
@@ -1238,42 +1241,6 @@ impl KeptRun {
 
 // --------------------------------------------------------------------------------------------------------- Tasks
 
-/// A run going: what it's held as.
-struct Held {
-    sid: String,
-    task: String,
-    name: String,
-    pid: Option<u32>,
-    started: f64,
-    token: String,
-    stop: Option<String>,
-    /// Who ran it (a mesh member), if one did.
-    by: Option<crate::meta::StartedBy>,
-    waited: bool,
-    stop_on: Vec<String>,
-    stopped_on: Option<wire::TaskRunStoppedOn>,
-    asking: i64,
-    asked_at: Option<Instant>,
-    input_s: f64,
-}
-
-/// An ask of a Bot, waiting on its answer (or its turn's end).
-struct Wait {
-    run: String,
-    name: String,
-    done: bool,
-    text: Option<String>,
-    failed: bool,
-    said: String,
-    live: bool,
-    tool: bool,
-    form: Vec<wire::TaskField>,
-    answered: bool,
-    values: Option<forms::Values>,
-    refused: Option<String>,
-    queued: bool,
-}
-
 /// Every Bot's tasks on a host: read and set over the wire, run as they're asked for or due.
 #[derive(Default)]
 pub(crate) struct Tasks {
@@ -1281,12 +1248,12 @@ pub(crate) struct Tasks {
     pub socket: PathBuf,
     stores: BTreeMap<String, Store>,
     pub published: Arc<Published>,
-    running: BTreeMap<String, Held>,
-    waits: BTreeMap<u64, Wait>,
+    running: BTreeMap<String, Arc<Held>>,
+    waits: BTreeMap<u64, Arc<Wait>>,
     waiting: BTreeMap<String, Vec<u64>>,
     next_wait: u64,
     polled: BTreeMap<(String, String), f64>,
-    turns: BTreeSet<String>,
+    turns: Arc<Turns>,
     tellers: BTreeSet<String>,
     lists: taskvars::Lists,
     checked: Option<Instant>,
@@ -1326,7 +1293,7 @@ fn publish(tasks: &Tasks) {
                 task: Some(r.task.clone()),
                 name: Some(r.name.clone()),
                 started: Some(Some(number(r.started))),
-                asking: Some(r.asking > 0),
+                asking: Some(r.asking()),
                 ..Default::default()
             },
         ));
@@ -1339,8 +1306,8 @@ fn publish(tasks: &Tasks) {
         let asks: Vec<String> = keys
             .iter()
             .filter_map(|k| tasks.waits.get(k))
-            .filter(|w| w.live && !w.said.is_empty())
-            .map(|w| w.said.clone())
+            .filter(|w| w.live)
+            .map(|w| w.now().said)
             .collect();
         if !asks.is_empty() {
             out.entry(sid.clone()).or_default().0 = asks;
@@ -1765,49 +1732,30 @@ fn begin(
     }
     st.put_run(run.clone());
     let token = hex::encode(uuid::Uuid::new_v4().as_bytes());
-    server.tasks.running.insert(
-        run.id.clone(),
-        Held {
-            sid: sid.clone(),
-            task: tid,
-            name: task.name.clone(),
-            pid: None,
-            started: at,
-            token: token.clone(),
-            stop: None,
-            by: if kind == wire::TaskRunKind::Manual { by } else { started_by },
-            waited,
-            stop_on: texts,
-            stopped_on: None,
-            asking: 0,
-            asked_at: None,
-            input_s: 0.0,
-        },
-    );
+    let by = if kind == wire::TaskRunKind::Manual { by } else { started_by };
+    let held = Arc::new(Held::new(sid.clone(), tid, task.name.clone(), at, token, by, waited, texts));
+    server.tasks.running.insert(run.id.clone(), held.clone());
     if let Some(host) = host_of(server) {
-        tokio::spawn(go(host, sid, task.clone(), run.clone(), token));
+        tokio::spawn(go(host, held, task.clone(), run.clone()));
     }
     changed(server);
     Ok(run)
 }
 
 /// A run, from its start to its end: its script run (or, a bot task's, its Bot asked), its record kept.
-async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String) {
-    let rid = run.id.clone();
-    let said = {
-        let mut server = host.lock().unwrap();
-        warn(&mut server, &sid, &task, &rid)
-    };
+async fn go(host: Host, held: Arc<Held>, task: KeptTask, run: KeptRun) {
+    let (rid, sid) = (run.id.clone(), held.sid.clone());
     let runtime_bot = task.runtime == wire::TaskRuntime::Bot;
-    let (code, error) = if runtime_bot {
-        let script = {
-            let mut server = host.lock().unwrap();
-            store_of(&mut server, &sid).map(|st| st.script(&task)).unwrap_or_default()
-        };
-        let (_text, failed, _values) = ask(&host, &rid, script, &task.name, Vec::new(), false, None, false).await;
+    let (said, script) = {
+        let mut server = host.lock().unwrap();
+        let said = warn(&mut server, &sid, &task, &rid);
+        (said, runtime_bot.then(|| store_of(&mut server, &sid).map(|st| st.script(&task)).unwrap_or_default()))
+    };
+    let (code, error) = if let Some(script) = script {
+        let (_text, failed, _values) = ask(&host, &rid, Asker::Run(&held), script, &task.name, Vec::new(), false, false).await;
         (None, failed.then(|| copy("tasks.bot_failed")))
     } else {
-        match run_script(&host, &sid, &task, &run, &token, &said).await {
+        match run_script(&host, &held, &task, &run, &said).await {
             Ok(got) => got,
             Err(e) => (None, Some(e)),
         }
@@ -1815,12 +1763,7 @@ async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String
     let hand_text;
     {
         let mut server = host.lock().unwrap();
-        let (stopped, on, waited) = server
-            .tasks
-            .running
-            .get(&rid)
-            .map(|h| (h.stop.clone(), h.stopped_on.clone(), h.waited))
-            .unwrap_or_default();
+        let (stopped, on, waited) = (held.stop(), held.stopped_on(), held.waited);
         let Some(st) = store_of(&mut server, &sid) else {
             server.tasks.running.remove(&rid);
             changed(&mut server);
@@ -1876,8 +1819,7 @@ async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String
         }
     }
     if let Some(text) = hand_text {
-        let handed = Some((sid.clone(), task.id.clone()));
-        let _ = ask(&host, &rid, text, &task.name, Vec::new(), true, handed, false).await;
+        let _ = ask(&host, &rid, Asker::Ended(&sid, &task.id), text, &task.name, Vec::new(), true, false).await;
     }
 }
 
@@ -1958,13 +1900,12 @@ fn notify(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) {
 /// A python or shell task's script run: (its exit code, why it failed or None).
 async fn run_script(
     host: &Host,
-    sid: &str,
+    held: &Arc<Held>,
     task: &KeptTask,
     run: &KeptRun,
-    token: &str,
     said: &BTreeMap<String, String>,
 ) -> Result<(Option<i32>, Option<String>), String> {
-    let rid = run.id.clone();
+    let (rid, sid, token) = (run.id.clone(), held.sid.as_str(), held.token.as_str());
     let timeout_s = task.timeout_s.unwrap_or(TIMEOUT_S) as f64;
     let mut child = {
         let mut server = host.lock().unwrap();
@@ -1987,8 +1928,7 @@ async fn run_script(
             Some(p) => format!("{}:{p}", script_dir.display()),
             None => script_dir.display().to_string(),
         };
-        let held = server.tasks.running.get(&rid);
-        if held.is_none_or(|h| h.stop.is_some()) {
+        if held.stopping() {
             return Ok((None, None));
         }
         let inputs = run.inputs.clone().unwrap_or_default();
@@ -2026,9 +1966,7 @@ async fn run_script(
             os_text(&e, Some(missing))
         })?;
         let pid = child.id().unwrap_or(0);
-        if let Some(h) = server.tasks.running.get_mut(&rid) {
-            h.pid = Some(pid);
-        }
+        held.has_pid(pid);
         if let Some(st) = server.tasks.stores.get_mut(sid) {
             st.update(&rid, |r| {
                 r.pid = Some(pid.into());
@@ -2041,47 +1979,21 @@ async fn run_script(
     let readers =
         [
             child.stdout.take().map(|out| {
-                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), LogKind::Out, out))
+                tokio::spawn(read(host.clone(), held.clone(), rid.clone(), LogKind::Out, out))
             }),
             child.stderr.take().map(|err| {
-                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), LogKind::Err, err))
+                tokio::spawn(read(host.clone(), held.clone(), rid.clone(), LogKind::Err, err))
             }),
         ];
     let begun = Instant::now();
-    let (mut code, mut timed_out, mut stopped) = (None, false, false);
-    loop {
-        tokio::select! {
-            status = child.wait() => {
-                code = status.ok().map(exit_code);
-                break;
-            }
-            _ = sleep(TICK) => {
-                let server = host.lock().unwrap();
-                let Some(h) = server.tasks.running.get(&rid) else { break };
-                if h.stop.is_some() {
-                    stopped = true;
-                    break;
-                }
-                if begun.elapsed().as_secs_f64() - input_s(h) > timeout_s {
-                    timed_out = true;
-                    break;
-                }
-            }
-        }
-    }
-    if !stopped && code.is_some() {
-        stopped = host
-            .lock()
-            .unwrap()
-            .tasks
-            .running
-            .get(&rid)
-            .is_some_and(|h| h.stop.is_some());
-    }
-    let error = if timed_out || stopped {
+    let (mut code, over) = tokio::select! {
+        status = child.wait() => (status.ok().map(exit_code), held.stopping().then_some(Over::Stopped)),
+        over = held.over(begun, timeout_s) => (None, Some(over)),
+    };
+    let error = if let Some(over) = &over {
         kill(&mut child, pid).await;
         code = child.wait().await.ok().map(exit_code);
-        timed_out.then(|| say_with("tasks.timed_out", &[("seconds", task.timeout_s.into())]))
+        (*over == Over::TimedOut).then(|| say_with("tasks.timed_out", &[("seconds", task.timeout_s.into())]))
     } else if code == Some(0) {
         None
     } else {
@@ -2090,7 +2002,7 @@ async fn run_script(
             &[("code", code.map_or("None".into(), |c| c.into()))],
         ))
     };
-    let join = if timed_out || stopped {
+    let join = if over.is_some() {
         2 * GRACE
     } else {
         Duration::from_secs(5)
@@ -2126,7 +2038,7 @@ async fn kill(child: &mut tokio::process::Child, pid: i32) {
 
 async fn read(
     host: Host,
-    sid: String,
+    held: Arc<Held>,
     rid: String,
     kind: LogKind,
     pipe: impl tokio::io::AsyncRead + Unpin,
@@ -2143,78 +2055,57 @@ async fn read(
         while text.ends_with('\n') {
             text.pop();
         }
-        let mut server = host.lock().unwrap();
-        line(&mut server, &sid, &rid, log_line(kind, &text));
+        let line = log_line(kind, &text);
+        // (its Bot gone: nothing's to make its folder again)
+        let bot = host.fixed.tasks.get(&held.sid).filter(|_| host.fixed.chats.get(&held.sid).is_some());
+        if let Some(st) = bot.filter(|_| !host.fixed.deleting.has(&held.sid)) {
+            st.log(&rid, line.clone());
+        }
+        if let Some(hit) = held.hit(&line) {
+            stop_on(&mut host.lock().unwrap(), &held, &rid, hit, &line);
+        }
     }
 }
 
-/// How long a run's waited for input, all told: what its timeout_s doesn't count.
-fn input_s(h: &Held) -> f64 {
-    h.input_s
-        + if h.asking > 0 {
-            h.asked_at.map_or(0.0, |at| at.elapsed().as_secs_f64())
-        } else {
-            0.0
-        }
-}
-
-/// A line in the run rid's log; one of WATCHED with one of its stop_on texts in it, the run stopped.
+/// A line in the run rid's log; one with one of its stop_on texts in it, the run stopped.
 fn line(server: &mut Server, sid: &str, rid: &str, said: wire::TaskLogLine) {
     let Some(st) = server.tasks.stores.get(sid) else {
         return;
     };
-    let (kind, text) = (said.kind, said.text.clone());
-    let text = text.as_str();
-    st.log(rid, said);
-    if !WATCHED.contains(&kind) {
+    st.log(rid, said.clone());
+    if let Some(held) = server.tasks.running.get(rid).cloned()
+        && let Some(hit) = held.hit(&said)
+    {
+        stop_on(server, &held, rid, hit, &said);
+    }
+}
+
+/// A run stopped at a line with one of its stop_on texts (hit) in it.
+fn stop_on(server: &mut Server, held: &Held, rid: &str, hit: String, line: &wire::TaskLogLine) {
+    // (another of its lines came first)
+    if held.stopping() {
         return;
     }
-    let Some(h) = server.tasks.running.get(rid) else {
+    let Some(st) = server.tasks.stores.get(&held.sid) else {
         return;
     };
-    if h.stop_on.is_empty() || h.stop.is_some() {
-        return;
-    }
-    let seen = cut(text, STOP_ON_SEEN);
-    let Some(hit) = h
-        .stop_on
-        .iter()
-        .find(|t| seen.contains(t.as_str()))
-        .cloned()
-    else {
-        return;
-    };
-    let said = st.mask_str(rid, text);
-    if let Some(h) = server.tasks.running.get_mut(rid) {
-        h.stopped_on = Some(wire::TaskRunStoppedOn {
-            pattern: hit,
-            kind: from_json(kind),
-            line: cut(&said, STOP_ON_SEEN),
-        });
-    }
-    stop(
-        server,
-        rid,
-        &say_with(
-            "tasks.stopped_on",
-            &[("line", (cut(&said, ENDING_MAX)).into())],
-        ),
-    );
+    let said = st.mask_str(rid, &line.text);
+    held.at_line(wire::TaskRunStoppedOn { pattern: hit, kind: from_json(line.kind), line: cut(&said, STOP_ON_SEEN) });
+    stop(server, rid, &say_with("tasks.stopped_on", &[("line", cut(&said, ENDING_MAX).into())]));
 }
 
 /// A run stopped (why: said in it): its script told to stop at once, an ask it waits on let go of.
 fn stop(server: &mut Server, rid: &str, why: &str) {
-    let Some(h) = server.tasks.running.get_mut(rid) else {
+    let Some(held) = server.tasks.running.get(rid) else {
         return;
     };
-    h.stop = Some(why.to_owned());
-    let (sid, pid) = (h.sid.clone(), h.pid);
-    let keys = server.tasks.waiting.get(&sid).cloned().unwrap_or_default();
-    for k in keys {
-        if let Some(w) = server.tasks.waits.get_mut(&k).filter(|w| w.run == rid) {
-            w.text = Some(why.to_owned());
-            w.failed = true;
-            w.done = true;
+    let pid = held.to_stop(why);
+    for k in server.tasks.waiting.get(&held.sid).into_iter().flatten() {
+        if let Some(w) = server.tasks.waits.get(k).filter(|w| w.run == rid) {
+            w.change(|now| {
+                now.fail(why.to_owned());
+                now.done = true;
+            });
         }
     }
     if let Some(pid) = pid.filter(|p| *p > 0) {
@@ -2231,7 +2122,7 @@ pub(crate) fn stop_all(server: &mut Server) {
     // (their questions still in their Bots' queues: nothing would take the answers once the host's back)
     let asked: Vec<(String, String)> = server.tasks.waiting.iter()
         .flat_map(|(sid, keys)| keys.iter().map(move |k| (sid, k)))
-        .filter_map(|(sid, k)| server.tasks.waits.get(k).filter(|w| w.queued).map(|w| (sid.clone(), w.said.clone())))
+        .filter_map(|(sid, k)| server.tasks.waits.get(k).map(|w| w.now()).filter(|w| w.queued).map(|w| (sid.clone(), w.said)))
         .collect();
     for (sid, said) in asked {
         unqueue(server, &sid, &said);
@@ -2261,8 +2152,8 @@ pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
             task: Some(r.task.clone()),
             run: Some(rid.clone()),
             name: r.name.clone(),
-            waiting: (r.asking > 0).then_some(true),
-            what: Some(if r.asking > 0 {
+            waiting: (r.asking()).then_some(true),
+            what: Some(if r.asking() {
                 copy("tasks.waiting_input")
             } else {
                 copy("tasks.task_running")
@@ -2301,13 +2192,9 @@ pub(crate) fn run_held(server: &Server, rid: &str, token: Option<&str>) -> Optio
     (!differ).then(|| (h.sid.clone(), h.task.clone(), h.name.clone()))
 }
 
-/// Is the run being stopped (its Inbox waits end)?
-pub(crate) fn run_stopping(server: &Server, rid: &str) -> bool {
-    server
-        .tasks
-        .running
-        .get(rid)
-        .is_none_or(|h| h.stop.is_some())
+/// The run rid, if it's going here.
+pub(crate) fn going(server: &Server, rid: &str) -> Option<Arc<Held>> {
+    server.tasks.running.get(rid).cloned()
 }
 
 /// What masks a run's secrets in an Inbox ask of its: its body, title, buttons, form and its pictures' names.
@@ -2521,7 +2408,7 @@ fn report(server: &mut Server, conn: u64, r: &wire::TaskReport) -> Result<(), St
 async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<forms::Values>), String> {
     let rid = a.run.clone();
     let error = a.error == Some(true);
-    let (sid, form, text, name, tool) = {
+    let (held, form, text, name, tool) = {
         let mut server = host.lock().unwrap();
         let sid = held_sid(&server, &a.run, &a.token).ok_or_else(|| copy("host_errors.no_run"))?;
         let form = a
@@ -2531,15 +2418,14 @@ async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<fo
             .map(forms::clean_typed_field)
             .collect::<Result<Vec<_>, _>>()?;
         let text = a.text.clone();
-        let held_task = server.tasks.running[&rid].task.clone();
-        let held_name = server.tasks.running[&rid].name.clone();
+        let held = server.tasks.running[&rid].clone();
         let st = server
             .tasks
             .stores
             .get_mut(&sid)
             .ok_or_else(|| copy("host_errors.no_run"))?;
-        let task = st.find(&held_task).map(|i| st.tasks[i].clone()).unwrap_or_else(|| KeptTask {
-            name: if held_name.is_empty() { "Task".to_owned() } else { held_name },
+        let task = st.find(&held.task).map(|i| st.tasks[i].clone()).unwrap_or_else(|| KeptTask {
+            name: if held.name.is_empty() { "Task".to_owned() } else { held.name.clone() },
             notify_failure: false,
             ..Default::default()
         });
@@ -2555,16 +2441,16 @@ async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<fo
                 "claude" | "pi" | "codex"
             )
         });
-        (sid, form, text, task.name.clone(), tool)
+        (held, form, text, task.name.clone(), tool)
     };
     let (said, failed, values) = ask(
         host,
         &rid,
+        Asker::Run(&held),
         text,
         &name,
         form.clone(),
         error,
-        None,
         tool,
     )
     .await;
@@ -2582,7 +2468,7 @@ async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<fo
     let mut said = said;
     if let Some(w) = wrong.clone() {
         let again = format!("{}\n\n{}", not_as_asked(&w), form_said(&form, false));
-        let (got, failed, _) = ask(host, &rid, again, &name, Vec::new(), false, None, false).await;
+        let (got, failed, _) = ask(host, &rid, Asker::Run(&held), again, &name, Vec::new(), false, false).await;
         (values, wrong) = if failed {
             (None, Some(got.clone()))
         } else {
@@ -2593,8 +2479,7 @@ async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<fo
             return Err(not_as_asked(&w));
         }
     }
-    let server = host.lock().unwrap();
-    if let Some(st) = server.tasks.stores.get(&sid) {
+    if let Some(st) = host.fixed.tasks.get(&held.sid) {
         st.log(
             &rid,
             wire::TaskLogLine { values: values_of(values.as_ref()), ..log_line(LogKind::Answer, &values_said(values.as_ref())) },
@@ -2605,75 +2490,70 @@ async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<fo
 
 // ------------------------------------------------------------------------------------------------- asking a Bot
 
-fn stop_of(server: &Server, rid: &str, live: bool) -> Option<String> {
-    if !live {
-        return None;
-    }
-    server.tasks.running.get(rid).and_then(|h| h.stop.clone())
+/// Who asks a Bot: a run as it goes, or one that's ended (its Bot, its task), its failure handed on.
+#[derive(Clone, Copy)]
+enum Asker<'a> {
+    Run(&'a Held),
+    Ended(&'a str, &'a str),
 }
 
-/// (what the Bot said, failed, values) for text given a run's Bot as a turn of its own. handed: an ended run's
-/// (sid, task), its failure handed on; else the run's as it's going. One ask of a Bot at a time.
+impl<'a> Asker<'a> {
+    /// The run, if it's still going.
+    fn live(self) -> Option<&'a Held> {
+        match self {
+            Self::Run(held) => Some(held),
+            Self::Ended(..) => None,
+        }
+    }
+
+    fn sid(self) -> &'a str {
+        match self {
+            Self::Run(held) => &held.sid,
+            Self::Ended(sid, _) => sid,
+        }
+    }
+
+    fn task(self) -> &'a str {
+        match self {
+            Self::Run(held) => &held.task,
+            Self::Ended(_, task) => task,
+        }
+    }
+
+    /// Why its run's being stopped, if it is.
+    fn stop(self) -> Option<String> {
+        self.live().and_then(Held::stop)
+    }
+}
+
+/// (what the Bot said, failed, values) for text given a run's Bot as a turn of its own. One ask of a Bot at a time.
 #[allow(clippy::too_many_arguments)]
 async fn ask(
     host: &Host,
     rid: &str,
+    who: Asker<'_>,
     text: String,
     name: &str,
     form: Vec<wire::TaskField>,
     error: bool,
-    handed: Option<(String, String)>,
     tool: bool,
 ) -> (String, bool, Option<forms::Values>) {
-    let live = handed.is_none();
-    let (sid, tid) = {
+    let turns = {
         let mut server = host.lock().unwrap();
-        let ctx = match handed {
-            Some(ctx) => Some(ctx),
-            None => server
-                .tasks
-                .running
-                .get(rid)
-                .map(|h| (h.sid.clone(), h.task.clone())),
-        };
-        let Some(ctx) = ctx else {
-            return (copy("host_errors.no_run"), true, None);
-        };
-        if live {
+        if who.live().is_some() {
+            if !server.tasks.running.contains_key(rid) {
+                return (copy("host_errors.no_run"), true, None);
+            }
             waiting(&mut server, rid, true);
         }
-        ctx
+        server.tasks.turns.clone()
     };
     let end = Instant::now() + Duration::from_secs_f64(ASK_S);
-    let got = loop {
-        {
-            let mut server = host.lock().unwrap();
-            if server.tasks.turns.insert(sid.clone()) {
-                break None;
-            }
-            let stop = stop_of(&server, rid, live);
-            if stop.is_some() || Instant::now() > end {
-                break Some((
-                    stop.unwrap_or_else(|| copy("tasks.no_answer")),
-                    true,
-                    None,
-                ));
-            }
-        }
-        sleep(TICK).await;
+    let got = match turns.wait(who.sid(), who.live(), end).await {
+        Some(_turn) => ask_turn(host, rid, who, text, name, form, error, end, tool).await,
+        None => (who.stop().unwrap_or_else(|| copy("tasks.no_answer")), true, None),
     };
-    let got = match got {
-        Some(got) => got,
-        None => {
-            let got = ask_turn(
-                host, rid, &sid, &tid, text, name, form, error, live, end, tool,
-            )
-            .await;
-            host.lock().unwrap().tasks.turns.remove(&sid);
-            got
-        }
-    };
-    if live {
+    if who.live().is_some() {
         waiting(&mut host.lock().unwrap(), rid, false);
     }
     got
@@ -2681,23 +2561,12 @@ async fn ask(
 
 /// A run going waiting for input (on), or not any more: asking, its clock stopped meanwhile, or running again.
 fn waiting(server: &mut Server, rid: &str, on: bool) {
-    let Some(h) = server.tasks.running.get_mut(rid) else {
+    let Some(held) = server.tasks.running.get(rid).cloned() else {
         changed(server);
         return;
     };
-    h.asking += if on { 1 } else { -1 };
-    let n = h.asking;
-    if on && n == 1 {
-        h.asked_at = Some(Instant::now());
-    } else if !on && n == 0 {
-        h.input_s += h
-            .asked_at
-            .take()
-            .map_or(0.0, |at| at.elapsed().as_secs_f64());
-    }
-    let sid = h.sid.clone();
-    if (if on { n == 1 } else { n == 0 })
-        && let Some(st) = server.tasks.stores.get_mut(&sid)
+    if held.waits(on)
+        && let Some(st) = server.tasks.stores.get_mut(&held.sid)
         && st.runs.get(rid).is_some_and(|r| r.going())
     {
         st.update(rid, |r| {
@@ -2711,19 +2580,18 @@ fn waiting(server: &mut Server, rid: &str, on: bool) {
 async fn ask_turn(
     host: &Host,
     rid: &str,
-    sid: &str,
-    tid: &str,
+    who: Asker<'_>,
     text: String,
     name: &str,
     form: Vec<wire::TaskField>,
     error: bool,
-    live: bool,
     end: Instant,
     tool: bool,
 ) -> (String, bool, Option<forms::Values>) {
-    let (key, mut said) = {
+    let (sid, live) = (who.sid(), who.live().is_some());
+    let (key, wait, mut said) = {
         let mut server = host.lock().unwrap();
-        let stop = stop_of(&server, rid, live);
+        let stop = who.stop();
         if live && !server.tasks.running.contains_key(rid)
             || !server.tasks.stores.contains_key(sid)
             || stop.is_some()
@@ -2744,7 +2612,7 @@ async fn ask_turn(
         let run = st.runs.get(rid).cloned().unwrap_or_else(|| Arc::new(KeptRun { id: rid.to_owned(), ..Default::default() }));
         let mut said = format!(
             "{}\n\n{text}",
-            asked_head(name, tid, &run, if error { "error" } else { "" })
+            asked_head(name, who.task(), &run, if error { "error" } else { "" })
         );
         if tool {
             said.push_str(&format!("\n\n{}", form_said(&form, true)));
@@ -2753,176 +2621,127 @@ async fn ask_turn(
         }
         server.tasks.next_wait += 1;
         let key = server.tasks.next_wait;
-        server.tasks.waits.insert(
-            key,
-            Wait {
-                run: rid.to_owned(),
-                name: name.to_owned(),
-                done: false,
-                text: None,
-                failed: false,
-                said: new_id(),
-                live,
-                tool,
-                form,
-                answered: false,
-                values: None,
-                refused: None,
-                queued: false,
-            },
-        );
-        (key, said)
+        let wait = Arc::new(Wait::new(rid.to_owned(), name.to_owned(), live, tool, form));
+        server.tasks.waits.insert(key, wait.clone());
+        (key, wait, said)
     };
     let mut reminded = false;
     loop {
-        if let Some((why, failed)) = send(host, sid, rid, tid, key, &said, name, live, end).await {
-            host.lock().unwrap().tasks.waits.remove(&key);
-            return (why, failed, None);
+        {
+            let mut server = host.lock().unwrap();
+            if let Err(why) = send(&mut server, rid, who, key, &wait, &said) {
+                server.tasks.waits.remove(&key);
+                return (why, true, None);
+            }
         }
+        wait.over(who.live(), end, |said| {
+            let chat = host.fixed.chats.get(sid);
+            chat.is_some_and(|chat| chat.queue.iter().any(|queue| queue.turns.iter().any(|turn| turn.id == said)))
+        })
+        .await;
         let mut server = host.lock().unwrap();
-        let w = server.tasks.waits.get_mut(&key).unwrap();
-        if !tool || w.answered || w.failed || reminded {
-            break;
+        let now = wait.now();
+        if now.queued {
+            unqueue(&mut server, sid, &now.said);
         }
-        reminded = true;
-        w.done = false;
-        said = say_with("tasks.answer_reminder", &[("run", rid.into())]);
-        w.said = new_id();
-    }
-    let mut server = host.lock().unwrap();
-    let mut w = server.tasks.waits.remove(&key).unwrap();
-    if tool && !w.answered && !w.failed {
-        w.text = Some(match &w.refused {
-            Some(wrong) => say_with("tasks.answer_refused", &[("wrong", wrong.into())]),
-            None => copy("tasks.not_answered"),
-        });
-        w.failed = true;
-    }
-    if let Some(st) = server.tasks.stores.get(sid) {
-        if w.failed || w.form.is_empty() {
-            st.log(
-                rid,
-                wire::TaskLogLine {
-                    error: w.failed.then_some(Some(true)),
-                    ..log_line(LogKind::Answer, w.text.as_deref().unwrap_or_default())
-                },
-            );
-        } else if tool {
-            st.log(
-                rid,
-                wire::TaskLogLine {
-                    values: values_of(w.values.as_ref()),
-                    ..log_line(LogKind::Answer, &values_said(w.values.as_ref()))
-                },
-            );
+        if let Some(list) = server.tasks.waiting.get_mut(sid) {
+            list.retain(|k| *k != key);
         }
-    }
-    publish(&server.tasks);
-    (w.text.unwrap_or_default(), w.failed, w.values)
-}
-
-/// said sent the Bot sid and waited for: None, or (why, true) if it couldn't be sent. At a turn, it's put in the
-/// Bot's queue at once and sent as the turn ends; its subscription out, as that's back.
-#[allow(clippy::too_many_arguments)]
-async fn send(
-    host: &Host,
-    sid: &str,
-    rid: &str,
-    tid: &str,
-    key: u64,
-    said: &str,
-    name: &str,
-    live: bool,
-    end: Instant,
-) -> Option<(String, bool)> {
-    {
-        let mut server = host.lock().unwrap();
-        let sender = wire::Sender {
-            kind: wire::SenderKind::Host,
-            name: Some(sender_name(name)),
-            host: Some(server.id().to_owned()),
-            host_name: Some(server.name().to_owned()),
-            session: Some(sid.to_owned()),
-            task: Some(tid.to_owned()),
-            run: Some(rid.to_owned()),
-            ..Default::default()
-        };
-        let said_id = server.tasks.waits[&key].said.clone();
-        let Some(mut s) = server.sessions.remove(sid) else {
-            return Some((copy("host_errors.no_task"), true));
-        };
-        if s.deleting.is_some() || s.meta.archived {
-            server.sessions.insert(sid.to_owned(), s);
-            return Some((copy("host_errors.no_task"), true));
+        if !now.done && !now.failed {
+            wait.change(|now| now.fail(who.stop().unwrap_or_else(|| copy("tasks.no_answer"))));
         }
-        server
-            .tasks
-            .waiting
-            .entry(sid.to_owned())
-            .or_default()
-            .push(key);
-        if s.busy {
-            server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let _ = sessions::put_off(&server, &mut s, said_id, said, Some(sender), crate::agent_access::Writer::Host);
-            server.sessions.insert(sid.to_owned(), s);
-        } else {
-            server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, Some(sender), crate::agent_access::Writer::Host);
-            // (its subscription out: in its queue, as at a turn)
-            server.tasks.waits.get_mut(&key).unwrap().queued = matches!(sent, Ok(true));
-            if let Err(e) = sent {
-                if let Some(list) = server.tasks.waiting.get_mut(sid) {
-                    list.retain(|k| *k != key);
-                }
-                if let Some(st) = server.tasks.stores.get(sid) {
-                    st.log(rid, log_line(LogKind::Answer, &e));
-                }
+        let now = wait.now();
+        if tool && !now.answered && !now.failed {
+            if !reminded {
+                reminded = true;
+                said = say_with("tasks.answer_reminder", &[("run", rid.into())]);
+                wait.change(|now| (now.done, now.said) = (false, new_id()));
                 publish(&server.tasks);
-                return Some((e, true));
+                continue;
+            }
+            wait.change(|now| {
+                now.fail(match &now.refused {
+                    Some(wrong) => say_with("tasks.answer_refused", &[("wrong", wrong.into())]),
+                    None => copy("tasks.not_answered"),
+                });
+            });
+        }
+        server.tasks.waits.remove(&key);
+        let now = wait.now();
+        if let Some(st) = server.tasks.stores.get(sid) {
+            if now.failed || wait.form.is_empty() {
+                st.log(
+                    rid,
+                    wire::TaskLogLine {
+                        error: now.failed.then_some(Some(true)),
+                        ..log_line(LogKind::Answer, now.text.as_deref().unwrap_or_default())
+                    },
+                );
+            } else if tool {
+                st.log(
+                    rid,
+                    wire::TaskLogLine {
+                        values: values_of(now.values.as_ref()),
+                        ..log_line(LogKind::Answer, &values_said(now.values.as_ref()))
+                    },
+                );
             }
         }
         publish(&server.tasks);
+        return (now.text.unwrap_or_default(), now.failed, now.values);
     }
-    loop {
-        sleep(TICK).await;
-        let mut server = host.lock().unwrap();
-        let stop = stop_of(&server, rid, live);
-        let w = &server.tasks.waits[&key];
-        if w.done || stop.is_some() || Instant::now() > end {
-            break;
-        }
-        if w.queued {
-            let said_id = w.said.clone();
-            let there = server.sessions.get(sid).is_some_and(|s| {
-                sessions::queue(s).turns.iter().any(|t| t.id == said_id)
-            });
-            if !there {
-                let w = server.tasks.waits.get_mut(&key).unwrap();
-                w.text = Some(copy("tasks.not_answered"));
-                w.failed = true;
-                break;
-            }
-        }
-    }
-    let mut server = host.lock().unwrap();
-    let (queued, said_id) = {
-        let w = &server.tasks.waits[&key];
-        (w.queued, w.said.clone())
+}
+
+/// said sent the Bot of an ask, to be waited for: or why it couldn't be. At a turn, it's put in the Bot's queue at once
+/// and sent as the turn ends; its subscription out, as that's back.
+fn send(server: &mut Server, rid: &str, who: Asker<'_>, key: u64, wait: &Wait, said: &str) -> Result<(), String> {
+    let sid = who.sid();
+    let sender = wire::Sender {
+        kind: wire::SenderKind::Host,
+        name: Some(sender_name(&wait.name)),
+        host: Some(server.id().to_owned()),
+        host_name: Some(server.name().to_owned()),
+        session: Some(sid.to_owned()),
+        task: Some(who.task().to_owned()),
+        run: Some(rid.to_owned()),
+        ..Default::default()
     };
-    if queued {
-        unqueue(&mut server, sid, &said_id);
+    let said_id = wait.now().said;
+    let Some(mut s) = server.sessions.remove(sid) else {
+        return Err(copy("host_errors.no_task"));
+    };
+    if s.deleting.is_some() || s.meta.archived {
+        server.sessions.insert(sid.to_owned(), s);
+        return Err(copy("host_errors.no_task"));
     }
-    if let Some(list) = server.tasks.waiting.get_mut(sid) {
-        list.retain(|k| *k != key);
-    }
-    let stop = stop_of(&server, rid, live);
-    let w = server.tasks.waits.get_mut(&key).unwrap();
-    if !w.done && !w.failed {
-        w.text = Some(stop.unwrap_or_else(|| copy("tasks.no_answer")));
-        w.failed = true;
+    server
+        .tasks
+        .waiting
+        .entry(sid.to_owned())
+        .or_default()
+        .push(key);
+    if s.busy {
+        wait.change(|now| now.queued = true);
+        let _ = sessions::put_off(server, &mut s, said_id, said, Some(sender), crate::agent_access::Writer::Host);
+        server.sessions.insert(sid.to_owned(), s);
+    } else {
+        server.sessions.insert(sid.to_owned(), s);
+        let sent = sessions::take_or_wait(server, sid, said_id, said, Some(sender), crate::agent_access::Writer::Host);
+        // (its subscription out: in its queue, as at a turn)
+        wait.change(|now| now.queued = matches!(sent, Ok(true)));
+        if let Err(e) = sent {
+            if let Some(list) = server.tasks.waiting.get_mut(sid) {
+                list.retain(|k| *k != key);
+            }
+            if let Some(st) = server.tasks.stores.get(sid) {
+                st.log(rid, log_line(LogKind::Answer, &e));
+            }
+            publish(&server.tasks);
+            return Err(e);
+        }
     }
     publish(&server.tasks);
-    None
+    Ok(())
 }
 
 /// answer_task: the ask of the run msg names that's waiting on the Bot s, answered, its run going on at once.
@@ -2944,7 +2763,7 @@ fn answer(server: &mut Server, s: &Session, a: &wire::AnswerTask, req: Req) -> R
             &[("run", rid.into())],
         ));
     };
-    let w = server.tasks.waits.get_mut(&key).unwrap();
+    let w = server.tasks.waits[&key].clone();
     let (mut values_map, mut said) = (None, String::new());
     if !w.form.is_empty() {
         // (the answer as given: the schema's object of any JSON, read field by field as the form takes it)
@@ -2952,7 +2771,7 @@ fn answer(server: &mut Server, s: &Session, a: &wire::AnswerTask, req: Req) -> R
         let got = answered(&given, &w.form);
         if let Err(wrong) = &got {
             let wrong = wrong.clone();
-            w.refused = Some(wrong.clone());
+            w.change(|now| now.refused = Some(wrong.clone()));
             return Err(format!(
                 "{}\n\n{}",
                 not_as_asked(&wrong),
@@ -2963,14 +2782,16 @@ fn answer(server: &mut Server, s: &Session, a: &wire::AnswerTask, req: Req) -> R
     } else {
         said = a.text.clone().unwrap_or_default();
         if said.trim().is_empty() {
-            w.refused = Some(copy("tasks.answer_no_text"));
+            w.change(|now| now.refused = Some(copy("tasks.answer_no_text")));
             return Err(not_as_asked(&copy("tasks.answer_no_text")));
         }
     }
-    w.answered = true;
-    w.values = values_map.clone();
-    w.text = Some(said.clone());
-    w.done = true;
+    w.change(|now| {
+        now.answered = true;
+        now.values = values_map.clone();
+        now.text = Some(said.clone());
+        now.done = true;
+    });
     let name = w.name.clone();
     if let Some(list) = server.tasks.waiting.get_mut(sid) {
         list.retain(|k| *k != key);
@@ -2995,7 +2816,7 @@ pub(crate) fn running_for(server: &Server, sid: &str) -> bool {
 
 /// Is an ask of one of the Bot sid's tasks waiting on it (sent, or to be sent once it's idle)?
 pub(crate) fn asking(server: &Server, sid: &str) -> bool {
-    server.tasks.waiting.get(sid).is_some_and(|w| !w.is_empty()) || server.tasks.turns.contains(sid)
+    server.tasks.waiting.get(sid).is_some_and(|w| !w.is_empty()) || server.tasks.turns.has(sid)
 }
 
 /// s's agent ended with its tasks' asks sent it unanswered: each failed at once.
@@ -3015,19 +2836,21 @@ pub(crate) fn turn_over(server: &mut Server, sid: &str, result: &str, failed: bo
     });
 }
 
-fn settle(server: &mut Server, sid: &str, mut how: impl FnMut(&mut Wait)) {
+fn settle(server: &mut Server, sid: &str, how: impl Fn(&mut runs::Asked)) {
     let keys = server.tasks.waiting.remove(sid).unwrap_or_default();
     let mut left = Vec::new();
     for k in keys {
-        let Some(w) = server.tasks.waits.get_mut(&k) else {
+        let Some(w) = server.tasks.waits.get(&k) else {
             continue;
         };
-        if w.queued {
+        if w.now().queued {
             left.push(k);
             continue;
         }
-        how(w);
-        w.done = true;
+        w.change(|now| {
+            how(now);
+            now.done = true;
+        });
     }
     if !left.is_empty() {
         server.tasks.waiting.insert(sid.to_owned(), left);
@@ -3038,10 +2861,10 @@ fn settle(server: &mut Server, sid: &str, mut how: impl FnMut(&mut Wait)) {
 /// Tasks' asks its Bot's queue held (their ids), sent it now: its turn's end is their answer from here.
 pub(crate) fn unqueued(server: &mut Server, sid: &str, ids: &[String]) {
     for k in server.tasks.waiting.get(sid).cloned().unwrap_or_default() {
-        if let Some(w) = server.tasks.waits.get_mut(&k)
-            && ids.iter().any(|i| *i == w.said)
+        if let Some(w) = server.tasks.waits.get(&k)
+            && ids.contains(&w.now().said)
         {
-            w.queued = false;
+            w.change(|now| now.queued = false);
         }
     }
 }
@@ -3207,9 +3030,8 @@ async fn tell(host: &Host, cid: &str) {
                 begun = Instant::now();
                 retry = None;
             }
-            let free =
-                retry.is_none_or(|r| Instant::now() >= r) && server.tasks.turns.insert(bot.clone());
-            if free {
+            let turn = retry.is_none_or(|r| Instant::now() >= r).then(|| server.tasks.turns.take(&bot)).flatten();
+            if let Some(turn) = turn {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
                 // (its subscription out: kept till it's back)
@@ -3271,7 +3093,7 @@ async fn tell(host: &Host, cid: &str) {
                     );
                     said_on_run(&mut server, &bot, &came.run.run, &note);
                 }
-                server.tasks.turns.remove(&bot);
+                drop(turn);
                 if gave {
                     continue;
                 }

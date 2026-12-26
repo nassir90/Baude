@@ -68,12 +68,27 @@ impl Asks {
 #[derive(Default)]
 pub(crate) struct Published {
     asks: ArcSwap<ById>,
+    /// How many of a chat's turns are over, counted as they end: a tool of the chat's that waits only does for its own.
+    turns: Mutex<BTreeMap<String, u64>>,
     telling: Mutex<()>,
 }
 
 impl Published {
     pub(crate) fn load(&self) -> Arc<ById> {
         self.asks.load_full()
+    }
+
+    pub(crate) fn turns(&self, sid: &str) -> u64 {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner).get(sid).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn turn_over(&self, sid: &str) {
+        *self.turns.lock().unwrap_or_else(PoisonError::into_inner).entry(sid.to_owned()).or_default() += 1;
+    }
+
+    /// Is an ask waiting still, as its asker sees it?
+    pub(crate) fn waiting(&self, id: &str) -> bool {
+        self.asks.load().get(id).is_some_and(|ask| ask.waiting())
     }
 
     /// What's made of the asks, sent in its place among what's told of them: made again if they changed meanwhile.

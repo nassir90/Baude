@@ -200,8 +200,6 @@ pub enum ToastAction {
 }
 
 pub struct Area {
-    /// Settings' page's scroll (a scene's settings:PAGE:end scrolls it to its end, for a shot of its last rows).
-    pub settings_scroll: gpui::ScrollHandle,
     pub file: Option<SettingsFile>,
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
@@ -236,7 +234,6 @@ impl Default for Area {
         let file = SettingsFile::open_default().ok();
         let settings = file.as_ref().map(SettingsFile::current).unwrap_or_default();
         Self {
-            settings_scroll: gpui::ScrollHandle::default(),
             file,
             settings,
             overlays: vec![],

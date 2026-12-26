@@ -23,13 +23,14 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
-use gpui_kit::{Disableable, input::{Input, InputState}, press::OpensOnPress as _, tooltip::Tooltip};
+use gpui_kit::{Disableable, in_sight::stop, input::{Input, InputState}, press::OpensOnPress as _, tooltip::Tooltip};
 
 use crate::{
     faces,
     host_pages::{HostPagesHost, HostPagesOps as _, input},
     prefs_kit::{self as kit, Look, Response},
     resources::ResourcesHost,
+    settings_ui::drop_pressed,
     steps::mark,
 };
 
@@ -192,10 +193,8 @@ pub trait OperatorsOps: HostPagesHost {
         let toggled = id.clone();
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), value, None, look).opens_on_press(
             open,
-            cx.listener(move |this, _, _, cx| {
-                let open = this.settings_drop().as_deref() == Some(toggled.as_str());
-                *this.settings_drop() = (!open).then(|| toggled.clone());
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                drop_pressed(this, &toggled, window, cx);
             }),
         );
         let list = open.then(|| {
@@ -563,12 +562,10 @@ pub trait OperatorsOps: HostPagesHost {
         if more > 0 && !all {
             let at = place.clone();
             rows.push(
-                kit::row()
-                    .id(SharedString::from(format!("{}-more", place.id())))
+                kit::row_button(kit::row(), SharedString::from(format!("{}-more", place.id())), look)
                     .w_full()
                     .min_h(px(40.))
                     .justify_center()
-                    .cursor_pointer()
                     .text_color(look.dim)
                     .child(say("git.more_branches", &[("n", (more as i64).into())]))
                     .children(mark(format!("{}-more", place.id()), ""))
@@ -598,10 +595,9 @@ pub trait OperatorsOps: HostPagesHost {
                     return line.into_any_element();
                 }
                 let (host, profile) = (host.clone(), p.clone());
-                line.child(kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.fg))
-                    .children(mark(format!("profile-{}-{}", host.key, p.name), access::policy_said(&p.policy)))
-                    .id(SharedString::from(format!("profile-{}-{}", host.key, p.name)))
-                    .cursor_pointer()
+                let line = line.child(kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.fg))
+                    .children(mark(format!("profile-{}-{}", host.key, p.name), access::policy_said(&p.policy)));
+                kit::row_button(line, SharedString::from(format!("profile-{}-{}", host.key, p.name)), look)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_profile(&host, Some(&profile), window, cx)))
                     .into_any_element()
             })
@@ -609,12 +605,10 @@ pub trait OperatorsOps: HostPagesHost {
         if editable {
             let host = host.clone();
             rows.push(
-                kit::row()
-                    .id(SharedString::from(format!("profile-new-{}", host.key)))
+                kit::row_button(kit::row(), SharedString::from(format!("profile-new-{}", host.key)), look)
                     .w_full()
                     .min_h(px(kit::ROW_MIN_H))
                     .justify_center()
-                    .cursor_pointer()
                     .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
                     .children(mark(format!("profile-new-{}", host.key), ""))
                     .tooltip(tip(say("common.add", &[])))
@@ -678,12 +672,14 @@ pub trait OperatorsOps: HostPagesHost {
         cx.notify();
     }
 
-    fn close_dialog(&mut self, cx: &mut Context<Self>) {
-        if self.ops().dialog.take().is_some() {
+    fn close_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.ops().dialog.take().is_some();
+        if was {
             self.ops().trying = None;
             self.hp_operators_dialog(false, cx);
         }
         cx.notify();
+        was
     }
 
     /// A chat's or a Bot's Share….
@@ -697,7 +693,7 @@ pub trait OperatorsOps: HostPagesHost {
     /// The dialog open, drawn.
     fn operators_dialog(&mut self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let close = |id: &'static str, word: &str, cx: &mut Context<Self>| {
-            kit::response(id, say(word, &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))).into_any_element()
+            kit::response(id, say(word, &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| { this.close_dialog(cx); })).into_any_element()
         };
         match self.hp().operators.dialog.as_ref()? {
             Dialog::Share(sheet) => {
@@ -885,7 +881,7 @@ pub trait OperatorsOps: HostPagesHost {
             rows.push(kit::action_row(say("access.title", &[]), None, vec![], vec![level], look).into_any_element());
         }
         let mut foot = vec![
-            kit::response("profile-cancel", say("common.cancel", &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))).into_any_element(),
+            kit::response("profile-cancel", say("common.cancel", &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| { this.close_dialog(cx); })).into_any_element(),
         ];
         if had {
             foot.push(kit::response("profile-remove", say("common.remove", &[]), Response::Destructive).on_click(cx.listener(|this, _, _, cx| this.profile_saved(true, cx))).into_any_element());
@@ -899,7 +895,7 @@ pub trait OperatorsOps: HostPagesHost {
         let name = self.res_network().read(|app| app.hosts.remotes.get(&host.remote).and_then(|r| r.label()).unwrap_or(&host.name).to_owned());
         let heading = say("operators.invite", &[]).trim_end_matches('…').to_owned();
         let close = |word: &str, cx: &mut Context<Self>| {
-            kit::response("invite-close", say(word, &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))).into_any_element()
+            kit::response("invite-close", say(word, &[]), Response::Plain).on_click(cx.listener(|this, _, _, cx| { this.close_dialog(cx); })).into_any_element()
         };
         if let Some(Ok((code, until))) = made {
             let copied = code.clone();
@@ -976,7 +972,7 @@ pub trait OperatorsOps: HostPagesHost {
         let msg = operators::join_msg(&code.read(cx).value());
         let Some(here) = self.res_local() else { return };
         self.res_call_host::<_, OperatorReply>(&here, msg, cx, |this, reply, cx| match reply {
-            Ok(_) => this.close_dialog(cx),
+            Ok(_) => { this.close_dialog(cx); }
             Err(why) => {
                 if let Some(Dialog::Join { failed, asking, .. }) = &mut this.ops().dialog {
                     (*failed, *asking) = (Some(say("operators.join_failed", &[("why", why.as_str().into())])), false);
@@ -1058,8 +1054,7 @@ pub trait OperatorsOps: HostPagesHost {
         if let Some(me) = &me {
             let swatches = operators::COLORS.into_iter().map(|c| {
                 let on = me.color.eq_ignore_ascii_case(c);
-                div()
-                    .id(SharedString::from(format!("colour-{c}")))
+                stop(div().id(SharedString::from(format!("colour-{c}"))), look.ring)
                     .size(px(26.))
                     .rounded_full()
                     .border_2()
@@ -1183,8 +1178,7 @@ pub trait OperatorsOps: HostPagesHost {
         let board = board(&usage.leaders(period, today), &roster, look);
         let failed = ops.usage_failed.iter().map(|(name, why)| note(format!("{name}: {why}"), look)).collect::<Vec<_>>();
         let periods = Period::ALL.into_iter().map(|p| {
-            kit::row()
-                .id(SharedString::from(format!("period-{p:?}")))
+            stop(kit::row().id(SharedString::from(format!("period-{p:?}"))), look.ring)
                 .px(px(10.))
                 .py(px(4.))
                 .rounded(px(6.))

@@ -204,7 +204,10 @@ impl Shell {
             return true;
         }
         if !self.area.overlays.is_empty() {
-            self.close_overlay(cx);
+            // (a list open in one first, then what it's in)
+            if !frontend_gpui::settings_ui::drop_closed(self, window, cx) {
+                self.close_overlay(cx);
+            }
             return true;
         }
         if frontend_gpui::signal_ui::dismiss_popover(self) {

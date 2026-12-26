@@ -62,7 +62,6 @@ impl Bots {
     }
 
     /// The socket listened on now (once), terminals or not (Multiplex's, from its start).
-    #[cfg(unix)]
     pub fn listen(&mut self, cx: &mut Context<Self>) {
         if self.server.is_some() {
             return;
@@ -84,9 +83,6 @@ impl Bots {
         })
         .detach();
     }
-
-    #[cfg(not(unix))]
-    pub fn listen(&mut self, _: &mut Context<Self>) {}
 
     fn find(&self, id: &str, cx: &App) -> Result<Entity<Terminal>, String> {
         self.terms

@@ -1003,7 +1003,7 @@ impl Record {
                     act if act == "add-subscription" || act.starts_with("add-account") => {
                         use frontend_gpui::host_pages::{FormKind, HostPagesOps as _, Page, SubDialog};
                         this.settings(window, cx);
-                        this.host_pages.page = Page::Subscriptions;
+                        this.host_pages.go_to(Page::Subscriptions);
                         this.page_shown(window, cx);
                         let provider = act.strip_prefix("add-account").map(|p| p.trim_start_matches(':').to_owned());
                         cx.spawn_in(window, async move |this, cx| {
@@ -1034,7 +1034,7 @@ impl Record {
                     page if page.starts_with("settings:") => {
                         use frontend_gpui::host_pages::HostPagesOps as _;
                         this.settings(window, cx);
-                        this.host_pages.page = frontend_gpui::host_pages::Page::of(&page["settings:".len()..]);
+                        this.host_pages.go_to(frontend_gpui::host_pages::Page::of(&page["settings:".len()..]));
                         this.page_shown(window, cx);
                         cx.notify();
                     }
@@ -3317,16 +3317,13 @@ impl Record {
             .into_iter()
             .enumerate()
             .map(|(at, (all, title, size))| {
-                div()
-                    .id(("export", at))
-                    .cursor_pointer()
-                    .child(kit::action_row(
+                kit::row_button(kit::action_row(
                         title,
                         Some(size.unwrap_or_else(|| say("record.size_working", &[])).into()),
                         vec![],
                         vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
                         look,
-                    ))
+                    ), ("export", at), look)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_open = false;
                         this.ask_export(all, window, cx);
@@ -3340,16 +3337,13 @@ impl Record {
             .into_iter()
             .enumerate()
             .map(|(at, (title, fixes))| {
-                div()
-                    .id(("settings-feedback", at))
-                    .cursor_pointer()
-                    .child(kit::action_row(
+                kit::row_button(kit::action_row(
                         title,
                         None,
                         vec![],
                         vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
                         look,
-                    ))
+                    ), ("settings-feedback", at), look)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_open = false;
                         if fixes {
@@ -4448,10 +4442,20 @@ impl Render for Record {
         }
         // (the wheel and the pointer over a dialog are its own, never the window's under it)
         let over = |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().child(dialog);
-        let app_dialog = self.app_dialog_view(window, cx).map(|dialog| {
-            // (and Tab's stops)
-            div().absolute().inset_0().occlude().track_focus(&self.dialog_focus).tab_group().child(dialog).into_any_element()
-        });
+        // (and Tab's stops, the one on top)
+        let keys = self.dialog_focus.clone();
+        let on_top = move |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().track_focus(&keys).tab_group().child(dialog);
+        let app_dialog = self.app_dialog_view(window, cx);
+        let top = match (&app_dialog, &page_dialog, &settings) {
+            (Some(_), ..) => Some("app"),
+            (_, Some(_), _) => Some("over-settings"),
+            (.., Some(_)) => Some("settings"),
+            _ => None,
+        };
+        let hold = |dialog: gpui::AnyElement, name: &str| if top == Some(name) { on_top(dialog) } else { over(dialog) };
+        if top.is_some() && !gpui_kit::WindowExt::has_active_dialog(window, cx) && self.palette.is_none() {
+            self.host_pages.top.keep(top, &self.focus, &self.dialog_focus, window, cx);
+        }
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -4843,6 +4847,8 @@ impl Render for Record {
                 {
                     if this.app_dialog.is_some() {
                         this.close_app_dialog(cx);
+                    } else if this.settings_open {
+                        this.escape_settings(window, cx);
                     } else if !this.escape_conversation(window, cx) {
                         return;
                     }
@@ -4901,12 +4907,12 @@ impl Render for Record {
             .children(large)
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
-            .children(settings.map(|el| over(el.into_any_element())))
-            .children(page_dialog.map(|el| over(el.into_any_element())))
+            .children(settings.map(|el| hold(el, "settings")))
+            .children(page_dialog.map(|el| hold(el, "over-settings")))
             .children(palette.map(|el| over(el.into_any_element())))
             .children(capture_bar)
             .children(feedback.map(|el| over(el.into_any_element())))
-            .children(app_dialog)
+            .children(app_dialog.map(|el| hold(el, "app")))
             .children(scene_menu)
             .children(main_menu)
             .children(Root::render_dialog_layer(window, cx))
@@ -5428,7 +5434,7 @@ impl Record {
         if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
             return;
         }
-        let open = self.app_dialog.is_some();
+        let open = self.app_dialog.is_some() || self.settings_open;
         let on_window = self.focus.is_focused(window);
         if open && self.dialog_took.is_none() {
             self.dialog_took = Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
@@ -5444,9 +5450,21 @@ impl Record {
         }
     }
 
-    /// Tab or Shift+Tab: kept to ☰'s app dialog while it's open, else the window's next stop.
+    /// Esc in Settings: a list open in it put away, else its dialog on top, else Settings.
+    fn escape_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if frontend_gpui::settings_ui::drop_closed(self, window, cx) {
+            return;
+        }
+        use frontend_gpui::operators_ui::OperatorsOps as _;
+        if !self.close_dialog(cx) && self.host_pages.sub_dialog.take().is_none() {
+            self.settings_open = false;
+        }
+        cx.notify();
+    }
+
+    /// Tab or Shift+Tab: kept to ☰'s app dialog or Settings while it's open, else the window's next stop.
     fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app_dialog.is_none() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
+        if self.app_dialog.is_none() && !self.settings_open || self.palette.is_some() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
             return cx.propagate();
         }
         frontend_gpui::prefs_kit::tab_in_dialog(&self.dialog_focus, forward, window, cx);
@@ -5648,7 +5666,7 @@ impl frontend_gpui::menu_ui::MenuHost for Record {
     fn menu_open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use frontend_gpui::host_pages::{HostPagesOps as _, Page};
         self.settings(window, cx);
-        self.host_pages.page = Page::Subscriptions;
+        self.host_pages.go_to(Page::Subscriptions);
         self.page_shown(window, cx);
     }
 }
@@ -6211,8 +6229,8 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
         &self.model_search
     }
 
-    fn settings_focus(&self) -> Option<gpui::FocusHandle> {
-        Some(self.focus.clone())
+    fn settings_had(&mut self) -> &mut Option<gpui::FocusHandle> {
+        &mut self.host_pages.had
     }
 
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {

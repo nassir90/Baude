@@ -466,32 +466,7 @@ pub fn phone_note(pid: &str, note: &str) -> Option<String> {
 
 /// Where the Emission that has pid's profile takes requests.
 pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
-    let key = baude_pipe::profile_key(&data_home(), pid);
-    #[cfg(windows)]
-    return baude_pipe::profile_pipe(&key);
-    #[cfg(unix)]
-    {
-        let name = format!("{key}.sock");
-        let runtime = crate::connection::runtime_dir()?;
-        let base = std::path::absolute(runtime.join("emission")).unwrap_or(runtime.join("emission"));
-        let base = if base.join(&name).as_os_str().len() > 100 {
-            PathBuf::from("/tmp").join(format!("emission-{}", rustix::process::getuid().as_raw()))
-        } else {
-            base
-        };
-        fs::create_dir_all(&base)?;
-        // (a folder in /tmp another user could have made first: this user's own and closed to others, or none)
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = fs::symlink_metadata(&base)?;
-        if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("{} isn't this user's own folder", base.display()),
-            ));
-        }
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
-        Ok(base.join(name))
-    }
+    baude_pipe::profile_socket(&crate::connection::runtime_dir()?, &baude_pipe::profile_key(&data_home(), pid))
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ use tokio::{
 
 use crate::{
     access::Level,
-    meshlink::{Goes, LinkOut, PASSED_MAX, SILENT, read_within},
+    meshlink::{LinkOut, SILENT, read_within},
     server::{
         Host, Origin, PING, Server, behind, send, serve_channel,
     },
@@ -34,6 +34,7 @@ use crate::{
         encode, new_id, now, output, own_socket, shorten, timestamp,
         write_json, write_strict,
     },
+    tunnels::{End, Frame, Msg, Told, Tunnel, Tunnels, goes},
     wording::{say, say_with},
 };
 
@@ -85,8 +86,8 @@ pub(crate) struct Mesh {
     pub isolated: bool,
     /// Where this host takes links straight from other members (tailnet.rs), as its record says.
     addresses: Vec<String>,
-    /// Told as links and records change: a way to a member may be there now.
-    moved: Arc<Notify>,
+    /// The tunnels over the links, with state of their own.
+    pub tunnels: Arc<Tunnels>,
     started: Instant,
     /// When each pinned member was last reached (mesh-seen.json): a pin unseen for KEEP_FOUND_S is let go of.
     seen: BTreeMap<String, f64>,
@@ -97,123 +98,7 @@ struct Link {
     peer: wire::HostHello,
     out: Arc<LinkOut>,
     close: watch::Sender<bool>,
-    seq: u64,
-    tunnels: BTreeMap<Tunnel, End>,
     straight: bool,
-}
-
-/// How a message goes among its tunnel's: a host's listing of its chats, sent as they change, in place of one before it
-/// (each says all there is), and a part of one after what's been asked for. (Not a subscribe's answer, which has its
-/// req, nor the host's Info alone. Nor the first part: a change passing it would come before there's a list, and the
-/// host's Info in it take the place of a newer one.)
-fn goes(msg: &Msg) -> Goes {
-    if msg.get("op").is_none_or(|op| op != "sessions") || !msg.get("req").is_none_or(Value::is_null) {
-        return Goes::Next;
-    }
-    match (msg.get("sessions"), msg.get("more")) {
-        (_, Some(Value::Bool(_))) if !msg.contains_key("server") => Goes::Later,
-        (Some(Value::Array(_)), _) => Goes::Listing,
-        _ => Goes::Next,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn a_listings_first_part_keeps_its_place_and_the_others_can_wait() {
-    let goes = |msg: Value| goes(&serde_json::from_value(msg).unwrap());
-    assert_eq!(goes(serde_json::json!({"op": "sessions", "more": true, "changed": [], "server": {"id": "h"}})), Goes::Next);
-    assert_eq!(goes(serde_json::json!({"op": "sessions", "more": false, "changed": []})), Goes::Later);
-    assert_eq!(goes(serde_json::json!({"op": "sessions", "changed": []})), Goes::Next);
-    assert_eq!(goes(serde_json::json!({"op": "sessions", "sessions": []})), Goes::Listing);
-    assert_eq!(goes(serde_json::json!({"op": "sessions", "req": 1, "sessions": []})), Goes::Next);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Tunnel {
-    outgoing: bool,
-    serial: u64,
-}
-
-impl Tunnel {
-    /// None that's ever opened (they're numbered from 1).
-    const NOWHERE: Tunnel = Tunnel { outgoing: true, serial: 0 };
-
-    /// t and r as a frame of this tunnel carries them: t for one opened from the other end, r for one from here.
-    fn ends(self) -> (Option<baude_wire::Integer>, Option<baude_wire::Integer>) {
-        let serial = Some(baude_wire::Integer::from(self.serial as i64));
-        if self.outgoing { (serial, None) } else { (None, serial) }
-    }
-
-    /// Its queue's, among its link's (LinkOut).
-    fn queue(self) -> u64 {
-        self.serial * 2 + u64::from(self.outgoing)
-    }
-
-    fn of(t: Option<&baude_wire::Integer>, r: Option<&baude_wire::Integer>) -> Option<Self> {
-        let serial = |n: &baude_wire::Integer| n.as_i64().and_then(|n| u64::try_from(n).ok());
-        match (t.and_then(serial), r.and_then(serial)) {
-            (Some(serial), _) => Some(Self { outgoing: false, serial }),
-            (None, Some(serial)) => Some(Self { outgoing: true, serial }),
-            _ => None,
-        }
-    }
-}
-
-/// A frame on a link between members: the mesh's records, a ping, or a tunnel's open, opened, data or close.
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-enum Frame {
-    Mesh(wire::MeshFrame),
-    Open(wire::Open),
-    Opened(wire::Opened),
-    Data(wire::Data),
-    Close(wire::Close),
-}
-
-impl Frame {
-    /// The frame as one of tunnel's: its t or r set.
-    fn of(self, tunnel: Tunnel) -> Frame {
-        let (t, r) = tunnel.ends();
-        match self {
-            Frame::Open(f) => Frame::Open(wire::Open { t, ..f }),
-            Frame::Opened(f) => Frame::Opened(wire::Opened { t, r, ..f }),
-            Frame::Data(f) => Frame::Data(wire::Data { t, r, ..f }),
-            Frame::Close(f) => Frame::Close(wire::Close { t, r, ..f }),
-            other => other,
-        }
-    }
-
-    fn records(records: Vec<Record>) -> Frame {
-        Frame::Mesh(wire::MeshFrame { records: Some(records.into_iter().map(Record::wire).collect()), ..Default::default() })
-    }
-
-    /// Its line, as it's written. (fields given as null that the schema doesn't let be null left out)
-    fn line(&self) -> String {
-        baude_wire::unnull::unnulled(serde_json::to_value(self).unwrap_or_default()).to_string()
-    }
-
-    fn opened() -> Frame {
-        Frame::Opened(wire::Opened::default())
-    }
-
-    fn data(msg: Msg) -> Frame {
-        Frame::Data(wire::Data { msg: Some(msg), ..Default::default() })
-    }
-
-    fn close(error: Option<String>) -> Frame {
-        Frame::Close(wire::Close { error, ..Default::default() })
-    }
-}
-
-/// A message a tunnel carries: one of the wire's (any of them: passed on to the host at its other end unread).
-type Msg = BTreeMap<String, Value>;
-
-/// What a tunnel's end here is told: it's opened, a message, it's closed (why).
-#[derive(Debug)]
-enum Told {
-    Opened,
-    Data(Msg),
-    Close(Option<String>),
 }
 
 /// A frame as a link reads it: the mesh's records, a tunnel's open, or what a tunnel's end is told.
@@ -261,11 +146,6 @@ impl FrameIn {
     }
 }
 
-enum End {
-    Here(mpsc::UnboundedSender<Told>, String),
-    Passed(u64, Tunnel),
-}
-
 /// A member's record, as the mesh passes it on: what it says of itself, the members it's linked to, and its
 /// sequence (a newer one replaces it).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -275,6 +155,11 @@ pub(crate) struct Record {
     pub info: wire::MemberInfo,
     #[serde(default)]
     pub links: Vec<String>,
+}
+
+/// The mesh's records, as a frame.
+fn records_frame(records: Vec<Record>) -> Frame {
+    Frame::Mesh(wire::MeshFrame { records: Some(records.into_iter().map(Record::wire).collect()), ..Default::default() })
 }
 
 impl Record {
@@ -543,7 +428,7 @@ impl Mesh {
             backoffs: BTreeMap::new(),
             isolated,
             addresses: Vec::new(),
-            moved: Arc::default(),
+            tunnels: Arc::default(),
             started: Instant::now(),
             seen,
         })
@@ -1377,7 +1262,7 @@ impl Mesh {
     /// The mesh has changed: what runs here told of other members' providers, if that's news:
     /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents.
     pub fn changed(server: &mut Server) {
-        server.mesh.moved.notify_waiters();
+        server.mesh.tunnels.moved.notify_waiters();
         let mut view = server.mesh.view(server);
         let reached: Vec<String> =
             view.members.iter().flatten().map(|m| m.id.clone()).filter(|m| crate::state::is_id(m)).collect();
@@ -1488,7 +1373,7 @@ impl Mesh {
         let neighbors: Vec<String> = mesh.peers().keys().map(|m| (*m).to_owned()).collect();
         let record = Record { id: local.clone(), seq: seq_said(mesh.seq), info, links: neighbors };
         mesh.records.insert(local.clone(), record.clone());
-        let line = Frame::records(vec![record]).line();
+        let line = records_frame(vec![record]).line();
         for link in mesh.links.values() {
             link.out.first(line.clone());
         }
@@ -1622,27 +1507,7 @@ impl Mesh {
             }
             if op == "deactivate" {
                 let detail = format!("deactivated on {}", server.name());
-                let mesh = &mut server.mesh;
-                let members = &members;
-                let dead: Vec<_> = mesh
-                    .links
-                    .iter()
-                    .flat_map(|(&link, state)| {
-                        state
-                            .tunnels
-                            .iter()
-                            .filter_map(move |(&tunnel, end)| match end {
-                                End::Here(_, host) if members.contains(host) => {
-                                    Some((link, tunnel))
-                                }
-                                _ => None,
-                            })
-                    })
-                    .collect();
-                for (link, tunnel) in dead {
-                    mesh.frame_to(link, tunnel, Frame::close(Some(detail.clone())));
-                    mesh.close_tunnel(link, tunnel, Some(&detail));
-                }
+                server.mesh.tunnels.close_with(&members, &detail);
             }
             if op == "unlink" {
                 for member in &members {
@@ -2136,7 +2001,7 @@ impl Mesh {
                 .filter(|record| record.id != server.id())
                 .cloned()
                 .collect();
-            sending.first(Frame::records(others).line());
+            sending.first(records_frame(others).line());
             if straight {
                 let names = configured
                     .and_then(|key| server.mesh.configured.get(&key))
@@ -2162,14 +2027,13 @@ impl Mesh {
                 server.mesh.found.push(saved);
                 let _ = server.mesh.save(&server.dir);
             }
+            server.mesh.tunnels.link(token, sending.clone());
             server.mesh.links.insert(
                 token,
                 Link {
                     peer: peer.clone(),
                     out: sending.clone(),
                     close,
-                    seq: 0,
-                    tunnels: BTreeMap::new(),
                     straight,
                 },
             );
@@ -2194,11 +2058,9 @@ impl Mesh {
             }) => {}
         }
         let mut server = host.lock().unwrap();
-        if let Some(link) = server.mesh.links.remove(&token) {
+        if server.mesh.links.remove(&token).is_some() {
             let detail = format!("the link to {} dropped", peer.name.as_deref().unwrap_or_default());
-            for end in link.tunnels.into_values() {
-                server.mesh.end(end, Some(&detail));
-            }
+            server.mesh.tunnels.unlink(token, &detail);
             if let Some(out) = configured.and_then(|id| server.mesh.configured.get_mut(&id)) {
                 out.link = None;
             }
@@ -2210,52 +2072,10 @@ impl Mesh {
     }
 
     fn frame(host: &Host, link: u64, frame: FrameIn) {
-        let mut server = host.lock().unwrap();
-        let (tunnel, told) = match frame {
-            FrameIn::Mesh(records) => {
-                Self::learn(&mut server, link, records);
-                return;
-            }
-            FrameIn::Open(open) => {
-                Self::open(host, &mut server, link, *open);
-                return;
-            }
-            FrameIn::Tunnel(tunnel, told) => (tunnel, told),
-        };
-        let mesh = &mut server.mesh;
-        if let Told::Close(error) = &told {
-            mesh.close_tunnel(link, tunnel, error.as_deref());
-            return;
-        }
-        let (other, id) = match mesh.links.get(&link).and_then(|link| link.tunnels.get(&tunnel)) {
-            Some(End::Here(tx, _)) => {
-                let _ = tx.send(told);
-                return;
-            }
-            Some(End::Passed(other, id)) => (*other, *id),
-            None => {
-                // (one there's nothing of here any more: its other end told, not left waiting on it)
-                mesh.frame_to(link, tunnel, Frame::close(Some("the tunnel was closed".into())));
-                return;
-            }
-        };
-        let Told::Data(msg) = told else {
-            mesh.frame_to(other, id, Frame::opened());
-            return;
-        };
-        let Some(out) = mesh.links.get(&other).map(|link| link.out.clone()) else {
-            return;
-        };
-        // (written out off the host's lock: a listing of megabytes takes a while)
-        drop(server);
-        let goes = goes(&msg);
-        if out.push(id.queue(), Frame::data(msg).of(id).line(), goes) > PASSED_MAX {
-            let mut server = host.lock().unwrap();
-            let mesh = &mut server.mesh;
-            let why = "its connection couldn't keep up";
-            out.forget(id.queue());
-            mesh.frame_to(link, tunnel, Frame::close(Some(why.into())));
-            mesh.close_tunnel(link, tunnel, Some(why));
+        match frame {
+            FrameIn::Tunnel(tunnel, told) => host.fixed.tunnels.carry(link, tunnel, told),
+            FrameIn::Mesh(records) => Self::learn(&mut host.lock().unwrap(), link, records),
+            FrameIn::Open(open) => Self::open(host, &mut host.lock().unwrap(), link, *open),
         }
     }
 
@@ -2344,7 +2164,7 @@ impl Mesh {
             Self::publish(server);
         }
         if !fresh.is_empty() {
-            let line = Frame::records(fresh).line();
+            let line = records_frame(fresh).line();
             for (&token, out) in &server.mesh.links {
                 if token != link && server.mesh.links[&link].peer.id != out.peer.id {
                     out.out.first(line.clone());
@@ -2359,72 +2179,7 @@ impl Mesh {
     /// Has a link's other end say something now, if it's there: a tunnel opened to nowhere, which a host of any version
     /// closes at once.
     fn ask(&self, link: u64) {
-        self.frame_to(link, Tunnel::NOWHERE, Frame::Open(wire::Open::default()));
-    }
-
-    fn frame_to(&self, link: u64, tunnel: Tunnel, frame: Frame) {
-        if let Some(link) = self.links.get(&link) {
-            let line = match frame.of(tunnel) {
-                // (after what the tunnel has waiting: its last words)
-                frame @ (Frame::Close(_) | Frame::Data(_)) => {
-                    let goes = if matches!(frame, Frame::Close(_)) { Goes::Last } else { Goes::Next };
-                    link.out.push(tunnel.queue(), frame.line(), goes);
-                    return;
-                }
-                frame => frame.line(),
-            };
-            link.out.first(line);
-        }
-    }
-
-    fn tunnel(&mut self, link: u64, end: End) -> Option<Tunnel> {
-        let link = self.links.get_mut(&link)?;
-        link.seq += 1;
-        let tunnel = Tunnel {
-            outgoing: true,
-            serial: link.seq,
-        };
-        link.tunnels.insert(tunnel, end);
-        Some(tunnel)
-    }
-
-    fn close_tunnel(&mut self, link: u64, tunnel: Tunnel, error: Option<&str>) {
-        if let Some(end) = self
-            .links
-            .get_mut(&link)
-            .and_then(|link| {
-                link.out.forget(tunnel.queue());
-                link.tunnels.remove(&tunnel)
-            })
-        {
-            self.end(end, error);
-        }
-    }
-
-    fn end(&mut self, end: End, error: Option<&str>) {
-        let error = error.map(str::to_owned);
-        match end {
-            End::Here(tx, _) => {
-                let _ = tx.send(Told::Close(error));
-            }
-            End::Passed(link, tunnel) => {
-                self.frame_to(link, tunnel, Frame::close(error));
-                if let Some(link) = self.links.get_mut(&link) {
-                    link.tunnels.remove(&tunnel);
-                }
-            }
-        }
-    }
-
-    fn forget_local(&mut self, link: u64, tunnel: Tunnel) {
-        if self
-            .links
-            .get_mut(&link)
-            .and_then(|link| link.tunnels.remove(&tunnel))
-            .is_some()
-        {
-            self.frame_to(link, tunnel, Frame::close(None));
-        }
+        self.tunnels.say(link, Tunnel::NOWHERE, Frame::Open(wire::Open::default()));
     }
 
     fn open(host: &Host, server: &mut Server, link: u64, mut frame: wire::Open) {
@@ -2436,7 +2191,7 @@ impl Mesh {
         let mesh = &mut server.mesh;
         let member_name = |member: &str| mesh.name(&local, &name, member);
         let Some(to) = frame.to.clone().filter(|t| crate::state::is_id(t)) else {
-            mesh.frame_to(link, tunnel, Frame::close(Some(format!("{name} has no way to None"))));
+            mesh.tunnels.say(link, tunnel, Frame::close(Some(format!("{name} has no way to None"))));
             return;
         };
         let to = to.as_str();
@@ -2450,7 +2205,7 @@ impl Mesh {
             let (mut origin, card) = match origin {
                 Ok(origin) => origin,
                 Err(detail) => {
-                    mesh.frame_to(link, tunnel, Frame::close(Some(detail)));
+                    mesh.tunnels.say(link, tunnel, Frame::close(Some(detail)));
                     return;
                 }
             };
@@ -2467,12 +2222,8 @@ impl Mesh {
             let (mine, theirs) = tokio::io::duplex(64 * 1024);
             let (input, output) = tokio::io::split(theirs);
             let (tx, rx) = mpsc::unbounded_channel();
-            mesh.links
-                .get_mut(&link)
-                .unwrap()
-                .tunnels
-                .insert(tunnel, End::Here(tx, origin.member.clone()));
-            mesh.frame_to(link, tunnel, Frame::opened());
+            mesh.tunnels.opened(link, tunnel, End::Here(tx, origin.member.clone()));
+            mesh.tunnels.say(link, tunnel, Frame::opened());
             tokio::spawn(serve_channel(host.clone(), input, output, Some(origin)));
             let (input, output) = tokio::io::split(mine);
             let host = host.clone();
@@ -2496,19 +2247,15 @@ impl Mesh {
             .map(|(_, token)| *token)
             .filter(|next| *next != link && ttl > 1);
         let Some(next) = next else {
-            mesh.frame_to(link, tunnel, Frame::close(Some(format!("{name} has no way to {}", member_name(to)))));
+            mesh.tunnels.say(link, tunnel, Frame::close(Some(format!("{name} has no way to {}", member_name(to)))));
             return;
         };
-        let Some(remote) = mesh.tunnel(next, End::Passed(link, tunnel)) else {
+        let Some(remote) = mesh.tunnels.open(next, End::Passed(link, tunnel)) else {
             return;
         };
-        mesh.links
-            .get_mut(&link)
-            .unwrap()
-            .tunnels
-            .insert(tunnel, End::Passed(next, remote));
+        mesh.tunnels.opened(link, tunnel, End::Passed(next, remote));
         frame.ttl = Some(((ttl - 1) as i64).into());
-        mesh.frame_to(next, remote, Frame::Open(frame));
+        mesh.tunnels.say(next, remote, Frame::Open(frame));
     }
 
     /// Who a tunnel opened to here is from: the member whose key signed it, once and now. One not signed, or by a member
@@ -2604,7 +2351,8 @@ impl Mesh {
                 let another = mesh.routes_but(&local, &others).contains_key(to);
                 let (tx, rx) = mpsc::unbounded_channel();
                 let tunnel = mesh
-                    .tunnel(link, End::Here(tx, to.to_owned()))
+                    .tunnels
+                    .open(link, End::Here(tx, to.to_owned()))
                     .expect("live link");
                 let body = SignedOut {
                     to,
@@ -2626,7 +2374,7 @@ impl Mesh {
                     signed: Some(signed),
                     ..Default::default()
                 };
-                mesh.frame_to(link, tunnel, Frame::Open(frame));
+                mesh.tunnels.say(link, tunnel, Frame::Open(frame));
                 Ok(Opening { link, tunnel, rx, label, another })
             }
         }
@@ -2644,8 +2392,7 @@ impl Mesh {
         let mut avoid = BTreeSet::new();
         let mut said = None;
         loop {
-            let moved = host.lock().unwrap().mesh.moved.clone();
-            let moved = moved.notified();
+            let moved = host.fixed.tunnels.moved.notified();
             tokio::pin!(moved);
             moved.as_mut().enable();
             let opening = Self::open_tunnel(&mut host.lock().unwrap(), to, sender.clone(), acts, &avoid);
@@ -2677,7 +2424,7 @@ impl Mesh {
                     !way.another
                 }
             };
-            host.lock().unwrap().mesh.forget_local(way.link, way.tunnel);
+            host.fixed.tunnels.done(way.link, way.tunnel);
             if late {
                 return Err(said.unwrap_or_else(|| format!("{} didn't answer", way.label)));
             }
@@ -2714,7 +2461,7 @@ impl Mesh {
                 .collect();
             let mut out = Vec::new();
             for (n, msg) in asked.into_iter().enumerate() {
-                host.lock().unwrap().mesh.frame_to(link, tunnel, Frame::data(msg));
+                host.fixed.tunnels.say(link, tunnel, Frame::data(msg));
                 let got = loop {
                     let lost = || "lost the connection to its host before it answered".to_owned();
                     let msg = match timeout(wait.max(Duration::from_secs(10)), rx.recv()).await {
@@ -2740,7 +2487,7 @@ impl Mesh {
             Ok(out)
         }
         .await;
-        host.lock().unwrap().mesh.forget_local(link, tunnel);
+        host.fixed.tunnels.done(link, tunnel);
         result
     }
 
@@ -2757,7 +2504,7 @@ impl Mesh {
                 if send(&mut writer, &relayed).await {
                     pump(&host, link, tunnel, input, writer, rx).await;
                 } else {
-                    host.lock().unwrap().mesh.forget_local(link, tunnel);
+                    host.fixed.tunnels.done(link, tunnel);
                 }
             }
             Err(detail) => {
@@ -2820,7 +2567,7 @@ async fn pump<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let out = host.lock().unwrap().mesh.links.get(&link).map(|link| link.out.clone());
+    let out = host.fixed.tunnels.out(link);
     if let Some(out) = out {
         let told = async {
             let mut ping = tokio::time::interval(PING);
@@ -2856,7 +2603,7 @@ async fn pump<R, W>(
             () = says => {}
         }
     }
-    host.lock().unwrap().mesh.forget_local(link, tunnel);
+    host.fixed.tunnels.done(link, tunnel);
 }
 
 /// Who a relay's from (its as, as_meta or as_agent), as the host at its other end is told.

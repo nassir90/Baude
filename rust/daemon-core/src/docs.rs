@@ -27,6 +27,17 @@ pub(crate) type Said = String;
 /// Bots' docs worked on one at a time (their files and git), never under the host's own lock.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Does one of the docs' requests (memory, bot_docs, a Bot's bookmarks) change them, or anything kept of them?
+pub(crate) fn writes(request: &baude_wire::Request) -> bool {
+    use baude_wire::Request;
+    match request {
+        Request::Memory(m) => m.text.is_some() || m.seen.is_some(),
+        Request::BotDocs(d) => matches!(d.action, wire::BotDocsAction::Write | wire::BotDocsAction::Review),
+        Request::Bookmarks(_) => false,
+        _ => true,
+    }
+}
+
 pub(crate) fn one_at_a_time<T>(work: impl FnOnce() -> T) -> T {
     let _held = ONE_AT_A_TIME
         .lock()

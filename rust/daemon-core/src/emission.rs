@@ -6,7 +6,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -363,21 +363,7 @@ pub(crate) fn phone_note(pid: &str, note: &str) {
 /// Where the Emission that has pid's profile takes requests (short, for macOS's limit on socket paths).
 pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
     let key = baude_pipe::profile_key(&data_home(), pid);
-    #[cfg(windows)]
-    return baude_pipe::profile_pipe(&key).map_err(|e| os_said(&e));
-    #[cfg(unix)]
-    {
-        use crate::state::{own_dir, runtime_dir, uid};
-        let name = format!("{key}.sock");
-        let mut base = crate::state::real(&runtime_dir().join("emission"));
-        if base.join(&name).as_os_str().len() > 100 {
-            base = PathBuf::from(format!("/tmp/emission-{}", uid()));
-        } else {
-            own_dir(&runtime_dir()).map_err(|e| os_said(&e))?;
-        }
-        own_dir(&base).map_err(|e| os_said(&e))?;
-        Ok(base.join(name))
-    }
+    baude_pipe::profile_socket(&crate::state::apps_runtime(), &key).map_err(|e| os_said(&e))
 }
 
 /// msg to the Emission that has pid's profile: its answer.
@@ -426,39 +412,7 @@ pub(crate) struct Launch {
 
 impl Launch {
     fn start(&self, args: &[&str], log: &Path) -> io::Result<Child> {
-        fs::create_dir_all(log.parent().unwrap())?;
-        let log = fs::OpenOptions::new().append(true).create(true).open(log)?;
-        let exe = crate::state::companion("emission").ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Emission isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)",
-            )
-        })?;
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .current_dir(&self.checkout)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        // (Windows' pipes are named by the variable as it is: Emission has it as this process does)
-        #[cfg(not(windows))]
-        if let Some(dir) = std::env::var_os("BAUDE_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-            command.env("BAUDE_RUNTIME_DIR", crate::state::real(Path::new(&dir)));
-        }
-        #[cfg(unix)]
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        #[cfg(not(unix))]
-        {
-            crate::platform::detach_std(&mut command);
-        }
-        command.spawn()
+        crate::state::start_companion("emission", "Emission", args, &self.checkout, log)
     }
 }
 

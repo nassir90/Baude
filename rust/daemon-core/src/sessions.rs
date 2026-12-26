@@ -929,26 +929,56 @@ pub(crate) fn memory_reply(dir: &Path, asked: &wire::Memory, meta: &crate::meta:
 }
 
 /// Work on a Bot's docs (memory, bot_docs: files, and git keeping their history) off the host's lock: on a blocking
-/// thread, one at a time (docs::one_at_a_time), its answer sent on conn's channel once after's run with the host's
-/// lock held (info said anew, the Shared notebook looked at again). Its answer now where it can't be (no channel).
+/// thread, one at a time (docs::one_at_a_time), its answer sent once after's run (info said anew, the Shared notebook
+/// looked at again).
+pub(crate) fn docs_answered(
+    host: &crate::server::Host,
+    to: crate::outbox::Answerer,
+    work: impl FnOnce() -> Outgoing + Send + 'static,
+    after: impl FnOnce(&crate::ownwatch::Fixed, &Outgoing) + Send + 'static,
+) {
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        let answer = crate::docs::one_at_a_time(work);
+        after(&host.fixed, &answer);
+        let _ = to.send(answer);
+    });
+}
+
+/// docs_answered, to conn. Its answer now where it can't be (no channel).
 pub(crate) fn docs_off_lock(
     server: &Server,
     conn: u64,
-    work: impl FnOnce() -> baude_wire::Outgoing + Send + 'static,
-    after: impl FnOnce(&mut Server, &baude_wire::Outgoing) + Send + 'static,
+    work: impl FnOnce() -> Outgoing + Send + 'static,
+    after: impl FnOnce(&crate::ownwatch::Fixed, &Outgoing) + Send + 'static,
 ) -> Option<Outgoing> {
-    let (Some(tx), Some(host)) = (
-        server.connections.get(&conn).map(|c| c.tx.clone()),
+    let (Some(to), Some(host)) = (
+        server.connections.get(&conn).map(|c| c.tx.answerer()),
         crate::tasks::host_of(server),
     ) else {
         return Some(crate::docs::one_at_a_time(work));
     };
-    tokio::task::spawn_blocking(move || {
-        let answer = crate::docs::one_at_a_time(work);
-        after(&mut host.lock().unwrap(), &answer);
-        crate::server::send_on(&tx, answer);
-    });
+    docs_answered(&host, to, work, after);
     None
+}
+
+/// The answer to one of the requests of a Bot's docs (memory, bot_docs, its bookmarks), as its files say.
+pub(crate) fn docs_reply(dir: &Path, meta: &crate::meta::SessionMeta, request: &Request) -> Outgoing {
+    let req = request.req().cloned();
+    let answered: Result<Outgoing, String> = match request {
+        Request::Memory(_) if meta.bot.is_none() => return bot::not_a_bot(Some(req)).into(),
+        Request::Memory(asked) => return memory_reply(dir, asked, meta),
+        Request::BotDocs(asked) => crate::docs::bot_docs(dir, meta, asked)
+            .map(|out| wire::BotDocsReply { req: asked.req.clone(), session: meta.id.clone(), ..out }.into()),
+        Request::BookmarkAdd(asked) => {
+            crate::bookmarks::add(dir, meta, asked).map(|out| wire::BookmarksReply { req: asked.req.clone(), ..out }.into())
+        }
+        Request::Bookmarks(asked) => {
+            crate::bookmarks::list(dir, meta, asked).map(|out| wire::BookmarksReply { req: asked.req.clone(), ..out }.into())
+        }
+        other => Err(format!("{} isn't one of these", other.op())),
+    };
+    answered.unwrap_or_else(|issue| crate::server::failed(Some(req), issue).into())
 }
 
 /// A request's answer made off the host's lock (a file read, say) and sent its connection: on a blocking thread of the
@@ -1133,6 +1163,7 @@ fn session_request(
             }
         }
         Request::Delete(_) => {
+            server.deleting.begin(&sid);
             if let Some(proc) = &mut session.process {
                 proc.stop(true, false);
                 session.deleting = Some((conn, msg.clone()));
@@ -1162,6 +1193,7 @@ fn session_request(
                         for (path, there) in trashed.iter().rev() {
                             put_back(there, path);
                         }
+                        server.deleting.failed(&sid);
                         return Ok(Some(fail_out(
                             req_of(msg),
                             format!("{} couldn't be moved to the trash: {issue}", path.display()),
@@ -1248,35 +1280,9 @@ fn session_request(
                 ..Default::default()
             })
         }
-        Request::SendersOp(_) => {
-            let path = senders_path(&server.dir, &sid);
-            let senders: BTreeMap<String, wire::StoredSender> = if path.exists() {
-                let Some(senders) = fs::read(&path)
-                    .ok()
-                    .and_then(|text| serde_json::from_slice::<BTreeMap<String, Value>>(&text).ok())
-                else {
-                    return bad("its sender store couldn't be read: see the host's log");
-                };
-                // (one a host wrote that isn't a sender, or under no message's id, left out)
-                senders
-                    .into_iter()
-                    .filter(|(uuid, _)| crate::state::is_id(uuid))
-                    .filter_map(|(uuid, s)| Some((uuid, serde_json::from_value(s).ok()?)))
-                    .collect()
-            } else {
-                BTreeMap::new()
-            };
-            Outgoing::from(wire::SendersReply {
-                req,
-                session: sid,
-                senders: Some(senders),
-                rev: Some((session.meta.senders as i64).into()),
-                ..Default::default()
-            })
-        }
         // (read off the host's lock: only where it is found under it. One of this machine's own apps' takes no lock at
-        // all: chats::read)
-        Request::ChatSize(_) | Request::Transcript(_) | Request::Subagents(_) => {
+        // all: reads.rs)
+        Request::ChatSize(_) | Request::Transcript(_) | Request::Subagents(_) | Request::SendersOp(_) => {
             let Some(answer) = crate::chats::transcript_op(&session.meta, &server.dir, request) else { return Ok(None) };
             return Ok(off_lock_reply(server, conn, answer));
         }
@@ -1399,57 +1405,15 @@ fn session_request(
         }
         Request::BotPicture(_) => Outgoing::from(bot::picture(server, session, req.clone())?),
         Request::Rotate(asked) => crate::rotate::op(server, session, asked),
-        Request::Memory(asked) => {
-            if session.meta.bot.is_none() {
-                Outgoing::from(bot::not_a_bot(req.clone()))
-            } else {
-                let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), asked.clone());
-                let written = asked.text.is_some();
-                return Ok(docs_off_lock(
-                    server,
-                    conn,
-                    move || memory_reply(&dir, &request, &meta),
-                    // Its docs changed: info's notes key with them.
-                    move |server, _| if written { server.info_dirty.set() },
-                ));
-            }
-        }
-        Request::BotDocs(asked) => {
-            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), asked.clone());
-            let changed = matches!(asked.action, wire::BotDocsAction::Write | wire::BotDocsAction::Review);
+        Request::Memory(_) | Request::BotDocs(_) | Request::BookmarkAdd(_) | Request::Bookmarks(_) => {
+            let (dir, meta, request) = (server.dir.clone(), session.meta.shared().clone(), request.clone());
+            let written = crate::docs::writes(&request);
             return Ok(docs_off_lock(
                 server,
                 conn,
-                move || match crate::docs::bot_docs(&dir, &meta, &request) {
-                    Ok(mut out) => {
-                        out.req = request.req.clone();
-                        out.session = sid;
-                        out.into()
-                    }
-                    Err(issue) => crate::server::failed(request.req.clone(), issue).into(),
-                },
-                move |server, answer| if changed && answer.op() == "bot_docs" { server.info_dirty.set() },
-            ));
-        }
-        Request::BookmarkAdd(_) | Request::Bookmarks(_) => {
-            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), request.clone());
-            let written = matches!(request, Request::BookmarkAdd(_));
-            return Ok(docs_off_lock(
-                server,
-                conn,
-                move || {
-                    let (req, answered) = match &request {
-                        Request::BookmarkAdd(asked) => (asked.req.clone(), crate::bookmarks::add(&dir, &meta, asked)),
-                        Request::Bookmarks(asked) => (asked.req.clone(), crate::bookmarks::list(&dir, &meta, asked)),
-                        _ => unreachable!("only bookmark ops come here"),
-                    };
-                    match answered {
-                        Ok(out) => wire::BookmarksReply { req, ..out }.into(),
-                        Err(issue) => crate::server::failed(req, issue).into(),
-                    }
-                },
+                move || docs_reply(&dir, &meta, &request),
                 // Its docs changed: info's notes key with them.
-                move |server, answer| if written && answer.op() == "bookmarks_reply" { server.info_dirty.set() },
+                move |fixed, _| if written { fixed.info_dirty.set() },
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),
@@ -1662,59 +1626,64 @@ fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 /// A file in one of its chats' folders, or linked or named in the chat msg.session's transcript (read in chunks via
 /// offset), read off the lock.
 fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgoing> {
-    let path = expand(asked.path.as_deref().unwrap_or_default());
-    let path_str = path.to_string_lossy().into_owned();
-    let req = asked.req.clone().filter(Option::is_some); // (a req said as null: answered with none, as one not given is)
-    if !path.is_absolute() {
-        return Some(Outgoing::from(wire::File {
-            req,
-            path: Some(path_str),
-            error: Some(crate::wording::say("host_errors.not_absolute", &[])),
-            ..Default::default()
-        }));
-    }
-    let resolved = real(&path);
     // (through the mesh, or a chat's tools for somebody else: whoever reads the host's files (needs.rs) reads any, but
     // those that would make them somebody else)
-    let reads_any = server.connections[&conn].origin.is_some();
-    if reads_any && crate::hostops::kept_from(server, conn, Some(&path_str)) {
-        return Some(Outgoing::from(denied(server, req, Level::HostWrite)));
+    let any = server.connections[&conn].origin.is_some();
+    if any && crate::hostops::kept_from(server, conn, asked.path.as_deref()) {
+        return Some(denied(server, asked.req.clone().filter(Option::is_some), Level::HostWrite).into());
     }
-    let managed = reads_any || server.sessions.values().any(|s| {
-        Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).is_some_and(|cwd| resolved.starts_with(real(&expand(cwd))))
-            && server.allowed(conn, Level::BaudeRead, Some(s))
-    });
-    let linkable = (!managed)
-        .then(|| asked.session.as_deref().filter(|sid| !sid.is_empty()).and_then(|sid| server.sessions.get(sid)))
-        .flatten()
+    let may_read = server
+        .sessions
+        .values()
         .filter(|s| server.allowed(conn, Level::BaudeRead, Some(s)))
-        .map(|s| {
-            (
-                s.session_id().to_owned(),
-                s.transcript_finder(&server.dir),
-                Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).map(str::to_owned),
-            )
-        });
-    if !managed && linkable.is_none() {
-        return Some(Outgoing::from(not_in_folder(req, path_str)));
-    }
-    let (offset, limit) = (
-        unsigned(&asked.offset).unwrap_or(0),
-        int(&asked.limit)
-            .filter(|n| *n != 0)
-            .unwrap_or(4 << 20)
-            .clamp(1, 4 << 20) as u64,
-    );
-    let work = move || -> Outgoing {
-        if let Some((sid, finder, cwd)) = linkable {
-            let linked = finder
-                .find()
-                .map(|t| linked_files(&sid, &t, cwd.as_deref()))
-                .unwrap_or_default();
-            if !has_linked_file(&linked, &path) {
-                return Outgoing::from(not_in_folder(req, path_str));
-            }
+        .map(|s| s.meta.shared().clone())
+        .collect();
+    off_lock_reply(server, conn, file_read(may_read, server.dir.clone(), any, asked.clone()))
+}
+
+/// read_file's answer, for one who may read these chats, made as it's called: each one's folder looked up on disk, and
+/// the file read. any: they read the host's files, wherever they are.
+pub(crate) fn file_read(
+    chats: Vec<std::sync::Arc<crate::meta::SessionMeta>>,
+    dir: PathBuf,
+    any: bool,
+    asked: wire::ReadFile,
+) -> impl FnOnce() -> Outgoing + Send + 'static {
+    move || {
+        let path = expand(asked.path.as_deref().unwrap_or_default());
+        let path_str = path.to_string_lossy().into_owned();
+        let req = asked.req.clone().filter(Option::is_some); // (a req said as null: answered with none, as one not given is)
+        let bad = |error: &str| {
+            Outgoing::from(wire::File {
+                req: req.clone(),
+                path: Some(path_str.clone()),
+                error: Some(crate::wording::say(error, &[])),
+                ..Default::default()
+            })
+        };
+        if !path.is_absolute() {
+            return bad("host_errors.not_absolute");
         }
+        let resolved = real(&path);
+        let managed = any
+            || chats.iter().any(|chat| !chat.cwd.is_empty() && resolved.starts_with(real(&expand(&chat.cwd))));
+        // (else one linked in the chat it names)
+        let linked = || {
+            let chat = chats.iter().find(|chat| asked.session.as_deref() == Some(chat.id.as_str()))?;
+            let transcript = TranscriptFinder::of(chat, &dir).find()?;
+            let cwd = Some(chat.cwd.as_str()).filter(|c| !c.is_empty());
+            Some(has_linked_file(&linked_files(&chat.id, &transcript, cwd), &path))
+        };
+        if !managed && linked() != Some(true) {
+            return bad("host_errors.not_in_session_folder");
+        }
+        let (offset, limit) = (
+            unsigned(&asked.offset).unwrap_or(0),
+            int(&asked.limit)
+                .filter(|n| *n != 0)
+                .unwrap_or(4 << 20)
+                .clamp(1, 4 << 20) as u64,
+        );
         let read = || -> io::Result<wire::File> {
             if resolved.is_dir() {
                 #[cfg(unix)]
@@ -1746,22 +1715,7 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
             error: e.to_string().split(" (os error ").next().map(str::to_owned),
             ..Default::default()
         }))
-    };
-    let (Some(tx), Some(_)) = (
-        server.connections.get(&conn).map(|c| c.tx.clone()),
-        crate::tasks::host_of(server),
-    ) else {
-        return Some(work());
-    };
-    tokio::task::spawn_blocking(move || {
-        crate::server::send_on(&tx, work());
-    });
-    None
-}
-
-/// read_file's refusal of a path in no chat's folder, nor linked in the chat it's asked for.
-fn not_in_folder(req: crate::server::Req, path: String) -> wire::File {
-    wire::File { req, path: Some(path), error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])), ..Default::default() }
+    }
 }
 
 fn trash(path: &Path) -> io::Result<Trashed> {

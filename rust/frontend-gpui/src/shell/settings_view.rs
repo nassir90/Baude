@@ -47,7 +47,7 @@ impl Shell {
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
         self.begin_settings();
-        self.area.pages.page = Page::of(page.unwrap_or_default());
+        self.area.pages.go_to(Page::of(page.unwrap_or_default()));
         self.area.pages.show_voice = false;
         self.page_shown(window, cx);
         self.tick_area(cx);
@@ -179,16 +179,16 @@ impl Shell {
             }
         }
         if self.scene_settings_end {
-            let end = self.area.settings_scroll.max_offset().y;
+            let end = self.area.pages.place.scroll.max_offset().y;
             if end > gpui::px(0.) {
-                self.area.settings_scroll.set_offset(gpui::point(gpui::px(0.), -end));
+                self.area.pages.place.scroll.set_offset(gpui::point(gpui::px(0.), -end));
             }
             window.request_animation_frame();
         }
         if let Some(at) = self.area.pages.voice_at.take() {
-            self.area.settings_scroll.scroll_to_top_of_item(at);
+            self.area.pages.place.scroll.scroll_to_top_of_item(at);
         }
-        let page = kit::column().id("settings-page").track_scroll(&self.area.settings_scroll).children(body);
+        let page = kit::column().id("settings-page").children(body);
         self.settings_frame("settings", close, page, look, window, cx)
     }
 
@@ -245,13 +245,11 @@ impl Shell {
         out.push(
             kit::group(Some(say("window.size", &[]).into()), None, sizes, look).into_any_element(),
         );
-        let feedback = kit::row()
-            .id("send-feedback")
+        let feedback = kit::row_button(kit::row(), "send-feedback", look)
             .w_full()
             .min_h(px(kit::ROW_MIN_H))
             .justify_center()
             .gap(px(8.))
-            .cursor_pointer()
             .child(say("fixes.send_feedback", &[]))
             .child(kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.fg))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -285,6 +283,10 @@ impl settings_ui::SettingsHost for Shell {
 
     fn save_settings(&mut self, change: impl FnOnce(&mut client_core::state::Settings)) {
         self.save_setting(change);
+    }
+
+    fn settings_had(&mut self) -> &mut Option<gpui::FocusHandle> {
+        &mut self.area.pages.had
     }
 
     fn settings_drop(&mut self) -> &mut Option<String> {

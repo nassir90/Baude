@@ -665,64 +665,52 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
     if !server.allowed(conn, level, None) {
         return Some(crate::server::denied(server, req, level).into());
     }
-    let (meta, dir) = (owner(), server.dir.clone());
-    let (shared, me) = (server.shared.clone(), server.id().to_owned());
-    if let Request::BotDocs(asked) = request {
-        let changed = matches!(asked.action, BotDocsAction::Write | BotDocsAction::Review);
-        let asked = asked.clone();
-        return crate::sessions::docs_off_lock(
-            server,
-            conn,
-            move || {
-                if changed && let Some(no) = shared.refused(&dir, &me) {
-                    return crate::server::failed(asked.req.clone(), no).into();
-                }
-                let copy = (asked.copy == Some(true) && !changed).then(|| shared.copy(&dir, &me)).flatten();
-                match copy.map_or_else(|| docs::bot_docs(&dir, &meta, &asked), |kept| kept.docs(&asked)) {
-                    Ok(mut out) => {
-                        out.req = asked.req.clone();
-                        out.session = SESSION.to_owned();
-                        out.into()
-                    }
-                    Err(issue) => crate::server::failed(asked.req.clone(), issue).into(),
-                }
-            },
-            move |server, answer| {
-                if changed && answer.op() == "bot_docs" {
-                    server.shared.poke();
-                    server.info_dirty.set();
-                }
-            },
-        );
-    }
-    let Request::Memory(asked) = request else { return None };
-    let (asked, written) = (asked.clone(), asked.text.is_some());
+    let (shared, dir, me) = (server.shared.clone(), server.dir.clone(), server.id().to_owned());
+    let (written, request) = (docs::writes(request), request.clone());
     crate::sessions::docs_off_lock(
         server,
         conn,
-        move || {
-            if write && let Some(no) = shared.refused(&dir, &me) {
-                return crate::server::failed(asked.req.clone(), no).into();
-            }
-            match (asked.copy == Some(true) && !write).then(|| shared.copy(&dir, &me)).flatten() {
-                Some(kept) => wire::MemoryReply {
-                    req: asked.req.clone(),
-                    session: SESSION.to_owned(),
-                    text: Some(kept.pages.get("Home.md").cloned().unwrap_or_default()),
-                    copy_of: Some(kept.name.clone()),
-                    ..Default::default()
-                }
-                .into(),
-                None => crate::sessions::memory_reply(&dir, &asked, &meta),
-            }
-        },
-        move |server, _| {
+        move || shared.answer(&dir, &me, &request),
+        move |fixed, _| {
             if written {
-                server.shared.poke();
-                server.info_dirty.set();
+                fixed.shared.poke();
+                fixed.info_dirty.set();
             }
         },
     )
+}
+
+impl Shared {
+    /// The answer to one of the requests of these docs (memory, bot_docs): this host's own, or, asked for one, its copy
+    /// of those another host keeps. One that writes is refused while there's another that does.
+    pub(crate) fn answer(&self, dir: &Path, me: &str, request: &baude_wire::Request) -> baude_wire::Outgoing {
+        use baude_wire::Request;
+        let writes = docs::writes(request);
+        if writes && let Some(no) = self.refused(dir, me) {
+            return crate::server::failed(Some(request.req().cloned()), no).into();
+        }
+        let copy = match request {
+            Request::Memory(asked) => asked.copy,
+            Request::BotDocs(asked) => asked.copy,
+            _ => None,
+        };
+        let kept = (copy == Some(true) && !writes).then(|| self.copy(dir, me)).flatten();
+        match (kept, request) {
+            (Some(kept), Request::BotDocs(asked)) => match kept.docs(asked) {
+                Ok(out) => wire::BotDocsReply { req: asked.req.clone(), session: SESSION.to_owned(), ..out }.into(),
+                Err(issue) => crate::server::failed(asked.req.clone(), issue).into(),
+            },
+            (Some(kept), Request::Memory(asked)) => wire::MemoryReply {
+                req: asked.req.clone(),
+                session: SESSION.to_owned(),
+                text: Some(kept.pages.get("Home.md").cloned().unwrap_or_default()),
+                copy_of: Some(kept.name.clone()),
+                ..Default::default()
+            }
+            .into(),
+            _ => crate::sessions::docs_reply(dir, &owner(), request),
+        }
+    }
 }
 
 #[cfg(test)]

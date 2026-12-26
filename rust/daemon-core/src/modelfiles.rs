@@ -22,7 +22,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{Outgoing, types as wire};
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::json;
 
 use crate::{
     atomic::dumps,

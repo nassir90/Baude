@@ -61,6 +61,18 @@ mod tests {
         let inp = json!({"CommandLine": "ls", "ServerName": "x", "ToolName": "y"});
         assert_eq!(normalize_call("ls", &inp, Some("execute"), Some(true)).0, "Bash");
     }
+
+    #[test]
+    fn antigravitys_steps_are_a_to_do_list_only_if_every_one_has_a_title() {
+        let todos = steps_todos(&json!([{"title": "Read it", "status": "nonsense"}, {"title": "", "status": 4}])).unwrap();
+        assert_eq!(todos, json!([
+            {"content": "Read it", "status": step_status("nonsense")},
+            {"content": "", "status": step_status("")},
+        ]));
+        for none in [json!([]), json!("x"), json!([{"title": "a"}, {"status": "b"}]), json!([{"title": 1}])] {
+            assert_eq!(steps_todos(&none), None, "{none}");
+        }
+    }
 }
 
 // ---- a call named by a title (an ACP agent's, Antigravity's) given a tool's name

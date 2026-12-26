@@ -237,3 +237,35 @@ fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
         log_path.display()
     )))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+    };
+
+    /// What's made of a process's answer to a line.
+    fn answered(answer: &'static str) -> Result<Free, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let answers = std::thread::spawn(move || {
+            let (mut to, _) = listener.accept().unwrap();
+            let _ = BufReader::new(to.try_clone().unwrap()).read_line(&mut String::new());
+            to.write_all(answer.as_bytes()).unwrap();
+        });
+        let got = line_call::<Free>(&path, &serde_json::json!({}), Duration::from_secs(10), "gone", "not an object");
+        answers.join().unwrap();
+        got.map_err(Failed::said)
+    }
+
+    #[test]
+    fn an_answers_error_is_said_as_it_is_and_an_empty_one_isnt_an_error() {
+        assert!(answered("{\"error\": \"no such pane\"}\n").unwrap_err() == "no such pane");
+        assert!(answered("{\"error\": {\"code\": 4}}\n").unwrap_err() == r#"{"code":4}"#);
+        assert!(answered("[1]\n").unwrap_err() == "not an object");
+        assert_eq!(answered("{\"error\": null, \"ok\": true}\n").unwrap().len(), 2);
+    }
+}

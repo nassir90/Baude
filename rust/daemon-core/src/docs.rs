@@ -12,7 +12,6 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::json;
 
 use crate::{atomic, state::{bot_dir, number}, wording::say};
 

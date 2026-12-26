@@ -95,6 +95,13 @@ struct KilledProcess {
     reason: bool,
 }
 
+/// Whether macOS's report says it killed this process.
+fn names_killed(report: &str, pid: u64) -> bool {
+    given::parse(report.as_bytes()).is_some_and(|given::Object(Killed { processes })| {
+        processes.iter().any(|p| p.reason && p.pid.and_then(|p| u64::try_from(p).ok()) == Some(pid))
+    })
+}
+
 /// The heartbeat written: this run's pid and the time.
 pub(crate) fn beat(dir: &Path) {
     let _ = write_atomic(
@@ -255,12 +262,7 @@ fn oom_killed(pid: u64, since: f64) -> bool {
                 let Some((_, body)) = text.split_once('\n') else {
                     continue;
                 };
-                let Some(given::Object(Killed { processes })) = given::parse(body.as_bytes()) else {
-                    continue;
-                };
-                if fresh
-                    && processes.iter().any(|p| p.reason && p.pid.and_then(|p| u64::try_from(p).ok()) == Some(pid))
-                {
+                if fresh && names_killed(body, pid) {
                     return true;
                 }
             }
@@ -293,4 +295,16 @@ fn oom_killed(pid: u64, since: f64) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_is_killed_only_with_a_reason_beside_it() {
+        let report = r#"{"processes": [7, {"pid": 1}, {"pid": 2, "reason": "per-process-limit"}, {"pid": 3, "reason": ""}]}"#;
+        assert_eq!([1, 2, 3, 7].map(|pid| names_killed(report, pid)), [false, true, false, false]);
+        assert!(!names_killed("[]", 2) && !names_killed("cut sho", 2));
+    }
 }

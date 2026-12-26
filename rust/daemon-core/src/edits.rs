@@ -7,7 +7,7 @@
 use baude_notesync::Book;
 use baude_wire::types::{self as wire, Edit, EditStatus};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::state::{now, number};
 

@@ -1,5 +1,6 @@
 //! A package's skin.json, as it's written: android/README-themes.md says what each key does. A theme is someone's own
-//! file, so a key that isn't what it should be is read as not given, and the rest of the skin is still drawn.
+//! file, so what isn't a colour, a number or a name where one goes is read as not given, and the rest of the skin is
+//! still drawn. (Only the art of `address` and `tabs` has to be right: a package whose isn't doesn't load.)
 
 use std::collections::BTreeMap;
 
@@ -64,6 +65,11 @@ pub struct Skin {
 }
 
 impl Skin {
+    /// (through a map first: of a key written twice the last counts, where a struct would refuse the file)
+    pub(crate) fn read(text: &str) -> Result<Self, serde_json::Error> {
+        Self::deserialize(Value::Object(serde_json::from_str(text)?))
+    }
+
     pub fn is_plain(&self) -> bool {
         !self.surfaces.holds && !self.cards.holds
     }
@@ -134,7 +140,7 @@ pub(crate) struct Glass {
     pub pane: Option<f64>,
 }
 
-/// A paper the cards are printed on (the stamp, the postmark and the rule the postcard's, the twine the kraft's).
+/// A paper the cards are printed on (the stamp, the postmark and the rule are the postcard's).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Paper {

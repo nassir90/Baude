@@ -300,7 +300,7 @@ fn a_skins_mistakes_are_left_out_one_at_a_time() {
         ("skin/box.png", "box"),
         (
             "skin.json",
-            r##"{"header":{"ink":5,"shadow":"#000000","height":"tall"},"gold":["#ffd36b"],"glass":"yes",
+            r##"{"gold":"#ffd36b","header":{"ink":5,"shadow":"#000000","height":"tall"},"gold":["#ffd36b"],"glass":"yes",
             "foil":{"from":"red-ish","to":"#5e0b11"},"blob":{"fill":["#010203",4],"tints":["#040506",null,"x"]},
             "shelf":{"presents":["skin/box.png",7],"faces":[{"plate":[[0,1]]},
                 {"plate":[[0,0],[1,0],[1,1],[0,1]],"out":"far"}]},
@@ -328,5 +328,7 @@ fn a_skins_mistakes_are_left_out_one_at_a_time() {
     assert_eq!(look.shapes.iter().collect::<Vec<_>>(), [(&"composer".to_owned(), &3.)]);
     let half = &theme.gpui_theme_set().themes[0];
     assert_eq!((half.radius, half.radius_lg), (None, None));
+    let accent = &theme.palette(Mode::Light).colors["libadwaita.accent_bg_color"];
+    assert_eq!(half.colors["primary.background"], accent.css());
     assert!(!half.colors.contains_key("primary.hover.background"));
 }

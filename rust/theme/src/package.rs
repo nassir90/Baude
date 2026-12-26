@@ -334,7 +334,7 @@ fn from_assets(
             .map(|path| text(&files, path))
             .transpose()?
             .flatten()
-            .map(serde_json::from_str)
+            .map(Skin::read)
             .transpose()?;
         let scene = manifest
             .scene

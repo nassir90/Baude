@@ -82,7 +82,7 @@ impl Skin {
             .iter()
             .filter_map(|(name, paper)| Some((name.clone(), decode_edged(paper.texture.as_deref()?)?)))
             .collect();
-        // (a Bot card's trims: drawn as GTK's skin draws them, once, into a folder of this skin's own)
+        // (a Bot card's trims: drawn once, into a folder of these colours')
         let skin = theme.artwork().and_then(|a| a.skin.as_ref());
         let trims = skin
             .filter(|_| look.dressed())

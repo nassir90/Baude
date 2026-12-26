@@ -187,7 +187,7 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   titles are in the title font than the app's (1.18 if none).
 - `scrollbars` (the desktop's): `"classic"` puts every scrollbar beside what it scrolls, always shown (GTK's
   `gtk-overlay-scrolling` off), for the theme.css to bevel, as IceWM's are; else GTK's thin overlaid ones.
-- A skin with none of `surfaces`, `cards`, `address` and `tabs` is of the desktop window's chrome only (`scrollbars`, say): the
+- A skin with neither `surfaces` nor `cards` is of the desktop window's chrome only (`scrollbars`, `address` and `tabs`, say): the
   sidebar, the Inbox and the side panel aren't dressed, the theme.css draws them (IceWM's skin is
   `{"scrollbars": "classic"}`).
 - `address` and `tabs` (the desktop's): Emission's address bar and the tabs of Emission's and Multiplex's windows on
@@ -276,7 +276,7 @@ it on this machine. A package made for another Baude (its manifest's `baude`) ha
   row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks on the `cards`' set (by their Bot), the
   side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
   `address` and `tabs` art. The few small pictures it
-  needs (stamps, labels) are drawn into the package's cache folder.
+  needs (the stamp, bows, ornaments) are drawn once into a temporary folder.
 - **Fonts**: every font in the package's `fonts/` can be named by its theme.css (`font-family: "DejaVu Sans"`) on a
   machine that doesn't have it.
 - **Terminals**: Multiplex's (and the Terminal's) colours are the theme's window colours, or the theme.css's own

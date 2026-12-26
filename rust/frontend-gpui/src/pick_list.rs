@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{
     input::{Enter, Escape, Input, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
@@ -37,6 +37,8 @@ pub struct PickRow {
     pub ticked: bool,
     /// It can't be picked here: greyed (its tip says why), and passed over by the keys.
     pub barred: bool,
+    /// A rule over it (a menu's next part).
+    pub ruled: bool,
 }
 
 impl PickRow {
@@ -52,6 +54,7 @@ impl PickRow {
             tip: None,
             ticked: false,
             barred: false,
+            ruled: false,
         }
     }
 }
@@ -86,6 +89,7 @@ pub struct PickList {
     max: f32,
     none: SharedString,
     click_lights: bool,
+    quiet: bool,
     on_pick: OnPick,
     on_close: Option<OnClose>,
     foot: Option<Foot>,
@@ -109,6 +113,7 @@ impl PickList {
             max: 420.,
             none: none.into(),
             click_lights: false,
+            quiet: false,
             on_pick: Rc::new(on_pick),
             on_close: None,
             foot: None,
@@ -124,6 +129,12 @@ impl PickList {
     /// Whether the search is shown (few enough rows need none: the list itself has the keys).
     pub fn searched(mut self, searched: bool) -> Self {
         self.searched = searched;
+        self
+    }
+
+    /// Nothing lit till a key or a search lights it (a menu).
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
         self
     }
 
@@ -143,8 +154,14 @@ impl PickList {
 }
 
 /// The words of a search, as they're looked for.
-fn words(typed: &str) -> Vec<String> {
+pub(crate) fn words(typed: &str) -> Vec<String> {
     typed.to_lowercase().split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether what a row's looked for in has every word typed.
+pub(crate) fn found(said: &str, typed: &[String]) -> bool {
+    let said = said.to_lowercase();
+    typed.iter().all(|w| said.contains(w.as_str()))
 }
 
 /// Which of the rows shown (key, can be picked) is lit: at if it's still there and nothing was typed since, else the
@@ -170,44 +187,108 @@ fn stepped<'a>(rows: &[(&'a str, bool)], at: Option<&str>, by: isize) -> Option<
     can.get(now.saturating_add_signed(by).min(last)).copied()
 }
 
-impl RenderOnce for PickList {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, search, searched, rows, ink, max, none, click_lights, on_pick, on_close, foot } = self;
-        let ticks = rows.iter().any(|r| r.ticked);
-        let typed = if searched { words(&search.read(cx).value()) } else { Vec::new() };
-        let shown: Vec<PickRow> = rows
-            .into_iter()
-            .filter(|r| {
-                let said = r.words.to_lowercase();
-                typed.iter().all(|w| said.contains(w.as_str()))
-            })
-            .collect();
-        let keys: Rc<Vec<(String, bool)>> = Rc::new(shown.iter().map(|r| (r.key.clone(), !r.barred)).collect());
-        let borrowed: Vec<(&str, bool)> = keys.iter().map(|(k, can)| (k.as_str(), *can)).collect();
+/// Where a list's light starts.
+#[derive(Default)]
+pub(crate) struct Starts<'a> {
+    pub ticked: Option<&'a str>,
+    /// Nowhere, till a key or a search lights a row.
+    pub quiet: bool,
+    /// Something's filled in for the row that's lit: gone, no other's lit in its place.
+    pub filled: bool,
+}
 
-        // (kept only while the list is drawn: each opening starts on the one ticked)
+/// The keys of a list to pick from, however its rows are drawn: which is lit, moved by the arrows and Page keys.
+pub(crate) struct Keys {
+    pub lit: Option<String>,
+    /// It's moved: to be scrolled into view.
+    pub moved: bool,
+    pub scroll: ScrollHandle,
+    /// What has the keys with no search shown.
+    handle: FocusHandle,
+    state: Entity<Lit>,
+    rows: Rc<Vec<(String, bool)>>,
+}
+
+impl Keys {
+    /// Asked as the list's drawn: search, if one's shown, with typed in it; rows, those it found (its key, whether it can
+    /// be picked). Kept only while the list is drawn, so each opening starts anew.
+    pub fn of(id: &str, search: Option<&Entity<InputState>>, typed: Vec<String>, rows: Vec<(String, bool)>, starts: Starts, window: &mut Window, cx: &mut App) -> Self {
+        let searched = search.is_some();
+        let borrowed: Vec<(&str, bool)> = rows.iter().map(|(k, can)| (k.as_str(), *can)).collect();
         let mut opened = false;
         let state = window.use_keyed_state(SharedString::from(format!("{id}-lit")), cx, |_, cx| {
             opened = true;
             Lit { at: None, typed: Vec::new(), keys: cx.focus_handle(), scroll: ScrollHandle::new(), searched, had_rows: false, reveal: true }
         });
-        let ticked = shown.iter().find(|r| r.ticked).map(|r| r.key.as_str());
         let (lit, moved, handle, scroll, turned) = state.update(cx, |s, _| {
             let retyped = s.typed != typed;
-            let gone = click_lights && !opened && !retyped && s.had_rows;
+            let gone = starts.quiet || starts.filled && !opened && !retyped && s.had_rows;
             s.had_rows |= !borrowed.is_empty();
             let turned = std::mem::replace(&mut s.searched, searched) != searched;
-            let at = lit_at(&borrowed, s.at.as_deref(), ticked, retyped, !typed.is_empty(), gone).map(str::to_owned);
+            let at = lit_at(&borrowed, s.at.as_deref(), starts.ticked, retyped, !typed.is_empty(), gone).map(str::to_owned);
             let moved = std::mem::take(&mut s.reveal) || retyped || s.at != at;
             s.at.clone_from(&at);
-            s.typed.clone_from(&typed);
+            s.typed = typed;
             (at, moved, s.keys.clone(), s.scroll.clone(), turned)
         });
         // (no search to have the keys, or it's come or gone while the list was open: to what has them now)
         if turned || (opened && !searched) {
-            let handle = if searched { search.read(cx).focus_handle(cx) } else { handle.clone() };
+            let handle = search.map_or_else(|| handle.clone(), |s| s.read(cx).focus_handle(cx));
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
+        Self { lit, moved, scroll, handle, state, rows: Rc::new(rows) }
+    }
+
+    /// The keys heard by list, all round the rows and their search: Enter picks the one lit (and whether Ctrl or ⌘ was
+    /// held with it).
+    pub fn bind(self, list: Stateful<Div>, on_pick: impl Fn(&str, bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+        let step = |by: isize| {
+            let (state, keys) = (self.state.clone(), self.rows.clone());
+            move |cx: &mut App| {
+                state.update(cx, |s, cx| {
+                    let rows: Vec<(&str, bool)> = keys.iter().map(|(k, can)| (k.as_str(), *can)).collect();
+                    let to = stepped(&rows, s.at.as_deref(), by).map(str::to_owned);
+                    if s.at != to {
+                        s.at = to;
+                        s.reveal = true;
+                        cx.notify();
+                    }
+                });
+                cx.stop_propagation();
+            }
+        };
+        let (up, down, page_up, page_down) = (step(-1), step(1), step(-PAGE), step(PAGE));
+        let (lit, state) = (self.lit, self.state);
+        list.capture_action(move |_: &MoveUp, _, cx| up(cx))
+            .capture_action(move |_: &MoveDown, _, cx| down(cx))
+            .capture_action(move |_: &MovePageUp, _, cx| page_up(cx))
+            .capture_action(move |_: &MovePageDown, _, cx| page_down(cx))
+            .capture_action(move |enter: &Enter, window, cx| {
+                cx.stop_propagation();
+                if let Some(key) = &lit {
+                    on_pick(key, enter.secondary, window, cx);
+                    // (still open, what's picked put first: it's gone to where it is now)
+                    state.update(cx, |s, _| s.reveal = true);
+                }
+            })
+    }
+}
+
+impl RenderOnce for PickList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, search, searched, rows, ink, max, none, click_lights, quiet, on_pick, on_close, foot } = self;
+        let ticks = rows.iter().any(|r| r.ticked);
+        let typed = if searched { words(&search.read(cx).value()) } else { Vec::new() };
+        let shown: Vec<PickRow> = rows.into_iter().filter(|r| found(&r.words, &typed)).collect();
+        let keys = Keys::of(
+            &id,
+            searched.then_some(&search),
+            typed,
+            shown.iter().map(|r| (r.key.clone(), !r.barred)).collect(),
+            Starts { ticked: shown.iter().find(|r| r.ticked).map(|r| r.key.as_str()), quiet, filled: click_lights },
+            window,
+            cx,
+        );
 
         let mut list = div()
             .id(SharedString::from(format!("{id}-list")))
@@ -216,7 +297,7 @@ impl RenderOnce for PickList {
             .gap(px(2.))
             .max_h(px(max))
             .overflow_y_scroll()
-            .track_scroll(&scroll);
+            .track_scroll(&keys.scroll);
         let mut group: Option<String> = None;
         let mut at = 0;
         let empty = shown.is_empty();
@@ -241,10 +322,14 @@ impl RenderOnce for PickList {
                 at += 1;
                 group.clone_from(&r.group);
             }
-            let on = lit.as_deref() == Some(r.key.as_str());
+            if r.ruled {
+                list = list.child(div().flex_none().h(px(1.)).my(px(4.)).bg(ink.fg.opacity(0.12)));
+                at += 1;
+            }
+            let on = keys.lit.as_deref() == Some(r.key.as_str());
             let ticked_here = r.ticked;
-            if on && moved {
-                scroll.scroll_to_item(at);
+            if on && keys.moved {
+                keys.scroll.scroll_to_item(at);
             }
             at += 1;
             let row = palette_row(
@@ -266,7 +351,7 @@ impl RenderOnce for PickList {
                 // (one in use as it is, with nothing to pick instead, isn't greyed)
                 row.when(!ticked_here, |d| d.opacity(0.5)).into_any_element()
             } else {
-                let (key, pick, state) = (r.key, on_pick.clone(), state.clone());
+                let (key, pick, state) = (r.key, on_pick.clone(), keys.state.clone());
                 row.cursor_pointer()
                     .when(!on, |d| d.hover(|s| s.bg(ink.fg.opacity(0.06))))
                     .on_click(move |ev, window, cx| {
@@ -283,40 +368,9 @@ impl RenderOnce for PickList {
             });
         }
 
-        let step = |by: isize| {
-            let (state, keys) = (state.clone(), keys.clone());
-            move |cx: &mut App| {
-                state.update(cx, |s, cx| {
-                    let rows: Vec<(&str, bool)> = keys.iter().map(|(k, can)| (k.as_str(), *can)).collect();
-                    let to = stepped(&rows, s.at.as_deref(), by).map(str::to_owned);
-                    if s.at != to {
-                        s.at = to;
-                        s.reveal = true;
-                        cx.notify();
-                    }
-                });
-                cx.stop_propagation();
-            }
-        };
-        let (up, down, page_up, page_down) = (step(-1), step(1), step(-PAGE), step(PAGE));
-        let enter = {
-            let lit = lit.clone();
-            move |_: &Enter, window: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                if let Some(key) = &lit {
-                    on_pick(key, window, cx);
-                }
-            }
-        };
-        let foot = foot.map(|f| f(lit.as_deref(), window, cx));
-        column()
-            .id(id)
-            .gap(px(4.))
-            .capture_action(move |_: &MoveUp, _, cx| up(cx))
-            .capture_action(move |_: &MoveDown, _, cx| down(cx))
-            .capture_action(move |_: &MovePageUp, _, cx| page_up(cx))
-            .capture_action(move |_: &MovePageDown, _, cx| page_down(cx))
-            .capture_action(enter)
+        let foot = foot.map(|f| f(keys.lit.as_deref(), window, cx));
+        let handle = keys.handle.clone();
+        keys.bind(column().id(id).gap(px(4.)), move |key, _, window, cx| on_pick(key, window, cx))
             .when_some(on_close, |d, close| {
                 d.capture_action(move |_: &Escape, window, cx| {
                     cx.stop_propagation();

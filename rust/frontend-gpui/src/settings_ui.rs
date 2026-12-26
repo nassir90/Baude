@@ -264,6 +264,7 @@ pub fn drop_pressed<H: SettingsHost>(host: &mut H, id: &str, window: &mut gpui::
     let open = host.settings_drop().as_deref() != Some(id);
     drop_closed(host, window, cx);
     if open {
+        *host.settings_had() = None;
         *host.settings_drop() = Some(id.to_owned());
         cx.notify();
     }

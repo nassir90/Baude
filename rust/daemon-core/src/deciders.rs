@@ -725,7 +725,7 @@ mod tests {
         let why = |answer: &str| refusal(answer.as_bytes());
         assert_eq!(why(r#"{"detail": "not yours"}"#).as_deref(), Some("not yours"));
         assert_eq!(why(r#"{"detail": [{"msg": "too long"}]}"#).as_deref(), Some(r#"[{"msg":"too long"}]"#));
-        for none in ["", "no", "[]", "{}", r#"{"detail": ""}"#, r#"{"detail": null}"#] {
+        for none in ["", "no", r#"["x"]"#, "{}", r#"{"detail": ""}"#, r#"{"detail": null}"#] {
             assert_eq!(why(none), None, "{none}");
         }
     }

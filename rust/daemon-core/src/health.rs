@@ -305,6 +305,6 @@ mod tests {
     fn a_process_is_killed_only_with_a_reason_beside_it() {
         let report = r#"{"processes": [7, {"pid": 1}, {"pid": 2, "reason": "per-process-limit"}, {"pid": 3, "reason": ""}]}"#;
         assert_eq!([1, 2, 3, 7].map(|pid| names_killed(report, pid)), [false, true, false, false]);
-        assert!(!names_killed("[]", 2) && !names_killed("cut sho", 2));
+        assert!(!names_killed(r#"[[{"pid": 2, "reason": "x"}]]"#, 2) && !names_killed("cut sho", 2));
     }
 }

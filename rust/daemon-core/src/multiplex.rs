@@ -266,6 +266,8 @@ mod tests {
         assert!(answered("{\"error\": \"no such pane\"}\n").unwrap_err() == "no such pane");
         assert!(answered("{\"error\": {\"code\": 4}}\n").unwrap_err() == r#"{"code":4}"#);
         assert!(answered("[1]\n").unwrap_err() == "not an object");
-        assert_eq!(answered("{\"error\": null, \"ok\": true}\n").unwrap().len(), 2);
+        for empty in ["{\"error\": null}\n", "{\"error\": \"\"}\n", "{\"error\": {}}\n"] {
+            assert_eq!(answered(empty).unwrap().len(), 1, "{empty}");
+        }
     }
 }

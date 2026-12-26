@@ -4,7 +4,7 @@
 //! filters, New session's host and ☰'s Terminal, Browser… hosts all use it, so they never drift apart.
 
 use std::rc::Rc;
-use gpui::{Context, Div, Window};
+use gpui::{Context, Window};
 use super::Shell;
 pub(super) use frontend_gpui::host_list::Item;
 
@@ -22,17 +22,18 @@ impl Shell {
         frontend_gpui::host_list::opened(&self.host_search, placeholder, window, cx);
     }
 
-    /// A host list closed: what's typed goes back to the box, not to the search no longer shown.
+    /// A host list closed: what's typed goes back to the box (the window, where that isn't shown), not to the search no
+    /// longer there.
     pub(super) fn host_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
         if search.is_focused(window) {
-            let composer = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
-            window.focus(&composer, cx);
+            let to = if self.box_shown() { gpui::Focusable::focus_handle(self.composer.read(cx), cx) } else { self.root_focus.clone() };
+            window.focus(&to, cx);
         }
     }
 
     /// host_list, an item right-clicked handed to on_menu.
-    pub(super) fn host_list_menu(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, on_menu: frontend_gpui::host_list::Menu<Shell>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn host_list_menu(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, on_menu: frontend_gpui::host_list::Menu<Shell>, cx: &mut Context<Self>) -> frontend_gpui::host_list::HostList {
         frontend_gpui::host_list::list_with_menu(&self.host_search, id, items, picked, several,
             Rc::new(move |this: &mut Shell, key, additive, window, cx| {
                 on_pick(this, key, additive, window, cx);
@@ -41,7 +42,7 @@ impl Shell {
     }
 
     /// The list, for a menu or drop-down to hold: its search, then the items its words match, those picked lit.
-    pub(super) fn host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, cx: &mut Context<Self>) -> Div {
+    pub(super) fn host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, cx: &mut Context<Self>) -> frontend_gpui::host_list::HostList {
         frontend_gpui::host_list::list(&self.host_search, id, items, picked, several,
             Rc::new(move |this: &mut Shell, key, additive, window, cx| {
                 on_pick(this, key, additive, window, cx);

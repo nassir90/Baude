@@ -20,17 +20,18 @@ use client_core::{
     },
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
-use gpui_kit::{Disableable, in_sight::stop, input::{Input, InputState}, press::OpensOnPress as _, tooltip::Tooltip};
+use gpui_kit::{Disableable, in_sight::stop, input::{Escape, Input, InputState}, press::OpensOnPress as _, tooltip::Tooltip};
 
 use crate::{
     faces,
     host_pages::{HostPagesHost, HostPagesOps as _, input},
+    pick_list::{Keys, Starts},
     prefs_kit::{self as kit, Look, Response},
     resources::ResourcesHost,
-    settings_ui::drop_pressed,
+    settings_ui::{drop_closed, drop_pressed},
     steps::mark,
 };
 
@@ -176,6 +177,58 @@ fn face(person: Option<&Person>, who: &Who, look: Look) -> AnyElement {
     }
 }
 
+/// A choice of a drop-down's list, as it's drawn.
+struct ChoiceRow {
+    label: String,
+    note: Option<String>,
+    face: Option<AnyElement>,
+    on: bool,
+}
+
+/// A row's drop-down's list, open: a click picks, or the arrows and Enter, as in any list to pick from (pick_list::Keys).
+#[derive(IntoElement)]
+struct ChoiceList {
+    id: SharedString,
+    rows: Vec<ChoiceRow>,
+    look: Look,
+    on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    on_close: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl RenderOnce for ChoiceList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, rows, look, on_pick, on_close } = self;
+        let at = rows.iter().position(|r| r.on).map(|i| i.to_string());
+        let keys = (0..rows.len()).map(|i| (i.to_string(), true)).collect();
+        let keys = Keys::of(&id, None, vec![], keys, Starts { ticked: at.as_deref(), ..Default::default() }, window, cx);
+        let lit = keys.lit.as_ref().and_then(|k| k.parse::<usize>().ok());
+        if let Some(lit) = lit.filter(|_| keys.moved) {
+            keys.scroll.scroll_to_item(lit);
+        }
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let pick = on_pick.clone();
+                kit::option_row_noted(SharedString::from(format!("opt-{id}-{i}")), r.label, r.note, r.face, r.on, look)
+                    .when(lit == Some(i), |d| d.bg(look.fg.opacity(0.1)))
+                    .on_click(move |_, window, cx| pick(i, window, cx))
+                    .into_any_element()
+            })
+            .collect();
+        let list = kit::drop_list(SharedString::from(format!("list-{id}")), rows, look, 340.)
+            .track_scroll(&keys.scroll)
+            .key_context("Input")
+            .track_focus(&keys.handle)
+            .occlude();
+        keys.bind(list, move |key, _, window, cx| on_pick(key.parse().unwrap_or_default(), window, cx))
+            .capture_action(move |_: &Escape, window, cx| {
+                cx.stop_propagation();
+                on_close(window, cx);
+            })
+    }
+}
+
 impl<T: HostPagesHost> OperatorsOps for T {}
 
 pub trait OperatorsOps: HostPagesHost {
@@ -198,26 +251,26 @@ pub trait OperatorsOps: HostPagesHost {
             }),
         );
         let list = open.then(|| {
-            let rows = choices
-                .into_iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    let pick = c.pick;
-                    kit::option_row_noted(SharedString::from(format!("opt-{id}-{i}")), c.label, c.note, c.face, c.on, look)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            *this.settings_drop() = None;
-                            pick(this, window, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.)).child(
-                    kit::drop_list(SharedString::from(format!("list-{id}")), rows, look, 340.).occlude(),
-                ),
-            )
-            .with_priority(2)
+            let (mut rows, mut picks) = (vec![], vec![]);
+            for c in choices {
+                rows.push(ChoiceRow { label: c.label, note: c.note, face: c.face, on: c.on });
+                picks.push(c.pick);
+            }
+            let (me, closes) = (cx.entity(), cx.entity());
+            let list = ChoiceList {
+                id: id.into(),
+                rows,
+                look,
+                on_pick: Rc::new(move |i, window, cx| {
+                    me.update(cx, |this, cx| {
+                        drop_closed(this, window, cx);
+                        picks[i](this, window, cx);
+                        cx.notify();
+                    });
+                }),
+                on_close: Rc::new(move |window, cx| closes.update(cx, |this, cx| _ = drop_closed(this, window, cx))),
+            };
+            deferred(anchored().snap_to_window_with_margin(px(8.)).child(list)).with_priority(2)
         });
         div().relative().flex_none().child(face).children(list).into_any_element()
     }

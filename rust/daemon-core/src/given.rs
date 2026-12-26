@@ -133,6 +133,11 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     }
 }
 
+/// A field given, whatever it holds (Some, its T left to say what isn't one); none if it isn't given at all.
+pub(crate) fn said_as<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// What was given as T, or T's default if it isn't one (another version's, or an agent's own record).
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     d: D,

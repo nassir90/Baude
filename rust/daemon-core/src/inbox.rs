@@ -2170,7 +2170,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
         json!(blocks)
     };
     let sender = wire::Sender { session: Some(sid.clone()), ..server.sender(wire::SenderKind::Host, say("inbox.title", &[])) };
-    let given = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": content}});
+    let given = ToAgent::user(said_id, content).line();
     if let Err(issue) = crate::sessions::take_input(server, &sid, given, Some(sender)) {
         if force {
             return Err(issue.into());

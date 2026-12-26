@@ -159,8 +159,8 @@ impl HeadRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct FlagSettings {
-    #[serde(rename = "effortLevel", deserialize_with = "given::present")]
-    pub effort_level: Option<Option<Value>>,
+    #[serde(rename = "effortLevel", deserialize_with = "given::said_as")]
+    pub effort_level: Option<given::Lenient<Option<String>>>,
     #[serde(rename = "fastMode", deserialize_with = "given::present")]
     pub fast_mode: Option<Option<bool>>,
 }
@@ -181,7 +181,7 @@ pub(crate) struct HeadResponse {
 pub(crate) struct Behavior {
     #[serde(deserialize_with = "given::string")]
     pub behavior: Option<String>,
-    /// Whether it says the tool's input (Some(None): as null).
+    /// The tool's input as it's allowed (the tool's own, any JSON; Some(None): said as null).
     #[serde(rename = "updatedInput", deserialize_with = "given::present")]
     pub updated_input: Option<Option<Value>>,
 }
@@ -493,10 +493,10 @@ mod tests {
         let said = HeadSaid::of(&json!({"type": "control_request", "request_id": 7,
             "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": null, "fastMode": true}}}));
         assert_eq!(said.request_id, Some(RpcId::Num(7)));
-        assert_eq!(said.request.settings.effort_level, Some(None));
+        assert_eq!(said.request.settings.effort_level.map(|e| e.0), Some(None));
         assert_eq!(said.request.settings.fast_mode, Some(Some(true)));
         let said = HeadSaid::of(&json!({"type": "control_request", "request": {"subtype": "set_model", "model": ""}}));
-        assert_eq!((said.request.given("model"), said.request.settings.effort_level), (None, None));
+        assert_eq!((said.request.given("model"), said.request.settings.effort_level.is_none()), (None, true));
         // (an answer that says its input, null too, and one that doesn't)
         let said = HeadSaid::of(&json!({"type": "control_response",
             "response": {"request_id": "r1", "response": {"behavior": "allow", "updatedInput": null}}}));

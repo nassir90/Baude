@@ -247,27 +247,6 @@ impl Drop for PendingCommand<'_> {
     }
 }
 
-/// What a page is made in: its window, by the system's own name for it, and how large it is.
-struct PageWindow {
-    #[cfg(not(target_os = "linux"))]
-    native: raw_window_handle::WindowHandle<'static>,
-    size: gpui::Size<gpui::Pixels>,
-}
-
-impl PageWindow {
-    fn of(window: &Window) -> Option<Self> {
-        Some(Self {
-            // SAFETY: a page is made at once in a window that's open; closed meanwhile (Windows), making it fails.
-            #[cfg(not(target_os = "linux"))]
-            native: unsafe {
-                use raw_window_handle::{HasWindowHandle, WindowHandle};
-                WindowHandle::borrow_raw(HasWindowHandle::window_handle(window).ok()?.as_raw())
-            },
-            size: window.viewport_size(),
-        })
-    }
-}
-
 pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
@@ -965,9 +944,7 @@ impl Model {
         #[cfg(target_os = "macos")]
         let nav_page = Rc::downgrade(&web);
         let tab_id = id.clone();
-        // (in the strip before its page is made: on Windows that runs the window's messages, more tabs asked for among them)
-        self.tabs.borrow_mut().push(Rc::clone(&tab));
-        let build = move |window: &PageWindow| {
+        let built = self.with_window(move |window, _cx| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
             #[cfg(not(target_os = "macos"))]
@@ -1095,13 +1072,14 @@ impl Model {
             // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
             #[cfg(target_os = "linux")]
             let view = {
+                let _ = window;
                 match x11::own_window(if me.upgrade().is_some_and(|m|m.hosted){"baude"}else{APP_ID}) {
                     Some(parent) => builder.build_as_child(&parent),
                     None => Err(wry::Error::UnsupportedWindowHandle),
                 }
             };
             #[cfg(not(target_os = "linux"))]
-            let view = builder.build_as_child(&window.native);
+            let view = builder.build_as_child(window);
             // Wry 0.53 builds an HTTP request from the page URI and unwraps it
             // before invoking its IPC callback. Valid WebKit addresses (file:///…)
             // need not be HTTP URIs. Read the registered channel directly instead.
@@ -1118,12 +1096,10 @@ impl Model {
                 });
                 // (a page just opened has the keys, as on a Mac, unless they're in use: an address or a name being
                 // typed; not a Bot's, nor one in another window's pane)
-                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent) {
-                    m.with_window(|window, cx| {
-                        if window.focused(cx).is_none() {
-                            window.focus(&m.focus, cx);
-                        }
-                    });
+                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent)
+                    && window.focused(_cx).is_none()
+                {
+                    window.focus(&m.focus, _cx);
                 }
                 if let Some(manager) = v.webview().user_content_manager() {
                     manager.connect_script_message_received(Some("ipc"), move |_, message| {
@@ -1143,7 +1119,7 @@ impl Model {
                 if !unseen {
                     return;
                 }
-                let size = window.size;
+                let size = window.viewport_size();
                 let bar = crate::header::HEIGHT;
                 let _ = v.set_bounds(wry::Rect {
                     position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(0., f64::from(bar))),
@@ -1171,13 +1147,8 @@ impl Model {
                 m.contexts.borrow_mut().insert(pid.clone(), context);
             }
             view
-        };
-        // (made with nothing of GPUI's in use: on Windows what the window's sent meanwhile is GPUI's to answer)
-        let built = self.with_window(|window, _| PageWindow::of(window)).flatten().map(|window| build(&window));
-        // (its tab closed meanwhile: its page goes too)
-        let there = self.tabs.borrow().iter().any(|t| t.id == id);
+        });
         match built {
-            _ if !there => {}
             Some(Ok(view)) => {
                 // (the profile's tracking prevention, as it was left: Prevent Cross-Site Tracking)
                 #[cfg(target_os = "macos")]
@@ -1190,9 +1161,8 @@ impl Model {
             Some(Err(why)) => eprintln!("emission: a page couldn't be made: {why}"),
             None => {}
         }
-        if there {
-            self.select(&id);
-        }
+        self.tabs.borrow_mut().push(Rc::clone(&tab));
+        self.select(&id);
         tab
     }
 

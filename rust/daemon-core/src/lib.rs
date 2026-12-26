@@ -90,6 +90,7 @@ mod procs;
 mod providers;
 mod proxied;
 pub mod release;
+mod reads;
 mod reports;
 mod rotate;
 mod search;

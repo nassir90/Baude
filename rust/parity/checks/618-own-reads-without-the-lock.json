@@ -1,0 +1,7 @@
+{
+  "id": "618-own-reads-without-the-lock",
+  "rows": [],
+  "feature": "Opening files, folders, Git pages, docs and themes doesn't wait for the chats",
+  "check": "Given a host with many chats and agents at work, when an app on the same machine opens a file a chat links, lists a folder, looks at a chat's Git page, a Bot's docs or the Shared ones, or its Docker, Kubernetes and databases pages, then each comes at once and holds up no other app. And given a file in no chat's folder and linked in none, then it's refused as before.",
+  "gpui": ""
+}

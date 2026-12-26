@@ -341,7 +341,7 @@ impl Render for Shell {
                 window.focus(&had, cx);
             } else if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
-            } else if !self.view.inbox_open && self.aside.is_none() {
+            } else if self.box_shown() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
             }
         }

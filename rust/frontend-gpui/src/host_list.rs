@@ -17,8 +17,9 @@ use crate::pick_list::{Keys, Starts, found, words};
 
 /// Its text, wherever it's opened (GTK's .host-list: 0.82rem).
 pub const TEXT: f32 = 13.;
-/// Its rows' height at most, before they scroll under its search: what a drop-down's 420 leaves them.
-const ROWS: f32 = 366.;
+/// Its rows' height at most, before they scroll under its search: within a drop-down's 420, the last one cut so it's seen
+/// there are more.
+const ROWS: f32 = 346.;
 
 /// A list opened: its search emptied, saying placeholder, and typed into.
 pub fn opened(search: &Entity<InputState>, placeholder: &str, window: &mut Window, cx: &mut App) {

@@ -1163,10 +1163,10 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
 /// An op of these answered on tx from a blocking task, off the host's lock: they read and write files, and none reads
 /// the host's state. One at a time, in the order they were asked (called under the host's lock): a listing never
 /// reads a theme half saved, and one asked for after a save has it.
-pub(crate) fn answer(tx: crate::server::Sender, request: Request) {
+pub(crate) fn answer(to: crate::outbox::Answerer, request: Request) {
     static ASKED: InTurn = InTurn::new();
     let work = move || {
-        crate::server::send_on(&tx, handle(&request));
+        let _ = to.send(handle(&request));
     };
     if ASKED.add(Box::new(work)) {
         tokio::task::spawn_blocking(|| ASKED.work());

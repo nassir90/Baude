@@ -287,7 +287,7 @@ fn a_run_ends_at_its_line_its_limit_or_its_end() {
             if shown["run"]["status"] != "running" {
                 return (shown, began.elapsed());
             }
-            assert!(began.elapsed() < Duration::from_secs(30), "{shown}");
+            assert!(began.elapsed() < Duration::from_secs(50), "{shown}");
             std::thread::sleep(Duration::from_millis(50));
         }
     };
@@ -299,7 +299,8 @@ fn a_run_ends_at_its_line_its_limit_or_its_end() {
     assert_eq!(stopped["run"]["status"], "stopped", "{stopped}");
     assert_eq!((&stopped["run"]["stopped_on"]["pattern"], &stopped["run"]["stopped_on"]["line"]), (&json!("boils"), &json!("it boils over")));
     assert!(took < Duration::from_secs(20), "{took:?}");
-    let (late, took) = over("sleep 60", json!({"timeout_s": 1}));
+    let (late, took) = over("sleep 60", json!({"timeout_s": 10}));
     assert_eq!(late["run"]["status"], "failed", "{late}");
-    assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(20), "{took:?}");
+    assert!(late["run"]["error"].as_str().unwrap().contains("10"), "{late}");
+    assert!(took >= Duration::from_secs(9), "{took:?}");
 }

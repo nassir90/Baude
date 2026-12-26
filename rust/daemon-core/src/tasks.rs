@@ -1766,6 +1766,7 @@ async fn go(host: Host, held: Arc<Held>, task: KeptTask, run: KeptRun) {
         let (stopped, on, waited) = (held.stop(), held.stopped_on(), held.waited);
         let Some(st) = store_of(&mut server, &sid) else {
             server.tasks.running.remove(&rid);
+            held.ended();
             changed(&mut server);
             return;
         };
@@ -1805,6 +1806,7 @@ async fn go(host: Host, held: Arc<Held>, task: KeptTask, run: KeptRun) {
             say_with("tasks.handed", &[("error", why.clone().unwrap_or_default().into()), ("log", fenced(&tail).into())])
         });
         server.tasks.running.remove(&rid);
+        held.ended();
         server.tasks.polled.retain(|k, _| k.0 != sid);
         crate::inbox::run_over(&mut server, &rid);
         let said_status = serde_json::to_value(status).ok().and_then(|s| s.as_str().map(str::to_owned)).unwrap_or_default();
@@ -2056,13 +2058,18 @@ async fn read(
             text.pop();
         }
         let line = log_line(kind, &text);
-        // (its Bot gone: nothing's to make its folder again)
-        let bot = host.fixed.tasks.get(&held.sid).filter(|_| host.fixed.chats.get(&held.sid).is_some());
-        if let Some(st) = bot.filter(|_| !host.fixed.deleting.has(&held.sid)) {
+        // (its Bot being deleted: its folder's written to only under the lock it goes under. Gone: not at all)
+        let deleting = host.fixed.deleting.has(&held.sid);
+        if !deleting && host.fixed.chats.get(&held.sid).is_some() && let Some(st) = host.fixed.tasks.get(&held.sid) {
             st.log(&rid, line.clone());
         }
-        if let Some(hit) = held.hit(&line) {
-            stop_on(&mut host.lock().unwrap(), &held, &rid, hit, &line);
+        let hit = held.hit(&line);
+        if deleting || hit.is_some() {
+            let mut server = host.lock().unwrap();
+            match hit.filter(|_| !deleting) {
+                Some(hit) => stop_on(&mut server, &held, &rid, hit, &line),
+                None => self::line(&mut server, &held.sid, &rid, line),
+            }
         }
     }
 }

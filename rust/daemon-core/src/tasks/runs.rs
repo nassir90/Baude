@@ -29,6 +29,8 @@ struct Now {
     /// Why it's being stopped, once it is.
     stop: Option<String>,
     stopped_on: Option<wire::TaskRunStoppedOn>,
+    /// It isn't going any more.
+    ended: bool,
     asking: i64,
     asked_at: Option<Instant>,
     input_s: f64,
@@ -71,8 +73,19 @@ impl Held {
         self.now().stop.clone()
     }
 
-    pub(crate) fn stopping(&self) -> bool {
+    pub(super) fn stopping(&self) -> bool {
         self.now().stop.is_some()
+    }
+
+    /// Being stopped, or not going any more: what waits for it needn't.
+    pub(crate) fn ending(&self) -> bool {
+        let now = self.now();
+        now.ended || now.stop.is_some()
+    }
+
+    pub(super) fn ended(&self) {
+        self.now().ended = true;
+        self.changed.notify_waiters();
     }
 
     pub(super) fn stopped_on(&self) -> Option<wire::TaskRunStoppedOn> {
@@ -324,6 +337,10 @@ mod tests {
         let over = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run.over(Instant::now(), 60.0), stop).0 });
         assert_eq!(over.await.unwrap(), Over::Stopped);
         assert_eq!(run.stop().as_deref(), Some("enough"));
+        let done = held();
+        assert!(run.ending() && !done.ending());
+        done.ended();
+        assert!(done.ending() && !done.stopping());
         let line = log_line(LogKind::Out, "it's scalded");
         assert_eq!(run.hit(&line), None, "stopped already");
         assert_eq!(held().hit(&line).as_deref(), Some("scalded"));

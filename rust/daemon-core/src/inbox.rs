@@ -1348,7 +1348,7 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
         loop {
             let notified = changed.notified();
             if !host.fixed.asks.waiting(&aid)
-                || going.as_ref().is_none_or(|run| run.stopping())
+                || going.as_ref().is_none_or(|run| run.ending())
                 || end.is_some_and(|e| tokio::time::Instant::now() >= e)
             {
                 break;

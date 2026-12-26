@@ -1,0 +1,74 @@
+{
+ "apps": [
+  {
+   "app": "baude-blood",
+   "target": "aarch64-apple-darwin",
+   "versionCode": 202612261902,
+   "versionName": "1.0.0",
+   "file": "https://github.com/nassir90/Baude/releases/download/blood-v1.0.0/baude-blood-1.0.0-aarch64-apple-darwin.zip",
+   "size": 21273254,
+   "sha256": "6c07cd68d72640d8f7298599f7e0a1a2af7dea06d14e2fb497010142b902c6e9",
+   "commit": "b792caa3674206324c2d60128636ed89a19676af",
+   "publishedAt": "2026-12-26T19:11:23Z",
+   "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/blood-v1.0.0",
+   "notes": "The first release of Baude Blood: Baude, Record, Emission and Multiplex for Apple silicon Macs, and Baude for Android.\n\n- The apps find newer versions of themselves and offer Update.\n- Android: scrolling follows the finger from the first pixel and uses the screen's full rate; the side gutter, the system's accent colour and Baude's own menus and forms are back.\n- Android: chats load and stay connected on very slow networks. Messages and answers given with no signal are kept, and sent once.\n- Videos and GIFs in a chat's questions play, and stop when they're off screen.\n- Chats go on when a subscription reaches its limit, and reports of child chats come together.",
+   "sig": "HeBcCt4Tz6NpKayUotUMwPDWa2uDSbfaqQ0QZygt4YGYgVK255RrU1ilZv2tPiWGs+l99xuJqD0WkBrHBq6kCw=="
+  },
+  {
+   "app": "emission-blood",
+   "target": "aarch64-apple-darwin",
+   "versionCode": 202612261902,
+   "versionName": "1.0.0",
+   "file": "https://github.com/nassir90/Baude/releases/download/blood-v1.0.0/emission-blood-1.0.0-aarch64-apple-darwin.zip",
+   "size": 13517533,
+   "sha256": "65b9c6a1ce5b28846cc68ae7c7f6f87334dc136e80cb70d719b9a5f5197794e3",
+   "commit": "b792caa3674206324c2d60128636ed89a19676af",
+   "publishedAt": "2026-12-26T19:11:23Z",
+   "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/blood-v1.0.0",
+   "notes": "The first release of Baude Blood: Baude, Record, Emission and Multiplex for Apple silicon Macs, and Baude for Android.\n\n- The apps find newer versions of themselves and offer Update.\n- Android: scrolling follows the finger from the first pixel and uses the screen's full rate; the side gutter, the system's accent colour and Baude's own menus and forms are back.\n- Android: chats load and stay connected on very slow networks. Messages and answers given with no signal are kept, and sent once.\n- Videos and GIFs in a chat's questions play, and stop when they're off screen.\n- Chats go on when a subscription reaches its limit, and reports of child chats come together.",
+   "sig": "5Z7i8sl7VAutyWXToCJaZMa/LsEbDR3Fcle6Tvdeb5LN/QswPR9zLaG8mmFWeifAawx8qYAVAtgBAxOAvrfsCw=="
+  },
+  {
+   "app": "multiplex-blood",
+   "target": "aarch64-apple-darwin",
+   "versionCode": 202612261902,
+   "versionName": "1.0.0",
+   "file": "https://github.com/nassir90/Baude/releases/download/blood-v1.0.0/multiplex-blood-1.0.0-aarch64-apple-darwin.zip",
+   "size": 21267833,
+   "sha256": "385d7952515f8861297f357d730e59905b54c456497ca803c8b77e0572acf14e",
+   "commit": "b792caa3674206324c2d60128636ed89a19676af",
+   "publishedAt": "2026-12-26T19:11:23Z",
+   "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/blood-v1.0.0",
+   "notes": "The first release of Baude Blood: Baude, Record, Emission and Multiplex for Apple silicon Macs, and Baude for Android.\n\n- The apps find newer versions of themselves and offer Update.\n- Android: scrolling follows the finger from the first pixel and uses the screen's full rate; the side gutter, the system's accent colour and Baude's own menus and forms are back.\n- Android: chats load and stay connected on very slow networks. Messages and answers given with no signal are kept, and sent once.\n- Videos and GIFs in a chat's questions play, and stop when they're off screen.\n- Chats go on when a subscription reaches its limit, and reports of child chats come together.",
+   "sig": "JbV56Nn96eMiIhOVG8eE6UmNZKZ5yI5EGQK0s4NE6bENoRmghIYRgg9EwJZM3SOMso+cUo0qEtLhGHHHtO84AQ=="
+  },
+  {
+   "app": "record-blood",
+   "target": "aarch64-apple-darwin",
+   "versionCode": 202612261902,
+   "versionName": "1.0.0",
+   "file": "https://github.com/nassir90/Baude/releases/download/blood-v1.0.0/record-blood-1.0.0-aarch64-apple-darwin.zip",
+   "size": 21267341,
+   "sha256": "ad398873618a92619dda969c055c4c5f5f87a324f64d852499b786011ba99cce",
+   "commit": "b792caa3674206324c2d60128636ed89a19676af",
+   "publishedAt": "2026-12-26T19:11:23Z",
+   "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/blood-v1.0.0",
+   "notes": "The first release of Baude Blood: Baude, Record, Emission and Multiplex for Apple silicon Macs, and Baude for Android.\n\n- The apps find newer versions of themselves and offer Update.\n- Android: scrolling follows the finger from the first pixel and uses the screen's full rate; the side gutter, the system's accent colour and Baude's own menus and forms are back.\n- Android: chats load and stay connected on very slow networks. Messages and answers given with no signal are kept, and sent once.\n- Videos and GIFs in a chat's questions play, and stop when they're off screen.\n- Chats go on when a subscription reaches its limit, and reports of child chats come together.",
+   "sig": "j55LCnF3hVLYIdzH+uilf2TFr+3DJqc6GyJbYdkSUj0d/fcAdBY4hQP7gcVliAB4CGb/QMbDNZwEfoVtx0MLDQ=="
+  },
+  {
+   "app": "baude.blood",
+   "target": "android-arm64",
+   "versionCode": 675,
+   "versionName": "1.0.0",
+   "file": "https://github.com/nassir90/Baude/releases/download/blood-v1.0.0/baude-blood-1.0.0-android-arm64.apk",
+   "size": 21592662,
+   "sha256": "8e69e92eb11852d9581cd3a4e76dbb834ba4fb8aad4fd625bed400491d062645",
+   "commit": "b792caa3674206324c2d60128636ed89a19676af",
+   "publishedAt": "2026-12-26T19:11:23Z",
+   "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/blood-v1.0.0",
+   "notes": "The first release of Baude Blood: Baude, Record, Emission and Multiplex for Apple silicon Macs, and Baude for Android.\n\n- The apps find newer versions of themselves and offer Update.\n- Android: scrolling follows the finger from the first pixel and uses the screen's full rate; the side gutter, the system's accent colour and Baude's own menus and forms are back.\n- Android: chats load and stay connected on very slow networks. Messages and answers given with no signal are kept, and sent once.\n- Videos and GIFs in a chat's questions play, and stop when they're off screen.\n- Chats go on when a subscription reaches its limit, and reports of child chats come together.",
+   "sig": "ro9XKp+EyGJ64StGMavUBGgMuaOOds9M09IqhWlDtPcJhhBClaPNx+xBLt4prlk/PZ6CmJ16+TlQpKbIoL7VDA=="
+  }
+ ]
+}

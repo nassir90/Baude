@@ -4278,7 +4278,7 @@ impl Shell {
     }
 
     fn chat_busy(&self) -> bool {
-        self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
+        self.current().is_some_and(client_core::queue::busy)
     }
 
     /// The answers held for the open chat as they're drawn (its host's, those on their way left out; the held:TEXT
@@ -4353,6 +4353,7 @@ impl Shell {
 
     /// queue_change, and once its host has taken it, `then` (a message queued, then sent now by its Send now).
     fn queue_then(&mut self, chat: HostItem, change: QueueChange, then: Option<QueueChange>, cx: &mut Context<Self>) {
+        const GONE: client_core::queue::Taken = client_core::queue::Taken { kept: true, resent: false };
         let origin = self.well_for_chat(&chat);
         let adding = match &change {
             QueueChange::Add(queued) => Some(queued.id.clone()),
@@ -4385,47 +4386,14 @@ impl Shell {
             self.network.queue_adding(&chat.host, &chat.id, queued);
         }
         let added = adding.clone();
-        let before = match &change {
-            QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
-            _ => Vec::new(),
-        };
-        let going = adding.clone();
         let task = self.runtime.spawn(async move {
-            let tries = std::sync::atomic::AtomicUsize::new(0);
-            let queue = match (&change, client) {
-                // (its answer lost: sent again by its id till its host says it has it)
-                (QueueChange::Add(queued), _) => {
-                    let sent = client_core::resend::Sent { host: &chat.host, id: &queued.id, again, needs_once: true };
-                    network.answered(sent, |client, _| {
-                        tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let (chat, queued) = (chat.id.clone(), queued.clone());
-                        async move { client.queue_add(&chat, queued).await }
-                    }).await
-                }
-                (QueueChange::Drop(id), _) => outgoing::dropped(&network, &chat, id, again).await,
-                (_, None) => Err(client_core::connection::Error::Closed),
-                (QueueChange::SendNow(id), Some(client)) => {
-                    for tool_use_id in moving {
-                        let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-                    }
-                    client.queue_send_now(&chat.id, id).await
-                }
-            };
-            // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
-            let result = queue.map(|queue| {
-                let kept = adding.as_ref().is_none_or(|id| queue.turns.iter().any(|m| m.id == *id));
-                if let QueueChange::SendNow(id) = &change {
-                    network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
-                }
-                network.queue_now(&chat.host, &chat.id, queue);
-                (kept, again || tries.into_inner() > 1)
-            });
-            if let Some(id) = &adding {
-                network.queue_added(&chat.host, &chat.id, id);
+            match &change {
+                QueueChange::Add(queued) => network.queue_message(&chat, queued, again).await,
+                QueueChange::Drop(id) => network.queue_dropped(&chat, id, again).await.map(|()| GONE),
+                QueueChange::SendNow(id) => network.queue_send(&chat, id, moving).await.map(|()| GONE),
             }
-            result
         });
-        if let Some(id) = &going { self.sending(id, true, task.abort_handle()); }
+        if let Some(id) = &adding { self.sending(id, true, task.abort_handle()); }
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -4433,7 +4401,7 @@ impl Shell {
                     Err(stopped) if stopped.is_cancelled() => return,
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
-                    Ok(Ok((kept, resent))) => {
+                    Ok(Ok(client_core::queue::Taken { kept, resent })) => {
                         // (its host's queue has it from here, or its agent at once: shown as said till its chat has it.
                         // One sent more than once may have gone meanwhile, joined with others by an id of its own:
                         // the chat's own to show)

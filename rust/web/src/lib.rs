@@ -18,11 +18,13 @@ mod mainmenu;
 mod markdownview;
 mod outgoing;
 mod picked;
+mod queue;
 mod server;
 mod sidebar;
 mod signin;
 mod style;
 mod toolcards;
+mod transcript;
 mod widgets;
 
 use wasm_bindgen::prelude::wasm_bindgen;

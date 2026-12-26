@@ -10,16 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baude_wire::types::{Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesReply};
-use serde::Deserialize;
-// Signal schema-open `item` map decoded into RawCatalogueItem.
-use serde_json::Value;
+use baude_wire::types::{Catalogue, CatalogueReply, Databases, DatabasesReply};
 
 use super::{
     Job, Signal,
     databases::{Database, Found, Scan},
-    refs::{Ref, RefDb, RefPr},
+    refs::{Ref, RefDb},
 };
+pub use crate::catalogue::{Entry, Listed, catalogue_entries, catalogue_listed, catalogue_request};
 use crate::connection::{Client, Error};
 
 /// How long what's running is kept before it's asked again.
@@ -56,54 +54,6 @@ impl Table {
             "Postgres"
         }
     }
-}
-
-/// A name the catalogue has: what it's looked up as, and where it's known from (its first source).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Entry {
-    pub kind: String,
-    pub hint: Option<String>,
-    pub sources: Vec<(String, String)>,
-    pub path: Option<String>,
-    pub line: Option<i64>,
-    pub github: Option<RefPr>,
-    /// Its logo and its dim line, as its host says them (a file's folder; never its kind: the logo says it).
-    pub icon: Option<String>,
-    pub summary: String,
-    /// When it last changed (seconds since 1970), where its host knows.
-    pub at: Option<f64>,
-}
-
-/// A name as a host's catalogue lists it: one its glossary had looked up (saved), or one only found there.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Listed {
-    pub surface: String,
-    pub canonical: String,
-    pub saved: bool,
-    pub entry: Entry,
-}
-
-#[derive(Default, Deserialize)]
-struct RawCatalogueItem {
-    surface: Option<String>,
-    canonical: Option<String>,
-    icon: Option<String>,
-    what: Option<String>,
-    summary: Option<String>,
-    kind: Option<String>,
-    path: Option<String>,
-    line: Option<i64>,
-    entry: Option<RawCatalogueEntry>,
-}
-
-#[derive(Default, Deserialize)]
-struct RawCatalogueEntry {
-    kind: Option<String>,
-    hint: Option<String>,
-    #[serde(default)]
-    sources: Vec<Vec<String>>,
-    at: Option<f64>,
-    github: Option<RefPr>,
 }
 
 #[derive(Default)]
@@ -508,11 +458,6 @@ fn ask<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(host: &Host
     std::thread::scope(|s| s.spawn(|| host.runtime.block_on(client.call::<Q, R>(request))).join()).unwrap_or(Err(Error::Closed))
 }
 
-/// What asks a host for a folder's names: those it has now, or (wait) once it has them all, or has waited a while.
-pub fn catalogue_request(folder: &str, wait: bool) -> Catalogue {
-    Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.to_owned()), wait: wait.then_some(true) }
-}
-
 /// A running database's table among the names (a name also known as something else keeps that, and gains this).
 fn add_table(cat: &mut BTreeMap<String, Entry>, t: &Table) {
     let arango = t.engine == "arango";
@@ -530,48 +475,6 @@ fn add_table(cat: &mut BTreeMap<String, Entry>, t: &Table) {
     if !entry.sources.iter().any(|(w, _)| w == what) {
         entry.sources.push((what.into(), where_));
     }
-}
-
-/// A catalogue reply's names as their host lists them, the glossary's own first.
-pub fn catalogue_listed(reply: CatalogueReply) -> Vec<Listed> {
-    // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
-    let read = |raw: BTreeMap<String, Value>| serde_json::from_value::<RawCatalogueItem>(Value::Object(raw.into_iter().collect())).ok();
-    reply.items.unwrap_or_default().into_iter().filter_map(|raw| {
-        let it = read(raw.into_iter().collect())?;
-        let surface = it.surface.filter(|s| !s.is_empty())?;
-        let saved = it.entry.is_none();
-        let e = it.entry.unwrap_or_default();
-        let mut sources: Vec<(String, String)> = e.sources.into_iter().filter_map(|s| {
-            let mut s = s.into_iter();
-            Some((s.next()?, s.next().unwrap_or_default()))
-        }).collect();
-        if sources.is_empty() {
-            sources.extend(it.what.map(|what| (what, String::new())));
-        }
-        let updated = || e.github.as_ref()?.updated.as_deref()?.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond() as f64 / 1000.);
-        Some(Listed {
-            canonical: it.canonical.unwrap_or_default(),
-            saved,
-            entry: Entry {
-                kind: e.kind.or(it.kind).unwrap_or_else(|| "symbol".into()),
-                hint: e.hint,
-                sources,
-                path: it.path,
-                line: it.line,
-                at: e.at.or_else(updated),
-                github: e.github,
-                icon: it.icon,
-                summary: it.summary.unwrap_or_default(),
-            },
-            surface,
-        })
-    }).collect()
-}
-
-/// A catalogue reply's names by name, those its glossary had left out (the glossary's read here itself): each one's
-/// kind and where it's known from. Signal's catalogue, and Record's # list (the folder's issues and pull requests).
-pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
-    catalogue_listed(reply).into_iter().filter(|l| !l.saved).map(|l| (l.surface, l.entry)).collect()
 }
 
 #[cfg(test)]

@@ -184,3 +184,70 @@ fn an_app_reads_the_inbox_as_a_chats_own_tools_do() {
     assert_eq!(now["asks"][0]["versions"].as_array().unwrap().len(), 2, "{now}");
     assert_eq!(now["asks"][1]["status"], "withdrawn", "{now}");
 }
+
+/// The same for a Bot's tasks: their list, one with its script, a run with its log, as they are after each change.
+#[test]
+fn an_app_reads_tasks_as_a_chats_own_tools_do() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let [bot, chat] = CHATS;
+    for (id, name) in [(bot, Some("Brewer")), (chat, None)] {
+        let mut meta = json!({"id": id, "cwd": home.path(), "title": "Tea", "created": 1});
+        if let Some(name) = name {
+            meta["bot"] = json!({"name": name});
+        }
+        std::fs::write(sessions.join(format!("{id}.json")), meta.to_string()).unwrap();
+    }
+    let _daemon = serve(home, &socket);
+    let mut app = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let mut tools = open(&socket, json!({"op": "hello", "as": bot}));
+    let mut same = |asked: Value| {
+        let (to_app, to_tools) = (app(asked.clone()), tools(asked.clone()));
+        assert_eq!(to_app, to_tools, "{asked}");
+        to_app
+    };
+    let list = json!({"op": "tasks", "session": bot});
+    // (the first asked, by the app, before the host has opened them)
+    assert_eq!(same(list.clone())["tasks"], json!([]));
+    assert_eq!(same(json!({"op": "tasks", "session": chat}))["op"], "error");
+    let mut act = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let set = |more: Value| {
+        let mut task = json!({"name": "Steep", "runtime": "shell", "script": "echo Assam"});
+        task.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"op": "tasks", "session": bot, "set": task})
+    };
+    let saved = act(set(json!({})));
+    let id = saved["saved"].as_str().unwrap_or_else(|| panic!("{saved}")).to_owned();
+    assert_eq!(same(list.clone())["tasks"][0]["name"], "Steep");
+    let one = json!({"op": "task", "session": bot, "id": id, "script": true});
+    assert_eq!(same(one.clone())["task"]["script"], "echo Assam");
+    let started = act(json!({"op": "run_task", "session": bot, "id": id}));
+    let run = started["run"]["id"].as_str().unwrap_or_else(|| panic!("{started}")).to_owned();
+    let read = json!({"op": "task_run", "session": bot, "run": run, "pictures": true});
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while act(read.clone())["run"]["status"] != "done" {
+        assert!(std::time::Instant::now() < end, "{}", act(read.clone()));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let shown = same(read.clone());
+    assert!(shown["log"].as_array().unwrap().iter().any(|line| line["text"] == "Assam"), "{shown}");
+    assert_eq!(shown["bot"], "Brewer");
+    assert_eq!(same(one.clone())["runs"][0]["id"], run.as_str());
+    // (changed: seen at once)
+    act(set(json!({"id": id, "name": "Pour", "script": "echo Oolong"})));
+    assert_eq!(same(one.clone())["task"]["script"], "echo Oolong");
+    assert_eq!(same(list.clone())["tasks"][0]["name"], "Pour");
+    for none in [json!({"op": "task", "session": bot, "id": "none"}), json!({"op": "task_run", "session": bot, "run": "none"})] {
+        assert_eq!(same(none)["op"], "error");
+    }
+    // (its Bot renamed, so its folder's elsewhere: still read)
+    let renamed = act(json!({"op": "rename", "session": bot, "title": "Potter"}));
+    assert_ne!(renamed["op"], "error", "{renamed}");
+    assert_eq!(same(one.clone())["task"]["script"], "echo Oolong");
+    assert_eq!(same(read)["log"], shown["log"]);
+    act(json!({"op": "tasks", "session": bot, "delete": id}));
+    assert_eq!(same(list)["tasks"], json!([]));
+    assert_eq!(same(one)["op"], "error");
+}

@@ -16,7 +16,7 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Mutex, Weak},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -30,6 +30,9 @@ use tokio::{
     process::Command,
     time::sleep,
 };
+
+mod store;
+pub(crate) use store::{Published, Store, publish_stores};
 
 use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
@@ -1233,345 +1236,6 @@ impl KeptRun {
     }
 }
 
-/// One Bot's tasks, as they're kept in its folder (folder: <bot_dir>/tasks).
-pub(crate) struct Store {
-    pub folder: PathBuf,
-    pub tasks: Vec<KeptTask>,
-    pub runs: BTreeMap<String, KeptRun>,
-    secrets: BTreeMap<String, Vec<String>>,
-}
-
-impl Store {
-    fn open(folder: PathBuf) -> Self {
-        /// tasks.json: each task read alone (one this version can't read is left out, not the rest with it).
-        #[derive(Default, Deserialize)]
-        struct Kept {
-            #[serde(default, deserialize_with = "given::each")]
-            tasks: Vec<KeptTask>,
-        }
-        let kept: Kept = fs::read(folder.join("tasks.json"))
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
-        let tasks: Vec<KeptTask> = kept.tasks.into_iter().filter(|t| !t.id.is_empty()).collect();
-        let mut runs = BTreeMap::new();
-        let dir = folder.join("runs");
-        let mut names: Vec<String> = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for n in names.iter().filter(|n| n.ends_with(".json")) {
-            let Some(mut r) = fs::read(dir.join(n))
-                .ok()
-                .and_then(|text| serde_json::from_slice::<KeptRun>(&text).ok())
-                .filter(|r| !r.id.is_empty())
-            else {
-                continue;
-            };
-            if r.going() {
-                reap(&r, &folder);
-                r.status = wire::TaskRunStatus::Stopped;
-                r.ended = r.ended.filter(|e| *e != 0.0).or(Some(r.started));
-                r.error = r.error.filter(|e| !e.is_empty()).or_else(|| Some(copy("tasks.host_stopped")));
-            }
-            runs.insert(r.id.clone(), r);
-        }
-        Self {
-            folder,
-            tasks,
-            runs,
-            secrets: BTreeMap::new(),
-        }
-    }
-
-    fn save(&self) {
-        let _ = write_json_indented(&self.folder.join("tasks.json"), &json!({"tasks": self.tasks}));
-    }
-
-    fn find(&self, tid: &str) -> Option<usize> {
-        self.tasks.iter().position(|t| t.id == tid)
-    }
-
-    fn script_path(&self, task: &KeptTask) -> PathBuf {
-        let ext = match task.runtime {
-            wire::TaskRuntime::Python => "py",
-            wire::TaskRuntime::Shell => "sh",
-            wire::TaskRuntime::Bot => "md",
-        };
-        self.folder.join("scripts").join(format!("{}.{ext}", task.version))
-    }
-
-    fn put_script(&self, task: &KeptTask, script: &str) -> io::Result<()> {
-        let path = self.script_path(task);
-        if !path.exists() {
-            crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700)?;
-            crate::state::write_strict(&path, script.as_bytes(), None)?;
-        }
-        Ok(())
-    }
-
-    fn script(&self, task: &KeptTask) -> String {
-        fs::read_to_string(self.script_path(task)).unwrap_or_default()
-    }
-
-    fn latest(&self, tid: Option<&str>, limit: usize) -> Vec<KeptRun> {
-        let mut runs: Vec<&KeptRun> = self.runs.values().filter(|r| tid.is_none_or(|t| r.task == t)).collect();
-        runs.sort_by(|a, b| b.started.total_cmp(&a.started));
-        runs.into_iter().take(limit).cloned().collect()
-    }
-
-    /// A run with its secrets masked in what it shows.
-    fn masked_run(&self, mut run: KeptRun) -> KeptRun {
-        let Some(secrets) = self.secrets.get(&run.id).filter(|s| !s.is_empty()) else {
-            return run;
-        };
-        let text = |t: String| mask_text(&t, secrets);
-        run.name = run.name.map(text);
-        run.error = run.error.map(text);
-        run.inputs = run.inputs.map(|v| {
-            v.into_iter()
-                .map(|(k, v)| {
-                    let v = match v {
-                        forms::FieldValue::Text(t) => forms::FieldValue::Text(text(t)),
-                        other => other,
-                    };
-                    (k, v)
-                })
-                .collect()
-        });
-        run.payload = run.payload.map(|e| e.into_iter().map(|(k, v)| (k, text(v))).collect());
-        if let Some(on) = run.stopped_on.as_mut() {
-            on.pattern = mask_text(&on.pattern, secrets);
-            on.line = mask_text(&on.line, secrets);
-        }
-        run
-    }
-
-    fn put_run(&mut self, run: KeptRun) {
-        let run = self.masked_run(run);
-        let rid = run.id.clone();
-        let _ = write_json_indented(&self.folder.join("runs").join(format!("{rid}.json")), &run);
-        let task = run.task.clone();
-        self.runs.insert(rid, run);
-        let mut mine: Vec<&KeptRun> = self.runs.values().filter(|r| r.task == task).collect();
-        if mine.len() > RUNS_KEPT {
-            mine.sort_by(|a, b| a.started.total_cmp(&b.started));
-            let over = mine.len() - RUNS_KEPT;
-            let old: Vec<String> = mine[..over].iter().filter(|r| !r.going()).map(|r| r.id.clone()).collect();
-            self.drop_runs(&old);
-            if task == INLINE {
-                self.sweep();
-            }
-        }
-    }
-
-    fn drop_runs(&mut self, runs: &[String]) {
-        for rid in runs {
-            self.runs.remove(rid);
-            self.secrets.remove(rid);
-            for ext in ["json", "log"] {
-                let _ = fs::remove_file(self.folder.join("runs").join(format!("{rid}.{ext}")));
-            }
-            let _ = fs::remove_dir_all(self.pictures_dir(rid));
-        }
-    }
-
-    fn pictures_dir(&self, rid: &str) -> PathBuf {
-        self.folder.join("runs").join(format!("{rid}.pictures"))
-    }
-
-    /// A script's pictures (a list of them, any JSON) kept with its run: their listings, or why they can't be.
-    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData], copied: Option<&Copied>) -> Result<Vec<wire::InboxPicture>, String> {
-        let folder = self.pictures_dir(rid);
-        let mut have: BTreeSet<String> = fs::read_dir(&folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        let Some(given) = Some(given).filter(|g| have.len() + g.len() <= PICTURES_KEPT) else {
-            return Err(say_with("tasks.pictures_max", &[("n", PICTURES_KEPT.into())]));
-        };
-        let mut out = Vec::new();
-        for p in given {
-            let original = p.name.clone();
-            if !picture_name_ok(&original) {
-                return Err(say_with("inbox.bad_name", &[("name", original.into())]));
-            }
-            let picture = pictures::Given::of(p, copied)?;
-            let about = picture.about();
-            if !about.mime.starts_with("image/") {
-                return Err(say_with("inbox.bad_picture", &[("name", original.into())]));
-            }
-            let (mut name, mut n) = (original.clone(), 1);
-            while have.contains(&name) {
-                n += 1;
-                name = format!("{n}-{original}");
-            }
-            have.insert(name.clone());
-            crate::platform::mkdir_mode(&folder, true, 0o700)
-                .map_err(|e| os_text(&e, Some(&folder)))?;
-            picture.put(&folder.join(&name)).map_err(|e| os_text(&e, None))?;
-            out.push(wire::InboxPicture {
-                name,
-                mime: about.mime.to_owned(),
-                size: (about.size as i64).into(),
-                width: Some(about.shape.map(|s| i64::from(s.0).into())),
-                height: Some(about.shape.map(|s| i64::from(s.1).into())),
-            });
-        }
-        Ok(out)
-    }
-
-    fn pictures(&self, rid: &str) -> Vec<wire::InboxPictureData> {
-        let listed: Vec<wire::InboxPicture> = self
-            .read_log(rid, LOG_SHOWN)
-            .into_iter()
-            .flat_map(|x| x.pictures.unwrap_or_default())
-            .collect();
-        let listed = &listed[listed.len().saturating_sub(PICTURES_GIVEN)..];
-        let mut out = Vec::new();
-        let mut room = GIVEN_BYTES;
-        for p in listed.iter().rev() {
-            // (one too big to be given is left out, those before it not)
-            if p.size.as_i64().unwrap_or(0).max(0) as u64 > room {
-                continue;
-            }
-            let Ok(data) = fs::read(self.pictures_dir(rid).join(&p.name)) else {
-                continue;
-            };
-            room = room.saturating_sub(data.len() as u64);
-            out.push(wire::InboxPictureData {
-                name: p.name.clone(),
-                mime: Some(Some(p.mime.clone())),
-                data: Some(STANDARD.encode(&data)),
-                ..Default::default()
-            });
-        }
-        out.reverse();
-        out
-    }
-
-    fn forget(&mut self, tid: &str) {
-        let old: Vec<String> = self
-            .runs
-            .values()
-            .filter(|r| r.task == tid && !r.going())
-            .map(|r| r.id.clone())
-            .collect();
-        self.drop_runs(&old);
-        self.sweep();
-    }
-
-    fn sweep(&self) {
-        let mut used: BTreeSet<String> = self
-            .tasks
-            .iter()
-            .map(|t| {
-                self.script_path(t)
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        used.extend(self.runs.values().filter_map(|r| r.version.clone()));
-        let folder = self.folder.join("scripts");
-        for e in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if !used.contains(&n) && !used.contains(n.split('.').next().unwrap_or_default()) {
-                let _ = fs::remove_file(e.path());
-            }
-        }
-    }
-
-    fn keep_secret(&mut self, rid: &str, value: &str) -> Result<bool, String> {
-        let Some(value) = Some(value).filter(|v| v.trim().chars().count() >= SECRET_MIN) else {
-            return Ok(false);
-        };
-        let mut parts = vec![value.to_owned()];
-        parts.extend(
-            value
-                .lines()
-                .filter(|l| l.trim().chars().count() >= SECRET_MIN)
-                .map(str::to_owned),
-        );
-        let have = self.secrets.get(rid).cloned().unwrap_or_default();
-        let mut new: Vec<String> = Vec::new();
-        for p in parts {
-            if !have.contains(&p) && !new.contains(&p) {
-                new.push(p);
-            }
-        }
-        if have.len() + new.len() > SECRETS_MAX {
-            return Err(say_with("host_errors.secrets_max", &[("n", SECRETS_MAX.into())]));
-        }
-        let mut all = [have, new].concat();
-        all.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
-        self.secrets.insert(rid.to_owned(), all);
-        if let Some(run) = self.runs.get(rid).cloned() {
-            self.put_run(run);
-        }
-        Ok(true)
-    }
-
-    fn mask_form(&self, rid: &str, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
-        mask_form(form, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
-    }
-
-    fn mask_str(&self, rid: &str, text: &str) -> String {
-        mask_text(text, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
-    }
-
-    /// A line in the run rid's log, written as it's said now: its text (and its values) masked.
-    fn log(&self, rid: &str, line: wire::TaskLogLine) {
-        let path = self.folder.join("runs").join(format!("{rid}.log"));
-        if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
-            return;
-        }
-        let secrets = self.secrets.get(rid).map_or(&[][..], Vec::as_slice);
-        let line = wire::TaskLogLine {
-            at: number(round3(now())),
-            text: cut(&self.mask_str(rid, &line.text), 20000),
-            values: line.values.map(|v| {
-                v.map(|v| v.into_iter().map(|(k, v)| (k, masked(&v, secrets))).collect())
-            }),
-            ..line
-        };
-        let _ = crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700);
-        let mut opts = fs::OpenOptions::new();
-        opts.append(true).create(true);
-        crate::platform::open_mode(&mut opts, 0o666);
-        if let Ok(mut f) = opts.open(&path) {
-            let _ = f.write_all(format!("{}\n", serde_json::to_string(&line).unwrap_or_default()).as_bytes());
-        }
-    }
-
-    /// The run rid's log's last limit lines (those that are its lines).
-    fn read_log(&self, rid: &str, limit: usize) -> Vec<wire::TaskLogLine> {
-        let Ok(text) = fs::read_to_string(self.folder.join("runs").join(format!("{rid}.log")))
-        else {
-            return Vec::new();
-        };
-        let lines: Vec<&str> = text.split_inclusive('\n').collect();
-        lines[lines.len().saturating_sub(limit)..]
-            .iter()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
-    }
-
-    /// The run rid changed by how, and kept.
-    fn update(&mut self, rid: &str, how: impl FnOnce(&mut KeptRun)) -> KeptRun {
-        let mut run = self.runs.get(rid).cloned().unwrap_or_default();
-        how(&mut run);
-        self.put_run(run.clone());
-        run
-    }
-}
-
 // --------------------------------------------------------------------------------------------------------- Tasks
 
 /// A run going: what it's held as.
@@ -1616,6 +1280,7 @@ pub(crate) struct Tasks {
     pub host: Weak<crate::ownwatch::ServerLock>,
     pub socket: PathBuf,
     stores: BTreeMap<String, Store>,
+    pub published: Arc<Published>,
     running: BTreeMap<String, Held>,
     waits: BTreeMap<u64, Wait>,
     waiting: BTreeMap<String, Vec<u64>>,
@@ -1624,7 +1289,6 @@ pub(crate) struct Tasks {
     turns: BTreeSet<String>,
     tellers: BTreeSet<String>,
     lists: taskvars::Lists,
-    warned: BTreeMap<(PathBuf, String), BTreeMap<String, String>>,
     checked: Option<Instant>,
     python: Option<String>,
 }
@@ -1722,29 +1386,18 @@ fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store
     let st = tasks
         .stores
         .entry(sid.clone())
-        .or_insert_with(|| Store::open(folder.clone()));
+        .or_insert_with(|| Store::open(folder.clone(), tasks.published.clone()));
     if st.folder != folder {
         // (its Bot's folder moved: renamed)
-        let old = std::mem::replace(&mut st.folder, folder.clone());
-        let keys: Vec<_> = tasks
-            .warned
-            .keys()
-            .filter(|k| k.0 == old)
-            .cloned()
-            .collect();
-        for key in keys {
-            let w = tasks.warned.remove(&key).unwrap();
-            tasks.warned.insert((folder.clone(), key.1), w);
-        }
+        st.moved(folder);
     }
-    let st = tasks.stores.get_mut(&sid).unwrap();
     if !s.meta.routines.is_empty() {
         let routines = std::mem::take(&mut s.meta.routines);
         for r in &routines {
             let (task, prompt) = from_routine(r);
             if st.find(&task.id).is_none() && st.tasks.len() < TASKS_MAX {
                 let _ = st.put_script(&task, &prompt);
-                st.tasks.push(task);
+                st.tasks_mut().push(task);
             }
         }
         st.save();
@@ -1766,46 +1419,9 @@ fn store_of<'a>(server: &'a mut Server, sid: &str) -> Option<&'a mut Store> {
     Some(store(tasks, dir, s))
 }
 
-/// A task as the wire shows it: its warnings, its last run, when it's next due, and its script if asked for.
-fn shown(tasks: &Tasks, st: &Store, task: &KeptTask, script: bool) -> wire::Task {
-    // (the kept task has the wire's field names: retyped, then what's worked out added)
-    let mut out: wire::Task = from_json(task);
-    out.fallback = Some(Some(task.notify_failure));
-    if let Some(warned) = tasks.warned.get(&(st.folder.clone(), task.id.clone())) {
-        let warned: BTreeMap<String, String> =
-            warned.iter().filter(|(k, _)| task.bindings.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        if !warned.is_empty() {
-            out.warnings = Some(Some(warned));
-        }
-    }
-    out.last = Some(st.latest(Some(&task.id), 1).first().map(KeptRun::shown));
-    let next = task
-        .triggers
-        .iter()
-        .filter(|t| t.kind == wire::TaskTriggerKind::Schedule)
-        .filter_map(|t| t.next.filter(|n| *n != 0.0))
-        .reduce(f64::min);
-    out.next = Some(next.filter(|_| !task.paused).map(number));
-    if script {
-        out.script = Some(Some(st.script(task)));
-    }
-    out
-}
-
 impl KeptRun {
     fn shown(&self) -> wire::TaskRun {
         from_json(self)
-    }
-}
-
-fn listing(tasks: &Tasks, st: &Store, sid: &str, saved: Option<String>) -> wire::TasksReply {
-    wire::TasksReply {
-        session: sid.to_owned(),
-        tasks: Some(st.tasks.iter().map(|t| shown(tasks, st, t, false)).collect()),
-        inline: Some(st.latest(Some(INLINE), INLINE_LISTED).iter().map(KeptRun::shown).collect()),
-        clock: Some(clock()),
-        saved: saved.map(Some),
-        ..Default::default()
     }
 }
 
@@ -1868,19 +1484,6 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, s: &
     result.unwrap_or_else(|e| crate::server::failed(req, e).into())
 }
 
-/// A task as task and task_bind answer it: with its latest runs.
-fn task_reply(server: &Server, sid: &str, task: &KeptTask, script: bool, req: Req) -> baude_wire::Outgoing {
-    let st = &server.tasks.stores[sid];
-    baude_wire::Outgoing::from(wire::TaskReply {
-        req,
-        session: sid.to_owned(),
-        task: Some(shown(&server.tasks, st, task, script)),
-        runs: Some(st.latest(Some(&task.id), RUNS_SHOWN).iter().map(KeptRun::shown).collect()),
-        clock: Some(clock()),
-        ..Default::default()
-    })
-}
-
 use crate::server::Req;
 
 /// tasks, task, run_task, task_run, task_stop for the Bot s.
@@ -1912,7 +1515,7 @@ fn task_op(
                     stop(server, &rid, &copy("task_notes.stopped"));
                 }
                 let st = server.tasks.stores.get_mut(&sid).unwrap();
-                st.tasks.retain(|x| x.id != *gone);
+                st.tasks_mut().retain(|x| x.id != *gone);
                 st.forget(gone);
             } else if let Some(given) = &t.set {
                 // (a task as a head gives it: any of its fields, checked and cleaned by clean)
@@ -1927,25 +1530,16 @@ fn task_op(
                     st.put_script(&task, script).map_err(|e| os_text(&e, None))?;
                 }
                 saved = Some(task.id.clone());
-                match st.tasks.iter_mut().find(|x| x.id == task.id) {
+                match st.tasks_mut().iter_mut().find(|x| x.id == task.id) {
                     Some(kept) => *kept = task,
-                    None => st.tasks.push(task),
+                    None => st.tasks_mut().push(task),
                 }
             }
             if t.set.is_some() || t.delete.is_some() {
                 server.tasks.stores[&sid].save();
                 changed(server);
             }
-            let st = &server.tasks.stores[&sid];
-            Ok(baude_wire::Outgoing::from(wire::TasksReply { req, ..listing(&server.tasks, st, &sid, saved) }))
-        }
-        Request::TaskGet(g) => {
-            let st = &server.tasks.stores[&sid];
-            let Some(i) = st.find(&g.id) else {
-                return Err(copy("host_errors.no_task"));
-            };
-            let task = st.tasks[i].clone();
-            Ok(task_reply(server, &sid, &task, g.script == Some(true), req))
+            Ok(server.tasks.stores[&sid].listing(&sid, saved, req))
         }
         Request::RunTask(r) => {
             let waited = r.waited.flatten() == Some(true);
@@ -1979,31 +1573,13 @@ fn task_op(
             };
             Ok(baude_wire::Outgoing::from(wire::TaskStarted { req, session: sid, run: run.shown(), ..Default::default() }))
         }
-        Request::TaskRunGet(_) | Request::TaskStop(_) => {
-            let (rid, pictures) = match request {
-                Request::TaskRunGet(g) => (g.run.clone(), g.pictures.flatten() == Some(true)),
-                Request::TaskStop(t) => (t.run.clone(), false),
-                _ => unreachable!(),
-            };
-            if !server.tasks.stores[&sid].runs.contains_key(&rid) {
-                return Err(copy("host_errors.no_run"));
+        Request::TaskStop(t) => {
+            if server.tasks.stores[&sid].runs.contains_key(&t.run) {
+                stop(server, &t.run, &copy("task_notes.stopped"));
             }
-            if matches!(request, Request::TaskStop(_)) {
-                stop(server, &rid, &copy("task_notes.stopped"));
-            }
-            let st = &server.tasks.stores[&sid];
-            Ok(baude_wire::Outgoing::from(wire::TaskRunReply {
-                req,
-                session: sid.clone(),
-                run: st.runs[&rid].shown(),
-                // (each line as its run wrote it: its log's lines are the wire's TaskLogLine)
-                log: Some(st.read_log(&rid, LOG_SHOWN)),
-                bot: Some(s.meta.bot_name().map(str::to_owned)),
-                pictures: pictures.then(|| st.pictures(&rid)),
-                ..Default::default()
-            }))
+            server.tasks.stores[&sid].run_reply(&sid, s.meta.bot_name(), &t.run, false, req)
         }
-        _ => Err(copy("host_errors.no_task")),
+        _ => server.tasks.stores[&sid].answer(&sid, s.meta.bot_name(), request).ok_or_else(|| copy("host_errors.no_task")),
     }
 }
 
@@ -2018,10 +1594,10 @@ fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> R
     let Some(i) = st.find(&b.id) else {
         return Err(copy("host_errors.no_task"));
     };
-    let task = &mut st.tasks[i];
-    if !task.variables.iter().any(|v| v.name == b.name) {
+    if !st.tasks[i].variables.iter().any(|v| v.name == b.name) {
         return Err(copy("tasks.no_variable"));
     }
+    let task = &mut st.tasks_mut()[i];
     match b.binding.clone().flatten().and_then(|given| taskvars::clean_binding(&given)) {
         None => {
             task.bindings.remove(&b.name);
@@ -2033,11 +1609,10 @@ fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> R
     let task = task.clone();
     st.save();
     server.dirty = true;
-    let folder = st.folder.clone();
-    look_at(server, &folder, &task);
+    look_at(server, &sid, &task);
     let st = &server.tasks.stores[&sid];
     let task = st.find(&task.id).map_or(task, |i| st.tasks[i].clone());
-    Ok(task_reply(server, &sid, &task, false, req))
+    Ok(st.task_reply(&sid, &task, false, req))
 }
 
 /// task_choices for the Bot s: what a variable of its type could be bound to here.
@@ -2065,17 +1640,11 @@ fn choices(server: &mut Server, conn: u64, s: &Session, c: &wire::TaskChoices, r
 }
 
 /// task's bound variables looked at now: their warnings, kept and given back; heads told if they changed.
-fn look_at(server: &mut Server, folder: &Path, task: &KeptTask) -> BTreeMap<String, String> {
+fn look_at(server: &mut Server, sid: &str, task: &KeptTask) -> BTreeMap<String, String> {
     let mut lists = std::mem::take(&mut server.tasks.lists);
     let said = taskvars::warnings(server, &mut lists, task);
     server.tasks.lists = lists;
-    let key = (folder.to_owned(), task.id.clone());
-    let was = server
-        .tasks
-        .warned
-        .insert(key, said.clone())
-        .unwrap_or_default();
-    if was != said {
+    if server.tasks.stores.get_mut(sid).is_some_and(|st| st.warn(&task.id, &said)) {
         server.dirty = true;
     }
     said
@@ -2095,12 +1664,12 @@ fn check_all(server: &mut Server) {
     for sid in sids {
         if let Some(st) = store_of(server, &sid) {
             for t in st.tasks.iter().filter(|t| !t.bindings.is_empty()) {
-                todo.push((st.folder.clone(), t.clone()));
+                todo.push((sid.clone(), t.clone()));
             }
         }
     }
-    for (folder, task) in todo {
-        look_at(server, &folder, &task);
+    for (sid, task) in todo {
+        look_at(server, &sid, &task);
     }
 }
 
@@ -2317,10 +1886,10 @@ fn warn(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) -> BTreeMap<
     if task.bindings.is_empty() {
         return BTreeMap::new();
     }
-    let Some(folder) = store_of(server, sid).map(|st| st.folder.clone()) else {
+    if store_of(server, sid).is_none() {
         return BTreeMap::new();
-    };
-    let said = look_at(server, &folder, task);
+    }
+    let said = look_at(server, sid, task);
     if let Some(st) = server.tasks.stores.get(sid) {
         for (name, w) in &said {
             st.log(
@@ -3129,7 +2698,7 @@ fn waiting(server: &mut Server, rid: &str, on: bool) {
     let sid = h.sid.clone();
     if (if on { n == 1 } else { n == 0 })
         && let Some(st) = server.tasks.stores.get_mut(&sid)
-        && st.runs.get(rid).is_some_and(KeptRun::going)
+        && st.runs.get(rid).is_some_and(|r| r.going())
     {
         st.update(rid, |r| {
             r.status = if on { wire::TaskRunStatus::Asking } else { wire::TaskRunStatus::Running };
@@ -3172,7 +2741,7 @@ async fn ask_turn(
         if live {
             st.update(rid, |r| r.asks = Some(r.asks.unwrap_or(0) + 1));
         }
-        let run = st.runs.get(rid).cloned().unwrap_or_else(|| KeptRun { id: rid.to_owned(), ..Default::default() });
+        let run = st.runs.get(rid).cloned().unwrap_or_else(|| Arc::new(KeptRun { id: rid.to_owned(), ..Default::default() }));
         let mut said = format!(
             "{}\n\n{text}",
             asked_head(name, tid, &run, if error { "error" } else { "" })
@@ -3757,18 +3326,15 @@ fn due(server: &mut Server) {
             continue;
         };
         let mut fire = Vec::new();
-        let mut changed_any = false;
         let mut new_polls = Vec::new();
-        for task in st.tasks.iter_mut().filter(|t| !t.paused) {
+        for task in st.tasks.iter().filter(|t| !t.paused) {
             let tid = task.id.clone();
-            for t in &mut task.triggers {
+            for (place, t) in task.triggers.iter().enumerate() {
                 if t.kind == wire::TaskTriggerKind::Schedule && let Some(next) = t.next {
                     if next <= at {
                         let payload: Event = [("time".to_owned(), iso_minutes(at))].into_iter().collect();
-                        t.fired = Some(at);
-                        t.next = Some(next_run(t, at));
-                        changed_any = true;
-                        fire.push((tid.clone(), t.clone(), payload));
+                        let t = KeptTrigger { fired: Some(at), next: Some(next_run(t, at)), ..t.clone() };
+                        fire.push((tid.clone(), place, t, payload));
                     }
                 } else if t.kind == wire::TaskTriggerKind::GitPush {
                     let trid = t.id.clone();
@@ -3785,10 +3351,14 @@ fn due(server: &mut Server) {
                 }
             }
         }
+        let fired = !fire.is_empty();
+        for (tid, place, trigger, _) in &fire {
+            st.set_trigger(tid, *place, trigger.clone());
+        }
         for key in new_polls {
             server.tasks.polled.insert(key, at);
         }
-        for (tid, trigger, payload) in fire {
+        for (tid, place, trigger, payload) in fire {
             let Some(mut s) = server.sessions.remove(&sid) else {
                 continue;
             };
@@ -3809,17 +3379,10 @@ fn due(server: &mut Server) {
                 )
             });
             server.sessions.insert(sid.clone(), s);
-            let st = server.tasks.stores.get_mut(&sid).unwrap();
-            if let Some(i) = st.find(&tid)
-                && let Some(t) = st.tasks[i].triggers.iter_mut().find(|t| t.id == trigger.id)
-            {
-                t.error = match result {
-                    Some(Err(e)) => Some(e),
-                    _ => None,
-                };
-            }
+            let error = result.and_then(Result::err);
+            server.tasks.stores.get_mut(&sid).unwrap().set_trigger(&tid, place, KeptTrigger { error, ..trigger });
         }
-        if changed_any && let Some(st) = server.tasks.stores.get(&sid) {
+        if fired && let Some(st) = server.tasks.stores.get(&sid) {
             st.save();
         }
     }
@@ -3852,9 +3415,10 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
             continue;
         };
         let task = st.tasks[i].clone();
-        let Some(trig) = task.triggers.iter().find(|x| x.id == trid) else {
+        let Some(place) = task.triggers.iter().position(|x| x.id == trid) else {
             continue;
         };
+        let trig = &task.triggers[place];
         if trig.seen != t.seen {
             continue;
         }
@@ -3894,11 +3458,7 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
                 trig.error = Some(e);
             }
             let st = server.tasks.stores.get_mut(&sid).unwrap();
-            if let Some(i) = st.find(&tid)
-                && let Some(slot) = st.tasks[i].triggers.iter_mut().find(|x| x.id == trid)
-            {
-                *slot = trig;
-            }
+            st.set_trigger(&tid, place, trig);
             st.save();
             server.dirty = true;
         }
@@ -4127,13 +3687,21 @@ mod kept_tests {
             payload: Some([("time".to_owned(), "09:00".to_owned())].into_iter().collect()),
             ..Default::default()
         };
-        let mut st = Store::open(folder.clone());
-        st.tasks.push(task.clone());
+        let mut st = Store::open(folder.clone(), Arc::default());
+        st.tasks_mut().push(task.clone());
         st.save();
         st.put_run(run.clone());
-        let again = Store::open(folder.clone());
-        assert_eq!(again.tasks, vec![task]);
-        assert_eq!(again.runs.get("r1"), Some(&run));
+        let again = Store::open(folder.clone(), Arc::default());
+        assert_eq!(*again.tasks, vec![task]);
+        assert_eq!(again.runs.get("r1").map(|r| &**r), Some(&run));
+        // (two triggers with one id: each its own still)
+        let mut two = st.tasks[0].clone();
+        two.id = "t2".into();
+        two.triggers.push(KeptTrigger { every: Some(60), ..two.triggers[0].clone() });
+        st.tasks_mut().push(two.clone());
+        st.set_trigger("t2", 1, KeptTrigger { next: Some(9.0), ..two.triggers[1].clone() });
+        let now = &st.tasks[1].triggers;
+        assert_eq!((now[0].every, now[0].next, now[1].every, now[1].next), (Some(30), Some(1.5), Some(60), Some(9.0)));
         let _ = fs::remove_dir_all(folder);
     }
 }
@@ -4147,13 +3715,12 @@ mod task_request {
         // (P505: the task request's script: true, so a Bot can read a task's script)
         let folder = tempfile::tempdir().unwrap();
         let task = KeptTask { id: "t1".into(), name: "Echo".into(), runtime: wire::TaskRuntime::Shell, ..Default::default() };
-        let st = Store::open(folder.path().to_owned());
+        let st = Store::open(folder.path().to_owned(), Arc::default());
         let path = st.script_path(&task);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "echo hi\n").unwrap();
-        let tasks = Tasks::default();
-        assert_eq!(shown(&tasks, &st, &task, true).script, Some(Some("echo hi\n".into())));
-        assert_eq!(shown(&tasks, &st, &task, false).script, None, "a listing doesn't carry scripts");
+        assert_eq!(st.shown(&task, true).script, Some(Some("echo hi\n".into())));
+        assert_eq!(st.shown(&task, false).script, None, "a listing doesn't carry scripts");
     }
 
     #[test]

@@ -334,6 +334,10 @@ impl Render for Shell {
         }
         // (the dialogs' keys; one of gpui-kit's or a menu, drawn over them, has its own)
         let (open, were) = (self.area.overlays.len(), self.dialog_keys.open());
+        // (a dialog opened by its keys with ☰ or another menu open: that closes, as a press outside it closes it)
+        if open > were {
+            self.menu = None;
+        }
         let over = self.dialog_up(window, cx) || self.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle()));
         let left = !over && self.dialog_keys.keep(open, &self.root_focus, &self.overlay_focus, window, cx);
         // (the transcript only had them of a press on it: the box, as once a picture closes)

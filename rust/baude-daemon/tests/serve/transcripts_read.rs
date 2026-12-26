@@ -2,7 +2,7 @@
 //! made without the host's lock.
 
 use std::{
-    io::BufReader,
+    io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
     time::Duration,
@@ -183,4 +183,55 @@ fn an_app_reads_the_inbox_as_a_chats_own_tools_do() {
     assert_eq!(listed(&now), [first, second]);
     assert_eq!(now["asks"][0]["versions"].as_array().unwrap().len(), 2, "{now}");
     assert_eq!(now["asks"][1]["status"], "withdrawn", "{now}");
+}
+
+/// An app has the Inbox as it was sent last: a list that comes after a change to an ask has the change.
+#[test]
+fn no_inbox_list_comes_after_a_change_it_lacks() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let chat = CHATS[0];
+    let meta = json!({"id": chat, "cwd": home.path(), "title": "Tea", "created": 1});
+    std::fs::write(sessions.join(format!("{chat}.json")), meta.to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut tools = open(&socket, json!({"op": "hello", "as": chat}));
+    let raise = json!({"op": "inbox_raise", "session": chat, "body": "x".repeat(50_000), "buttons": [{"label": "OK"}]});
+    let mut raised = || tools(raise.clone())["ask"].as_str().unwrap().to_owned();
+    let ask = raised();
+    for _ in 0..20 {
+        raised();
+    }
+    let mut app = UnixStream::connect(&socket).unwrap();
+    app.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut said = BufReader::new(app.try_clone().unwrap()).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    writeln!(app, "{}\n{}", json!({"op": "hello", "client": "baude", "here": true, "req": 1}), json!({"op": "subscribe", "req": 2})).unwrap();
+    said.find(|said| said["req"] == 2).unwrap();
+    let newest = |ask: &Value| ask["versions"].as_array().unwrap().last().unwrap()["n"].as_i64().unwrap();
+    const REVISED: usize = 60;
+    let revising = std::thread::spawn({
+        let ask = ask.clone();
+        move || {
+            for n in 0..REVISED {
+                let said = tools(json!({"op": "inbox_revise", "ask": ask, "body": format!("{n}")}));
+                assert_eq!(said["op"], "inbox_raised", "{said}");
+            }
+        }
+    });
+    let (mut told, mut lists) = (1, 0);
+    writeln!(app, "{}", json!({"op": "inbox", "req": 3})).unwrap();
+    while told <= REVISED as i64 {
+        let said = said.next().unwrap();
+        if said["op"] == "inbox_changed" && said["ask"]["id"] == ask.as_str() {
+            told = newest(&said["ask"]);
+        } else if said["req"] == 3 {
+            let listed = said["asks"].as_array().unwrap().iter().find(|listed| listed["id"] == ask.as_str()).unwrap();
+            assert!(newest(listed) >= told, "version {} listed after {told} was told", newest(listed));
+            lists += 1;
+            writeln!(app, "{}", json!({"op": "inbox", "req": 3})).unwrap();
+        }
+    }
+    assert!(lists > 0);
+    revising.join().unwrap();
 }

@@ -729,6 +729,8 @@ impl Inbox {
 
     fn save(&mut self) {
         self.index_pending();
+        // (before the pictures no ask has any more go)
+        self.asks.publish();
         let path = self.folder.join("asks.json");
         let all: Vec<&KeptAsk> = self.asks.values().map(|a| &**a).collect();
         let _ = crate::state::write_json_indented(&path, &json!({"asks": all}));
@@ -853,6 +855,11 @@ impl Inbox {
         })
     }
 
+    /// The ids of the asks that are so: found before any's written to, as one written to is copied.
+    fn which(&self, so: impl Fn(&KeptAsk) -> bool) -> Vec<String> {
+        self.asks.iter().filter(|(_, a)| so(a)).map(|(aid, _)| aid.clone()).collect()
+    }
+
     fn get(&self, aid: &str) -> Option<&KeptAsk> {
         self.asks.get(aid).map(|a| &**a)
     }
@@ -947,13 +954,12 @@ fn listed(asks: &ById, shown: impl Fn(&KeptAsk) -> Option<wire::InboxAsk>) -> Ve
 /// The Inbox's list, for one of this machine's own apps.
 pub(crate) fn list(asks: Arc<Published>, to: Answerer, req: Req) {
     tokio::task::spawn_blocking(move || {
-        let reply = |asks: &ById| wire::InboxReply {
-            req: req.clone(),
-            asks: listed(asks, |a| Some(a.shown(true))),
-            ..Default::default()
+        let reply = |asks: &ById| {
+            let asks = listed(asks, |a| Some(a.shown(true)));
+            Outgoing::from(wire::InboxReply { req: req.clone(), asks, ..Default::default() }).to_json()
         };
         asks.send(reply, |reply| {
-            let _ = to.send(reply);
+            let _ = to.queue(reply);
         });
     });
 }
@@ -1198,12 +1204,8 @@ fn run_log(server: &Server, ask: &KeptAsk, kind: wire::TaskLogLineKind, said: &s
 pub(crate) fn run_over(server: &mut Server, rid: &str) {
     let mut changed = Vec::new();
     let mut dropped = false;
-    let ids: Vec<String> = server.inbox.asks.keys().cloned().collect();
-    for aid in ids {
-        let a = server.inbox.asks.get_mut(&aid).unwrap();
-        if a.run.as_deref() != Some(rid) {
-            continue;
-        }
+    for aid in server.inbox.which(|a| a.run.as_deref() == Some(rid)) {
+        let a = mut_ask(server, &aid);
         if a.status == Status::Waiting {
             a.status = Status::Stopped;
             a.proposal = None;
@@ -2255,12 +2257,8 @@ pub(crate) fn deliver(server: &mut Server) {
 pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
     let mut changed = Vec::new();
     let mut dropped = Vec::new();
-    let ids: Vec<String> = server.inbox.asks.keys().cloned().collect();
-    for aid in ids {
-        let a = server.inbox.asks.get_mut(&aid).unwrap();
-        if a.session != sid || !a.is_chats() {
-            continue;
-        }
+    for aid in server.inbox.which(|a| a.session == sid && a.is_chats()) {
+        let a = mut_ask(server, &aid);
         if a.status == Status::Waiting || a.status == Status::Answered && a.tell {
             a.tell = false;
             a.status = Status::Stopped;
@@ -2346,13 +2344,7 @@ pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, 
         c.pending
             && (ids.is_some_and(|ids| ids.contains(&c.id)) || before.is_some_and(|b| c.at.as_f64().unwrap_or(0.0) < b))
     };
-    let changed: Vec<String> = server
-        .inbox
-        .asks
-        .values()
-        .filter(|ask| ask.session == sid && !ask.tell && ask.comments.iter().any(taken))
-        .map(|ask| ask.id.clone())
-        .collect();
+    let changed = server.inbox.which(|ask| ask.session == sid && !ask.tell && ask.comments.iter().any(taken));
     for aid in &changed {
         for c in mut_ask(server, aid).comments.iter_mut().filter(|c| taken(c)) {
             c.pending = false;

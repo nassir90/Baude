@@ -78,14 +78,17 @@ impl Published {
 
     /// What's made of the asks, sent in its place among what's told of them: made again if they changed meanwhile.
     pub(crate) fn send<T>(&self, make: impl Fn(&ById) -> T, send: impl FnOnce(T)) {
-        let asks = self.load();
-        let mut made = make(&asks);
-        let _telling = self.telling();
-        let now = self.load();
-        if !Arc::ptr_eq(&asks, &now) {
-            made = make(&now);
+        for _ in 0..3 {
+            let asks = self.load();
+            let made = make(&asks);
+            let _telling = self.telling();
+            if Arc::ptr_eq(&asks, &self.load()) {
+                return send(made);
+            }
         }
-        send(made);
+        // (they change faster than it's made: this once they wait for it)
+        let _telling = self.telling();
+        send(make(&self.load()));
     }
 
     fn telling(&self) -> MutexGuard<'_, ()> {

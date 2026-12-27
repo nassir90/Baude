@@ -303,13 +303,14 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
     p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
 }
 
-/// The native image decoder is only asked about stills big
-/// enough to stall scrolling. No second compressed file waits in Java.
+/// The native image decoder is only asked about stills big enough to stall scrolling, by what's read or by what's made of it (a
+/// small one drawn large is enlarged pixel by pixel). No second compressed file waits in Java.
 fn Pictures.off_thread(mut p: Pictures, w: Want) -> bool {
     let bot = w.key.starts_with("bot:")
     if !(p.background || (bot && p.background_bots)) || p.moves(w.key) || p.fallback.contains(w.key) { return false }
     let .Some(z) = p.size(w.key) else { return false }
-    if (!bot && z.w * z.h < 120000.0) || w.w * w.h * p.scale * p.scale > 2000000.0 { return false }
+    let drawn = w.w * w.h * p.scale * p.scale
+    if (!bot && z.w * z.h < 120000.0 && drawn < 120000.0) || drawn > 2000000.0 { return false }
     if p.decoding is .None {
         p.decoding = .Some(Want { window: w.window, key: w.key.clone(), w: w.w, h: w.h, whole: w.whole })
         p.asked = false

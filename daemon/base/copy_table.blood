@@ -2,7 +2,7 @@
 /// Every message of schema/copy as it's written, in order of key.
 namespace daemon.copy
 
-pub const MESSAGES: [Message; 2947] = [
+pub const MESSAGES: [Message; 2950] = [
     Message { key: "access.add_operator", text: "Add an Operator" },
     Message { key: "access.apply", text: "Apply" },
     Message { key: "access.asking", text: "Asking {$$host}…" },
@@ -2850,15 +2850,18 @@ pub const MESSAGES: [Message; 2947] = [
     Message { key: "updates.suite_cancel", text: "Cancel" },
     Message { key: "updates.suite_confirm", text: "Remove host and stop chats?" },
     Message { key: "updates.suite_emission", text: "Emission Blood" },
+    Message { key: "updates.suite_handoff", text: "Move to the packaged host when no chat is at work." },
     Message { key: "updates.suite_host", text: "Baude host" },
     Message { key: "updates.suite_install", text: "Install" },
     Message { key: "updates.suite_linux", text: "Not available on Linux" },
+    Message { key: "updates.suite_move", text: "Move" },
     Message { key: "updates.suite_multiplex", text: "Multiplex Blood" },
     Message { key: "updates.suite_record", text: "Record Blood" },
     Message { key: "updates.suite_remove", text: "Remove" },
     Message { key: "updates.suite_source", text: "Source" },
     Message { key: "updates.suite_title", text: "Suite" },
     Message { key: "updates.suite_update", text: "Update" },
+    Message { key: "updates.suite_wait", text: "Baude will switch when the package is up to date and no chat is at work." },
     Message { key: "updates.suite_working", text: "Working…" },
     Message { key: "updates.updated", text: "{$$app} updated" },
     Message { key: "updates.updated_commits", text: ".input {$$n :number} .match $$n one {{{$$app} updated: {$$n} new commit}} * {{{$$app} updated: {$$n} new commits}}" },

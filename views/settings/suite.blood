@@ -13,7 +13,7 @@ struct SuiteHost {
 fn suites_begin(mut s: views.Model) {
     s.areas.settings.suites.clear()
     for h in s.app.hosts {
-        if h.link is .Joined && !h.phone { s.areas.settings.suites.push(SuiteHost { host: h.key.clone(), name: client.host_label(h), source: h.info.checkout != "" && h.info.host_release == "" }) }
+        if h.link is .Joined && !h.phone && h.key != client.PHONE { s.areas.settings.suites.push(SuiteHost { host: h.key.clone(), name: client.host_label(h), source: h.info.checkout != "" && h.info.host_release == "" }) }
     }
     let hosts = [h.host.clone() for h in s.areas.settings.suites]
     for host in hosts { suite_do(mut s, host, "list", "") }
@@ -63,11 +63,12 @@ fn suites_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) 
                     let about = if unavailable { words.updates.suite_linux() } else if source && !version.contains("(running ") { words.updates.suite_source() } else if absent { words.updates.suite_absent() } else { version.clone() }
                     let confirm = h.confirm && id == "host-blood"
                     let title = if confirm { words.updates.suite_confirm() } else { suite_name(id) }
-                    let first = if confirm { words.updates.suite_cancel() } else if absent { words.updates.suite_install() } else { words.updates.suite_update() }
+                    let first = if source && absent { words.updates.suite_move() } else if confirm { words.updates.suite_cancel() } else if absent { words.updates.suite_install() } else { words.updates.suite_update() }
                     let action = if unavailable || source && !absent { "" } else if confirm { "cancel" } else if absent { "install" } else if version.contains(" → ") { "update" } else { "remove" }
                     views.parts.row(s.look, mut v, id, w - 2.0, title, about, 0.0, { mut _v => {} }, if action == "" { 0.0 } else if confirm || action == "update" { 162.0 } else { 84.0 }, { mut v =>
                         if action != "" { suite_actions(s, at, mut v, h, first, action, id, absent, confirm) }
                     })
+                    if source { suite_hint(s.look, mut v, w, absent) }
                     views.parts.rule(s.look, mut v, "after $id")
                 }
                 if h.answer.parts != "" {
@@ -84,5 +85,12 @@ fn suite_actions(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: Sui
     v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
         if action != "remove" { kit.answer(s.look, s.kit, mut v, "first", first, .Plain, 78.0, msg(at, .Suite(h.host.clone(), action.clone(), id.clone()))) }
         if !absent { kit.answer(s.look, s.kit, mut v, "remove", words.updates.suite_remove(), .Plain, 78.0, msg(at, .Suite(h.host.clone(), if confirm { "confirm" } else { "remove" }, id.clone()))) }
+    }
+}
+
+fn suite_hint(l: look.Look, mut v: ui.View<views.Msg>, w: f32, absent: bool) {
+    let line = if absent { words.updates.suite_handoff() } else { words.updates.suite_wait() }
+    v.col("hint", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 9.0 } }) { mut v =>
+        views.parts.para(l, mut v, "handoff", line, kit.TEXT, kit.ink(l), w - 26.0)
     }
 }

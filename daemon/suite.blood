@@ -1,7 +1,7 @@
 /// The CLI and host jobs use the same signed packages as Restart & Update.
 namespace daemon
 
-fn suite_run(argv: Vec<str>) -> str needs { std.sys.Host, Native } fails { CliError } {
+fn suite_run(argv: Vec<str>) -> str needs { Away } fails { CliError } {
     let r = try { run(Run { argv: argv.clone(), seconds: 600 })? } catch { e => fail CliError { why: os_text(e, "suite") } }
     if r.code != 0 || r.cut || r.late { fail CliError { why: "suite failed: ${r.said()}" } }
     r.text()
@@ -132,7 +132,9 @@ root=${engine%/*}
 mkdir -p "$root"
 mkdir "$root/.changing-engine" || { echo 'engine update already running' >&2; exit 1; }
 tmp=
-trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; rmdir "$root/.changing-engine"' EXIT
+# A child of a startup trial can finish writing its caches after the
+# trial exits. Cleanup must never strand the installation lock.
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rmdir "$root/.changing-engine"' EXIT
 if [ -x "$engine" ] && [ ! "$engine" -ef "$was" ]; then echo 'engine changed during update' >&2; exit 1; fi
 case $version in ''|.*|*[!0-9.]*|*..*) echo 'invalid engine release' >&2; exit 1;; esac
 tmp=$(mktemp -d "$root/.engine.XXXXXXXX")
@@ -233,7 +235,9 @@ mkdir -p "$root" "$bins"
 die() { echo "$id: $*" >&2; exit 1; }
 mkdir "$root/.changing" || die 'another change is in progress'
 tmp=
-trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; rmdir "$root/.changing"' EXIT
+# A child of a startup trial can finish writing its caches after the
+# trial exits. Cleanup must never strand the installation lock.
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rmdir "$root/.changing"' EXIT
 case $id in
 baude-blood) name=Baude;;
 record-blood) name=Record;;
@@ -320,6 +324,10 @@ if [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" 
     rm "$root/.changing/processes"
     [ "$busy" = no ] || die 'close the app or use Restart & Update'
 fi
+if [ "$op" = handoff ]; then
+    eligible || exit 1
+    [ "$version" = "$4" ] || exit 1
+fi
 same=no
 if [ "$present" = yes ] && [ -n "$version" ] && [ "$version" = "$old" ]; then same=yes; fi
 if [ "$op" = remove ]; then
@@ -336,11 +344,11 @@ if [ "$op" = remove ]; then
     fi
     rm -f "$root/managed" "$root/previous"
     present=no
-elif [ "$op" != list ] && [ "$version" != "$old" ]; then
+elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; then
     case $version in ''|.*|*[!0-9.]*|*..*) die 'invalid version';; esac
     if [ "$name" = Host ]; then
         [ ! -f "$root/failed-$version" ] || die "$version failed previously"
-        [ ! -f "$live/.pending" ] || die 'waiting for the previous update to settle'
+        [ "$op" = handoff ] || [ ! -f "$live/.pending" ] || die 'waiting for the previous update to settle'
     fi
     mkdir -p "$dir"
     tmp=$(mktemp -d "$dir/.suite.XXXXXXXX")
@@ -359,11 +367,20 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
     fi
     [ -x "$new/$binary" ] && [ "$(read_version "$new")" = "$version" ] || die 'wrong package contents'
     if [ "$name" = Host ]; then
+        if [ "$op" = handoff ]; then
+            commit=$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$new/release.json")
+            [ "$commit" = "$9" ] || die 'host commit differs from signed feed'
+        fi
         if ! "$daemon" suite _trial "$new/$binary" "$version" "$tmp/trial"; then
             touch "$root/failed-$version"
             die "$version failed its startup trial"
         fi
-        if [ "$present" = yes ]; then printf '%s\n' "$old" > "$new/.pending"; fi
+        if [ "$op" = handoff ] && [ "$same" = yes ]; then
+            cmp "$new/$binary" "$live/$binary" && cmp "$new/release.json" "$live/release.json" || die 'installed host differs from signed package'
+            fingerprint
+            exit 0
+        fi
+        if [ "$present" = yes ] && [ "$op" != handoff ]; then printf '%s\n' "$old" > "$new/.pending"; fi
     fi
     if [ "$mac" = yes ]; then
         if [ "$present" = yes ]; then
@@ -391,6 +408,7 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
     present=yes
     old=$version
 fi
+if [ "$op" = handoff ]; then fingerprint; exit 0; fi
 # The old desktop also wrote "# baude:". Only an exact copy of our last
 # launcher is safe to replace without a backup.
 state=$data/baude-blood/launchers
@@ -524,9 +542,9 @@ fn running_host() -> str needs { std.sys.Host, Native, OnDisk } {
 
 /// Arm before exec so a candidate that dies even before hello can be undone.
 /// The claim belongs to one generation. A confirmed host removes its pending file.
-fn watch_package(root: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk } {
+fn watch_package(root: str, args: Vec<str>) -> bool needs { std.sys.Host, Native, OnDisk } {
     let live = real(join(root, "current"))
-    if !is_file(join(live, ".pending")) { return }
+    if !is_file(join(live, ".pending")) { return false }
     let all: Vec<u8> = []
     for a in ["/bin/sh", "-ec", WATCH_PACKAGE, "watch", root.clone(), live.clone(), "${Native.pid()}"] { put(mut all, a) }
     for a in args { put(mut all, a) }
@@ -538,13 +556,14 @@ fn watch_package(root: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk
     let fd = OnDisk.lock(c(claim).view_of(), c("").view_of())
     if fd < 0 {
         if fd != Native.again() { std.sys.Stdio.eprintln("baude-headless: $claim: ${why(fd)}") }
-        return
+        return false
     }
     let (to, from, errs): (i32, i32, i32) = (fd, -1, -1)
     let pid = OnDisk.spawn(all.view_of(), env.view_of(), c("").view_of(), c(join(root, "watch.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16 | 64, 0, 0, mut to, mut from, mut errs)
     Native.close(fd)
     if from >= 0 { Native.close(from) }
     if pid < 0 { std.sys.Stdio.eprintln("baude-headless: cannot watch update: ${why(pid)}") }
+    pid > 0
 }
 
 const WATCH_PACKAGE: str = r##"
@@ -559,13 +578,48 @@ while [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ]; do
     sleep 1 </dev/null
 done
 [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
-old=$(cat "$live/.pending")
-case $old in ''|.*|*[!0-9.]*|*..*) exit 1;; esac
-[ -x "$root/$old/bin/baude-daemon" ] || exit 1
+old=$(head -n 1 "$live/.pending")
+if [ "$old" = source ]; then
+    source=$(sed -n '2p' "$live/.pending")
+    [ -x "$source" ] || exit 1
+else
+    case $old in ''|.*|*[!0-9.]*|*..*) exit 1;; esac
+    [ -x "$root/$old/bin/baude-daemon" ] || exit 1
+fi
 while ! mkdir "$root/.changing" 2>/dev/null; do [ -d "$root" ] || exit 0; sleep 1; done
 trap 'rmdir "$root/.changing"' EXIT
 [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
 touch "$root/failed-$version"
+if [ "$old" = source ]; then
+    bins=${BAUDE_BINS:-"$HOME/.local/bin"}
+    for name in baude-headless baude-daemon baude-oneshot; do
+        file=$bins/$name
+        saved=$HOME/.local/share/baude-blood/launchers/$name
+        if [ -L "$file" ] || ! cmp -s "$file" "$saved"; then continue; fi
+        backup=$(cat "$saved.backup" 2>/dev/null || :)
+        case "$backup" in "$file".before-baude*)
+            if [ -e "$backup" ] || [ -L "$backup" ]; then
+                mv -f "$backup" "$file"
+                rm -f "$saved" "$saved.backup"
+                continue
+            fi;;
+        esac
+        if [ "$name" = baude-headless ]; then
+            replacement=$(mktemp "$bins/.restore.XXXXXXXX")
+            cp "$live/.source-launcher" "$replacement"
+            chmod 755 "$replacement"
+            mv -f "$replacement" "$file"
+        else
+            rm "$file"
+        fi
+        rm -f "$saved"
+    done
+    rm -f "$root/current" "$root/managed" "$live/.pending"
+    rmdir "$root/.changing"
+    trap - EXIT
+    echo "$version did not stay up. Restoring source." >&2
+    exec "$source" "$@" </dev/null
+fi
 ln -s "$old" "$root/.changing/back"
 if [ "$(uname)" = Darwin ]; then mv -fh "$root/.changing/back" "$root/current"; else mv -Tf "$root/.changing/back" "$root/current"; fi
 echo "$old" > "$root/managed"

@@ -141,11 +141,11 @@ fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk, daemon.p
             let root = join(home(), ".local/share/baude-blood/host-blood")
             let entry = join(root, "current/bin/baude-daemon")
             let packaged = !options.isolated && real(exe) == real(entry)
-            if packaged { watch_package(root, args) }
+            if packaged { let _ = watch_package(root, args) }
             let again = try { serve(options, exe, args)? } catch { e => { std.sys.Stdio.eprintln("baude-headless: ${e.why}"); return 1 } }
             if !again { return 0 }
             if packaged && is_file(entry) {
-                watch_package(root, args)
+                let _ = watch_package(root, args)
                 start_again(entry, args)
             } else { start_again(exe, args) }
             1

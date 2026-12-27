@@ -4,6 +4,12 @@ namespace words.updates
 
 pub fn suite_linux() -> str { "Not available on Linux" }
 
+pub fn suite_move() -> str { "Move" }
+
+pub fn suite_handoff() -> str { "Move to the packaged host when no chat is at work." }
+
+pub fn suite_wait() -> str { "Baude will switch when the package is up to date and no chat is at work." }
+
 pub fn suite_source() -> str { "Source" }
 
 pub fn suite_title() -> str { "Suite" }

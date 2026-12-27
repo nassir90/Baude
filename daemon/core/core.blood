@@ -397,7 +397,7 @@ pub fn look(mut h: daemon.Host) needs { daemon.Here } {
     menu_look(mut h)
     updates_look(mut h)
     // (not while one's being put in place)
-    if h.core.restart is .Some(r) && !h.core.updates.looking && h.core.holds.len() == 0 && (r.late(h) || daemon.blockers(h).len() == 0) { return h.halt(true) }
+    if h.core.restart is .Some(r) && !h.core.updates.looking && h.core.holds.len() == 0 && ((r.late(h) && h.core.updates.handoff == "") || daemon.blockers(h).len() == 0) { return h.halt(true) }
     if keeps(h) { h.core.used = h.mono }
     if h.options.exit_ms > 0 && h.mono - h.core.used >= h.options.exit_ms && !daemon.keeps(h) { return h.halt(false) }
     if h.mono - h.core.pinged >= PING_MS { h.core.pinged = h.mono; h.tell_all("{\"op\":\"ping\"}") }

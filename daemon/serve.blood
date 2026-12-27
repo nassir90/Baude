@@ -111,6 +111,7 @@ pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { st
     try { daemon.core.room_for(socket)? } catch { e => fail Unservable { why: if e.kind is .Invalid { "$socket: too long a path for a socket" } else { os_text(e, socket) } } }
     let again = try { run_host(mut h)? } catch { e => fail Unservable { why: os_text(e, "") } }
     daemon.core.leave(h)
+    if again && !h.failed { handoff(h) }
     if h.failed { fail Unservable { why: "it couldn't listen there" } }
     again
 }

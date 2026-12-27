@@ -35,6 +35,7 @@ pub struct Updates {
     next: u64 = 0
     /// The version put in place, waiting for its restart.
     pub ready: str = ""
+    pub handoff: str = ""
     /// Those that won't do, and how often the newest wasn't what was signed.
     broken: Vec<u64> = []
     /// A checkout's commits that won't build or start.
@@ -152,12 +153,13 @@ fn updates_look(mut h: daemon.Host) needs { daemon.Here } {
         h.core.updates.since = 0
         let _ = h.put_work("stayed", .Core { work: .Stayed { dir: h.core.updates.dir.clone() } })
     }
-    if !h.options.auto_update || off(h) || h.core.updates.looking || h.mono < h.core.updates.next { return }
+    if h.core.updates.handoff != "" || !h.options.auto_update || off(h) || h.core.updates.looking || h.mono < h.core.updates.next { return }
     let _ = begin_look(mut h)
 }
 
 /// Where it updates from looked at, away from the loop. False when there's nowhere to look.
 fn begin_look(mut h: daemon.Host) -> bool needs { daemon.Here } {
+    if h.core.updates.handoff != "" { return false }
     let u = h.core.updates.dir.clone()
     let builds = h.core.updates.builds
     if u == "" && !builds { return false }
@@ -165,7 +167,7 @@ fn begin_look(mut h: daemon.Host) -> bool needs { daemon.Here } {
     h.core.updates.next = h.mono + every(h, "BAUDE_DAEMON_LOOK_S", if builds { CHECKOUT_EVERY_MS } else { LOOK_EVERY_MS })
     h.core.updates.looking = true
     // (the address, the key and the version are install.json's: the job's to read)
-    let look = FeedLook { dir: u, url: "", key: "", code: 0, skip: h.core.updates.broken.clone(), root: if builds { h.checkout.clone() } else { "" }, started: h.commit.clone(), ready: h.core.updates.ready.clone(), exe: h.exe.clone(), build: h.env("BAUDE_BUILD"), wont: h.core.updates.wont.clone() }
+    let look = FeedLook { dir: u, url: "", key: "", code: 0, skip: h.core.updates.broken.clone(), root: if builds { h.checkout.clone() } else { "" }, migrate: builds && !h.options.isolated && !off(h), started: h.commit.clone(), ready: h.core.updates.ready.clone(), exe: h.exe.clone(), build: h.env("BAUDE_BUILD"), wont: h.core.updates.wont.clone() }
     let _ = h.job("update", .Core { work: .Update { ask: look } })
     true
 }
@@ -193,7 +195,7 @@ fn update_done(mut h: daemon.Host, f: FeedLooked) needs { daemon.Here } {
     if f.fed { h.core.updates.next = h.core.updates.began + every(h, "BAUDE_DAEMON_LOOK_S", LOOK_EVERY_MS) }
     match f.what {
         .Nowhere => { why = daemon.copy.say("updates.no_upstream") }
-        .Ready => { h.core.updates.ready = f.name.clone() }
+        .Ready => { h.core.updates.ready = f.name.clone(); h.core.updates.handoff = f.handoff.clone() }
         .Broken => { if !h.core.updates.broken.contains(f.code) { h.core.updates.broken.push(f.code) }; why = daemon.copy.say("mesh_versions.update_broken") }
         // (the number isn't held against one that's signed, later)
         .Unsigned => { why = daemon.copy.say("updates.other_key") }
@@ -233,10 +235,10 @@ fn update_state(h: daemon.Host, conn: Option<u64>) -> str {
 
 // ---- the look itself, on a thread of its own
 
-pub struct FeedLook { dir: str, url: str, key: str, code: u64, skip: Vec<u64>, root: str = "", started: str = "", ready: str = "", exe: str = "", build: str = "", wont: Vec<str> = [] }
+pub struct FeedLook { migrate: bool = false, dir: str, url: str, key: str, code: u64, skip: Vec<u64>, root: str = "", started: str = "", ready: str = "", exe: str = "", build: str = "", wont: Vec<str> = [] }
 @derive(Copy, Eq)
 pub enum Became { Nothing, Ready, Broken, Unsigned, Mismatched, NotNow, Wont, Dirty, Diverged, Nowhere }
-pub struct FeedLooked { pub what: Became = .Nothing, pub code: u64 = 0, pub name: str = "", pub log: str = "", pub fed: bool = false }
+pub struct FeedLooked { pub handoff: str = "", pub what: Became = .Nothing, pub code: u64 = 0, pub name: str = "", pub log: str = "", pub fed: bool = false }
 
 pub struct Package { pub code: u64 = 0, pub name: str = "", pub file: str = "", pub size: u64 = 0, pub sha256: str = "", pub sig: str = "" }
 
@@ -295,6 +297,24 @@ fn unchanged(root: str) -> bool needs { daemon.Away } { git_in(root, ["status", 
 const BUILD_S: u64 = 1800
 const BUILT: str = ".tmp/baude-daemon.update"
 
+/// Compare public git history, not clocks or release numbers from two different builds.
+fn package_for(a: FeedLook, head: str) -> Option<FeedLooked> needs { daemon.Away } {
+    let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
+    if !client.may_fetch(feed) { return .None }
+    let got = try { daemon.run(daemon.Run { argv: ["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "15", "--", feed.clone()], seconds: 17 })? } catch { _ => return .None }
+    if got.code != 0 { return .None }
+    let platform = if std.os.linux() { "x86_64-unknown-linux-gnu" } else { "aarch64-apple-darwin" }
+    let r = client.newest_release(got.text(), "host-blood", platform)?
+    let url = client.beside(feed, r.file)
+    if url == "" || !is_commit(r.commit) || !r.signed_by("host-blood", platform, std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY) { return .None }
+    for commit in [a.started.clone(), head.clone()] {
+        if commit != r.commit && git_in(a.root, ["merge-base", "--is-ancestor", commit.clone(), r.commit.clone()]) is .None { return .None }
+    }
+    let proof = daemon.verify_handoff(r, url)
+    if proof == "" { return .None }
+    .Some(FeedLooked { what: .Ready, name: r.name.clone(), handoff: proof })
+}
+
 fn look_in(a: FeedLook) -> FeedLooked needs { daemon.Away } {
     let root = a.root.clone()
     let up = git_in(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]) ?? ""
@@ -309,6 +329,9 @@ fn look_in(a: FeedLook) -> FeedLooked needs { daemon.Away } {
         if git_in(root, ["merge", "--ff-only", "--quiet", newest.clone()], .Compares, 60) is .None { return FeedLooked { what: .Diverged } }
         head = git_in(root, ["rev-parse", "HEAD"]) ?? ""
         if !unchanged(root) { return FeedLooked { what: .Dirty } }
+    }
+    if a.migrate && head != "" && daemon.managed_source() {
+        if package_for(a, head) is .Some(found) { return found }
     }
     if head == "" || head == a.started { return FeedLooked {} }
     if head == a.ready { return FeedLooked { what: .Ready, name: head } }

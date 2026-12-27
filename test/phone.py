@@ -2980,6 +2980,57 @@ def returns(p):
         _home(p)
 
 
+def sharp(p):
+    "Fine lines in a web picture at four times fitted and at maximum zoom"
+    from motion.zoom import probe
+    there = f"/sdcard/Android/data/{p.app}/files/test-web"
+    p.sh(f"mkdir -p {there}")
+    p.go("Order bulbs for spring")
+    results = []
+    try:
+        for ext, colour in (("png", (40, 80, 200)), ("jpg", (40, 170, 80))):
+            name = "lines." + ext
+            path = p.rig.root / name
+            side = bytes(colour) * 1400
+            bars = side + (b"\x10"*6 + b"\xf0"*6)*300 + side
+            plain = bytes(colour) * 4000
+            marked = bars[:1992*3] + bytes((255, 0, 255))*16 + bars[2008*3:]
+            raw = b"P6\n4000 3000\n255\n" + plain*900 + bars*596 + marked*8 + bars*596 + plain*900
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "-", "-q:v", "1", str(path)], input=raw, check=True)
+            p.adb("push", str(path), there + "/" + name)
+            p.sh(f"chmod 777 {there}; chmod 666 {there}/{name}")
+            _send(p, f"SAY ![Lines](https://pictures.example/{name})")
+            hit = p.until(lambda f: _where(p, colour), "the web picture", 40)
+            p.press(hit)
+            p.see("Close (")
+            time.sleep(1)
+            p.shot(f"line-{ext}-fit.png")
+            results.append((ext, probe(p, SDK, ext)))
+            p.press("Close (")
+            time.sleep(.6)
+    finally:
+        p.sh(f"rm -r {there}")
+    for ext, data in results:
+        rests = data.split("R ")[1:]
+        if len(rests) != 2:
+            raise Wrong(f"{ext} pinch failed: {data[-180:]}")
+        for label, section, limit in zip(("4x", "max"), rests, (25000, 2700)):
+            start = int(section.splitlines()[0])
+            rows = [list(map(int, row.split()[1:])) for row in section.splitlines() if row.startswith("L ")]
+            rows = [r for r in rows if 0 <= r[0]/1e6-start < 1100]
+            if not rows or min(r[1] for r in rows) < 20:
+                raise Wrong(f"{ext} {label}: missing picture")
+            sharp_at = next((r for r in rows if r[2] >= limit), None)
+            if not sharp_at:
+                raise Wrong(f"{ext} {label}: lines stayed soft, {rows[-1]}")
+            before = rows[max(0, rows.index(sharp_at) - 1)]
+            shift = ((before[3]-sharp_at[3])**2 + (before[4]-sharp_at[4])**2)**.5
+            print(f"{ext} {label}: {sharp_at[0]/1e6-start:.0f} ms to sharp, "
+                  f"contrast {before[2]} -> {sharp_at[2]}, shift {shift:.1f}px", flush=True)
+            if shift > 2:
+                raise Wrong(f"{ext} {label}: moved on sharpening")
+
+
 def zoom(p):
     "Two fingers on a picture keep its centre under their midpoint"
     from motion.zoom import probe
@@ -3455,7 +3506,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

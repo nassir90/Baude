@@ -422,7 +422,8 @@ fn picture(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At
     let box = v.style(ui.Style { bg: if here { .None } else { .Some(look.mix(ground, l.c.view_fg_color.with_alpha(1.0), 0.06)) }, radius, clip_children: true, border_w: if edge.a > 0.0 && !here { 1.0 } else { 0.0 }, border: .Some(edge), opacity: if away { 0.0 } else { 1.0 }, caret_ink: if here && press is .Some(_) { kit.shape(.Pointer) } else { .None } })
     v.stack("picture", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
         v.row("in", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
-            if here { kit.picture(s.kit.pictures, mut v, "drawn", key, w, h, whole) }
+            if here && views.files.behind_photo(s, at.window) { kit.behind(s.kit.pictures, mut v, "drawn", key, w, h, whole) }
+            else if here { kit.picture(s.kit.pictures, mut v, "drawn", key, w, h, whole) }
             else if s.kit.pictures.failed(key) || file != "" && s.areas.chat.files.lookup(key) is .Some(.Gone) { kit.icon(l, mut v, "none", .ImageXGeneric, std.num.min<f32>(24.0, h * 0.6), look.mix(ground, l.c.view_fg_color.with_alpha(1.0), 0.5)) }
         }
         if label != "" { named_on(mut v, l, w, h, radius, label, "") }

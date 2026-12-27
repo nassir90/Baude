@@ -565,7 +565,10 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     else if s.down && kind == ui.engine.EV_SCROLL { s.down = false; s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
     else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR) { s.down = false; s.surface.inner.window.invalidate() }
     if kind == ui.android.EV_EXTERNAL {
-        if a == 113 {
+        if a == 115 && text.len() >= 4 {
+            views.files.detail_in(mut s.model, views.FIRST, text[4..text.len()])
+            s.surface.inner.window.invalidate()
+        } else if a == 113 {
             s.model.app.scroll_report(std.text.from_utf8_lossy(text))
             return 0
         } else if a == 112 { deliver(mut s.model, text) }
@@ -808,6 +811,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     if s.bench.profile != "" && s.bench.ready != 0 { flags = flags | 1 }
     // (and a frame after it, which shows what was made if nothing else does)
     // (news that waits for what's scrolled to rest is looked at again each frame, and made in none)
+    if kind == ui.engine.EV_TICK && views.files.behind_photo(s.model, views.FIRST) { flags = flags | (1u32 << 21) }
+    if kind == ui.engine.EV_TICK && views.files.any_large(s.model) && views.files.detail_tick(mut s.model, views.FIRST, now_ns, density(handle)) { flags = flags | 1 }
     if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | 1 | (if news_waits(s, now_ns) { 0u32 } else { REQ_AHEAD }) }
     if (kind == ui.engine.EV_DOWN || kind == ui.android.EV_PINCH) && views.by_hand(s.model) && views.files.pannable(s.model, views.FIRST) { flags = flags | REQ_PAN }
     if held { flags = flags | REQ_HELD }
@@ -884,6 +889,8 @@ priv fn write_app_out(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
     let discarded = retire(mut s.model.app, mut out)
     if discarded != 0 { return discarded }
+    let detail = views.files.detail_out(mut s.model, views.FIRST, mut out)
+    if detail > 0 { return detail }
     let job = s.model.kit.pictures.decode_request(mut out)
     if job > 0 { return job }
     if s.bench.csv != "" {

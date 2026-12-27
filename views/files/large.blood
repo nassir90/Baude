@@ -43,6 +43,7 @@ struct Large {
     pan_x: f32 = 0.0
     pan_y: f32 = 0.0
     direct: bool = false
+    crop: Option<Crop> = .None
     held: Option<Held> = .None
     /// When it was first drawn (0: not yet).
     seen: u64 = 0
@@ -115,7 +116,7 @@ const AT_ONCE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { dur
 pub fn view_large(mut s: views.Model, at: views.At, move items: Vec<Shown>, nth: u64, by: ui.Id, from: ui.Rect) {
     if nth >= items.len() { return }
     // (one on its way out makes room)
-    if s.areas.files.of(at.window) is .Some(was) { film_ends(mut s, was); pages_end(mut s, was) }
+    if s.areas.files.of(at.window) is .Some(was) { if s.areas.files.large[was].crop is .Some(_) { s.kit.pictures.still(DETAIL) }; film_ends(mut s, was); pages_end(mut s, was) }
     s.areas.files.large.retain(|l| l.window != at.window)
     let i = s.window(at)
     s.windows[i].over.retain(|o| !(o.area is .Files && o.what == "large"))
@@ -161,6 +162,16 @@ fn stage_of(room: ui.Size, edges: ui.Insets) -> ui.Rect {
     let side = margin(room)
     let above = edges.top + BAR + ABOVE
     ui.Rect { x: side, y: above, w: std.num.max<f32>(room.w - 2.0 * side, 40.0), h: std.num.max<f32>(room.h - above - BELOW - edges.bottom, 40.0) }
+}
+
+priv fn photo_stage(s: views.Model, room: ui.Size) -> ui.Rect {
+    let r = stage_of(room, s.edges)
+    if !s.app.phone.here { return r }
+    // A fractional centre at fit becomes several pixels at high magnification.
+    let scale = s.kit.pictures.pixel_scale()
+    let centre = r.y + r.h / 2.0
+    r.y += std.f32.round(centre * scale) / scale - centre
+    r
 }
 
 /// The best copy of it that's here: the picture's own file once that has come in for what the chat has.
@@ -219,10 +230,102 @@ priv fn Large.step(mut l: Large, by: i64) {
     l.held = .None
 }
 
+pub fn behind_photo(s: views.Model, window: u32) -> bool {
+    if !s.app.phone.here { return false }
+    let .Some(i) = s.areas.files.of(window) else { return false }
+    let g = s.areas.files.large[i]
+    !g.leaving && !g.items[g.at].film && !g.items[g.at].pdf
+}
+
+const DETAIL: u32 = 4000000
+
+struct Crop {
+    key: str
+    since: u64
+    full: ui.Rect
+    cut: ui.Rect
+    source: ui.Rect
+    scale: f32
+    ready: bool = false
+    sent: bool = false
+}
+
+priv fn same_box(a: ui.Rect, b: ui.Rect) -> bool { a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h }
+
+/// Only Android asks. A moving picture uses the smaller copy until its position holds.
+pub fn detail_tick(mut s: views.Model, window: u32, now: u64, scale: f32) -> bool {
+    let .Some(i) = s.areas.files.of(window) else { return false }
+    let g = s.areas.files.large[i]
+    if g.crop is .None && (g.zoom <= 1.0 || g.leaving) { return false }
+    let item = g.items[g.at]
+    let room = s.windows[s.window(views.At { window })].room
+    let stage = photo_stage(s, room)
+    let size = size_at(s, g, g.at)
+    let full = drawn(size, stage, g.zoom, g.pan_x, g.pan_y)
+    let cut = ui.Rect { x: 0.0, y: stage.y, w: room.w, h: room.h - stage.y }
+    let wanted = !g.leaving && g.zoom > 1.0 && !item.pdf && !item.film && size.w * size.h > kit.DETAIL_PIXELS && full.w * full.h * scale * scale > kit.DETAIL_PIXELS
+    if g.crop is .Some(c) {
+        if wanted && c.key == item.key && c.scale == scale && same_box(c.full, full) && same_box(c.cut, cut) {
+            if c.sent || c.ready { return false }
+            if now < c.since + 150000000 { return true }
+            let ready = c.clone()
+            ready.ready = true
+            s.areas.files.large[i].crop = .Some(move ready)
+            return false
+        }
+        s.kit.pictures.still(DETAIL)
+    }
+    if !wanted { s.areas.files.large[i].crop = .None; return false }
+    let x = std.num.max<f32>(0.0, std.f32.floor((cut.x - full.x) * size.w / full.w))
+    let y = std.num.max<f32>(0.0, std.f32.floor((cut.y - full.y) * size.h / full.h))
+    let right = std.num.min<f32>(size.w, std.f32.ceil((cut.x + cut.w - full.x) * size.w / full.w))
+    let bottom = std.num.min<f32>(size.h, std.f32.ceil((cut.y + cut.h - full.y) * size.h / full.h))
+    if right <= x || bottom <= y { s.areas.files.large[i].crop = .None; return false }
+    let source = ui.Rect { x, y, w: right - x, h: bottom - y }
+    let key = item.key.clone()
+    s.areas.files.large[i].crop = .Some(Crop { key: move key, since: now, full, cut, source, scale })
+    true
+}
+
+pub fn detail_out(mut s: views.Model, window: u32, mut out: [u8]) -> u64 {
+    let .Some(i) = s.areas.files.of(window) else { return 0 }
+    let .Some(c) = s.areas.files.large[i].crop else { return 0 }
+    if !c.ready || c.sent { return 0 }
+    let .Some(bytes) = s.kit.pictures.bytes(c.key) else { return 0 }
+    let n = 41 + bytes.len()
+    if out.len() < n { return n }
+    let r = c.source
+    out[0] = 115
+    std.bytes.store_u32_le_slice(mut out, 1, 0)
+    std.bytes.store_u64_le_slice(mut out, 5, c.since)
+    std.bytes.store_u32_le_slice(mut out, 13, DETAIL)
+    std.bytes.store_u32_le_slice(mut out, 17, r.x.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 21, r.y.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 25, r.w.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 29, r.h.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 33, std.f32.ceil(c.cut.w * c.scale).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 37, std.f32.ceil(c.cut.h * c.scale).to_u32())
+    for j in 0..bytes.len() { out[41 + j] = bytes[j] }
+    let sent = c.clone()
+    sent.sent = true
+    s.areas.files.large[i].crop = .Some(move sent)
+    n
+}
+
+pub fn detail_in(mut s: views.Model, window: u32, data: [u8]) {
+    let .Some(i) = s.areas.files.of(window) else { return }
+    let .Some(c) = s.areas.files.large[i].crop else { return }
+    if data.len() < 20 || std.bytes.load_u64_le(data, 0) != c.since { return }
+    s.kit.pictures.live(DETAIL, window.to_u64())
+    s.kit.pictures.frame(data[8..data.len()])
+    s.touch(.Files)
+}
+
 /// Its way out begins; the frame lets go of it when `after_large` says it's home.
 pub fn leave(mut s: views.Model, window: u32) -> bool {
     let .Some(i) = s.areas.files.of(window) else { return false }
     if s.areas.files.large[i].leaving { return false }
+    if s.areas.files.large[i].crop is .Some(_) { s.kit.pictures.still(DETAIL); s.areas.files.large[i].crop = .None }
     film_ends(mut s, i)
     pages_end(mut s, i)
     s.areas.files.large[i].leaving = true
@@ -255,7 +358,7 @@ pub fn pinch(mut s: views.Model, window: u32, k: f32, x: f32, y: f32, dx: f32, d
         s.areas.files.large[i].direct = true
         s.areas.files.large[i].pan_x += x
         s.areas.files.large[i].pan_y += y
-        s.areas.files.large[i].keep_in(size, stage_of(room, s.edges), old_x, old_y)
+        s.areas.files.large[i].keep_in(size, photo_stage(s, room), old_x, old_y)
         s.touch(.Files)
         return
     }
@@ -264,7 +367,7 @@ pub fn pinch(mut s: views.Model, window: u32, k: f32, x: f32, y: f32, dx: f32, d
         return
     }
     let size = size_at(s, g, g.at)
-    let stage = stage_of(room, s.edges)
+    let stage = photo_stage(s, room)
     let high = most(fit(size, stage))
     let z = g.zoom
     if k == 0.0 {
@@ -289,7 +392,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
     let .Some(i) = s.areas.files.of(at.window) else { return }
     if s.areas.files.large[i].leaving { return }
     let room = s.windows[s.window(at)].room
-    let stage = stage_of(room, s.edges)
+    let stage = photo_stage(s, room)
     let nth = s.areas.files.large[i].at
     let size = size_at(s, s.areas.files.large[i], nth)
     let item = s.areas.files.large[i].items[nth].clone()
@@ -572,7 +675,7 @@ priv fn sharpen(mut s: views.Model, window: u32, i: u64) -> bool {
     let k = s.window(views.At { window })
     let own: str = views.chat.better_copy(mut s, views.At { window, pane: s.windows[k].now() }, host, path, key)
     if own == "" { return false }
-    let to = drawn(s.kit.pictures.size(own) ?? ui.Size { w: 400.0, h: 300.0 }, stage_of(s.windows[k].room, s.edges), 1.0, 0.0, 0.0)
+    let to = drawn(s.kit.pictures.size(own) ?? ui.Size { w: 400.0, h: 300.0 }, photo_stage(s, s.windows[k].room), 1.0, 0.0, 0.0)
     if !s.kit.pictures.ready(window.to_u64(), own, to.w, to.h) {
         if s.areas.files.large[i].better != own { s.areas.files.large[i].better = own; s.touch(.Files) }
         return true
@@ -616,7 +719,7 @@ priv fn at_rect(mut v: ui.View<views.Msg>, key: str, room: ui.Size, r: ui.Rect, 
 /// Where the one in sight is once it has flown in.
 priv fn opens_at(s: views.Model, g: Large, room: ui.Size) -> ui.Rect {
     let size = size_at(s, g, g.at)
-    if g.items[g.at].pdf { first_page(g, size, room) } else { drawn(size, stage_of(room, s.edges), 1.0, 0.0, 0.0) }
+    if g.items[g.at].pdf { first_page(g, size, room) } else { drawn(size, photo_stage(s, room), 1.0, 0.0, 0.0) }
 }
 
 fn say(at: views.At, move d: Do) -> views.Msg { .In(at, .Files(.Large(move d))) }
@@ -635,7 +738,7 @@ fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
     let flies = t < 1.0
     let item = g.items[g.at]
     let size = size_at(s, g, g.at)
-    let stage = stage_of(room, s.edges)
+    let stage = photo_stage(s, room)
     let hand = g.held is .Some(_)
     let direct = g.direct && !g.leaving
     let zoom = v.spring("zoom ${g.at}", g.zoom, if direct { AT_ONCE } else { ZOOMS })
@@ -667,12 +770,21 @@ fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
         else { views.part(mut v, "cut", cut) { mut v =>
             v.stack("in", ui.Box { w: .Fixed(cut.w), h: .Fixed(cut.h), style: clipped }) { mut v =>
                 // Prepare the phone's detail copy before the first pinch.
-                let own = if s.app.phone.here && !item.film && !item.pdf && (!flies || g.zoom > 1.0) { s.kit.pictures.detail(size) } else if zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
+                let own = if s.app.phone.here && !item.film && !item.pdf && (!flies || g.zoom > 1.0) { s.kit.pictures.detail(size) } else if !s.app.phone.here && zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
+                let sharp = !flies && g.crop is .Some(c) && c.key == item.key && same_box(c.full, rect) && same_box(c.cut, cut) && s.kit.pictures.going(DETAIL, at.window.to_u64())
+                let base = if sharp { v.style(ui.Style { opacity: 0.0 }) } else { faint }
                 at_rect(mut v, "picture", ui.Size { w: cut.w, h: cut.h }, ui.Rect { x: rect.x - cut.x, y: rect.y - cut.y, w: rect.w, h: rect.h }) { mut v =>
                     let live = g.film is .Some(f) && f.item == g.at && (s.kit.pictures.going(f.slot, at.window.to_u64()) || s.kit.pictures.page && f.length > 0.0)
                     if live && !g.leaving { kit.lively(s.kit.pictures, mut v, "film", FILMS + at.window, rect.w, rect.h) }
                     else if item.film && !s.kit.pictures.page && s.kit.pictures.is_film(item.key) { if s.kit.pictures.going_as(at.window.to_u64(), item.key) is .Some(n) { kit.lively(s.kit.pictures, mut v, "film", n, rect.w, rect.h) } }
-                    else { kit.stretched(s.kit.pictures, mut v, "drawn", item.key, own, rect.w, rect.h, true, faint) }
+                    else { kit.stretched(s.kit.pictures, mut v, "drawn", item.key, own, rect.w, rect.h, true, base) }
+                }
+                if sharp && g.crop is .Some(c) {
+                    let r = c.source
+                    let part = ui.Rect { x: rect.x - cut.x + r.x * rect.w / size.w, y: rect.y - cut.y + r.y * rect.h / size.h, w: r.w * rect.w / size.w, h: r.h * rect.h / size.h }
+                    at_rect(mut v, "detail", ui.Size { w: cut.w, h: cut.h }, part) { mut v =>
+                        kit.lively(s.kit.pictures, mut v, "pixels", DETAIL, part.w, part.h)
+                    }
                 }
                 if l.touch && !direct && g.zoom <= 1.0 && x != 0.0 { beside(s, g, room, stage, x, mut v) }
             }

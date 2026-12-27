@@ -689,6 +689,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     // Vote only for motion. A held finger keeps the vote between moves.
     private volatile boolean fingerDown;
+    private volatile boolean viewingPhoto;
     private FrameVote vote;
     private final Runnable idleRate = this::clearVote;
 
@@ -786,6 +787,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
             int flags = visible && ready && configured ? tick(ns, live) : 0;
+            viewingPhoto = (flags & (1 << 21)) != 0;
             boolean spring = pull != null && pull.animating();
             WireQueue q = incoming;
             if (q != null && owner == worker) q.afterFrame();
@@ -1035,6 +1037,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             hovering = false;
         }
         if (action == MotionEvent.ACTION_DOWN) {
+            if (viewingPhoto) requestUnbufferedDispatch(e);
             editor.pressed(Math.round(e.getX()), Math.round(e.getY()));
             glideVsync = 0;
             gliding = false;

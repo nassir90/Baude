@@ -143,6 +143,14 @@ final class Wire implements BloodView.Outbox {
             case 3: web.execute(this::who); break;
             case 4: web.execute(() -> signIn(host, data)); break;
             case 5: web.execute(this::signOut); break;
+            case 115: images.execute(() -> {
+                try {
+                    byte[] answer = PictureRegion.decode(data);
+                    if (answer != null && !images.isShutdown()) tell(115, "", answer);
+                } catch (IOException | RuntimeException unsupported) {
+                    // Keep the overview if the format cannot supply a region.
+                }
+            }); break;
             case 111: images.execute(() -> decodePicture(data)); break;
             case 110: measuring = false; web.execute(() -> {
                 try { java.nio.file.Files.write(new java.io.File(ruler.getParentFile(), "butterbench.csv").toPath(), data); }
@@ -155,6 +163,23 @@ final class Wire implements BloodView.Outbox {
             case WAKE: clock.removeCallbacks(tick); clock.postDelayed(tick, Math.max(0, ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getLong() - System.currentTimeMillis())); break;
             default: { Shell s = shell; if (m[0] >= ASKS && s != null) s.take(m[0] - ASKS, host, new String(data, StandardCharsets.UTF_8)); }
         }
+    }
+
+    static byte[] rgba(android.graphics.Bitmap bitmap, int w, int h, int header) {
+        // getPixels returns straight ARGB even for premultiplied and padded bitmaps.
+        int[] row = new int[w];
+        byte[] rgba = new byte[header + 4 * w * h];
+        int i = header;
+        for (int y = 0; y < h; y++) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1);
+            for (int pixel : row) {
+                rgba[i++] = (byte)(pixel >>> 16);
+                rgba[i++] = (byte)(pixel >>> 8);
+                rgba[i++] = (byte)pixel;
+                rgba[i++] = (byte)(pixel >>> 24);
+            }
+        }
+        return rgba;
     }
 
     private void decodePicture(byte[] data) {
@@ -185,20 +210,7 @@ final class Wire implements BloodView.Outbox {
                         decoder.setTargetSize(sw, sh);
                         decoder.setCrop(new android.graphics.Rect(x, y, x + w, y + h));
                     });
-            // getPixels returns straight ARGB even for premultiplied and padded bitmaps.
-            int[] row = new int[w];
-            byte[] rgba = new byte[8 + 4 * w * h];
-            int i = 8;
-            for (int y = 0; y < h; y++) {
-                bitmap.getPixels(row, 0, w, 0, y, w, 1);
-                for (int pixel : row) {
-                    rgba[i++] = (byte)(pixel >>> 16);
-                    rgba[i++] = (byte)(pixel >>> 8);
-                    rgba[i++] = (byte)pixel;
-                    rgba[i++] = (byte)(pixel >>> 24);
-                }
-            }
-            answer = rgba;
+            answer = rgba(bitmap, w, h, 8);
         } catch (IOException | RuntimeException bad) {
             // The common decoder handles unsupported formats on the next request.
         } finally {

@@ -171,6 +171,12 @@ pub fn picture<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, from: str, w: f3
     stretched(p, mut v, key, from, ui.Size { w, h }, w, h, whole, style)
 }
 
+/// Only a dim thumbnail shows through the backdrop of a phone's viewer.
+pub fn behind<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, from: str, w: f32, h: f32, whole: bool) {
+    if p.moves(from) { v.image(key, ui.Size { w, h }, ui.ImageId.none()); return }
+    stretched(p, mut v, key, from, ui.Size { w: w / 6.0, h: h / 6.0 }, w, h, whole)
+}
+
 /// The same made for `at` points and drawn `w` by `h`: one that flies, or is zoomed, isn't made again for each size on its way.
 /// While it isn't there for `at`, any that is stands in.
 pub fn stretched<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, from: str, at: ui.Size, w: f32, h: f32, whole: bool = true, style: ui.StyleId = ui.StyleId.none()) {
@@ -303,10 +309,14 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
     p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
 }
 
-/// Keep a large still within the background decoder's pixel budget and leave room for the fitted copy.
+pub fn Pictures.pixel_scale(p: Pictures) -> f32 { std.num.max<f32>(p.scale, 1.0) }
+
+pub const DETAIL_PIXELS: f32 = 1440.0 * 1080.0
+
+/// Keep a large still within the background decoder's pixel budget and leave room for the visible crop.
 pub fn Pictures.detail(p: Pictures, size: ui.Size) -> ui.Size {
-    let k = std.num.min<f32>(1.0, std.f32.sqrt(1990000.0 / (size.w * size.h)))
-    let scale = std.num.max<f32>(p.scale, 1.0)
+    let k = std.num.min<f32>(1.0, std.f32.sqrt(DETAIL_PIXELS / (size.w * size.h)))
+    let scale = p.pixel_scale()
     ui.Size { w: size.w * k / scale, h: size.h * k / scale }
 }
 
@@ -529,7 +539,8 @@ fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: 
         if p.count(window) >= MOST { p.evict(window, now) }
         let id = put(ui.ImageId.none(), m.rgba.view_of(), m.w, m.h)
         // A host that's full (a phone keeps 16 MB) takes it once the longest unseen have gone.
-        for _ in 0..8 {
+        let tries = if p.background && m.fixed && m.w * m.h > 500000 { MOST } else { 8 }
+        for _ in 0..tries {
             if !id.is_none() { break }
             p.evict(window, now)
             if p.gone.len() == 0 { break }

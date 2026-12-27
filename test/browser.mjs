@@ -27,7 +27,12 @@ export async function browser({ width = 1200, height = 800, touch = false, dark 
   process.on('exit', () => { end(); rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
   for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(s, () => process.exit(1))
   const portFile = join(profile, 'DevToolsActivePort')
-  for (let i = 0; i < 200 && !existsSync(portFile); i++) await sleep(50)
+  // (as much longer as day.py gives everything on a machine that's busy)
+  for (const end = Date.now() + 15000 * (+process.env.BAUDE_LONGER || 1); !existsSync(portFile);) {
+    if (chrome.exitCode !== null) throw Error(`Chrome ended as it began: ${chrome.exitCode}`)
+    if (Date.now() > end) throw Error("Chrome didn't begin in time")
+    await sleep(50)
+  }
   await sleep(100)
   const port = readFileSync(portFile, 'utf8').split('\n')[0]
   const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page')

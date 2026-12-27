@@ -1768,7 +1768,7 @@ def nothing_stale(p):
     size = tuple(p.now.size)
     def picture():
         path = p.shot(f"stale-{os.getpid()}-{id(p)}.png")
-        data = bytearray(subprocess.run([sides.FFMPEG, "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout)
+        data = bytearray(sides.rgb(path))
         w, h = sides.png_size(path)
         # (a state's dot pulses and the caret blinks: left out)
         for r in [t.rect for t in p.now.texts if t.icon] + [c[0] for c in p.now.carets]:

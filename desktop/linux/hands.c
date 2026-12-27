@@ -12,7 +12,7 @@
 #include <xcb/xcb.h>
 
 enum { EV_MOVE = 3, EV_DOWN, EV_UP, EV_SCROLL, EV_CHORD };   // (Linux has an EV_KEY of its own)
-enum { CMD = 1, SHIFT = 2, ALT = 4, SUPER = 8, NOTCH = 24 * 16, LEFT = 0xF702, RIGHT = 0xF703 };
+enum { CMD = 1, SHIFT = 2, ALT = 4, SUPER = 8, NOTCH = 24 * 16 };
 
 // (an address taken out of a library, as C lets one be made a function)
 static void real(const char *name, void *to) { void *p = dlsym(RTLD_NEXT, name); memcpy(to, &p, sizeof p); }
@@ -34,8 +34,8 @@ static void press(uint64_t shell, uint32_t button, bool down, uint32_t mods, dou
     if (down) blood_ui_post_event(shell, EV_MOVE, mods, a, b);
     blood_ui_post_event(shell, down ? EV_DOWN : EV_UP, mods | button << 16, a, b);
 }
-// (by the window's own chords for them on Linux: Alt with an arrow)
-static void turn(uint64_t shell, bool back) { if (shell) blood_ui_post_event(shell, EV_CHORD, ALT, back ? LEFT : RIGHT, 0); }
+// (Ctrl with a bracket works even when an editor has the arrows)
+static void turn(uint64_t shell, bool back) { if (shell) blood_ui_post_event(shell, EV_CHORD, CMD, back ? '[' : ']', 0); }
 static void aside(uint64_t shell, uint32_t mods, double by) { if (shell) blood_ui_post_event(shell, EV_SCROLL, mods, (int64_t)by, 0); }
 
 // ---- X ----
@@ -78,6 +78,12 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     uint8_t kind = e->response_type & 0x7f;
     if (kind == XCB_BUTTON_PRESS || kind == XCB_BUTTON_RELEASE) x_button(c, (xcb_button_press_event_t *)e, kind == XCB_BUTTON_PRESS);
     else if (kind == XCB_KEY_PRESS && shell_at(xcb_get_file_descriptor(c), NULL)) used(false);
+    else if (kind == XCB_MAP_NOTIFY) {
+        app_x_frame(xcb_get_file_descriptor(c), c, ((xcb_map_notify_event_t *)e)->window, true, 0, 0);
+    } else if (kind == XCB_CONFIGURE_NOTIFY && (e->response_type & 0x80)) {
+        xcb_configure_notify_event_t *q = (xcb_configure_notify_event_t *)e;
+        app_x_frame(xcb_get_file_descriptor(c), c, q->window, false, q->x, q->y);
+    }
     return e;
 }
 

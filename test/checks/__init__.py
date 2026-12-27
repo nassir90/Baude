@@ -199,7 +199,7 @@ class Hand:
         import side as sides
         path = self.shot(f"pixels-{os.getpid()}-{id(self)}.png")      # (an `id` alone is the same in two checks begun from one process)
         w, h = sides.png_size(path)
-        data = subprocess.run([sides.FFMPEG, "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+        data = sides.rgb(path)
         path.unlink()
         scale = w / self.now.size[0]
 

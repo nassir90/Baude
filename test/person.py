@@ -11,7 +11,7 @@
 What's on screen and where is what the app itself says it drew (views/dump.blood), frame by frame: words, controls, marks, the pointer's shape.
 Points, from the window's top left. `patience` is how long anything is waited for.
 """
-import shutil, collections, contextlib, functools, json, os, pathlib, re, select, signal, subprocess, sys, threading, time
+import base64, shutil, collections, contextlib, functools, json, os, pathlib, re, select, signal, subprocess, sys, threading, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import rig as rigs
@@ -566,7 +566,7 @@ class Person:
         # (a busy machine's app comes to them late: the throw is over once it has had them all, not once they're sent)
         had = lambda: sum(d["did"] == f"post {EV['wheel']}" for d in list(self.did)[n:]) >= 104 or getattr(self, "asked", 0) in getattr(self, "replies", ())
         with self.news:
-            if not self.news.wait_for(had, 5 * self.slow): raise Wrong("the app hasn't taken the whole of a throw")
+            if not self.news.wait_for(had, 5 * self.slow * rigs.longer()): raise Wrong("the app hasn't taken the whole of a throw")
         self.acted = time.time()
 
     # Keys
@@ -899,6 +899,10 @@ class Desktop(Person):
                 return text
             time.sleep(0.05)
 
+    def clips(self, **what):
+        """Puts this on that clipboard, as if copied elsewhere: `text`, `html`, `png` (a picture's path)."""
+        self.verb("call Clip " + json.dumps(what))
+
     def misfits(self):
         """What doesn't fit where it's said in the frame that's drawn (views/fit.blood): [what's wrong, its words, its letters' rect, what they don't fit, the other words]."""
         n = len(self.did)
@@ -1019,6 +1023,16 @@ class Web(Person):
     def _move(self, x, y): self.call("mouse", type="mouseMoved", x=x, y=y, mods=self.mods)
     def _button(self, down, button, count): self.call("mouse", type="mousePressed" if down else "mouseReleased", x=self.mouse[0], y=self.mouse[1], button=button, count=count, mods=self.mods)
     def _wheel(self, dx, dy, bits): self.call("wheel", wait=False, x=self.mouse[0], y=self.mouse[1], dx=-dx, dy=-dy, mods=self.mods) if dx or dy else None
+    def _taken(self):
+        """The page has had the last turn of the wheel: a busy machine's comes to it late, and what's read before that is where it was."""
+        n = self.asked
+        with self.news:
+            if not self.news.wait_for(lambda: n in self.replies or self.over(), 5 * self.slow * rigs.longer()): raise Wrong("the page hasn't taken a turn of the wheel")
+
+    def scroll(self, at, dy, dx=0, **how):
+        super().scroll(at, dy, dx, **how)
+        if dx or dy: self._taken()
+
     def _mods(self, bits): pass
     def _text(self, c): self.call("text", text=c)
     def _key(self, key, bits, down, again=False): self.call("key", key=key, mods=bits, down=down, again=again)
@@ -1026,6 +1040,10 @@ class Web(Person):
     def _shot(self, path): self.call("shot", path=str(path))
 
     def copied(self): return self.js("navigator.clipboard.readText()")
+
+    def clips(self, **what):
+        kinds = {{"text": "text/plain", "html": "text/html", "png": "image/png"}[k]: base64.b64encode(pathlib.Path(v).read_bytes() if k == "png" else v.encode()).decode() for k, v in what.items()}
+        self.js("navigator.clipboard.write([new ClipboardItem(Object.fromEntries(Object.entries(%s).map(([type, b]) => [type, new Blob([Uint8Array.from(atob(b), c => c.charCodeAt(0))], { type })])))]).then(() => 1)" % json.dumps(kinds))
 
     def opened(self):
         """The addresses it has asked for a tab for, since it was loaded (nothing is opened)."""

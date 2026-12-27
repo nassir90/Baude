@@ -16,16 +16,25 @@ APP = pathlib.Path(os.environ.get("BAUDE_DESKTOP") or TOP / "out/linux/baude-blo
 def drawing():
     """What it draws with."""
     soft = os.environ.get("BAUDE_SOFT")
-    return {"VK_DRIVER_FILES": f"{soft}/icd.json", "LD_LIBRARY_PATH": soft} if soft else {"VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/intel_icd.json"} if os.path.exists("/usr/share/vulkan/icd.d/intel_icd.json") else {}
+    return {"LP_NUM_THREADS": "2", "VK_DRIVER_FILES": f"{soft}/icd.json", "LD_LIBRARY_PATH": soft} if soft else {"VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/intel_icd.json"} if os.path.exists("/usr/share/vulkan/icd.d/intel_icd.json") else {}
 
 class Screen:
     """A screen and a session bus of our own."""
     def __init__(self, w=1400, h=900):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="bb-screen-"))
-        r, wr = os.pipe()
-        self.x = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp"], pass_fds=[wr], stderr=subprocess.DEVNULL)
-        os.close(wr)
-        self.name = ":" + os.fdopen(r).readline().strip()
+        # Always outside the desktop and shared emulator display range.
+        for n in range(180, 240):
+            socket_name = pathlib.Path(f"/tmp/.X11-unix/X{n}")
+            if socket_name.exists() or pathlib.Path(f"/tmp/.X{n}-lock").exists(): continue
+            self.name = f":{n}"
+            self.x = subprocess.Popen(["Xvfb", self.name, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp"], stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if self.x.poll() is not None or socket_name.exists(): break
+                time.sleep(.02)
+            time.sleep(.1)
+            if self.x.poll() is None and socket_name.exists(): break
+            if self.x.poll() is None: self.x.terminate(); self.x.wait()
+        else: raise Wrong("no private X screen")
         (self.tmp / "bus.conf").write_text(f'''<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><type>session</type><listen>unix:path={self.tmp}/bus</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>''')
@@ -43,7 +52,7 @@ class Screen:
         self._quiet = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda d, e: 0)
         X.XSetErrorHandler(self._quiet)
     def env(self):
-        return {"DISPLAY": self.name, "DBUS_SESSION_BUS_ADDRESS": self.address, "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={self.tmp}/none", "GIO_USE_VFS": "local", "DISABLE_MANGOHUD": "1", "XDG_RUNTIME_DIR": str(self.tmp), **drawing()}
+        return {"https_proxy": "http://127.0.0.1:9", "DISPLAY": self.name, "DBUS_SESSION_BUS_ADDRESS": self.address, "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={self.tmp}/none", "GIO_USE_VFS": "local", "DISABLE_MANGOHUD": "1", "XDG_RUNTIME_DIR": str(self.tmp), **drawing()}
     def windows(self):
         """The windows there are: (id, title, class)."""
         r, p, kids, n = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()

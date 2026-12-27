@@ -167,7 +167,8 @@ def one(name, on, way, n, rig_name):
         where = [f for f in traceback.extract_tb(sys.exc_info()[2]) if "/checks/" in f.filename]
         got = "failed", f"not done after {c.seconds * rigs.longer():.0f} s, at line {where[-1].lineno if where else '?'}: {where[-1].line if where else ''}"
     except (Exception, SystemExit) as e:
-        got = "broke", "".join(traceback.format_exception(type(e), e, e.__traceback__)[-3:])[-700:]
+        # (what went wrong is its last line, and only so much is kept: not the marks a newer Python puts under each)
+        got = "broke", "\n".join(l for l in "".join(traceback.format_exception(type(e), e, e.__traceback__)[-3:]).splitlines() if l.strip(" ~^"))[-700:]
     # (not where the check parted them itself: that failure is the app's)
     if got[0] in ("failed", "broke") and p and not getattr(p.rig, "parted", False) and any("Lost the connection to daemon" in f.all for f in p.frames[-400:]):
         got = "not measured", "the app lost its own host for a moment: " + got[1]

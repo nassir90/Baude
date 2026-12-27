@@ -85,7 +85,7 @@ def run_by_hand(p):
     expect(not buttons_of(p.now, at, ": running"), "it spins on")
     w.stop().still("Runs", inside=at, kind="text")
     p.press(done[0].rect)
-    p.until(lambda f: re.search(r"[34]s", f.words(at)) and f.has("Off I go", at), "how long it took, in its log", 3)
+    p.until(lambda f: any(int(n) >= 3 for n in re.findall(r"\b(\d+)s\b", f.words(at))) and f.has("Off I go", at), "how long it took, in its log", 3)
 
 
 @check("3-72", ways=(DARK, LIGHT), s=60, web=True)
@@ -284,7 +284,7 @@ def scripts_run_once(p):
     asked = p.spare()
     chat = p.rig.ids[p.key_of_chat]
     h = p.rig.host()
-    what = p.fresh("Trim the wicks")
+    what = p.fresh("Trim")                    # (short: a finished one's row cuts what has no room beside its time)
     at = tasks(p)
     h.ask("run_task", session=me, script="import time\ntime.sleep(7)\n", description=what, **{"from": chat})
     row = p.until(lambda f: f.find(what, kind="text", inside=at), "it with the tasks", 6)

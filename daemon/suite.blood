@@ -9,6 +9,10 @@ fn suite_run(argv: Vec<str>) -> str needs { std.sys.Host, Native } fails { CliEr
 
 fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let op = args.get(0) ?? ""
+    if op == "which" && args.len() == 2 && (args[1] == "multiplex" || args[1] == "emission") {
+        print(daemon.tools.companion("${args[1]}-blood"))
+        return
+    }
     if op == "_swap" && args.len() == 3 {
         if OnDisk.swap_apps(c(args[1]).view_of(), c(args[2]).view_of()) != 0 { fail CliError { why: "cannot exchange bundles" } }
         return
@@ -31,6 +35,7 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
         "Linux x86_64" => "x86_64-unknown-linux-gnu"
         _ => fail CliError { why: "unsupported suite target" }
     }
+    let _ = suite_run(["/bin/sh", "-ec", SUITE_INSPECT, "suite", bins()])?
     let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
     let key = std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY
     let body = ""
@@ -51,6 +56,37 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
         print(trimmed(out))
     }
 }
+
+/// Check every destination before even the first part writes a launcher. A glob that
+/// returns no names can't distinguish an empty Applications from a denied listing.
+const SUITE_INSPECT: str = r##"
+inspect() {
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        if [ ! -d "$1" ] || [ ! -x "$1" ] || ! /bin/ls -A "$1" >/dev/null; then
+            echo "Cannot inspect $1" >&2
+            exit 1
+        fi
+    fi
+}
+inspect "$HOME"
+inspect "$HOME/.local"
+inspect "$1"
+data=$HOME/.local/share
+inspect "$data"
+inspect "$data/baude-blood"
+for id in baude record emission multiplex host; do
+    inspect "$data/baude-blood/$id-blood"
+    inspect "$data/baude-blood/$id-blood/current"
+done
+if [ "$(/usr/bin/uname)" = Darwin ]; then
+    system=/Applications
+    if [ "$BAUDE_SUITE_TEST" = 1 ]; then system=$HOME/System/Applications; fi
+    inspect "$HOME/Applications"
+    inspect "$system"
+else
+    inspect "$data/applications"
+fi
+"##
 
 const SUITE_SH: str = r##"PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -73,7 +109,29 @@ mac=no
 if [ "$(uname)" = Darwin ] && [ "$name" != Host ]; then
     mac=yes
     dir=$HOME/Applications
-    live="$dir/$name Blood.app"
+    system=/Applications
+    if [ "$BAUDE_SUITE_TEST" = 1 ]; then system=$HOME/System/Applications; fi
+    bundle=dev.baude.$name.Blood
+    [ "$name" != Baude ] || bundle=dev.baude.Blood
+    found=
+    beside=
+    for item in "$dir"/*.app "$system"/*.app; do
+        [ -f "$item/Contents/Info.plist" ] || continue
+        bid=$(plutil -extract CFBundleIdentifier raw -o - "$item/Contents/Info.plist" 2>/dev/null) || continue
+        case $bid in
+            dev.baude.Blood) beside=${item%/*};;
+            dev.baude.Record.Blood|dev.baude.Emission.Blood|dev.baude.Multiplex.Blood) [ -n "$beside" ] || beside=${item%/*};;
+        esac
+        [ "$bid" = "$bundle" ] || continue
+        if [ -n "$found" ]; then
+            if [ "$op" = list ]; then echo "$id duplicate: $found and $item"; exit 0; fi
+            die "duplicate: $found and $item"
+        fi
+        found=$item
+    done
+    dir=${beside:-$dir}
+    if [ -n "$found" ]; then dir=${found%/*}; fi
+    live=${found:-"$dir/$name Blood.app"}
     binary="Contents/MacOS/$name Blood"
     lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
     register() { [ "$BAUDE_SUITE_TEST" = 1 ] || "$lsreg" "$1" "$live"; }
@@ -102,11 +160,18 @@ discard_version() {
 }
 present=no
 old=
-if [ -f "$root/managed" ] && [ -x "$live/$binary" ]; then
+if { [ "$mac" = yes ] && [ -n "$found" ] || [ "$mac" = no ] && [ -f "$root/managed" ]; } && [ -x "$live/$binary" ]; then
     old=$(read_version "$live")
     present=yes
 fi
 if [ "$op" = update ] && [ "$present" = no ]; then exit 0; fi
+if [ "$present" = yes ] && [ -n "$version" ] && [ "$old" != "$version" ]; then
+    if awk -v old="$old" -v nextver="$version" 'BEGIN {
+        n=split(old,a,"[.]"); m=split(nextver,b,"[.]")
+        for (i=1;i<=n || i<=m;i++) if (a[i]+0 != b[i]+0) exit (a[i]+0 > b[i]+0 ? 0 : 1)
+        exit 1
+    }'; then version=$old; fi
+fi
 if [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" != "$version" ]; then
     ps -ax -o command= > "$root/.changing/processes"
     busy=no
@@ -139,6 +204,7 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
     if [ "$mac" = yes ]; then
         ditto -x -k "$tmp/package" "$tmp"
         new="$tmp/$name Blood.app"
+        [ "$(plutil -extract CFBundleIdentifier raw -o - "$new/Contents/Info.plist")" = "$bundle" ] || die 'wrong bundle id' 
     else
         new=$tmp/new
         mkdir "$new"
@@ -151,6 +217,7 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
             rm -rf "$root/previous.bundle"
             mv "$new" "$root/previous.bundle"
         else
+            [ -z "$found" ] || die "cannot replace damaged bundle $found"
             if [ -e "$live" ] || [ -L "$live" ]; then backup "$live"; fi
             mv "$new" "$live"
         fi
@@ -170,22 +237,71 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
     present=yes
     old=$version
 fi
+# The old desktop also wrote "# baude:". Only an exact copy of our last
+# launcher is safe to replace without a backup.
+state=$data/baude-blood/launchers
+mkdir -p "$state"
+prepare() {
+    skip=no
+    saved=$state/${1##*/}
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        if [ ! -L "$1" ] && [ -f "$1" ] && cmp -s "$1" "$saved"; then
+            if [ "$present" = no ]; then rm "$1"; fi
+        elif [ "$op" = list ]; then
+            skip=yes
+        elif [ "$present" = yes ]; then
+            backup "$1"
+            printf '%s\n' "$dest" > "$saved.backup"
+        else
+            return 0
+        fi
+    fi
+    if [ "$present" = no ]; then
+        rm -f "$saved"
+        if [ -f "$saved.backup" ]; then
+            IFS= read -r dest < "$saved.backup"
+            if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$1"; fi
+            rm "$saved.backup"
+        fi
+    fi
+}
 command_file() {
     file=$bins/$1
     marker="# baude: $1"
-    if [ -e "$file" ] || [ -L "$file" ]; then
-        if [ ! -L "$file" ] && [ -f "$file" ] && [ "$(head -c 100 "$file" | sed -n '2p')" = "$marker" ]; then
-            if [ "$present" = no ]; then rm "$file"; return; fi
-        else
-            [ "$present" = yes ] || return 0
-            backup "$file"
-        fi
-    fi
+    prepare "$file"
+    [ "$skip" = no ] || return 0
     [ "$present" = yes ] || return 0
     script=$(mktemp "$bins/.suite.XXXXXXXX")
     escaped=$(printf %s "$live/$2" | sed "s/'/'\\\\''/g")
-    printf '%s\n' '#!/bin/sh' "$marker" "exec '$escaped' $3\"\$@\"" > "$script"
+    printf '%s\n' '#!/bin/sh' "$marker" > "$script"
+    if [ "$1" = baude ]; then
+        cat >> "$script" <<'OPEN'
+if [ "$#" -eq 0 ]; then
+    exec "$HOME/.local/bin/baude-blood"
+fi
+OPEN
+    elif [ "$mac" = no ] && [ "$name" != Host ]; then
+        printf "app='%s'\n" "$id" >> "$script"
+        cat >> "$script" <<'DESKTOP'
+if [ "$#" = 0 ] && [ -n "${DISPLAY:-}" ] && command -v icesh >/dev/null &&
+   icesh -a -c "$app" id 2>/dev/null | grep -q '0x'; then
+    icesh -a -c "$app" activate && exit 0
+fi
+DESKTOP
+        if [ "$name" = Multiplex ]; then
+            cat >> "$script" <<'HEADLESS'
+if [ "${1-}" = --empty ] && [ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ] && command -v xvfb-run >/dev/null; then
+    if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+        export VK_DRIVER_FILES=${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/lvp_icd.json}
+        export LP_NUM_THREADS=${LP_NUM_THREADS:-2}
+    fi
+HEADLESS
+            printf '%s\n' "    exec xvfb-run -a -n 180 -s '-screen 0 1024x768x24 -nolisten tcp' '$escaped' \"\$@\"" fi >> "$script"
+        fi
+    fi
+    printf '%s\n' "exec '$escaped' $3\"\$@\"" >> "$script"
     chmod 755 "$script"
+    cp "$script" "$saved"
     mv -f "$script" "$file"
 }
 if [ "$name" = Host ]; then
@@ -194,27 +310,48 @@ if [ "$name" = Host ]; then
     command_file baude-oneshot "$binary" 'oneshot '
 else
     command_file "$id" "$binary"
+    if [ "$name" != Baude ]; then command_file "${id%-blood}" "$binary"; fi
     if [ "$mac" = yes ]; then
         if [ "$name" = Emission ]; then command_file emission-blood-agent Contents/MacOS/emission-blood-agent; fi
         if [ "$present" = yes ]; then register -f; fi
     else
         apps=$data/applications
         entry=$apps/dev.baude.$name.desktop
-        if [ -f "$entry" ] && ! grep -q '^X-Baude-Version=' "$entry"; then
-            if [ "$present" = yes ]; then backup "$entry"; else exit 0; fi
-        fi
+        prepare "$entry"
+        if [ "$skip" = yes ]; then echo "$id $old"; exit 0; fi
         if [ "$present" = yes ]; then
             mkdir -p "$apps"
             icon=$live/share/baude-blood/${id%-blood}.png
             [ -f "$icon" ] || icon=$live/share/baude-blood/icon.png
             item=$(mktemp "$apps/.suite.XXXXXXXX")
-            printf '%s\n' '[Desktop Entry]' Type=Application "Name=$name Blood" "Exec=\"$bins/$id\"" "Icon=$icon" "StartupWMClass=$name-blood" "X-Baude-Version=$old" > "$item"
+            printf '%s\n' '[Desktop Entry]' Type=Application "Name=$name Blood" "Exec=\"$bins/$id\"" "Icon=$icon" Terminal=false 'Categories=Development;' StartupNotify=true "StartupWMClass=$name-blood" "X-Baude-Version=$old" > "$item"
+            chmod 644 "$item"
+            cp "$item" "$saved"
             mv "$item" "$entry"
-        else
-            rm -f "$entry"
         fi
-        if command -v update-desktop-database >/dev/null; then update-desktop-database "$apps"; fi
+        if [ -d "$apps" ] && command -v update-desktop-database >/dev/null; then update-desktop-database "$apps"; fi
     fi
 fi
 if [ "$present" = yes ]; then echo "$id $old"; else echo "$id absent"; fi
+
+# Keep a CLI engine even on an app-only machine. Never start a host to use it.
+live=$data/baude-blood
+engine=$live/suite-engine
+if [ "$present" = yes ]; then
+    source=$daemon
+    if [ -x "$live/host-blood/current/bin/baude-daemon" ]; then source=$live/host-blood/current/bin/baude-daemon; fi
+    if [ ! -x "$engine" ] || { [ "$op" != list ] && ! cmp -s "$engine" "$source"; }; then
+        copy=$(mktemp "$live/.engine.XXXXXXXX")
+        cp "$source" "$copy"
+        chmod 755 "$copy"
+        mv -f "$copy" "$engine"
+    fi
+    command_file baude suite-engine 'suite '
+elif [ "$op" = remove ]; then
+    for other in "$live"/*-blood/managed "$state"/*-blood "$state/baude-headless"; do
+        [ ! -f "$other" ] || exit 0
+    done
+    command_file baude suite-engine 'suite '
+    rm -f "$engine"
+fi
 "##

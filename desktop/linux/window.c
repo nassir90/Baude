@@ -13,8 +13,9 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <xcb/xcb.h>
 
-typedef struct { uint32_t n; uint64_t shell; int fd; uint32_t w, h; bool focus, told, full; } Seat;
+typedef struct { uint32_t n; uint64_t shell; int fd; uint32_t w, h; bool focus, told, full, restore; int x, y; } Seat;
 #define MOST 32
 static Seat g_seats[MOST];
 static int g_count;
@@ -137,18 +138,49 @@ void app_forget(uint32_t n) {
     poke();
 }
 void native_window(uint64_t shell, uint32_t n) { if (shell) app_window(shell, n); else app_forget(n); }
-// Where a window was isn't an app's to say here; how large it's opened is said with its opening.
 void native_place(uint32_t n, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t how) {
-    (void)x; (void)y; (void)w; (void)h;
     Seat *s = seat(n);
+    if (s && w > 0 && h > 0 && (x || y)) { s->x = x; s->y = y; s->restore = true; }
     if (s && (how & 1) && !g_headless && !g_quiet && blood_ui_toggle_fullscreen(s->shell)) s->full = true;
 }
 
 static void framed(Seat *s) {
-    char *t = strf("{\"x\":0,\"y\":0,\"w\":%u,\"h\":%u,\"full\":%s,\"zoomed\":false}", s->w, s->h, s->full ? "true" : "false");
+    char *t = strf("{\"x\":%d,\"y\":%d,\"w\":%u,\"h\":%u,\"full\":%s,\"zoomed\":false}", s->x, s->y, s->w, s->h, s->full ? "true" : "false");
     tell(s->n, "frame", t);
     free(t);
 }
+// X11 synthetic ConfigureNotify coordinates are relative to the root, unlike
+// the real events relative to the window manager's decoration.
+void app_x_frame(int fd, void *display, uint32_t window, bool mapped, int x, int y) {
+    uint64_t shell = shell_at(fd, NULL);
+    if (!shell || g_headless || g_quiet) return;
+    Seat *s = NULL;
+    for (int i = 0; i < g_count; i++) if (g_seats[i].shell == shell) s = &g_seats[i];
+    if (!s || s->full) return;
+    if (mapped) {
+        if (!s->restore) return;
+        s->restore = false;
+        xcb_connection_t *c = display;
+        xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+        if (!screen || s->x < 0 || s->y < 0 || s->x > screen->width_in_pixels - 80 || s->y > screen->height_in_pixels - 60) return;
+        const char atom[] = "_NET_MOVERESIZE_WINDOW";
+        xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 1, sizeof atom - 1, atom), NULL);
+        if (r && r->atom) {
+            xcb_client_message_event_t m = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = window, .type = r->atom };
+            m.data.data32[0] = XCB_GRAVITY_STATIC | (3u << 8) | (1u << 12);
+            m.data.data32[1] = (uint32_t)s->x;
+            m.data.data32[2] = (uint32_t)s->y;
+            xcb_send_event(c, 0, screen->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&m);
+            xcb_flush(c);
+        }
+        free(r);
+    } else if (!s->restore && (x != s->x || y != s->y)) {
+        s->x = x;
+        s->y = y;
+        if (s->w && s->h) framed(s);
+    }
+}
+
 void native_drawn(uint32_t window, uint32_t w, uint32_t h) {
     g_drew = ms();
     Seat *s = seat(window);

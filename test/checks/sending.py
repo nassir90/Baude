@@ -454,7 +454,10 @@ def states(p):
         for _ in range(1 if state == "waiting" else 6):
             get = p.pixels()
             ground = get(p.side.right - 60, r.rect.y + 2)
+            # (a long name reaches as far where there's no mark: its letters aren't one)
+            named = [t.rect for t in p.now.texts if not t.icon and t.rect.y < r.rect.cy < t.rect.bottom and t.rect.x < p.side.right]
             for x in range(24, 80):
+                if any(n.x - 1 < p.side.right - x / 2 < n.right + 1 for n in named): continue
                 c = get(p.side.right - x / 2, r.rect.cy)
                 far = sum(abs(a - b) for a, b in zip(c, ground))
                 if far > off:

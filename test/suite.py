@@ -18,7 +18,7 @@ def publish(version, bad=''):
     exe.write_text('#!/bin/sh\necho '+version+'\n')
     exe.chmod(0o755)
     if mac:
-        (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=version)))
+        (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=version,CFBundleIdentifier="dev.baude.Record.Blood")))
     else:
         (app/'release.json').write_text(json.dumps(dict(release=version)))
     archive = folder/'archive'
@@ -38,7 +38,7 @@ def publish(version, bad=''):
 def suite(*args, fail=False):
     p = subprocess.run([daemon,'suite',*args],env=env,cwd=home,capture_output=True,text=True)
     assert bool(p.returncode)==fail, (args,p.stdout,p.stderr)
-    return p.stdout
+    return p.stderr if fail else p.stdout
 
 with tempfile.TemporaryDirectory() as d:
     folder = Path(d)/'feed'
@@ -47,27 +47,120 @@ with tempfile.TemporaryDirectory() as d:
     cmd = home/'.local/bin/record-blood'
     cmd.parent.mkdir(parents=True)
     cmd.write_text('keep')
+    old = '#!/bin/sh\n# baude: baude\nexit 0\n'
+    for name in ['record','baude']:
+        (cmd.parent/name).write_text(old)
+    desktop = home/'.local/share/applications/dev.baude.Record.desktop'
+    if not mac:
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text('[Desktop Entry]\nName=Old\nX-Baude-Version=old\n')
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0),partial(http.server.SimpleHTTPRequestHandler,directory=str(folder)))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     env = dict(HOME=str(home),PATH='/usr/bin:/bin',BAUDE_SUITE_TEST='1',
                BAUDE_SUITE_FEED=f'http://127.0.0.1:{server.server_port}/apps.json')
+    companion = cmd.parent/'multiplex-blood'
+    companion.write_text('#!/bin/sh\nexit 0\n')
+    companion.chmod(0o755)
+    assert suite('which','multiplex').strip()==str(companion)
+    companion.unlink()
+    direct = home/'.local/share/baude-blood/multiplex-blood/current/bin/multiplex-blood'
+    direct.parent.mkdir(parents=True)
+    direct.touch(mode=0o755)
+    assert suite('which','multiplex').strip()==str(direct)
+    direct.unlink()
+    if mac:
+        system = home/'System/Applications'
+        base = system/'Custom Baude.app/Contents'
+        base.mkdir(parents=True)
+        (base/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.baude.Blood')))
+    if not mac and Path('/dev/shm').is_dir() and os.stat('/dev/shm').st_dev != home.stat().st_dev:
+        # Keep the executable on disk. Only HOME is on tmpfs, which can disallow execution.
+        with tempfile.TemporaryDirectory(dir='/dev/shm') as other:
+            linked = Path(other)
+            (linked/'.local').mkdir()
+            (linked/'.local/share').symlink_to(home/'.local/share')
+            (linked/'.local/bin').symlink_to(home/'.local/bin')
+            env['HOME'] = str(linked)
+            publish('0.9')
+            suite('install','record')
+            assert (home/'.local/share/baude-blood/record-blood/current').is_symlink()
+            suite('remove','record')
+            env['HOME'] = str(home)
     publish('1.0')
+    denied = [system, home/'Applications'] if mac else [home/'.local/share/applications',home/'.local/share/baude-blood']
+    for place in denied:
+        place.mkdir(parents=True,exist_ok=True)
+        place.chmod(0)
+        try:
+            assert str(place) in suite('install','record',fail=True)
+            assert not (home/'.local/share/baude-blood/record-blood/managed').exists()
+        finally:
+            place.chmod(0o755)
+    if mac:
+        foreign = system/'Record Blood.app/Contents'
+        foreign.mkdir(parents=True)
+        (foreign/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.other.Record')))
     suite('install','record')
+    if mac: assert (system/'Record Blood.app.before-baude/Contents/Info.plist').exists()
     assert Path(str(cmd)+'.before-baude').read_text()=='keep'
+    if mac:
+        import shutil
+        existing = system/'Already Here.app'
+        (system/'Record Blood.app').rename(existing)
+        other = home/'Applications/Other.app'
+        shutil.copytree(existing, other)
+        result = suite('list','record')
+        assert 'duplicate' in result and str(other) in result and str(existing) in result
+        shutil.rmtree(other)
+        suite('list','record')
     for bad in ['sig','size','sha']:
         publish('1.1',bad)
         suite('update','record',fail=True)
         assert subprocess.check_output([cmd],env=env).strip()==b'1.0'
     publish('1.1')
     suite('update','record-blood')
+    if mac:
+        assert existing.exists() and not (home/'Applications/Record Blood.app').exists()
+    publish('1.0')
+    suite('update','record')
+    assert subprocess.check_output([cmd],env=env).strip()==b'1.1'
     cmd.unlink()
     assert 'record-blood 1.1' in suite('list')
     assert subprocess.check_output([cmd],env=env).strip()==b'1.1'
     desktop = home/'.local/share/applications/dev.baude.Record.desktop'
-    if not mac: assert 'X-Baude-Version=1.1' in desktop.read_text()
+    if not mac:
+        for field in ['X-Baude-Version=1.1','StartupWMClass=Record-blood','Categories=Development;','StartupNotify=true']:
+            assert field in desktop.read_text()
+    cli = cmd.parent/'baude'
+    for alias in ['baude','record']:
+        assert (cmd.parent/(alias+'.before-baude')).read_text()==old
+    assert b'record-blood 1.1' in subprocess.check_output([cli,'list'],env=env)
+    assert not (cmd.parent/'baude-headless').exists()
     suite('remove','host',fail=True)
     suite('remove','record')
-    assert not cmd.exists() and not desktop.exists()
+    assert cmd.read_text()=='keep'
+    assert cli.read_text()==old and (cmd.parent/'record').read_text()==old
+    if not mac: assert 'Name=Old' in desktop.read_text()
     assert 'record-blood absent' in suite('list')
+    host = folder/'host-blood'
+    program = host/'bin/baude-daemon'
+    program.parent.mkdir(parents=True)
+    program.write_text('#!/bin/sh\necho "$@"\n')
+    program.chmod(0o755)
+    (host/'release.json').write_text(json.dumps(dict(release='2.0')))
+    archive = folder/'host.tar.gz'
+    subprocess.run(['tar','-czf',archive,'-C',folder,host.name],check=True)
+    data = archive.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    message = f'baude app 1\nhost-blood\n{target}\n2\n2.0\nhost.tar.gz\n{len(data)}\n{sha}\n\n\n\n'
+    key, sig = signed(seed, message.encode())
+    row = dict(app='host-blood',target=target,versionCode=2,versionName='2.0',file=archive.name,
+               size=len(data),sha256=sha,sig=encode(sig))
+    (folder/'apps.json').write_text(json.dumps(dict(apps=[row])))
+    suite('install','host')
+    cli = cmd.parent/'baude'
+    assert subprocess.check_output([cli,'install','record'],env=env).strip()==b'suite install record'
+    suite('remove','host','--stop-chats')
+    assert cli.read_text()==old
     server.shutdown()
     print('suite passed')

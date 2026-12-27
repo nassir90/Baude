@@ -7,7 +7,7 @@
 
 Makes .tmp/shots/side-….png (ours, theirs, the difference) and says where each thing ours shows is in theirs: `row 1.5 lower`, its colour, or that it isn't there.
 """
-import shutil, argparse, collections, concurrent.futures, json, pathlib, re, struct, subprocess, sys
+import shutil, argparse, collections, concurrent.futures, json, pathlib, re, struct, subprocess, sys, zlib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import reference
@@ -62,6 +62,43 @@ def raw(png, size, to):
 
 def png_size(p):
     return struct.unpack(">II", pathlib.Path(p).read_bytes()[16:24])
+
+
+def rgb(p):
+    """A picture of ours as bytes, three a pixel. (Read here where there's no ffmpeg: ten times slower.)"""
+    if shutil.which(FFMPEG):
+        return subprocess.run([FFMPEG, "-v", "error", "-i", str(p), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    b, at, packed = pathlib.Path(p).read_bytes(), 8, b""
+    w, h, deep, kind, _, _, laced = struct.unpack(">IIBBBBB", b[16:29])
+    n = {2: 3, 6: 4}.get(kind)
+    if deep != 8 or not n or laced:
+        raise ValueError(f"{p}: a PNG of another kind than a page's or the app's")
+    while at < len(b):
+        size, what = struct.unpack(">I4s", b[at:at + 8])
+        packed += b[at + 8:at + 8 + size] if what == b"IDAT" else b""
+        at += size + 12
+    raw_, wide, was, out = zlib.decompress(packed), w * n, bytearray(w * n), bytearray()
+    for y in range(h):
+        how, line = raw_[y * (wide + 1)], bytearray(raw_[y * (wide + 1) + 1:(y + 1) * (wide + 1)])
+        if how == 1:
+            for i in range(n, wide): line[i] = (line[i] + line[i - n]) & 255
+        elif how == 2:
+            line = bytearray((a + c) & 255 for a, c in zip(line, was))
+        elif how == 3:
+            for i in range(wide): line[i] = (line[i] + ((line[i - n] if i >= n else 0) + was[i] >> 1)) & 255
+        elif how == 4:
+            for i in range(wide):
+                a, up, c = (line[i - n], was[i], was[i - n]) if i >= n else (0, was[i], 0)
+                pa, pb, pc = abs(up - c), abs(a - c), abs(a + up - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else up if pb <= pc else c)) & 255
+        if n == 4:
+            thin = bytearray(w * 3)
+            for k in range(3): thin[k::3] = line[k::4]
+            out += thin
+        else:
+            out += line
+        was = line
+    return bytes(out)
 
 
 def measure(mine, theirs, places, scale):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Gives a version out: python3 -I tools/release.py NAME --mac FOLDER --apk FILE [--publish] [--repo OWNER/NAME] --key FILE [--notes FILE] [--commit SHA] [--out DIR]
+"""Gives a version out: python3 -I tools/release.py NAME --mac FOLDER --linux DIR --apk FILE [--publish] [--repo OWNER/NAME] --key FILE [--notes FILE] --commit SHA [--out DIR]
 
-FOLDER holds the Mac's apps (BAUDE_RELEASE=NAME sh desktop/bundle.sh, its out/), FILE is Android's (GIVEN=1 NAME=NAME sh android/build.sh).
+DIR holds the Linux desktop and host tarballs. FOLDER holds the Mac host tarball and apps (BAUDE_RELEASE=NAME sh desktop/bundle.sh, its out/), FILE is Android's (GIVEN=1 NAME=NAME sh android/build.sh).
 Each is looked over, put in a zip and signed for with the key, in DIR (out/release-NAME): the files, and apps.json, which lists them. Without --publish
 that's all. With it: a release blood-vNAME on GitHub with the files, each fetched back and compared, and only then apps.json put on the branch blood-feed,
 where every app that was given out looks (client/update.blood, FEED). An app's older versions leave the list, the release stays."""
@@ -26,13 +26,13 @@ def private(at):
             yield f
 
 
-def mac(folder, name):
+def mac(folder, name, commit):
     found = {}
     for app in sorted(folder.glob("*.app")):
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         which = APPS.get(info["CFBundleIdentifier"])
         if not which: continue
-        if info["CFBundleShortVersionString"] != name or info["BaudeRelease"] != name or info["BaudeCheckout"]: sys.exit(f"{app.name} wasn't made with BAUDE_RELEASE={name}")
+        if info["BaudeCommit"] != commit or info["CFBundleShortVersionString"] != name or info["BaudeRelease"] != name or info["BaudeCheckout"]: sys.exit(f"{app.name} wasn't made with BAUDE_RELEASE={name}")
         run("codesign", "--verify", "--strict", "--deep", app)
         arch = run("lipo", "-archs", app / "Contents/MacOS" / info["CFBundleExecutable"]).split()
         if arch != ["arm64"]: sys.exit(f"{app.name} is for {arch}")
@@ -63,6 +63,53 @@ def fetched(url):
             time.sleep(3)
 
 
+MAC = "aarch64-apple-darwin"
+LINUX = "x86_64-unknown-linux-gnu"
+LINUX_APPS = ("baude-blood", "record-blood", "multiplex-blood")
+
+
+def archive(path, target, host, a, out):
+    """Check the archive without unpacking anything from the builder."""
+    import tarfile
+    app = "host-blood" if host else "baude-blood"
+    root = app if host else "baude-blood-linux-x86_64"
+    exe = root + "/bin/" + ("baude-daemon" if host else app)
+    with tarfile.open(path, "r:gz") as t:
+        names = set()
+        for m in t:
+            parts = pathlib.PurePosixPath(m.name).parts
+            alias = not host and m.name in {root + "/bin/" + x for x in LINUX_APPS if x != app}
+            if (not parts or parts[0] != root or ".." in parts or m.name in names or
+                    not (m.isfile() or m.isdir() or (alias and m.issym() and m.linkname == app))):
+                sys.exit(f"unexpected archive entry: {m.name}")
+            if m.name.startswith(root + "/bin/") and not (m.name == exe or alias):
+                sys.exit(f"unexpected executable: {m.name}")
+            names.add(m.name)
+        info = json.load(t.extractfile(root + "/release.json"))
+        if (info["app"], info["release"], info["target"], info["commit"], info["checkout"]) != (app, a.name, target, a.commit, ""):
+            sys.exit(f"{path} does not match release")
+        if not host:
+            for part in LINUX_APPS:
+                entry = t.getmember(root + "/bin/" + part)
+                if part != app and not entry.issym(): sys.exit(f"wrong Linux alias: {part}")
+            t.getmember(root + "/share/baude-blood/icon.png")
+        if not t.getmember(exe).mode & 0o111: sys.exit(f"{exe} not executable")
+        data = t.extractfile(exe).read()
+        if target == LINUX:
+            if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00": sys.exit("expected x86_64 ELF")
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                binary = pathlib.Path(tmp) / "baude-daemon"
+                binary.write_bytes(data)
+                run("codesign", "--verify", "--strict", binary)
+                if run("lipo", "-archs", binary).strip() != "arm64": sys.exit("expected arm64 host")
+        if os.path.expanduser("~").encode() in data or b"/home/" in data and re.search(rb"/home/[^/ ]+/projects/", data):
+            sys.exit(f"builder home in {exe}")
+    to = out / f"{app}-{a.name}-{target}.tar.gz"
+    to.write_bytes(path.read_bytes())
+    return [(part, target, int(info["code"]), to) for part in ([app] if host else LINUX_APPS)]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--linux", type=pathlib.Path)
@@ -70,7 +117,7 @@ def main():
     p.add_argument("--repo", default="nassir90/Baude"); p.add_argument("--key", type=pathlib.Path, required=True)
     p.add_argument("--notes", type=pathlib.Path); p.add_argument("--commit", default=""); p.add_argument("--out", type=pathlib.Path)
     a = p.parse_args()
-    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac or a.apk or a.linux) or (a.linux and (a.mac or a.apk)): p.error("a version such as 1.0.0, and what to give out")
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac and a.linux and a.commit) or (a.publish and not a.apk): p.error("a version such as 1.0.0, and what to give out")
     seed, tag = a.key.read_bytes(), f"blood-v{a.name}"
     if len(seed) != 32: sys.exit(f"{a.key} isn't a key")
     public = base64.b64encode(signed(seed, b"")[0]).decode()
@@ -79,24 +126,15 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     notes = a.notes.read_text().strip() if a.notes else ""
     files = []
-    for which, (app, code) in (mac(a.mac, a.name) if a.mac else {}).items():
+    for which, (app, code) in mac(a.mac, a.name, a.commit).items():
         if at := list(private(app)): sys.exit(f"this computer's home is named in {at[:5]}")
         to = out / f"{which}-{a.name}-aarch64-apple-darwin.zip"
         run("ditto", "-c", "-k", "--keepParent", app, to)
         files.append((which, "aarch64-apple-darwin", code, to))
-    if a.linux:
-        import tarfile
-        target = "x86_64-unknown-linux-gnu"
-        with tarfile.open(a.linux, "r:gz") as t:
-            root = "baude-blood-linux-x86_64/"
-            info = json.load(t.extractfile(root+"release.json"))
-            if (info["app"], info["release"], info["target"], info["commit"], info["checkout"]) != ("baude-blood", a.name, target, a.commit, ""):
-                sys.exit("Linux package does not match release")
-            if not t.extractfile(root+"bin/baude-blood").read(4) == b"\x7fELF": sys.exit("not a Linux program")
-        to = out / f"baude-blood-{a.name}-linux-x86_64.tar.gz"
-        to.write_bytes(a.linux.read_bytes())
-        for which in ("baude-blood", "record-blood", "multiplex-blood"):
-            files.append((which, target, int(info["code"]), to))
+    files.extend(archive(a.mac / "host-blood.tar.gz", MAC, True, a, out))
+    files.extend(archive(a.linux / "host-blood.tar.gz", LINUX, True, a, out))
+    files.extend(archive(a.linux / "baude-blood-linux-x86_64.tar.gz", LINUX, False, a, out))
+    if len({code for _, _, code, _ in files[4:]}) != 1: sys.exit("inconsistent suite build numbers")
     if a.apk:
         code = phone(a.apk, a.name)
         to = out / f"baude-blood-{a.name}-android-arm64.apk"
@@ -127,16 +165,14 @@ def main():
         return old, was
     current()
     (out / "notes.md").write_text(notes or f"Baude Blood {a.name}")
-    if a.linux:
-        run("gh", "release", "upload", tag, to, "-R", a.repo)
-    else: run("gh", "release", "create", tag, "-R", a.repo, "--title", f"Baude Blood {a.name}", "--notes-file", out / "notes.md", *(["--target", a.commit] if a.commit else []), *(f for *_, f in files))
+    run("gh", "release", "create", tag, "-R", a.repo, "--title", f"Baude Blood {a.name}", "--notes-file", out / "notes.md", *(["--target", a.commit] if a.commit else []), *dict.fromkeys(f for *_, f in files))
     for o in {o["file"]:o for o in apps}.values():
         if hashlib.sha256(fetched(o["file"])).hexdigest() != o["sha256"]: sys.exit(f"{o['file']} isn't what was signed: nothing's listed")
     # Refresh after upload and retry an optimistic write if the other
     # platform updated the feed concurrently.
     for attempt in range(4):
         old, was = current()
-        keep = [o for o in was["apps"] if not any((o["app"], o["target"]) == (n["app"], n["target"]) for n in apps)]
+        keep = [o for o in was["apps"] if (o["app"], o["target"]) != ("emission-blood", LINUX) and not any((o["app"], o["target"]) == (n["app"], n["target"]) for n in apps)]
         body = json.dumps({"apps": keep + apps}, indent=1, ensure_ascii=False) + "\n"
         try:
             put(a.repo, body, old, a.name)

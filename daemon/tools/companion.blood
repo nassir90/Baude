@@ -6,6 +6,22 @@ namespace daemon.tools
 pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let own = std.sys.Env.var("BAUDE_${std.text.upper(name.replace("-", "_"))}_BIN") ?? ""
     if own != "" && daemon.is_file(own) { return own }
+    let home = daemon.home()
+    if home != "" {
+        let local = daemon.join(home, ".local/bin/$name")
+        if daemon.is_file(local) {
+            let script = try { std.sys.Fs.read_text(local)? } catch { _ => "" }
+            if script.starts_with("#!/bin/sh\n# baude: $name\n") && daemon.is_file(wrapped(script)) { return local }
+        }
+        let installed = daemon.join(home, ".local/share/baude-blood/$name/current/bin/$name")
+        if daemon.is_file(installed) { return installed }
+        let title = if name == "multiplex-blood" { "Multiplex Blood" } else { "Emission Blood" }
+        let tool = if name == "emission-blood-agent" { name.clone() } else { title.clone() }
+        for folder in ["$home/Applications", "/Applications"] {
+            let candidate = "$folder/$title.app/Contents/MacOS/$tool"
+            if daemon.is_file(candidate) { return candidate }
+        }
+    }
     let names = ["${name}-gpui", name.clone()]
     let dirs: Vec<str> = [daemon.parent(daemon.own_exe())]
     let apps = daemon.join(std.sys.Env.var("BAUDE_APPS_DIR") ?? daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/apps"), "gpui")
@@ -22,7 +38,7 @@ pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Nativ
     }
     for d in dirs { for n in names { if daemon.is_file("${d}/${n}") { return "${d}/${n}" } } }
     for n in names {
-        for d in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        for d in std.text.split("$home/.local/bin:${std.sys.Env.var("PATH") ?? ""}", ":") {
             let at = "${d}/${n}"
             if d == "" || !daemon.is_file(at) || !(try { daemon.stat_of(at)?.mode % 2 == 1 } catch { _ => false }) { continue }
             // (a command Baude wrote whose program's gone, a version an update let go of: not one to start)

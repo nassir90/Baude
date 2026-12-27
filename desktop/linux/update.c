@@ -1,4 +1,4 @@
-// This app's own updates (client/update.blood decides; nothing here runs unless it asks, and it asks nothing till settings.json has a feed and a key).
+// This app's own updates (client/update.blood decides; the release feed is used unless settings override it).
 // A package is a .tar.gz of one folder, as packaging makes it: `bin`, `share` and `release.json`, which says whose it is and which. It's fetched into a folder of
 // the app's own, unpacked beside it, looked over, and put in this app's place by one swap: the app that was goes where the new one lay, and is kept there.
 #include "native.h"
@@ -47,7 +47,7 @@ static bool only(const char *path, const char *const *names) {
 }
 // Whether a folder is a package of ours and nothing else. (One poured into ~/.local or /usr is among others' files: a folder like that is never swapped.)
 static bool is_package(const char *root) {
-    static const char *const TOP[] = { "bin", "share", "lib", "release.json", "README.md", NULL }, *const BIN[] = { "baude-blood", "record-blood", "emission-blood", "multiplex-blood", "baude-speech", NULL },
+    static const char *const TOP[] = { "bin", "share", "lib", "release.json", "README.md", ".suite-owned", NULL }, *const BIN[] = { "baude-blood", "record-blood", "emission-blood", "multiplex-blood", "baude-speech", NULL },
                       *const SHARE[] = { "baude-blood", NULL };
     char *bin = strf("%s/bin", root), *share = strf("%s/share", root), *program = strf("%s/%s", bin, app_id());
     struct stat s;
@@ -75,6 +75,7 @@ static char *mine(void) {
     Text t = { 0 };
     putf(&t, "{\"code\":%.0f,\"release\":%s,\"name\":%s,\"commit\":%s,\"made\":%.0f,\"folder\":%s,\"bundled\":%s,\"app\":\"%s\",\"target\":\"" TARGET "\",\"idle\":%lld", j_num(info, "code"),
          *j_str(info, "release") ? "true" : "false", name, commit, j_num(info, "made"), made_in, root ? "true" : "false", app_id(), idle ? atoll(idle) * 1000 : 0);
+    if (root && *j_str(info, "release")) puts_(&t, ",\"given\":true");
     // (what the start before this one went for, said once, within a day)
     double ago = went ? (double)time(NULL) - j_num(went, "at") : 1e9;
     if (ago > -86400 && ago < 86400) { puts_(&t, ",\"went\":"); put_json(&t, went); }
@@ -237,6 +238,17 @@ static const char *unpack(double code, const char *sum) {
     free(zip_name); free(new_name); free(name); free(zip); free(at); free(to); free(app);
     return why;
 }
+// Only a version already owned by the suite passes its marker to the
+// replacement. The suite uses it to distinguish versions it may retire.
+static bool carry_marker(const char *root, const char *app) {
+    char *old = strf("%s/.suite-owned", root), *next = strf("%s/.suite-owned", app);
+    struct stat st;
+    bool ok = lstat(old, &st) ? errno == ENOENT : S_ISREG(st.st_mode) && !write_whole(next, "", 0, 0600);
+    free(old);
+    free(next);
+    return ok;
+}
+
 // The two folders change places in one step: at no moment is there none.
 static const char *place(double code, const char *to) {
     char *name = strf("%.0f", code), *at = in(name), *app = app_in(at), *root = here(), *before = in("before"), *pending = in("pending.json");
@@ -244,6 +256,7 @@ static const char *place(double code, const char *to) {
     bool other = false;
     if (!root) why = "it isn't in a package";
     else if (!app || !is_ours(app, code, &other)) why = "the new version isn't whole";
+    else if (!carry_marker(root, app)) why = "unwritable";
     else {
         Text t = { 0 };
         putf(&t, "{\"code\":%.0f,\"at\":%lld,\"to\":", code, (long long)time(NULL));

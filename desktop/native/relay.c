@@ -1,6 +1,9 @@
 // The way back of a sign-in on another machine (Codex's), for both shells: its page sends the browser to http://localhost:<port>/auth/callback, which is this
 // computer's here. Listens on 127.0.0.1 alone while that sign-in waits, hands each address asked for to the app (relay_asked) and gives the browser the page
 // it's answered with (relay_page). As the Rust app's codex_relay.rs: one Host line, its own; a GET of that one address; nothing else is passed on.
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
 #include "relay.h"
 #include <arpa/inet.h>
 #include <errno.h>

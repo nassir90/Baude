@@ -16,7 +16,7 @@ fi
 set -- "$BLOOD/toolchain/blood" "$@"
 run() {
   exec /usr/bin/env -i ${BLOOD_CPU:+BLOOD_CPU=$BLOOD_CPU} PATH=${LLVM:+$LLVM:}/usr/bin:/bin ${JOBSET:+BLOOD_JOBS=$JOBSET} ${CACHEMB:+BLOOD_QUERY_CACHE_MB=$CACHEMB} HOME="$APP/.home" TMPDIR="$APP/.tmp" BLOOD_WASM_LD="$LD" ANDROID_NDK_HOME="$NDK" \
-    BLOOD_OBJ_CACHE="$OBJS" ${LTO:+BLOOD_LTO=$LTO} BLOOD_CALLS=off ${BLOOD_CC:+BLOOD_CC=$BLOOD_CC} BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_PKG_OFFICIAL_REPO="$BLOOD/src" BLOOD_PKG_ALLOW_LOCAL=1 GIT_CONFIG_NOSYSTEM=1 "$@"
+    BLOOD_OBJ_CACHE="$OBJS" ${LTO:+BLOOD_LTO=$LTO} BLOOD_CALLS=off ${BLOOD_CC:+BLOOD_CC=$BLOOD_CC} BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_PKG_OFFICIAL_REPO="${BLOOD_REPO_PATH:-$BLOOD/src}" BLOOD_PKG_ALLOW_LOCAL=1 GIT_CONFIG_NOSYSTEM=1 "$@"
 }
 if [ "$(uname)" = Darwin ]; then
   NDK=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
@@ -29,7 +29,7 @@ fi
 NDK=${ANDROID_NDK_HOME:-/opt/android-sdk/ndk/28.2.13676358}
 # (without bubblewrap, or where a user may make no namespaces: as it is, and said)
 if bwrap --ro-bind / / --unshare-all true 2>/dev/null; then
-  run "$(command -v bwrap)" --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind "$BLOOD" "$BLOOD" --bind "$APP" "$APP" --unshare-all --die-with-parent --chdir "$(pwd -P)" "$@"
+  run "$(command -v bwrap)" --ro-bind / / ${BLOOD_REPO_PATH:+--tmpfs /home --ro-bind "$BLOOD/src" "$BLOOD_REPO_PATH"} --dev /dev --proc /proc --tmpfs /tmp --bind "$BLOOD" "$BLOOD" --bind "$APP" "$APP" --unshare-all --die-with-parent --chdir "$(pwd -P)" "$@"
 fi
 echo "sandboxed-blood: no bubblewrap here, so the compiler runs without a sandbox" >&2
 run "$@"

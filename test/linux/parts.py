@@ -330,7 +330,7 @@ def update(p):
     p.ends(m)
     a = p.shell(home / "bin/baude-blood", BAUDE_APPS_DIR=p.at / "apps", BAUDE_IDLE_S=3)
     m = a.ask(UPDATE, {"do": "mine"})
-    ok("it knows which it is", (m["code"], m["name"], m["release"], m["bundled"], m["app"], m["target"], m["idle"], m["made"]) == (100, "1.100", True, True, "baude-blood", "x86_64-unknown-linux-gnu", 3000, 5) and "went" not in m, m)
+    ok("it knows which it is", m["given"] and (m["code"], m["name"], m["release"], m["bundled"], m["app"], m["target"], m["idle"], m["made"]) == (100, "1.100", True, True, "baude-blood", "x86_64-unknown-linux-gnu", 3000, 5) and "went" not in m, m)
     served["/apps.json"] = b'{"apps":[]}'
     served["/moved"] = "/apps.json"
     served["/away"] = "http://example.invalid/apps.json"

@@ -11,6 +11,31 @@ and Multiplex (a terminal).
 | ![The Inbox, dark](docs/screenshots/inbox-dark.png)<br>The Inbox: what Bots and chats ask you | ![The Inbox, light](docs/screenshots/inbox-light.png)<br>The same, light |
 | ![Record, dark](docs/screenshots/record-dark.png)<br>Record | ![Record, light](docs/screenshots/record-light.png)<br>The same, light |
 
+## Install
+
+On an Apple silicon Mac with macOS 14 or later or x86-64 Linux, run this as your own user.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nassir90/Baude/main/install.sh | sh
+```
+
+This installs the host, Baude, Record and Multiplex. A Mac also gets Emission. Linux has no Blood browser yet, so an existing Emission stays in place. On Linux without a display or a Mac over SSH without a display, the default is the host alone. To choose exactly which parts to install, use `--parts`. For example, this installs Baude and Record without a local host. The `baude` command still works, and you can add the host later with `baude install host`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nassir90/Baude/main/install.sh | sh -s -- --parts baude,record
+```
+
+The installer needs curl, tar, Perl with JSON::PP, and shasum or sha256sum. It checks the host download against the HTTPS feed. The host checks signed entries and downloads before installing. You can run the command again. If it cannot inspect an installation folder, it names that folder and stops. Unrecognized commands and bundles are kept beside the new ones with a `.before-baude` suffix.
+
+Open Baude Blood from Applications on macOS or the application menu on Linux. For the command line, open a new terminal or use `~/.local/bin/baude` in this one. If needed, the installer adds `~/.local/bin` to your shell startup file.
+
+```sh
+baude list
+baude update
+baude install record
+baude remove record
+```
+
 ## Where things are
 
 | Folder | What it is |

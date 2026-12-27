@@ -1009,7 +1009,7 @@ def pasted(p):
     "A copied picture pasted is a chip and goes with the message; a page's words come with their marks; words alone as they are"
     p.mine()
     def clip(**what):
-        p.verb("call Clip " + json.dumps(what))
+        p.clips(**what)
         p.rest(0.3)
         p.press(p.box)
         p.key("cmd+v")

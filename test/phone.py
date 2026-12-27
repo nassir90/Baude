@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -2560,6 +2560,27 @@ def composition(p):
             raise Wrong("the message arrived changed")
 
 
+def picker_keys(p):
+    "The sidebar pickers wait for a tap in Search and leave the sort rows above the keyboard"
+    for button, hint in (("All groups", "Search groups"), ("All hosts", "Search hosts"), ("=Attic", "Search hosts")):
+        p.press(button)
+        field = p.see(hint)
+        time.sleep(.5)
+        if _up(p):
+            raise Wrong(f"{button} opened the keyboard")
+        p.press(field)
+        _keyboard(p, True, f"no keyboard for {hint}")
+        if button == "All groups":
+            time.sleep(.6)
+            p.see("=Created")
+            p.see("=Updated")
+            p.shot("phone-picker-keys.png")
+        p.key("back")
+        _keyboard(p, False, "Back left the keyboard up")
+        p.key("back")
+        p.see("Inbox")
+
+
 def keyboard(p):
     "The keyboard comes as a box is pressed, also when Back had put it away and the box has the caret still; no page brings it by being opened"
     p.go("Repaint the hands")
@@ -3093,7 +3114,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([travel_files, travel_git])

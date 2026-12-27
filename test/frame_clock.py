@@ -36,11 +36,18 @@ class Clock {
         draws++;
         stamp=ns;
     }
+    boolean spring;
     void complete(boolean moving, int flags) {
         inFlight=false;
         FINISH
     }
     public static void main(String[] args) {
+        Clock bounce=new Clock();
+        bounce.requestFrame(); bounce.tick(10);
+        bounce.spring=true; bounce.complete(false,0); bounce.tick(20);
+        if(bounce.draws!=2) throw new AssertionError("spring stopped early");
+        bounce.spring=false; bounce.complete(false,0); bounce.tick(30);
+        if(bounce.draws!=2 || bounce.callbacks!=0) throw new AssertionError("spring never slept");
         Clock c=new Clock();
         c.requestFrame(); c.requestFrame(); c.tick(10);
         c.tick(20); c.requestFrame(); c.tick(30);

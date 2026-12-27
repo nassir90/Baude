@@ -474,7 +474,9 @@ priv fn over_one(s: views.Model, at: views.At, o: views.Over, room: ui.Size, mut
                 let mid = o.from.x + o.from.w / 2.0
                 let x = std.f32.round(std.num.clamp<f32>(mid - wide / 2.0, 8.0, std.num.max<f32>(room.w - 8.0 - wide, 8.0)))
                 let y = o.from.y + o.from.h + 2.0
-                let tall = room.h - y - 7.0 - 8.0
+                let bottom = room.h - if l.touch { s.edges.bottom } else { 0.0 }
+                let top = if l.touch && o.h > 0.0 { std.num.max<f32>(s.edges.top + 8.0, std.num.min<f32>(y + 7.0, bottom - 8.0 - o.h)) } else { y + 7.0 }
+                let tall = bottom - top - 8.0
                 if o.lift {
                     // (as tall as it likes: kept in the window's foot, over what it's of, as a link's is near a chat's end)
                     let most = room.h - 16.0
@@ -483,8 +485,8 @@ priv fn over_one(s: views.Model, at: views.At, o: views.Over, room: ui.Size, mut
                     }
                     return
                 }
-                v.stack("tail", ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.round(mid - kit.TAIL_W / 2.0), top: y, right: 0.0, bottom: 0.0 } }) { mut v => kit.tail(l, mut v) }
-                v.col("place", ui.Box { w: .Fixed(x + wide), h: .Hug, pad: ui.Insets { left: x, top: y + 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if top == y + 7.0 { v.stack("tail", ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.round(mid - kit.TAIL_W / 2.0), top: y, right: 0.0, bottom: 0.0 } }) { mut v => kit.tail(l, mut v) } }
+                v.col("place", ui.Box { w: .Fixed(x + wide), h: .Hug, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } }) { mut v =>
                     v.col("in", ui.Box { w: .Fixed(wide), h: .Hug, max_h: tall, style: body }) { mut v => views.draw_over(s, o, ui.Size { w: wide, h: tall }, mut v) }
                 }
             }

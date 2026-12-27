@@ -63,8 +63,9 @@ fn pop(mut s: views.Model, at: views.At, what: str, r: ui.Rect) {
     s.seats[i].sidebar.typed = ""
     s.seats[i].sidebar.under = .None
     s.seats[i].sidebar.said = box_new(l, "", 202.0 - kit.icon_size(l, 16.0), 34.0, kit.solid(l, l.c.window_fg_color, 0.08), false)
-    s.flip(at, views.Over { area: .Sidebar, kind: .Popover, what: what.clone(), from: r, w: 236.0 })
-    if s.is_open(at, .Sidebar, what) {
+    let h = if l.touch { picker_min(l, what) } else { 0.0 }
+    s.flip(at, views.Over { area: .Sidebar, kind: .Popover, what: what.clone(), from: r, w: 236.0, h })
+    if !l.touch && s.is_open(at, .Sidebar, what) {
         let w = s.window(at)
         let o = s.windows[w].over[s.windows[w].over.len() - 1].clone()
         s.focus(at.window, views.place_over(o).child("list").child("find-pick").child("pick"))
@@ -85,8 +86,11 @@ fn picker(s: views.Model, at: views.At, what: str, room: ui.Size, mut v: ui.View
         let groups = client.filter_groups(s.app.hosts, s.app.prefs)
         let n: u64 = 0
         if what == "groups" { for g in groups { if client.group_label(g).lower().contains(find) { n += 1 } } } else { for h in hosts { if h.name.lower().contains(find) { n += 1 } } }
-        let most = rows_most(l, what, room.h)
-        v.scroll("rows", ui.Box { h: .Fixed(std.num.min<f32>(row * n.to_f32(), most)) }) { mut v =>
+        let compact = l.touch && room.h < picker_min(l, what)
+        let scroll_all = compact && what == "groups"
+        let most = if compact { std.num.max<f32>(room.h - PICK_TOP, 0.0) } else { rows_most(l, what, room.h) }
+        let content = row * n.to_f32() + if scroll_all { how_h(l) } else { 0.0 }
+        v.scroll("rows", ui.Box { h: .Fixed(std.num.min<f32>(content, most)) }) { mut v =>
             if what == "groups" {
                 let picked = s.app.prefs.names(.GroupsShown)
                 for k in 0..groups.len() {
@@ -108,8 +112,9 @@ fn picker(s: views.Model, at: views.At, what: str, room: ui.Size, mut v: ui.View
                     else { pressed_one(at, mut v, { _add => .StartOn(h.key.clone(), h.name.clone()) }, "") }
                 }
             }
+            if scroll_all { how_grouped(s, at, room.w - 12.0, how_row(l), mut v) }
         }
-        if what == "groups" { v.col("how", ui.Box { h: .Fixed(how_h(l)) }) { mut v => how_grouped(s, at, room.w - 12.0, how_row(l), mut v) } }
+        if what == "groups" && !scroll_all { v.col("how", ui.Box { h: .Fixed(how_h(l)) }) { mut v => how_grouped(s, at, room.w - 12.0, how_row(l), mut v) } }
     }
 }
 
@@ -132,10 +137,13 @@ fn one_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f3
 fn how_h(l: look.Look) -> f32 { 1.0 + 24.0 + how_row(l) * 4.0 + 4.0 }
 fn how_row(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(33.0, l.line(NAME) + 12.0) } }
 
+const PICK_TOP: f32 = 34.0 + 12.0 + GAP
+fn picker_min(l: look.Look, what: str) -> f32 { PICK_TOP + 2.0 * one_h(l) + if what == "groups" { GAP + how_h(l) } else { 0.0 } }
+
 /// How tall a list's rows are at most, in a room so tall: they scroll past it.
 fn rows_most(l: look.Look, what: str, tall: f32) -> f32 {
     let row = one_h(l)
-    std.num.max<f32>(std.num.min<f32>(if what == "groups" { 440.0 } else { 420.0 }, tall) - 34.0 - 12.0 - GAP - if what == "groups" { GAP + how_h(l) } else { 0.0 }, row * 2.0)
+    std.num.max<f32>(std.num.min<f32>(if what == "groups" { 440.0 } else { 420.0 }, tall) - PICK_TOP - if what == "groups" { GAP + how_h(l) } else { 0.0 }, row * 2.0)
 }
 
 /// The button that opened the list is still held: the row under the pointer is lit, and picked where it's let go. (The button has the pointer

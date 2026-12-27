@@ -4,6 +4,25 @@
 #include "vulkan_android.h"
 
 #include "scroll.h"
+#include "edge.h"
+
+_Thread_local EdgeBox edge_box;
+void scroll_bounds(int32_t edge, float x, float y, float w, float h) {
+    if (!edge || edge != edge_box.edge || w != edge_box.w || h != edge_box.h)
+        edge_box.amount = 0;
+    edge_box.x=x; edge_box.y=y; edge_box.w=w; edge_box.h=h; edge_box.edge=edge;
+}
+
+static jint view_edge(JNIEnv *env, jclass cls, jfloatArray box, jfloat amount) {
+    (void)cls;
+    if (box) {
+        const jfloat bounds[4]={edge_box.x,edge_box.y,edge_box.w,edge_box.h};
+        (*env)->SetFloatArrayRegion(env,box,0,4,bounds);
+    } else {
+        edge_box.amount = amount * edge_box.edge > 0 ? amount : 0;
+    }
+    return edge_box.edge;
+}
 
 _Thread_local bool scroll_active;
 _Thread_local int64_t scroll_frame[15];
@@ -288,6 +307,7 @@ int32_t blood_android_register_view(uint64_t java_vm) {
     jclass cls = (*env)->FindClass(env, "org/bloodlang/ui/BloodView");
     if (!cls) return JNI_ERR;
     const JNINativeMethod methods[] = {
+        {"edge", "([FF)I", view_edge},
         {"scrollFrame", "([JI)V", view_scroll},
         {"scrollTimes", "(J[J)I", view_times},
         {"open", "(Landroid/content/Context;[B)J", view_open},

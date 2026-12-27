@@ -187,9 +187,7 @@ test "one scrollbar wake follows the final wheel event without queuing a draw pe
     assert s.seats[i].chat.page.wakes() == 0
 }
 
-test "only a continuing phone scroll over a tall chat goes straight to the page" {
-    let at = views.At { pane: 1 }
-    let s = views.Model.new(7, false)
+fn phone_chat(mut s: views.Model, mut w: ui.Scene<views.Msg>) {
     s.app.phone.here = true
     s.look.touch = true
     s.travelling = true
@@ -200,7 +198,6 @@ test "only a continuing phone scroll over a tall chat goes straight to the page"
     s.show(views.At {}, views.Page.chat("here", "one"))
     one_long(mut s, "A line of text\n\n".repeat(75), false)
     s.refit()
-    let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     for j in 0..5 {
@@ -209,6 +206,13 @@ test "only a continuing phone scroll over a tall chat goes straight to the page"
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, views.draw)
         if views.after(mut s, views.FIRST, mut w, ns) { w.invalidate() }
     }
+}
+
+test "only a continuing phone scroll over a tall chat goes straight to the page" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
+    phone_chat(mut s, mut w)
     let i = s.seat(at)
     let before = s.seats[i].chat.page.offset()
     assert before > 50.0
@@ -229,4 +233,50 @@ test "only a continuing phone scroll over a tall chat goes straight to the page"
     w.eph.pointer_y = r.y + r.h + 12.0
     assert !s.strokes(ev, mut w)
     assert s.seats[i].chat.page.offset() == before - 40.0
+}
+
+test "the painted chat rows follow a fractional phone glide across changes of the first row" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
+    phone_chat(mut s, mut w)
+    let i = s.seat(at)
+    for k in 0..28 {
+        s.app.line("here", "{\"op\":\"claude\",\"session\":\"one\",\"msg\":{\"type\":\"user\",\"uuid\":\"u${k}\",\"message\":{\"content\":\"Message ${k}\"}}}")
+    }
+    views.settle(mut s)
+    // Let the new rows reach the foot before moving away from it.
+    s.seats[i].chat.page.to_end()
+    let _ = views.ready(mut s, views.FIRST, 1190000000)
+    assert s.seats[i].chat.page.rows.len() > 20
+    let sh = ui.FakeShell {}
+    let previous: Vec<(u64, f32)> = []
+    let crossed = false
+    let first = 0u64
+    for j in 0..49 {
+        // Sixteenths of a point, as delivered by the phone. Start away from the foot.
+        let dy: f32 = if j == 0 { -240.0 } else if j <= 24 { -8.1875 } else { 8.1875 }
+        s.seats[i].chat.page.scroll(dy)
+        let ns = 1200000000 + j * 8333333
+        let _ = views.ready(mut s, views.FIRST, ns)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, views.draw)
+        let c = s.seats[i].chat
+        let rows = rows_in(c, at).child("page").child("rows")
+        let current: Vec<(u64, f32)> = []
+        let shared = 0u64
+        for k in c.page.top..c.page.rows.len() {
+            let key = c.page.rows[k].key
+            let .Some(box) = w.rect_of(rows.index(key)) else { break }
+            if previous.find_index(|r| r.0 == key) is .Some(n) {
+                assert (box.y - previous[n].1 + dy).abs() * 3.15 < 0.5
+                shared += 1
+            }
+            current.push((key, box.y))
+        }
+        if j != 0 { assert shared > 1; crossed = crossed || c.page.top != first }
+        first = c.page.top
+        previous = move current
+    }
+    assert crossed
 }

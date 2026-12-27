@@ -58,7 +58,7 @@ pub struct Over {
     pub w: f32 = 240.0
     /// A popover that stands over what it hangs from, where there's too little room under it.
     pub lift: bool = false
-    /// How tall a dialog is, 0 for as tall as what's in it; and whether the window behind it is shaded.
+    /// A popover’s preferred clearance or a dialog’s height, 0 for as tall as what's in it; and whether the window behind it is shaded.
     pub h: f32 = 0.0
     pub shade: bool = true
     /// The place that opened it: messages from inside it go there.

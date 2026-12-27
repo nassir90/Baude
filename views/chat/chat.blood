@@ -983,3 +983,12 @@ pub fn wheel(mut s: views.Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<vi
     scene.invalidate()
     true
 }
+
+/// A display-only limit. Never add elastic travel to the page's reading position.
+pub fn scroll_limit(s: views.Model, pane: u32) -> (ui.Rect, i32) {
+    let c = s.seats[s.seat(views.At { pane })].chat
+    let height = c.page.tall()
+    let most = height - c.page.h.to_f64()
+    let y = c.page.offset()
+    (c.room, if !c.on || most <= 1.0 { 0 } else if y <= 0.1 { 1 } else if y >= most - 0.1 { -1 } else { 0 })
+}

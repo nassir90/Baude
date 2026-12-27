@@ -10,6 +10,15 @@ java="""
 class Trial {
     static final int MOVE=3, DOWN=4, UP=5, SCROLL=6, BLUR=12, BEGAN=2, CHANGED=3, ENDED=5, CANCELLED=6, PRECISE=0, RIGHT=1<<16;
     static class FrameVote {}
+    static class Build { static class VERSION { static int SDK_INT=35; } }
+    boolean reduced;
+    int side;
+    float stretch;
+    int edge(float[] r,float amount){
+        if(r!=null){ r[0]=0;r[1]=0;r[2]=1080;r[3]=1900; }
+        else stretch=amount;
+        return side;
+    }
     static class MotionEvent {
         static final int ACTION_DOWN=0, ACTION_MOVE=2, ACTION_UP=1, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5;
         int action; float x,y;
@@ -95,6 +104,20 @@ class Trial {
     }
     public static void main(String[] args) {
         Trial t;
+        for(int dir:new int[]{1,-1}){
+            t=new Trial(); t.finished=true; t.side=dir;
+            t.touch(0,400,700); t.touch(2,400,700+dir*121);
+            t.flushDrag(t.worker);
+            assert t.travel==0 && t.drawEdge() && dir*t.stretch>0;
+            t.touch(2,400,700+dir*51); t.flushDrag(t.worker);
+            assert t.travel==0;
+            t.touch(2,400,700-dir*19); t.flushDrag(t.worker);
+            assert Math.abs(t.travel-t.dp(-40*dir))<=1;
+            assert t.drawEdge() && t.stretch==0 && !t.drawEdge();
+            t=new Trial(); t.finished=true; t.reduced=true; t.side=dir;
+            t.touch(0,400,700); t.touch(2,400,700+dir*121); t.flushDrag(t.worker);
+            assert t.pull==null && !t.drawEdge();
+        }
         for(int dir:new int[]{1,-1}){
             t=new Trial(); t.finished=true;
             t.touch(0,0);
@@ -182,6 +205,29 @@ class Trial {
 }
 """
 java += (top/"android/java/org/bloodlang/ui/FingerVelocity.java").read_text().split("package org.bloodlang.ui;",1)[1]
+java += """
+class RenderNode {
+    int w,h;
+    RenderNode(String name){}
+    int getWidth(){return w;} int getHeight(){return h;}
+    void setPosition(int x,int y,int width,int height){w=width;h=height;}
+    Object beginRecording(){return this;} void endRecording(){}
+}
+class EdgeEffect {
+    float distance;
+    EdgeEffect(Object context){}
+    void setSize(int w,int h){}
+    void finish(){distance=0;} boolean isFinished(){return distance==0;}
+    void onRelease(){} void onAbsorb(int speed){}
+    float getDistance(){return distance;}
+    float onPullDistance(float delta,float x){
+        float before=distance; distance=Math.max(0,Math.min(1,distance+delta));return distance-before;
+    }
+    void draw(Object canvas){}
+}
+"""
+edge=(top/"android/java/org/bloodlang/ui/EdgePull.java").read_text()
+java += edge[edge.index("final class EdgePull"):].replace("Context context","Object context")
 dp = next(line for line in src.splitlines() if "private int dp(float" in line)
 methods = section("private int dragPhase", "private final FingerVelocity velocity")
 methods += section("private int dispatch(", "private int deliver(")

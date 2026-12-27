@@ -362,8 +362,32 @@ priv fn said(mut s: App, data: [u8], split: u64) {
 }
 
 extern service Scroll {
+    fn bounds(edge: i32, x: f32, y: f32, w: f32, h: f32) = "scroll_bounds";
     fn mark(stage: u32) -> bool = "scroll_mark";
     fn sample(screen: u64, rows: u64, offset: i64, measured: u64, pages: u64, listings: u64) = "scroll_sample";
+}
+
+priv fn scroll_bounds(s: views.Model, scene: ui.Scene<views.Msg>, scale: f32) needs { Scroll } {
+    if !s.windows.is_empty() && !s.seats.is_empty() {
+        let w = s.windows[0]
+        if w.narrow() && w.over.is_empty() && s.kit.open_now() == "" {
+            if w.at_home {
+                let (r, side) = views.sidebar.scroll_limit(s, scene)
+                Scroll.bounds(side, r.x * scale, r.y * scale, r.w * scale, r.h * scale)
+                return
+            }
+            if !w.at_side() && s.seated(views.At { pane: w.now() }) {
+                if w.pane(w.now()) is .Some(i) {
+                    if w.panes[i].page.area is .Chat {
+                        let (r, side) = views.chat.scroll_limit(s, w.now())
+                        Scroll.bounds(side, r.x * scale, r.y * scale, r.w * scale, r.h * scale)
+                        return
+                    }
+                }
+            }
+        }
+    }
+    Scroll.bounds(0, 0.0, 0.0, 0.0, 0.0)
 }
 
 priv fn sample_scroll(s: views.Model, scale: f32, mut travel: kit.page.Travel) needs { Scroll } {
@@ -526,6 +550,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     }
     if s.typing is .None { follow_focus(mut s) }
     if kind == ui.engine.EV_TICK {
+        if a == 1 { s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
         // Apply pending chat travel to the known viewport before drawing, as on desktop.
         let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
         let cpu = if started != 0 { let _ = Marks.clear(); Marks.cpu() } else { 0u64 }
@@ -598,6 +623,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let measured = if started != 0 { Marks.mark(14) } else { 0u64 }
         if recording { let _ = Scroll.mark(2) }
+        scroll_bounds(s.model, s.surface.inner.window, scale)
         s.surface.show(handle)
         if recording {
             let _ = Scroll.mark(14)

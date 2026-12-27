@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Load the application's Blood library before constructing this view. */
 public final class BloodView extends FrameLayout implements SurfaceHolder.Callback {
+    private static native int edge(float[] bounds, float amount);
     static native void scrollFrame(long[] frame, int at);
     static native int scrollTimes(long token, long[] times);
     private final FrameHints hints = new FrameHints();
@@ -732,7 +733,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private int tick(long ns, boolean[] live) {
         try {
-            return event(token, TICK, 0, 0, 0, ns, null, live, reduced);
+            boolean paint = drawEdge();
+            return event(token, TICK, 0, paint ? 1 : 0, 0, ns, null, live, reduced);
         } finally {
             tickFinished = System.nanoTime();
             carry();
@@ -783,6 +785,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
             int flags = visible && ready && configured ? tick(ns, live) : 0;
+            boolean spring = pull != null && pull.animating();
             WireQueue q = incoming;
             if (q != null && owner == worker) q.afterFrame();
             if ((flags & (1 << 28)) != 0) {
@@ -821,7 +824,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 if (slot != 0 && currentGlide(slot)) beginFrame(slot);
                 else {
                     if (slot != 0) scroll.skipped++;
-                    if (pending || (flags & FRAME) != 0 || moving) requestFrame();
+                    if (pending || (flags & FRAME) != 0 || moving || spring) requestFrame();
                 }
             });
             if ((flags & REQ_AHEAD) != 0) ahead.request(owner, live, change, ns);
@@ -891,10 +894,51 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private int dragPhase, dragX, dragY;
     private long dragTime;
 
+    private final float[] bounds = new float[4];
+    private EdgePull pull;
+    private boolean stretched;
+    private long glideAt;
+
+    // The last presentation reported a scrollable viewport at a limit.
+    private int limit() {
+        if (Build.VERSION.SDK_INT < 31 || reduced || inBox || scrubbing) return 0;
+        int direction = edge(bounds, 0);
+        if (direction == 0 || fromX < bounds[0] || fromX >= bounds[0]+bounds[2]
+                || fromY < bounds[1] || fromY >= bounds[1]+bounds[3]) return 0;
+        return direction;
+    }
+
+    private EdgePull spring() {
+        if (pull == null) pull = new EdgePull(getContext());
+        pull.size(Math.max(1, Math.round(bounds[2])), Math.max(1, Math.round(bounds[3])));
+        return pull;
+    }
+
+    private boolean drawEdge() {
+        boolean paint = stretched;
+        if (pull != null && pull.active()) {
+            float amount = reduced ? 0 : pull.frame();
+            int side = edge(null, amount);
+            if (reduced || (amount != 0 && side * amount <= 0)) pull.finish();
+            stretched = amount != 0;
+            return true;
+        }
+        if (stretched) edge(null, 0);
+        stretched = false;
+        return paint;
+    }
+
     private void flushDrag(Handler owner) {
         if (dragPhase == 0) return;
         int phase = dragPhase, dx = dragX, dy = dragY;
         dragPhase = dragX = dragY = 0;
+        if (Math.abs(dy) > Math.abs(dx)) {
+            int side = limit();
+            if (side != 0 && (side * dy > 0 || (pull != null && pull.active()))) {
+                dy = dp(spring().pull(side, dy * density / 16f));
+                if (dy == 0 && phase != BEGAN) return;
+            }
+        }
         deliver(owner, SCROLL, PRECISE | phase << 16, dx, dy, dragTime, null, false);
     }
 
@@ -922,6 +966,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void cancelTouch(long ns) {
         ahead.cancel();
         flushDrag(worker);
+        if (pull != null) pull.finish();
         hints.stop();
         scroll.finish();
         if (!fling.isFinished()) {
@@ -943,6 +988,18 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         int nextX = dp(fling.x), nextY = dp(fling.y);
         if (!fling.isFinished() && nextX == flingX && nextY == flingY) return;
         int phase = fling.isFinished() ? ENDED : CHANGED;
+        int dy = nextY - flingY;
+        if (Math.abs(dy) > Math.abs(nextX - flingX)) {
+            int side = limit();
+            if (dy * side > 0) {
+                float seconds = Math.max(.001f, (ns - glideAt) * 1e-9f);
+                spring().absorb(side, Math.round(Math.abs(dy) * density / (16 * seconds)));
+                fling.cancel();
+                send(SCROLL, PRECISE | ENDED << 19, 0, 0, ns, null);
+                return;
+            }
+        }
+        glideAt = ns;
         int flags = dispatch(owner, SCROLL, PRECISE | phase << 19,
                 nextX - flingX, nextY - flingY, ns, null);
         // No paint requested for a nonzero delta: the list hit its limit.
@@ -1127,7 +1184,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         long ns = e.getEventTime() * 1000000L;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            boolean caught = !fling.isFinished();
+            boolean caught = !fling.isFinished() || (pull != null && pull.active());
             cancelTouch(ns);
             x = e.getX();
             y = e.getY();
@@ -1211,11 +1268,18 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 velocity.finish(e.getEventTime(), config.getScaledMaximumFlingVelocity());
                 float vx = velocity.vx, vy = velocity.vy;
                 flick(e, (int)vx, (int)vy, ns);
+                if (pull != null && pull.active()) {
+                    int side = limit();
+                    if (side * vy > 1) pull.absorb(side, Math.round(Math.abs(vy)));
+                    else pull.release();
+                    if (side * vy >= 0) vx = vy = 0;
+                }
                 // A gentle scroll can decay without qualifying as a sideways command.
                 if (Math.max(Math.abs(vx), Math.abs(vy)) > 1) {
                     flingX = flingY = 0;
                     // Compose computes decay at the density of the content,
                     // including the same 1.2 scale as configureWindow.
+                    glideAt = ns;
                     fling.start(ns, vx, vy, density, ViewConfiguration.getScrollFriction());
                     send(SCROLL, PRECISE | BEGAN << 19, 0, 0, ns, null);
                     post(this::requestFrame);

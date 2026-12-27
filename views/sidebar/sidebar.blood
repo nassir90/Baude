@@ -261,7 +261,8 @@ pub fn new_group(mut s: views.Model, from: views.At) -> str {
 }
 
 fn rolling(s: views.Model, seat: Seat) -> bool {
-    seat.rolling > clock(s) && seat.rows.len() > 0 && seat.hand.loose < s.app.now
+    let moving = seat.rolling > clock(s) || (s.travelling && s.travelled_at + 160 > clock(s))
+    moving && seat.rows.len() > 0 && seat.hand.loose < s.app.now
 }
 
 /// Host status can change without regrouping and moving the list under the finger.
@@ -845,4 +846,14 @@ pub fn kept(mut s: views.Model, at: views.At, text: str) {
     s.seats[i].sidebar.was_off = client.num_at(c, "off").to_f32()
     if client.node_at(c, "whole") is .Some(list) { let e = list; while client.next_of(mut e) is .Some(x) { let _ = s.seats[i].sidebar.set.spread.insert(wire.str_of(x)) } }
     changed(mut s, i)
+}
+
+/// Only a full-height drag in the scrolling list may stretch its viewport.
+pub fn scroll_limit(s: views.Model, w: ui.Scene<views.Msg>) -> (ui.Rect, i32) {
+    let l = s.seats[s.seat(views.At {})].sidebar
+    let n = l.tops.len()
+    if n == 0 { return (l.at, 0) }
+    let most = l.tops[n - 1] + BELOW - l.at.h
+    let y = w.scroll_of(list_id())
+    (l.at, if most <= 1.0 { 0 } else if y <= 0.1 { 1 } else if y >= most - 0.1 { -1 } else { 0 })
 }

@@ -1166,6 +1166,8 @@ static uint32_t vk_pack_scene(BloodAndroidRenderer *r, BloodVkFrame *f, VkDraws 
     return n;
 }
 
+#include "edge.h"
+
 static bool vk_record_frame(
     BloodAndroidRenderer *r, const BloodVkFrame *f, uint32_t frame_idx, uint32_t img_idx,
     uint32_t draw_nq, VkDraws *draws,
@@ -1194,29 +1196,46 @@ static bool vk_record_frame(
         const VkQuadPushConstants pc = { { vp_w, vp_h }, s, rot };
         const BloodVkTextPush tpc = { { vp_w, vp_h }, s, rot };
         const VkDeviceSize off = f->pixel_capacity;
-        uint32_t bound = 0u, t_off = 0u;
-        for (uint32_t b = 0u; b < BLOOD_VK_TEXT_BUCKETS; b++) {
-            for (uint32_t type = 0; type < DRAW_TYPES; type++) {
-                uint32_t count = draws->counts[type][b];
-                if (!count) continue;
-                if (bound != 1u) {
-                    r->vk.CmdBindPipeline(f->cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
-                    r->vk.CmdPushConstants(f->cmd_buf, r->pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, sizeof(pc), &pc);
-                    r->vk.CmdBindVertexBuffers(f->cmd_buf, 0u, 1u, &f->vb, &off);
-                    r->vk.CmdBindDescriptorSets(f->cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        r->pipeline_layout, 0, 1, &f->pixel_set, 0, NULL);
-                    bound = 1u;
-                }
-                r->vk.CmdDraw(f->cmd_buf, type == TRIANGLE ? 3 : 6, count, 0, draws->first[type]);
-                draws->first[type] += count;
+        EdgeBand bands[5];
+        int n = rot == 0 && edge_box.amount != 0 ?
+            edge_bands(edge_box, r->extent.width, r->extent.height, bands) : 0;
+        // Only active pulls use extra scissors. Reuse packed geometry and atlas entries.
+        for (int pass=0; pass < (n ? n : 1); ++pass) {
+            if (n) {
+                const EdgeBand q = bands[pass];
+                VkViewport view = vp;
+                view.y = q.origin;
+                view.height = q.height;
+                const VkRect2D clip = {{q.x,q.y},{(uint32_t)q.w,(uint32_t)q.h}};
+                r->vk.CmdSetViewport(f->cmd_buf, 0u, 1u, &view);
+                r->vk.CmdSetScissor(f->cmd_buf, 0u, 1u, &clip);
             }
-            if (tprep->band_counts[b] > 0u) {
-                if (bound != 2u) {
-                    blood_vk_text_bind(r->text_pass, f->cmd_buf, frame_idx, &tpc);
-                    bound = 2u;
+            uint32_t first[DRAW_TYPES];
+            memcpy(first,draws->first,sizeof(first));
+            uint32_t bound = 0u, t_off = 0u;
+            for (uint32_t b = 0u; b < BLOOD_VK_TEXT_BUCKETS; b++) {
+                for (uint32_t type = 0; type < DRAW_TYPES; type++) {
+                    uint32_t count = draws->counts[type][b];
+                    if (!count) continue;
+                    if (bound != 1u) {
+                        r->vk.CmdBindPipeline(f->cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
+                        r->vk.CmdPushConstants(f->cmd_buf, r->pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, sizeof(pc), &pc);
+                        r->vk.CmdBindVertexBuffers(f->cmd_buf, 0u, 1u, &f->vb, &off);
+                        r->vk.CmdBindDescriptorSets(f->cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            r->pipeline_layout, 0, 1, &f->pixel_set, 0, NULL);
+                        bound = 1u;
+                    }
+                    r->vk.CmdDraw(f->cmd_buf, type == TRIANGLE ? 3 : 6, count, 0, first[type]);
+                    first[type] += count;
                 }
-                r->vk.CmdDraw(f->cmd_buf, 6u, tprep->band_counts[b], 0u, t_off);
-                t_off += tprep->band_counts[b];
+                if (tprep->band_counts[b] > 0u) {
+                    if (bound != 2u) {
+                        blood_vk_text_bind(r->text_pass, f->cmd_buf, frame_idx, &tpc);
+                        bound = 2u;
+                    }
+                    r->vk.CmdDraw(f->cmd_buf, 6u, tprep->band_counts[b], 0u, t_off);
+                    t_off += tprep->band_counts[b];
+                }
             }
         }
     }

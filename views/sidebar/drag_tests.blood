@@ -1,0 +1,302 @@
+namespace views.sidebar
+
+struct DrawLog {
+    probe_calls: u64 = 0
+    step_calls: u64 = 0
+}
+
+struct CountApp {
+    model: views.Model
+    log: u64
+}
+
+impl ui.App<views.Msg> for CountApp {
+    fn draw(s: CountApp, mut v: ui.View<views.Msg>) {
+        let probing = v.is_probe
+        views.draw(s.model, mut v)
+        if std.hot.try_box_take<Vec<DrawLog>>(s.log) is .Some(xs) {
+            if probing { xs[0].probe_calls += 1 } else { xs[0].step_calls += 1 }
+            std.hot.box_put<Vec<DrawLog>>(s.log, move xs)
+        }
+    }
+    fn on(mut s: CountApp, msg: views.Msg, mut cmds: ui.Cmds<views.Msg>) {
+        let mine = std.mem.replace(mut cmds, ui.Cmds.new<views.Msg>())
+        cmds = views.on(mut s.model, msg.clone(), move mine)
+    }
+}
+
+const RIG_PUT_OFF: u64 = 250_000_000
+
+struct DragRig {
+    app: CountApp
+    w: ui.Scene<views.Msg>
+    sh: ui.FakeShell
+    down: bool = false
+    owed: bool = false
+    owed_at: u64 = 0
+    rolled: u64 = 0
+    step_rebuilds: u64 = 0
+    step_paints: u64 = 0
+}
+
+fn log_take(id: u64) -> DrawLog {
+    if std.hot.try_box_take<Vec<DrawLog>>(id) is .Some(xs) {
+        let cur = xs[0].clone()
+        std.hot.box_put<Vec<DrawLog>>(id, move xs)
+        cur
+    } else { DrawLog {} }
+}
+
+fn log_reset(id: u64) {
+    if std.hot.try_box_take<Vec<DrawLog>>(id) is .Some(xs) {
+        xs[0] = DrawLog {}
+        std.hot.box_put<Vec<DrawLog>>(id, move xs)
+    }
+}
+
+fn drain_pics(mut p: kit.Pictures) {
+    let empty: [u8; 0] = []
+    loop {
+        let need = p.next(mut empty)
+        if need == 0 { break }
+        let buf: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let _ = p.next(mut buf[0..need])
+    }
+}
+
+fn sessions_json(count: u64, bump_ts: u64, extra: bool) -> str {
+    let sessions = ""
+    for k in 0..count {
+        if k > 0 { sessions.push(",") }
+        let ts = 1700000000 + (count - k) * 60 + if k == 0 { bump_ts } else { 0 }
+        let doing = if extra && k == 0 { ",\"doing\":\"working\"" } else { "" }
+        sessions.push("{\"id\":\"chat-${k}\",\"title\":\"Synthetic Chat ${k} with a title\",\"cwd\":\"/work/repo\",\"updated\":${ts}${doing}}")
+    }
+    if extra {
+        sessions.push(",{\"id\":\"chat-new\",\"title\":\"Incoming Chat\",\"cwd\":\"/work/repo\",\"updated\":1700099999}")
+    }
+    "{\"op\":\"sessions\",\"server\":{\"id\":\"desk\"},\"sessions\":[${sessions}]}"
+}
+
+fn synthetic_phone() -> DragRig {
+    let m = views.Model.new(7, false)
+    m.app.phone.here = true
+    m.app.reports.phone = true
+    m.native = true
+    m.aheads = true
+    m.kit.slides = true
+    m.look.touch = true
+    m.look.native = true
+    m.kit.pictures.page = true
+    m.windows[0].head = views.frame.HEADER
+    m.app.tick(10000)
+    m.app.opened("here")
+    m.app.line("here", r#"{"op":"hello","server":{"id":"desk"}}"#)
+    let line = sessions_json(60, 0, false)
+    m.app.deliver(client.prepare("here", std.bytes.of_str(line).view_of()))
+    views.settle(mut m)
+
+    let logs: Vec<DrawLog> = [DrawLog {}]
+    let log = std.hot.box_new<Vec<DrawLog>>(move logs)
+    let w = ui.Scene.open<views.Msg>(1024, 343.0, 762.0)
+    let rig = DragRig { app: CountApp { model: move m, log }, w: move w, sh: ui.FakeShell {} }
+    let _ = rig_tick(mut rig, 10_000_000_000)
+    drain_pics(mut rig.app.model.kit.pictures)
+    let _ = rig_tick(mut rig, 10_016_000_000)
+    drain_pics(mut rig.app.model.kit.pictures)
+    rig_reset(mut rig)
+    rig
+}
+
+fn rig_reset(mut rig: DragRig) {
+    log_reset(rig.app.log)
+    rig.step_rebuilds = 0
+    rig.step_paints = 0
+}
+
+fn rig_drop(rig: DragRig) { let _ = std.hot.try_box_drop<Vec<DrawLog>>(rig.app.log) }
+
+fn rig_route(mut rig: DragRig, ev: ui.engine.HostEvent) {
+    rig.app.model.step_ms = ev.t_ns / 1000000
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_SCROLL || ev.kind == ui.engine.EV_BLUR {
+        rig.app.model.travelled_at = rig.app.model.step_ms
+    }
+    if ev.kind == ui.engine.EV_DOWN { rig.app.model.travelling = true }
+    else if ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR { rig.app.model.travelling = false }
+    else if ev.kind == ui.engine.EV_SCROLL {
+        let phase = ui.engine.wheel_phase(ev.mods)
+        let glide = ui.engine.wheel_momentum_phase(ev.mods)
+        if !(phase is .None && glide is .None) {
+            rig.app.model.travelling = !(phase is .Ended | .Cancelled || glide is .Ended | .Cancelled)
+        }
+    }
+    if ev.kind == ui.engine.EV_DOWN { rig.app.model.pressed_ms = rig.app.model.step_ms; rig.down = true }
+    else if rig.down && ev.kind == ui.engine.EV_SCROLL { rig.down = false; rig.w.pending = rig.w.pending.join(.Paint) }
+    else if rig.down && (ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR) { rig.down = false; rig.w.invalidate() }
+    if !rig.app.model.strokes(ev, mut rig.w) {
+        ui.ios.route(mut rig.w, mut rig.app, ev)
+    }
+}
+
+fn rig_news(mut rig: DragRig, line: str) {
+    rig.app.model.app.deliver(client.prepare("here", std.bytes.of_str(line).view_of()))
+    views.settle(mut rig.app.model)
+    rig.w.invalidate()
+}
+
+fn rig_step(mut rig: DragRig) {
+    let kind = rig.w.step(rig.app, mut rig.sh, ui.OutlineText {})
+    if kind is .Rebuild { .. } { rig.step_rebuilds += 1 }
+    else if kind is .Paint { rig.step_paints += 1 }
+}
+
+fn rig_tick(mut rig: DragRig, now_ns: u64) -> u64 {
+    let start_rebuilds = rig.step_rebuilds
+    rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: now_ns })
+    let waiting = rig.owed || rig.app.model.ahead || (rig.w.pending is .Rebuild { cause } && cause is .Msg)
+    let scrolled = rig.w.scroll_moved || rig.w.eph.scroll_clock != rig.rolled
+    let must = match rig.w.pending { .Idle => false, .Paint => false, .Rebuild { cause } => !(cause is .Msg), _ => true }
+    if views.ready(mut rig.app.model, views.FIRST, now_ns) { must = true }
+    rig.app.model.kit.bar_slide(mut rig.w, now_ns)
+    if !must && waiting && scrolled && (rig.owed_at == 0 || now_ns < rig.owed_at + RIG_PUT_OFF) {
+        rig.w.pending = .Paint
+        rig.owed = true
+        if rig.owed_at == 0 { rig.owed_at = now_ns }
+    } else {
+        if waiting { let _ = views.ahead(mut rig.app.model, views.FIRST) }
+        if must || waiting { rig.w.invalidate() }
+        rig.owed = false
+        rig.owed_at = 0
+    }
+    rig_step(mut rig)
+    for _ in 0..3 {
+        if !views.after(mut rig.app.model, views.FIRST, mut rig.w, now_ns, 3.15) { break }
+        rig.w.invalidate()
+        rig_step(mut rig)
+    }
+    rig.rolled = rig.w.eph.scroll_clock
+    views.sidebar.drawn(mut rig.app.model, views.FIRST)
+    rig.step_rebuilds - start_rebuilds
+}
+
+fn scroll_mods(phase: u32) -> u32 { ui.engine.WHEEL_PRECISE | (phase << ui.engine.WHEEL_PHASE_SHIFT) }
+fn glide_mods(phase: u32) -> u32 { ui.engine.WHEEL_PRECISE | (phase << ui.engine.WHEEL_MOMENTUM_SHIFT) }
+
+fn row_id_of(rig: DragRig, idx: u64) -> ui.Id {
+    let key = rig.app.model.seats[0].sidebar.rows[idx].key.clone()
+    list_id().child_bytes(std.bytes.of_str(key).view_of())
+}
+
+fn row_center(rig: DragRig, idx: u64) -> (i32, i32) {
+    let .Some(r) = rig.w.rect_of(row_id_of(rig, idx)) else { return (160 * 16, 400 * 16) }
+    (((r.x + r.w * 0.5) * 16.0).to_i32(), ((r.y + r.h * 0.5) * 16.0).to_i32())
+}
+
+fn rig_drag(mut rig: DragRig, start_ns: u64, dx: i32, news_on: u64, began: bool) {
+    let t = start_ns
+    for f in 1u64..5 {
+        t += 8_333_333
+        if f == news_on { rig_news(mut rig, sessions_json(60, 120, true)) }
+        let phase = if began && f == 1 { ui.engine.WHEEL_PHASE_BEGAN } else { ui.engine.WHEEL_PHASE_CHANGED }
+        rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(phase), a: dx, b: -16 * 16, t_ns: t })
+        assert rig_tick(mut rig, t + 2_000_000) == 0 && rig.w.pressed().is_none()
+    }
+}
+
+test "android chat list plain drag, highlight, bar, sideways-angled and caught glide paint frames 0 to 4" {
+    // 1. Plain drag (F0 press highlight -> F1..F4 scroll).
+    let rig = synthetic_phone()
+    let id = row_id_of(rig, 3)
+    let (rx, ry) = row_center(rig, 3)
+    let t = 11_000_000_000u64
+    rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: rx, b: ry, t_ns: t })
+    assert rig_tick(mut rig, t + 2_000_000) == 0 && rig.w.pressed() == id.child("row")
+    rig_drag(mut rig, t, 0, 0, true)
+    assert rig.step_rebuilds == 0 && rig.step_paints == 5 && log_take(rig.app.log).step_calls == 0
+    assert (rig.w.scroll_of(list_id()) - 64.0).abs() < 0.01
+    rig_drop(rig)
+
+    // 2. Drag with pointer hovering so the scrollbar defers to ahead instead of rebuilding in frame.
+    let bar = synthetic_phone()
+    let (bx, by) = row_center(bar, 3)
+    let bt = 11_000_000_000u64
+    rig_route(mut bar, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: bx, b: by, t_ns: bt })
+    let _ = rig_tick(mut bar, bt + 2_000_000)
+    bt += 16_000_000
+    rig_reset(mut bar)
+    rig_route(mut bar, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: bx, b: by, t_ns: bt })
+    assert rig_tick(mut bar, bt + 2_000_000) == 0
+    rig_drag(mut bar, bt, 0, 0, true)
+    assert bar.step_rebuilds == 0 && bar.step_paints == 5 && bar.app.model.ahead && log_take(bar.app.log).step_calls == 0
+    rig_drop(bar)
+
+    // 3. Sideways-angled drag paints frames 0 to 4 without rebuilding.
+    let angled = synthetic_phone()
+    let (ax, ay) = row_center(angled, 3)
+    let at = 11_000_000_000u64
+    rig_route(mut angled, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ax, b: ay, t_ns: at })
+    assert rig_tick(mut angled, at + 2_000_000) == 0
+    rig_drag(mut angled, at, 4 * 16, 0, true)
+    assert angled.step_rebuilds == 0 && angled.step_paints == 5 && (angled.w.scroll_of(list_id()) - 64.0).abs() < 0.01
+    rig_drop(angled)
+
+    // 4. Drag right after catching a glide.
+    let caught = synthetic_phone()
+    let (gx, gy) = row_center(caught, 3)
+    let gt = 11_000_000_000u64
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: gx, b: gy, t_ns: gt })
+    let _ = rig_tick(mut caught, gt + 2_000_000)
+    gt += 8_333_333
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_BEGAN), a: 0, b: -32 * 16, t_ns: gt })
+    let _ = rig_tick(mut caught, gt + 2_000_000)
+    gt += 8_333_333
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_ENDED), a: 0, b: 0, t_ns: gt })
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_BEGAN), a: 0, b: 0, t_ns: gt })
+    let _ = rig_tick(mut caught, gt + 2_000_000)
+    gt += 8_333_333
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_CHANGED), a: 0, b: -20 * 16, t_ns: gt })
+    let _ = rig_tick(mut caught, gt + 2_000_000)
+    gt += 8_333_333
+    rig_reset(mut caught)
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_CANCELLED), a: 0, b: 0, t_ns: gt })
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: gx, b: gy, t_ns: gt })
+    rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_BEGAN), a: 0, b: 0, t_ns: gt })
+    assert rig_tick(mut caught, gt + 2_000_000) == 0
+    rig_drag(mut caught, gt, 0, 0, false)
+    assert caught.step_rebuilds == 0 && caught.step_paints == 5 && log_take(caught.app.log).step_calls == 0
+    assert (caught.w.scroll_of(list_id()) - 116.0).abs() < 0.01
+    rig_drop(caught)
+}
+
+test "android chat list drag defers news on frames 1 and 2, and a resting finger does not hold news forever" {
+    let f2 = synthetic_phone()
+    let (rx, ry) = row_center(f2, 3)
+    let t = 11_000_000_000u64
+    rig_route(mut f2, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: rx, b: ry, t_ns: t })
+    assert rig_tick(mut f2, t + 2_000_000) == 0
+    rig_drag(mut f2, t, 0, 2, true)
+    assert f2.step_rebuilds == 0 && f2.step_paints == 5 && f2.owed && log_take(f2.app.log).step_calls == 0
+    rig_drop(f2)
+
+    let f1 = synthetic_phone()
+    let (x1, y1) = row_center(f1, 3)
+    let t1 = 11_000_000_000u64
+    rig_route(mut f1, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: x1, b: y1, t_ns: t1 })
+    assert rig_tick(mut f1, t1 + 2_000_000) == 0
+    rig_drag(mut f1, t1, 0, 1, true)
+    assert f1.step_rebuilds == 0 && f1.step_paints == 5 && f1.owed && log_take(f1.app.log).step_calls == 0
+    rig_drop(f1)
+
+    // A finger resting on the list without moving stops counting as rolling after 160 ms, so news is not held back forever.
+    let rest = synthetic_phone()
+    let (kx, ky) = row_center(rest, 3)
+    let kt = 11_000_000_000u64
+    rig_route(mut rest, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: kx, b: ky, t_ns: kt })
+    assert rig_tick(mut rest, kt + 2_000_000) == 0 && rest.app.model.travelling
+    rig_news(mut rest, sessions_json(60, 120, true))
+    rest.app.model.app.tick(10200)
+    let _ = rig_tick(mut rest, kt + 200_000_000)
+    assert rest.app.model.travelling && !rolling(rest.app.model, rest.app.model.seats[0].sidebar)
+    assert rest.app.model.seats[0].sidebar.made.listings == rest.app.model.app.placements()
+    rig_drop(rest)
+}

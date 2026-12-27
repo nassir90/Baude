@@ -12,6 +12,7 @@ const STEPS: f32 = 37.5
 const SHARE: f32 = 0.4
 
 pub struct Shell {
+    pulled: f32 = 0.0
     /// Asked from the shell and not done yet; and how many things Meta had done before it.
     asked: bool = false
     had: u64 = 0
@@ -143,7 +144,7 @@ pub fn shell_tall(s: views.Model, at: views.At, w: f32) -> f32 {
     let line = (if asked != "" { LINE } else { 0.0f32 }) + if boxed(s, foot, asked) { laid(s, foot, w - EDGE * 2.0 - 2.0 - MARK).height() + 2.0 } else { 0.0 }
     let note = if s.app.meta_over_box().0 != "" { s.look.line(kit.SMALL) + 4.0 } else { 0.0 }
     let (end, more) = end_h(s, foot)
-    EDGE * 2.0 + end + (if more { s.look.line(kit.SMALL) + 6.0 } else { 0.0 }) + forms_h(s, w - EDGE * 2.0, form_room(s, at)) + shows_h(s, w - EDGE * 2.0) + note + line
+    s.areas.meta.shell.pulled + EDGE * 2.0 + end + (if more { s.look.line(kit.SMALL) + 6.0 } else { 0.0 }) + forms_h(s, w - EDGE * 2.0, form_room(s, at)) + shows_h(s, w - EDGE * 2.0) + note + line
 }
 
 /// What was asked, where that's shown: not while Meta's talked with, whose words are in its box.
@@ -168,6 +169,15 @@ fn draw_shell(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.
     let ground = v.style(ui.Style { bg: if asked != "" { .Some(look.mix(l.c.window_bg_color, ink, 0.12)) } else { .None } })
     v.row("way", ui.Box { w: .Fixed(room.w), h: .Fixed(2.0), pad: ui.Insets { left: gone, top: 0.0, right: 0.0, bottom: 0.0 }, style: ground }) { mut v =>
         if asked != "" { v.rect("run", ui.Box { w: .Fixed(room.w * 0.25), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(ink) }) }) }
+    }
+    if s.app.phone.here {
+        v.on_drag { ev => .Some(.In(at, .Meta(.Drawer(ev.dy, ev.kind)))) }
+        let pulled = s.areas.meta.shell.pulled
+        if pulled > 0.0 {
+            v.col("pull", ui.Box { h: .Fixed(pulled), align: .Center, justify: .End }) { mut v =>
+                if pulled >= l.line(kit.SMALL) { kit.text(l, mut v, "hint", if pulled > 96.0 { words.meta_shell.let_go_full() } else { words.meta_shell.drag_full() }, kit.SMALL, kit.dim(l)) }
+            }
+        }
     }
     v.spacer("top", .Fill, .Fixed(EDGE - 2.0))
     if end > 0.0 { views.chat.transcript(s, at, m.host, m.chat, ui.Size { w: room.w, h: end }, mut v) }

@@ -7,6 +7,11 @@ const PICK_GAP: f32 = 9.0
 
 /// What's in one of its menus.
 pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "many" {
+        m.item(words.inbox.dismiss_all(), msg(at, .Many(false)))
+        m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true)))
+        return
+    }
     if what == "many-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true))); return }
     let item = named(id)
     if what == "ask-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Dismiss(item.clone(), true))); return }

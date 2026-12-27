@@ -215,20 +215,26 @@ priv fn light(s: views.Model, at: views.At, trouble: u64, tall: f32, mut v: ui.V
     pops(mut v, at, "health", 380.0)
 }
 
-/// On a phone's width, over the list: the light, the app's name, and its ☰.
+priv fn wrench(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    kit.button(s.head, s.kit, mut v, "wrench", kit.Button { icon: .Meta, kind: .Flat, h: BUTTON, on: s.windows[s.window(at)].asking, tip: words.meta_shell.tip() }, msg(at, .Key(.Shell)))
+}
+
 priv fn home_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
     let l = s.head
     let r = p.header
-    let edge = std.num.max<f32>(s.windows[s.window(at)].inset, APART)
+    let android = s.app.phone.here && !s.record
+    let edge = if android { 6.0 } else { std.num.max<f32>(s.windows[s.window(at)].inset, APART) }
     views.part(mut v, "header", r) { mut v =>
-        v.row("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center, gap: APART, pad: ui.Insets { left: edge, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
-            if !s.record { light(s, at, heading(s, at).trouble, button_h(r.h - 8.0), mut v) } else { v.spacer("edge", .Fixed(8.0), .Fixed(1.0)) }
+        v.row("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center, gap: if android { 0.0 } else { APART }, pad: ui.Insets { left: edge, top: 0.0, right: if android { edge } else { APART }, bottom: 0.0 } }) { mut v =>
+            if !s.record { light(s, at, heading(s, at).trouble, if android { BUTTON } else { button_h(r.h - 8.0) }, mut v) } else { v.spacer("edge", .Fixed(8.0), .Fixed(1.0)) }
+            if android { v.spacer("gap", .Fixed(6.0), .Fixed(1.0)) }
             let name = if s.record { views.record.name(s) } else { "Baude" }
             let short = kit.cut(l, mut v, name, look.BODY, r.w - edge - APART * 4.0 - (if l.roomy() { 48.0 } else { BUTTON }) * (if s.app.phone.here { 3.0 } else { 2.0 }), look.SANS_SEMIBOLD)
             kit.text(l, mut v, "name", short, look.BODY, l.c.window_fg_color, look.SANS_SEMIBOLD)
             v.space()
-            if s.app.phone.here && !s.record { kit.button(l, s.kit, mut v, "phone", kit.Button { icon: .Phone, kind: .Flat, tip: words.this_phone.title() }, msg(at, .Phone)) }
-            kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, tip: words.window.menu_tip() }, if s.record { views.menu(at, .Record, "main") } else { views.menu(at, .Frame, "home") })
+            if android { kit.button(l, s.kit, mut v, "phone", kit.Button { icon: .Phone, kind: .Flat, h: BUTTON, tip: words.this_phone.title() }, msg(at, .Phone)) }
+            if android { wrench(s, at, mut v) }
+            kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: if android { BUTTON } else { 0.0 }, tip: if android { words.chat_header.menu() } else { words.window.menu_tip() } }, if s.record { views.menu(at, .Record, "main") } else { views.menu(at, .Frame, "home") })
         }
     }
 }
@@ -247,7 +253,7 @@ priv fn drops_of(h: Head) -> Vec<Drop> {
 }
 
 /// What Meta or a chat runs on, on a phone: its buttons in what room there is, and Fast.
-struct Runs { drops: Vec<Drop> = [], fast: bool = false, on: bool = false, tip: str = "", may: bool = true }
+struct Runs { signal: bool = false, drops: Vec<Drop> = [], fast: bool = false, on: bool = false, tip: str = "", may: bool = true }
 
 /// Each from Meta's next message on: where its model runs, the model and its effort.
 priv fn meta_runs(s: views.Model, room: f32) -> Runs {
@@ -260,14 +266,22 @@ priv fn meta_runs(s: views.Model, room: f32) -> Runs {
 priv fn chat_runs(s: views.Model, at: views.At, room: f32) -> Runs {
     let h = heading(s, at)
     let all = drops_of(h)
-    // (its account and place are in ☰: with them there's no room for a name)
     let drops: Vec<Drop> = []
-    for d in all { if d.what != "account" && d.what != "place" { drops.push(Drop { what: d.what.clone(), tip: d.tip.clone(), words: d.words.clone(), icon: d.icon.clone(), live: d.live, pad: 6.0 }) } }
+    for d in all { if (s.app.phone.here && (d.what != "account" || h.places == 0)) || d.what != "account" && d.what != "place" { drops.push(Drop { what: d.what.clone(), tip: d.tip.clone(), words: d.words.clone(), icon: d.icon.clone(), live: d.live, pad: 6.0 }) } }
     let front = s.here(at)
     let may = s.app.lent(front.host, front.id) is .Write
     if !may { for d in mut drops { d.live = false } }
-    fit(s.look, mut drops, room - (if h.has_fast { BUTTON } else { 0.0 }))
-    Runs { drops, fast: h.has_fast, on: h.fast, tip: h.fast_tip.clone(), may }
+    let signal = false
+    if s.app.phone.here {
+        if host_of(s, at) is .Some(i) {
+            let ops = s.app.hosts[i].info.ops
+            if ops.len() > 0 && !ops.contains("control") { return Runs {} }
+            signal = ops.len() == 0 || ops.contains("signal_names")
+        }
+    }
+    let fast = h.has_fast && !s.app.phone.here
+    fit(s.look, mut drops, room - (if fast || signal { BUTTON + 2.0 } else { 0.0 }))
+    Runs { drops, signal, fast, on: h.fast, tip: h.fast_tip.clone(), may }
 }
 
 priv fn fit(l: look.Look, mut drops: Vec<Drop>, all: f32) {
@@ -278,10 +292,15 @@ priv fn fit(l: look.Look, mut drops: Vec<Drop>, all: f32) {
     narrow(mut drops, room, 40.0)
 }
 
-fn Runs.wide(r: Runs) -> f32 { let w: f32 = if r.fast { BUTTON + 2.0 } else { 0.0 }; for d in r.drops { w += d.w + 2.0 }; w }
+fn Runs.wide(r: Runs) -> f32 { let w: f32 = if r.fast || r.signal { BUTTON + 2.0 } else { 0.0 }; for d in r.drops { w += d.w + 2.0 }; w }
 
 priv fn runs_in(s: views.Model, at: views.At, r: Runs, h: f32, mut v: ui.View<views.Msg>) {
     for d in r.drops { drop(s, at, d, h, mut v) }
+    if r.signal {
+        let (tint, tip) = views.signal.button_look(s, at)
+        kit.button(s.head, s.kit, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: BUTTON, on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
+        pops(mut v, at, "signal", 310.0)
+    }
     if r.fast { kit.button(s.look, s.kit, mut v, "fast", kit.Button { icon: .Fast, kind: .Flat, small: true, tint: if r.on { .Some(s.look.c.warning_color) } else { .None }, disabled: !r.may, tip: r.tip.clone() }, msg(at, .Fast(!r.on))) }
 }
 
@@ -302,8 +321,9 @@ priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vie
     let metas = w.at_side() && w.side.area is .Meta || w.page_at(w.now()).area is .Meta
     if p.runs.h > 0.0 { runs_row(s, at, p.runs, if metas || w.split() { meta_runs(s, p.runs.w - 12.0) } else { chat_runs(s, at, p.runs.w - 12.0) }, mut v) }
     let r = p.header
-    let tall = button_h(r.h - 8.0)
-    let size: f32 = if l.roomy() { 48.0 } else { BUTTON }
+    let android = s.app.phone.here && !s.record
+    let tall = if android { BUTTON } else { button_h(r.h - 8.0) }
+    let size: f32 = if android { BUTTON } else if l.roomy() { 48.0 } else { BUTTON }
     let page = s.here(at)
     let front = s.here(views.At { window: at.window, pane: w.now() })
     let chat = front.area is .Chat
@@ -312,23 +332,28 @@ priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vie
     let bot = ""
     let photo = ""
     if chat { if chat_of(s, at) is .Some((i, j)) { if s.app.hosts[i].sessions[j].bot is .Some(b) { bot = b.name.clone(); photo = views.sidebar.photo_by(s, front.host, front.id) } } }
-    let there = if chat && !w.at_side() { s.present(page.host, page.id) } else { [] }
-    let start = (if w.inset > 8.0 { w.inset } else { APART }) + size + APART
+    let there = if !android && chat && !w.at_side() { s.present(page.host, page.id) } else { [] }
+    let start = if android { BUTTON + 12.0 } else { (if w.inset > 8.0 { w.inset } else { APART }) + size + APART }
     // (a chat's: whether its names are links, and looked up)
-    let links = chat && !w.at_side() && !s.record
+    let links = !android && chat && !w.at_side() && !s.record
     // (a Bot's, on a phone whose browser it can have)
-    let browses = bot != "" && !w.at_side() && !s.record && s.app.phone_browses(front.host)
+    let browses = bot != "" && !s.record && s.app.phone_browses(front.host)
     // (on its side: what the page in front runs on, and the button that puts a chat's other pages beside it)
     let turned = w.turned() && !s.record
-    let has = if !turned { Runs {} } else if metas { meta_runs(s, r.w * 0.5) } else if chat && !w.at_side() { chat_runs(s, at, r.w * 0.5) } else { Runs {} }
+    let has = if !turned { Runs {} } else if metas { meta_runs(s, r.w * 0.5) } else if chat && (!w.at_side() || android && w.split()) { chat_runs(s, at, r.w * 0.5) } else { Runs {} }
     let twin = turned && chat
-    let end = size + APART * 2.0 + has.wide() + (if twin { size + APART } else { 0.0 }) + (if links { size + APART } else { 0.0 }) + (if browses { size + APART } else { 0.0 }) + (if s.record && !w.at_side() { size + APART } else { 0.0 })
+    let inbox = android && front.area is .Inbox && views.inbox.many(s)
+    let menu = !android || chat || inbox || front.area is .Terminal
+    let end = if android {
+        12.0 + has.wide() + (if menu { BUTTON * 2.0 } else { 0.0 }) + (if twin { BUTTON } else { 0.0 }) + (if browses { BUTTON } else { 0.0 })
+    } else { size + APART * 2.0 + has.wide() + (if twin { size + APART } else { 0.0 }) + (if links { size + APART } else { 0.0 }) + (if browses { size + APART } else { 0.0 }) + (if s.record && !w.at_side() { size + APART } else { 0.0 }) }
     let people: f32 = if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + APART * 2.0 } else { 0.0 }
     let lead: f32 = if bot != "" { FACE_BIG + 8.0 } else { 0.0 }
     let room = std.num.max<f32>(r.w - start - end - lead - people, 0.0)
     views.part(mut v, "header", r) { mut v =>
         v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
-            let short = kit.cut(l, mut v, name, look.BODY, room, look.SANS_SEMIBOLD)
+            let label = if android && bot != "" { bot.clone() } else if android && chat { first(name, TITLE_CHARS) } else { name.clone() }
+            let short = kit.cut(l, mut v, label, look.BODY, room, look.SANS_SEMIBOLD)
             let wide = std.f32.ceil(l.wide(short, look.BODY, look.SANS_SEMIBOLD)) + people
             // In the middle of the bar, or as near as its ends leave it.
             let x = if bot != "" { start } else { std.num.clamp<f32>((r.w - wide) / 2.0, start, std.num.max<f32>(r.w - end - wide, start)) }
@@ -337,19 +362,22 @@ priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vie
                 kit.text(l, mut v, "name", short, look.BODY, kit.ink(l), look.SANS_SEMIBOLD)
                 here(s, there, client.here_line(s.app.people_in(page.host, page.id)), mut v)
             }
-            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: APART, pad: ui.Insets { left: if w.inset > 8.0 { w.inset } else { APART }, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
+            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: if android { 0.0 } else { APART }, pad: ui.Insets { left: if android { 6.0 } else if w.inset > 8.0 { w.inset } else { APART }, top: 0.0, right: if android { 6.0 } else { APART }, bottom: 0.0 } }) { mut v =>
                 kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, h: tall, part: .Some(.HeadButton), tip: words.browser.back() }, msg(at, if w.at_side() && !s.record { .List } else { .Home }))
                 v.space()
-                if has.drops.len() > 0 { v.row("runs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v => runs_in(s, at, has, tall, mut v) } }
+                if has.drops.len() > 0 || has.signal { v.row("runs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v => runs_in(s, at, has, tall, mut v) } }
                 if links {
                     let (tint, tip) = views.signal.button_look(s, at)
                     kit.button(l, s.kit, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: tall, part: .Some(.HeadEnd), on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
                     pops(mut v, at, "signal", 310.0)
                 }
-                if browses { kit.button(l, s.kit, mut v, "browser", kit.Button { icon: .WebBrowser, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.bot_browser.title() }, .In(at, .Browser(.OnPhone))) }
+                if browses { kit.button(l, s.kit, mut v, "browser", kit.Button { icon: .WebBrowser, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.bot_browser.on_this_phone(bot) }, .In(at, .Browser(.OnPhone))) }
                 if twin { kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.split(), tip: words.side_panel.toggle_tip() }, msg(at, .Right)) }
                 if s.record && !w.at_side() { kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.side_panel.toggle_tip() }, msg(at, .Right)) }
-                kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Frame, "chat"))
+                if menu {
+                    if android { wrench(s, at, mut v) }
+                    kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: if android { words.chat_header.menu() } else { words.window.menu_tip() } }, if inbox { views.menu(views.At { window: at.window, pane: w.now() }, .Inbox, "many") } else { views.menu(at, .Frame, "chat") })
+                }
             }
         }
     }

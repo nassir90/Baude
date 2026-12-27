@@ -449,7 +449,7 @@ priv fn shell(mut s: views.Model, at: views.At) {
     s.windows[w].asking = true
     s.windows[w].back = s.windows[w].focused
     views.tell_shown(mut s, place, page, true)
-    views.give_keys(mut s, place, page)
+    views.meta.focused(mut s, place, page)
     s.touch(.Frame)
 }
 

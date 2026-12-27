@@ -67,7 +67,7 @@ fn list_of(s: views.Model, w: f32) -> Vec<(u64, Line)> {
         }
         return out
     }
-    if i.dismissable(x).len() > 1 || i.picked.len() > 0 { add(mut out, "bar", .Bar) }
+    if !s.app.phone.here && i.dismissable(x).len() > 1 || i.picked.len() > 0 { add(mut out, "bar", .Bar) }
     for a in x.asks { add(mut out, "ask ${name_of(a.item())}", .Ask(a.item())) }
     if x.replied.len() > 0 {
         add(mut out, "queued", .Heading(words.inbox.comment_pending()))

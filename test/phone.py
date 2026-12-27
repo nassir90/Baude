@@ -189,8 +189,18 @@ def sign_in(p):
     p.see("Juniper", 20)
 
 
+def _top_buttons(p, first):
+    names = (first, "Meta shell: ask Meta from here", "=Menu")
+    f = p.until(lambda f: all(f.find(n) for n in names) and f, "the toolbar with Meta before the menu")
+    buttons = [f.find(n).rect for n in names]
+    for i, b in enumerate(reversed(buttons)):
+        if abs(b.cx - (p.wide - 23 - 34 * i)) > 1 or abs(b.cy - buttons[0].cy) > 1:
+            raise Wrong(f"toolbar buttons misplaced: {buttons}")
+
+
 def chat(p):
     "A chat opens at its newest message, and Back is the list"
+    _top_buttons(p, "This phone")
     p.go("Repaint the hands")
     p.box
     p.shot("phone-chat.png")
@@ -338,7 +348,7 @@ def back(p):
     p.show("The clock keeps", 20)
     if "mInputShown=true" in p.sh("dumpsys input_method | grep mInputShown"):
         p.key("back")
-    p.press("Main menu")
+    p.press("=Menu")
     p.show("Wrap long lines", 6)
     p.key("back")
     p.until(lambda f: "Wrap long lines" not in f.all and "The clock keeps" in f.all, "the chat, its menu shut")
@@ -581,7 +591,7 @@ def every(p):
 def find(p):
     "Find in chat is in a chat's menu: what's typed there is counted in the chat"
     p.go("Repaint the hands")
-    p.press("Main menu")
+    p.press("=Menu")
     p.press("Find in chat")
     p.until(lambda f: any(c.role == "field" and "ind in chat" in (c.name or "") + (c.value or "") for c in f.controls) or f.find("No matches"), "the find bar")
     # "hands" is in the title only. Search the body.
@@ -929,7 +939,7 @@ def web_picture(p):
 
 def menu(p):
     "A menu's rows are told apart by a screen reader, each pressed by its name; what's typed as a list opens is in its search"
-    p.press("Main menu")
+    p.press("=Menu")
     p.until(lambda f: f.find("Kubernetes"), "the menu")
     p.shot("phone-menu-top.png")
     p.sh(f"input swipe {p.px(200, 480)} {p.px(200, 160)} 300")
@@ -963,12 +973,12 @@ def menu(p):
 
 def outlives(p):
     "What's set, and a message written while the server is away, are there once Android has closed the app; the message goes once"
-    p.press("Main menu")
+    p.press("=Menu")
     was_on = p.until(lambda f: (c := f.find("Full-width text")) and c, "the menu").on
     p.press("Full-width text")
     time.sleep(1)
     p.shot("phone-kept-pressed.png")
-    p.press("Main menu")
+    p.press("=Menu")
     p.until(lambda f: (c := f.find("Full-width text")) and c.on != was_on, "Full-width text the other way, once pressed")
     p.shot("phone-kept-set.png")
     p.key("back")
@@ -1003,7 +1013,7 @@ def outlives(p):
     if (n := _on_host(p, "kept through the dark", "user", 1, "the message")) != 1:
         raise Wrong(f"the host has it {n} times in the end")
     p.again()
-    p.press("Main menu")
+    p.press("=Menu")
     row = p.until(lambda f: f.find("Full-width text"), "the menu")
     if row.on == was_on:
         raise Wrong("Full-width text is as it was before it was set")
@@ -1216,7 +1226,7 @@ def pages(p):
     p.box
     p.shot("phone-pages-back.png")
     p.again()
-    p.press("Main menu")
+    p.press("=Menu")
     p.until(lambda f: f.find("Kubernetes"), "the menu")
     p.sh(f"input swipe {p.px(200, 480)} {p.px(200, 160)} 300")
     p.press("Settings")
@@ -1241,7 +1251,7 @@ def others(p):
         p.press(name)
         seen(name, *wants)
     for name, *wants in (("Changelog", "Changelog"), ("Mesh", "Attic"), ("Ongoing Feedback", "Feedback"), ("Kubernetes", "Kubernetes", "Contexts", "kubectl")):
-        p.press("Main menu")
+        p.press("=Menu")
         p.until(lambda f: f.find("Kubernetes"), "the menu")
         if name != "Kubernetes":
             p.sh(f"input swipe {p.px(200, 480)} {p.px(200, 160)} 300")
@@ -1911,7 +1921,8 @@ def browser(p):
         p.adb("reverse", f"tcp:{site.server_address[1]}", f"tcp:{site.server_address[1]}")
         p.go("Juniper")
         p.box
-        p.press("=Browser")
+        _top_buttons(p, "Juniper's browser on this phone")
+        p.press("Juniper's browser on this phone")
         within(listed, "its host saying its browser's on a phone")
         got = does("navigate", url=f"http://127.0.0.1:{site.server_address[1]}/")
         if got["title"] != "The clock shop" or "on a phone now" not in got.get("note", ""):
@@ -2324,7 +2335,7 @@ def agents(p):
 
 def _menu(p, name, low=True):
     """That row of the main menu, which is longer than the screen: `low` for one near its end."""
-    p.press("Main menu")
+    p.press("=Menu")
     p.until(lambda f: f.find("Kubernetes"), "the menu")
     if low:
         p.sh(f"input swipe {p.px(200, 480)} {p.px(200, 160)} 300")
@@ -2672,7 +2683,7 @@ def viewer(p):
 
 def over(p):
     "What's shared while a menu is open isn't under that menu"
-    p.press("Main menu")
+    p.press("=Menu")
     p.until(lambda f: f.find("Wrap long lines"), "the menu")
     p.sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT harbour -n {p.app}/.MainActivity")
     f = p.until(lambda f: f.find("=Share"), "the share's band")
@@ -2964,7 +2975,7 @@ def rows(p):
         print(f"          {what}: {got}", flush=True)
         if len(got) < 2 or max(got.values()) - min(got.values()) > 1 or min(got.values()) < 33:
             wrong.append(f"{what}: {got}")
-    p.press("Main menu")
+    p.press("=Menu")
     f = p.until(lambda f: f.find("Kubernetes") and f, "the menu")
     tall("the main menu", f, ("Search all chats", "Full-width text", "Kubernetes", "Docker", "Inbox"))
     p.key("back")

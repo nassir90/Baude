@@ -134,7 +134,7 @@ priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
         m.item(words.transcript_search.title(), msg(at, .Key(.Transcripts)))
         m.line()
     }
-    m.item(words.bot_memory.open_in_record(), msg(at, .Do(.Record)))
+    if !s.app.phone.here { m.item(words.bot_memory.open_in_record(), msg(at, .Do(.Record))) }
     m.item(words.window.copy_transcript(), msg(at, .Do(.Copy)))
     // (one that's in the archive is, whatever's picked)
     let kept = chat && archived(s, page.host, page.id)
@@ -181,6 +181,7 @@ pub fn host_views(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     // (a phone has one page at a time: from a chat, the chat's)
     if s.windows[s.window(at)].narrow() { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
     for (name, view) in [(words.window.kubernetes(), "kube"), (words.window.docker(), "docker"), (words.window.database_schemas(), "databases"), (words.multiplex.terminal_menu(), "terminal"), (words.bot_browser.title(), "browser")] {
+        if s.app.phone.here && view == "browser" { continue }
         // (Terminal's name is the ones there are, on no host in particular)
         let open = kit.Item<views.Msg> { label: name.clone(), split: true, search: words.subscriptions.search_hosts(), msg: .Some(msg(at, .Host(view.clone(), if view == "terminal" { "" } else { now.clone() }))) }
         // (one host: a caret that's dimmed)
@@ -207,6 +208,7 @@ pub fn usage_item(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
 priv fn chat_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     main_menu(s, at, mut m)
     m.main = false
+    if s.app.phone.here { return }
     let h = heading(s, at)
     if h.accounts > 0 || h.places > 1 { m.line() }
     if h.accounts > 0 { m.add(to(at, words.subscriptions.account(), h.account, "account", true)) }

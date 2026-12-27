@@ -24,6 +24,7 @@ pub enum Msg {
     Form(str, FormDo)
     /// The whole of that answer over the shell's box, or its first lines again.
     Whole
+    Drawer(f32, ui.DragKind)
     /// While what was asked from the shell is being done.
     Step
     /// The working dots go on.
@@ -104,6 +105,15 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Form(id, what) => form_on(mut s, at, id, move what, mut cmds)
         .Step => shell_step(mut s, at)
         .Dots => { s.areas.meta.dotting = false }
+        .Drawer(dy, kind) => {
+            if !in_shell(s, at) { return }
+            s.areas.meta.shell.pulled = if kind is .Move { std.num.max<f32>(0.0, -dy) } else { 0.0 }
+            s.touch(.Frame)
+            if kind is .End && (dy < -96.0 || dy > 96.0) {
+                views.frame.shut_shell(mut s, at)
+                if dy < 0.0 { s.show(at, views.Page.of(.Meta)) }
+            }
+        }
         .Whole => { s.areas.meta.shell.open = !s.areas.meta.shell.open; s.touch(.Frame) }
         .More => { s.areas.meta.all = true }
         .Trash(host, id) => views.sidebar.ask_trash(mut s, at, host, id)
@@ -288,6 +298,7 @@ pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len)
 
 /// The page came into sight, or went from it: read what it needs, or stop following it.
 pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    if page.what == "shell" { s.areas.meta.shell.pulled = 0.0 }
     let _ = (at.pane, page.id.len)
     make_ready(mut s)
     if here { let _ = s.app.meta_resume() } else { views.chat.left(mut s, at) }
@@ -296,7 +307,7 @@ pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
 /// The page was opened or pressed: its box has the keys.
 pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
     let _ = page.id.len
-    if !s.look.touch { s.focus(at.window, box_id(s, at)) }
+    if !s.look.touch || page.what == "shell" && s.app.phone.here { s.focus(at.window, box_id(s, at)) }
 }
 
 /// A key of the window's, offered first to the page with the keys. True if it's been taken.

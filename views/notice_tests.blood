@@ -1,0 +1,12 @@
+namespace views
+
+test "notices clear the current Update rule and safe foot by the same gap" {
+    for bottom in [0.0f32, 24.0, 280.0] {
+        assert notice_pad(760.0, bottom, .None, 0.0) == bottom + 24.0
+        for bar in [32.0f32, 36.0, 112.0] {
+            let rule = ui.Rect.new(0.0, 760.0 - bottom - bar, 340.0, 1.0)
+            assert notice_pad(760.0, bottom, .Some(rule), 0.0) == bottom + bar + 24.0
+        }
+    }
+    assert notice_pad(760.0, 24.0, .None, 170.0) == 178.0
+}

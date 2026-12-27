@@ -503,7 +503,7 @@ priv fn toasts(s: views.Model, at: views.At, w: Window, room: ui.Size, mut v: ui
     // (nothing under a notice is asleep: only its own button takes a press)
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
     let pill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0x35u8, 0x35u8, 0x35u8, 1.0)), radius: 18.0, fade_enter: true, fade_exit: true, shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
-    v.col("toasts", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .End, style: layer, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: std.num.max<f32>(24.0, w.foot + 8.0) } }) { mut v =>
+    v.col("toasts", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .End, style: layer, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: w.notice_pad } }) { mut v =>
         for t in w.toasts {
             let beside = if t.button != "" { 12.0 + 20.0 + l.wide(t.button, kit.TEXT) } else { 0.0 }
             v.row_ix(t.n, ui.Box { w: .Hug, h: .Hug, min_h: 36.0, gap: 12.0, align: .Center, style: pill, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>

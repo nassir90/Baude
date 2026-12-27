@@ -188,7 +188,7 @@ pub enum BackTo {
 
 pub fn Model.back_to(s: Model) -> BackTo {
     let w = s.windows[0]
-    if s.kit.open_now() != "" { return .Shut }
+    if s.kit.open_now() != "" || w.asking && s.app.phone.here { return .Shut }
     if w.over.len() > 0 {
         let o = w.over[w.over.len() - 1]
         if o.kind is .Full {

@@ -72,6 +72,7 @@ pub struct Window {
     pub carried: Option<Carried> = .None
     /// How far a message box reaches up from the window's foot: notices stand over it.
     foot: f32 = 0.0
+    notice_pad: f32 = 24.0
     /// What the box with the keys scrolls in, on a phone.
     risen: views.Risen = views.Risen {}
     /// What had the keys when another app came to the front.
@@ -220,8 +221,8 @@ fn Model.sight(s: Model, w: u64) -> Vec<(u32, Page)> {
     let narrow = win.narrow()
     if if narrow { win.at_home } else { win.left.shown } { out.push((0, s.listed())) }
     if if narrow { !win.at_home && (win.in_side || win.split()) } else { win.right.shown } { out.push((0, s.side_page(At { window: win.id }))) }
+    if win.asking && (!narrow || s.app.phone.here) { out.push((0, Page.of(.Meta, "shell"))) }
     if narrow && (win.at_home || win.at_side()) { return move out }
-    if win.asking && !narrow { out.push((0, Page.of(.Meta, "shell"))) }
     if win.front != 0 { out.push((win.front, win.page_at(win.front))); return move out }
     if narrow { out.push((win.active, win.page_at(win.active))); return move out }
     for n in win.tiled() { out.push((n, win.page_at(n))) }

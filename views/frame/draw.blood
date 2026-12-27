@@ -26,7 +26,8 @@ pub fn draw_window(s: Model, window: u32, mut v: ui.View<Msg>) {
     let room = ui.Size { w: full.w, h: full.h - views.feedback.bar_height(s, window) }
     let left = v.spring("left", if w.left.shown { 1.0 } else { 0.0 }, SLIDE)
     let right = v.spring("right", if w.right.shown { 1.0 } else { 0.0 }, SLIDE)
-    let p = w.places(s.look, room, s.edges, left, right, views.frame.pages_h(s))
+    let drawer = if w.narrow() && w.asking && s.app.phone.here { views.meta.shell_tall(s, at, room.w - s.edges.left - s.edges.right) } else { 0.0 }
+    let p = w.places(s.look, ui.Size { w: room.w, h: room.h - drawer }, s.edges, left, right, views.frame.pages_h(s))
     let l = s.look
     let ground = v.style(ui.Style { bg: if scene_seen(s, window) { .None } else { .Some(l.c.sidebar_bg_color) }, snap_children: true })
     v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
@@ -40,6 +41,12 @@ pub fn draw_window(s: Model, window: u32, mut v: ui.View<Msg>) {
         }
         if p.main.w > 0.0 { views.frame.main(s, at, p, mut v) }
         if p.right.w > 0.0 { views.frame.side(s, at, p, mut v) }
+        if drawer > 0.0 {
+            let line = ui.Rect.new(p.header.x, room.h - s.edges.bottom - drawer, p.header.w, drawer)
+            part(mut v, "shell", line) { mut v =>
+                v.col("page", ui.Box { w: .Fixed(line.w), h: .Fill }) { mut v => draw_page(s, at, Page.of(.Meta, "shell"), ui.Size { w: line.w, h: line.h }, mut v) }
+            }
+        }
         views.frame.header(s, at, p, mut v)
         if p.foot.h > 0.0 { views.frame.pages_row(s, at, p.foot, mut v) }
         if !p.narrow { views.frame.edges(s, at, p, mut v) } else if w.split() { views.frame.beside_edge(s, at, p, mut v) }

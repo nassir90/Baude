@@ -116,6 +116,9 @@ pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: 
         foot = std.num.max<f32>(room.h - over, 0.0)
         if over < 110.0 { foot = room.h - 110.0 }
     }
+    let rule = w.rect_of(place(At { window }, .Sidebar).child("side").child("update rule"))
+    let pad = notice_pad(room.h, s.edges.bottom, rule, foot)
+    if pad != s.windows[i].notice_pad { s.windows[i].notice_pad = pad; moved = s.windows[i].toasts.len() > 0 || moved }
     if foot != s.windows[i].foot { s.windows[i].foot = foot; moved = s.windows[i].toasts.len() > 0 || moved }
     moved = s.put_bare_away(i, w) || moved
     let tiled = s.windows[i].tiles.parts.len() > 0
@@ -168,3 +171,9 @@ priv fn Model.own_ground(s: Model, i: u64, id: ui.Id) -> bool {
     false
 }
 
+
+/// The Update rule moves with the whole bar, including progress and wrapped errors.
+fn notice_pad(height: f32, bottom: f32, rule: Option<ui.Rect>, composer: f32) -> f32 {
+    let base = if rule is .Some(r) { std.num.max<f32>(bottom, height - r.y) } else { bottom }
+    std.num.max<f32>(base + 24.0, composer + 8.0)
+}

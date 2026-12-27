@@ -164,6 +164,8 @@ test "crowded Inbox chat rows and grouped sources" {
             s.look.text = size
             let width = column(s, w, 24.0).1
             s.windows[0].room = ui.Size { w: width, h: 12000.0 }
+            let seat = s.seat(views.At { pane: 1 })
+            ready(mut s, seat, "search", "", search_w(s, w) - 2.0)
             let scene = ui.Scene.open<views.Msg>(4096, width, 12000.0)
             let sh = ui.FakeShell {}
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_crowd)
@@ -172,6 +174,21 @@ test "crowded Inbox chat rows and grouped sources" {
             let split = stack && rest_w(s) > width
             let picks = if split { top.child("hosts") } else if stack { top.child("rest") } else { top }
             let segments = if split { top.child("views") } else { picks.child("views") }
+            let entry = top.child("find").child("entry")
+            let .Some(field) = scene.rect_of(entry.child("ground")) else { assert false; return }
+            let .Some(edit) = scene.rect_of(entry.child("text")) else { assert false; return }
+            let e = s.seats[seat].inbox.boxes[0].e
+            let dy = (edit.y + e.corner().1 + s.look.line(kit.TEXT) / 2.0 - field.y - field.h / 2.0) * 3.15
+            if dy.abs() > 0.5 { errors.push("$w $size search ${dy}px") }
+            let frame = segments.child("frame")
+            let .Some(bar) = scene.rect_of(frame) else { assert false; return }
+            for (name, id) in [("bots", picks.child("bots")), ("hosts", picks.child("hosts")), ("asks", frame.child("asks")), ("pictures", frame.child("pictures"))] {
+                let .Some(label) = scene.rect_of(id.child("said")) else { assert false; return }
+                let .Some(row) = scene.rect_of(id) else { assert false; return }
+                let y = if split && (name == "bots" || name == "hosts") { row.y } else { bar.y }
+                let offset = (label.y + label.h / 2.0 - y - bar.h / 2.0) * 3.15
+                if offset.abs() > 0.5 { errors.push("$w $size $name ${offset}px") }
+            }
             let filters_: Vec<CheckBox> = []
             for (name, key) in [("search", top.child("find").child("entry")), ("bots", picks.child("bots")), ("hosts", picks.child("hosts")), ("asks", segments.child("press").child("asks")), ("pictures", segments.child("press").child("pictures"))] {
                 if scene.rect_of(key) is .Some(r) { filters_.push(CheckBox { name: name.clone(), r }); if r.h < 40.0 || r.w < 40.0 { errors.push("$w $size small $name") } }
@@ -245,4 +262,15 @@ test "crowded Inbox fits ten ordinary running chats above the navigation bar" {
     }
     assert seen >= 10
     assert views.sidebar.find_h(s.look) == 34.0
+}
+
+test "crowded Inbox phone menu follows waiting asks on both tabs" {
+    let s = views.Model.new(7, false)
+    for n in 0..3 {
+        s.areas.inbox.list.asks.push(client.AskRef { host: "shop", host_name: "Workshop", asker: "Station", bot: "", ask: wire.InboxAsk { id: "$n", session: "build", at: 120.0, status: if n == 0 { .Answered } else { .Waiting }, versions: [wire.InboxVersion { n: 1 }] } })
+        for tab in ["asks", "pictures"] {
+            s.app.prefs.set_word(.InboxView, tab)
+            assert many(s) == (n == 2)
+        }
+    }
 }

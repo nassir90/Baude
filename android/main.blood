@@ -49,6 +49,7 @@ struct App {
     /// The Bots as Java was last told of them, and the `App.listings` they were looked at in.
     bots: str = ""
     bots_at: u64 = 0
+    bot_photos: u64 = 0
     bots_new: bool = false
     /// What's to be done later (`act`): when, on `Model.step_ms`'s clock.
     later: Vec<(u64, views.Msg)> = []
@@ -534,13 +535,14 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if a == 10 { said(mut s, text[4..text.len()], std.bytes.load_u32_le(text, 0).to_u64()) }
             let _ = views.told(mut s.model, a.to_u32(), std.bytes.load_u32_le(text, 0), text[4..text.len()])
         }
-        if s.model.app.signed is .In { if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; if id != "" { s.model.open_from(views.FIRST, area, host, id) } } }
-        if s.model.app.signed is .In {
+        if s.model.inside() {
+            if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; if id != "" { s.model.open_from(views.FIRST, area, host, id) } }
             if s.given.clone() is .Some(g) { s.given = .None; s.sharing = true; s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) }
-            if s.bots_at != s.model.app.listings {
+            if s.bots_at != s.model.app.listings || s.bot_photos != s.model.areas.sidebar.photo_revision {
+                s.bot_photos = s.model.areas.sidebar.photo_revision
                 s.bots_at = s.model.app.listings
                 let now = s.model.bots_out()
-                if now != s.bots && now.len > 12 { s.bots = move now; s.bots_new = true }
+                if now != s.bots { s.bots = move now; s.bots_new = true }
             }
         }
         s.model.tell_outside()

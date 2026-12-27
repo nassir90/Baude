@@ -248,7 +248,7 @@ pub fn Model.woken(mut s: Model) -> bool {
 pub fn draw(s: Model, mut v: ui.View<Msg>) { draw_window(s, FIRST, mut v) }
 
 /// Signed in where that's asked for, so there's something to show.
-fn Model.inside(s: Model) -> bool { !(s.app.signed is .Checking | .Out | .Busy) || s.app.goes_apart() }
+pub fn Model.inside(s: Model) -> bool { !(s.app.signed is .Checking | .Out | .Busy) || s.app.goes_apart() }
 
 /// Whether the keys are a Mac's: boxes that are there already go by it too.
 pub fn Model.set_mac(mut s: Model, yes: bool) {

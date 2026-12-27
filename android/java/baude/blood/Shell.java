@@ -91,6 +91,7 @@ final class Shell {
     }
 
     void close() {
+        main.removeCallbacks(publishBots);
         browser.close(); sounds.close(); films.close(); web.shutdownNow(); fetching.shutdownNow(); work.shutdown(); frames.shutdown(); }
 
     private interface Job { JSONObject run() throws Exception; }
@@ -225,13 +226,27 @@ final class Shell {
         work.execute(() -> {
             try {
                 List<Uri> files = Bots.files(with);
-                wire.says("shared", hold(files).put("text", Bots.words(with, !files.isEmpty())).putOpt("to", Bots.to(with)));
+                wire.says("shared", hold(files).put("text", Bots.words(with, !files.isEmpty())).putOpt("to", Bots.to(in, with)));
             } catch (JSONException never) { }
         });
     }
 
+    private final Bots contacts = new Bots();
+    private volatile String sheet;
+    private final Runnable publishBots = this::publish;
+
     void bots(String all) {
-        work.execute(() -> { try { Bots.are(in, new JSONObject(all)); } catch (JSONException | RuntimeException e) { android.util.Log.w("baude", "shortcuts", e); } });
+        sheet = all;
+        if (!main.hasCallbacks(publishBots)) main.postDelayed(publishBots, 1500);
+    }
+
+    private void publish() {
+        if (work.isShutdown()) return;
+        work.execute(() -> {
+            try {
+                if (!contacts.publish(in, new JSONObject(sheet))) main.postDelayed(publishBots, 60000);
+            } catch (JSONException | RuntimeException e) { android.util.Log.w("baude", "shortcuts", e); }
+        });
     }
 
     private void pick(String tag, String data) {

@@ -62,6 +62,7 @@ pub struct State {
     kids: Map<str, str> = Map.new<str, str>()
     /// Bots' pictures by `photo_of`, the `App.listings` they were last looked for in, and when they're looked for again.
     photos: Map<str, Photo> = Map.new<str, Photo>()
+    pub photo_revision: u64 = 0
     photos_at: u64 = 0
     photos_due: u64 = 1
     /// Which folders of headings are there, how many are being looked for, the `App.listings` they were last looked for in, and

@@ -63,5 +63,5 @@ fn photo_here(mut s: views.Model, what: str, r: client.Reply) {
     // (looked at again: there may be more to ask for)
     s.areas.sidebar.photos_due = std.num.max<u64>(if came || r.op == "lost" { now } else { next }, 1)
     s.wake_at(s.areas.sidebar.photos_due)
-    if data != "" { s.kit.pictures.put_base64(key, data) }
+    if data != "" { s.kit.pictures.put_base64(key, data); s.areas.sidebar.photo_revision += 1 }
 }

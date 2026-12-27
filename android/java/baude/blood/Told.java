@@ -98,6 +98,12 @@ final class Told {
         Notification.Builder n = plain(title).setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body))
             .setContentIntent(pressed).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(plain(title).build());
+        if (open != null && o.optBoolean("bot")) {
+            String chat = open.getString("id");
+            android.app.Person me = new android.app.Person.Builder().setName(in.getTitle()).build();
+            n.setShortcutId(chat).setLocusId(new android.content.LocusId(chat))
+                .setStyle(new Notification.MessagingStyle(me).addMessage(body, System.currentTimeMillis(), Bots.person(chat, title)));
+        }
         Bitmap face = picture(o.optString("picture"));
         if (face != null) n.setLargeIcon(face);
         // (what it's about goes with it: the app may be gone by the time it's seen elsewhere)

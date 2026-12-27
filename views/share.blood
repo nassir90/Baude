@@ -37,26 +37,48 @@ pub fn Model.share_out(mut s: Model) -> bool {
     true
 }
 
-/// The Bots, the one something was last said to first, each with its picture or its letters' colours: `{"bots":[…]}`.
+/// The launcher takes the most recent contacts. Keep all ids so an older pinned Bot stays usable.
+@derive(std.Json)
+struct BotSheet {
+    bots: Vec<BotEntry> = []
+    ids: Vec<str> = []
+    hosts: Vec<str> = []
+    listed: Vec<str> = []
+    settled: bool = true
+    gone: str
+}
+
+@derive(std.Json)
+struct BotEntry {
+    host: str, id: str, name: str, letters: str, top: str, foot: str, ink: str, picture: str
+}
+
 pub fn Model.bots_out(s: Model) -> str {
+    let sheet = BotSheet { gone: words.sidebar.bot_gone() }
     let all: Vec<(f64, client.Item, str)> = []
     for h in s.app.hosts {
+        sheet.hosts.push(h.key.clone())
+        if h.listed { sheet.listed.push(h.key.clone()) }
+        if !(h.link is .Joined) { sheet.settled = false }
         for x in h.sessions {
-            if x.archived || x.draft { continue }
+            if x.archived { continue }
             let .Some(b) = x.bot else { continue }
-            if b.name.trim() == "" { continue }
-            let at = x.said ?? (x.updated ?? 0.0)
-            all.push((at, client.Item.of(h.key, x.id), b.name.clone()))
+            let name = if b.name.trim() == "" { words.sidebar.bot() } else { b.name.clone() }
+            all.push((x.said ?? (x.updated ?? 0.0), client.Item.of(h.key, x.id), move name))
         }
     }
     all.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
-    let out = "{\"bots\":["  // (untyped: from before the rule)
-    for i in 0..std.num.min<u64>(all.len(), SHEET) {
-        let (_, to, name) = all[i].clone()
+    for entry in all {
+        let to = entry.1
+        sheet.ids.push(to.id.clone())
+        if sheet.bots.len() >= SHEET || sheet.bots.any(|b| b.id == to.id) { continue }
+        let name = entry.2
         let (top, foot, ink) = kit.shades(s.look.c, kit.colour(name))
-        out.push("${if i > 0 { "," } else { "" }}{\"host\":${client.quoted(to.host)},\"id\":${client.quoted(to.id)},\"name\":${client.quoted(name)},\"letters\":${client.quoted(kit.initials(name))}")
-        out.push(",\"top\":\"${hex(top, 1.0)[0..6]}\",\"foot\":\"${hex(foot, 1.0)[0..6]}\",\"ink\":\"${hex(ink, 1.0)[0..6]}\",\"picture\":\"${s.picture_of(to.host, to.id)}\"}")
+        sheet.bots.push(BotEntry {
+            host: to.host.clone(), id: to.id.clone(), name: name.clone(), letters: kit.initials(name),
+            top: hex(top, 1.0)[0..6].clone(), foot: hex(foot, 1.0)[0..6].clone(),
+            ink: hex(ink, 1.0)[0..6].clone(), picture: s.picture_of(to.host, to.id)
+        })
     }
-    out.push("]}")
-    move out
+    std.json.encode<BotSheet>(sheet)
 }

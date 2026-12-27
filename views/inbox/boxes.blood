@@ -38,7 +38,8 @@ fn dress(l: look.Look, key: str, w: f32, on: Mode, corner: f32) -> kit.edit.Shap
     }
     let on = if key == "search" { look.mix(l.c.frame, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }
     let height = if key == "search" { filter_line(l) - 2.0 } else { ENTRY }
-    kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(std.f32.round((height - line) / 2.0), 2.0), least: height, most: height, ground: .Some(on) }
+    let pad = if key == "search" && l.touch { (views.sidebar.find_h(l) - line) / 2.0 } else { std.f32.round((height - line) / 2.0) }
+    kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(pad, 2.0), least: height, most: height, ground: .Some(on) }
 }
 
 fn rules_of(l: look.Look, key: str) -> kit.Rules {

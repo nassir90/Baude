@@ -49,7 +49,7 @@ pub fn UpdateNone.text(a: UpdateNone) -> str { std.json.encode<UpdateNone>(a) }
 
 /// A notification: what its button says, which chat it opens, and by which way that chat's host is reached.
 @derive(std.Json)
-struct Notice { pub id: str, pub title: str, pub body: str, pub way: str, pub open: UpOne, pub button: str }
+struct Notice { pub bot: bool = false, pub id: str, pub title: str, pub body: str, pub way: str, pub open: UpOne, pub button: str }
 fn Notice.text(n: Notice) -> str { std.json.encode<Notice>(n) }
 
 /// One taken back.

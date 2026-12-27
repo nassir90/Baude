@@ -40,6 +40,7 @@ final class Phone {
 
     JSONObject take(JSONObject asked) throws JSONException, java.io.IOException {
         switch (asked.getString("do")) {
+            case "used": in.getSystemService(android.content.pm.ShortcutManager.class).reportShortcutUsed(asked.getString("session")); break;
             case "read": read(); break;
             case "share":
                 if (!line.isEmpty()) {

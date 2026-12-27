@@ -416,7 +416,7 @@ fn filter(s: views.Model, at: views.At, what: str, said: str, tip: str, mut v: u
     let l = s.look
     let open = s.is_open(at, .Inbox, what)
     let box = v.style(ui.Style { radius: l.control(), caret_ink: kit.shape(.Pointer), hover_bg: .Some(ink(l, 0.06)), bg: if open { .Some(ink(l, 0.06)) } else { .None } })
-    v.row(what, ui.Box { w: .Fixed(pick_w(l, said)), h: .Fixed(filter_line(l)), gap: 4.0, align: .Center, style: box, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+    v.row(what, ui.Box { w: .Fixed(pick_w(l, said)), h: .Fixed(filter_line(l)), gap: 4.0, align: .Center, style: box, pad: ui.Insets { left: 6.0, right: 6.0, top: 0.0, bottom: filter_line(l) - views.sidebar.find_h(l) } }) { mut v =>
         kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l))
         kit.icon(l, mut v, "more", .PanDown, 14.0, kit.dim(l))
     }

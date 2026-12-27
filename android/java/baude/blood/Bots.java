@@ -30,32 +30,79 @@ final class Bots {
     private static final String CATEGORY = "baude.blood.BOT";
     private static final int ACROSS = 216;
 
-    /** {bots: [{host, id, name, picture?, top, foot, ink, letters}]}, the one last active first. */
-    static JSONObject are(Activity in, JSONObject what) throws JSONException {
+    private final java.util.Map<String, String> published = new java.util.HashMap<>();
+
+    static Person person(String id, String name) {
+        return new Person.Builder().setName(name).setKey(id).setBot(true).build();
+    }
+
+    private static Set<String> strings(JSONArray rows) throws JSONException {
+        Set<String> result = new HashSet<>();
+        for (int i = 0; i < rows.length(); i++) result.add(rows.getString(i));
+        return result;
+    }
+
+    /** Session ids survive a change of route. Keep offline contacts in the room left by live ones. */
+    boolean publish(Activity in, JSONObject what) throws JSONException {
         ShortcutManager all = in.getSystemService(ShortcutManager.class);
+        android.content.SharedPreferences routes = in.getSharedPreferences("shares", 0);
+        Set<String> hosts = strings(what.getJSONArray("hosts")), listed = strings(what.getJSONArray("listed"));
+        Set<String> ids = strings(what.getJSONArray("ids")), wanted = new HashSet<>();
         JSONArray bots = what.getJSONArray("bots");
-        List<ShortcutInfo> mine = new ArrayList<>();
-        Set<String> there = new HashSet<>();
-        for (int i = 0; i < bots.length() && i < all.getMaxShortcutCountPerActivity(); i++) {
-            JSONObject b = bots.getJSONObject(i);
-            String id = b.getString("host") + "/" + b.getString("id"), name = b.getString("name");
-            there.add(id);
-            Intent open = new Intent(in, MainActivity.class).setAction(Intent.ACTION_VIEW)
-                .putExtra(Told.OPEN, new JSONObject().put("host", b.getString("host")).put("id", b.getString("id")).toString());
-            mine.add(new ShortcutInfo.Builder(in, id).setShortLabel(name).setLongLabel(name).setIcon(Icon.createWithAdaptiveBitmap(icon(b)))
-                .setIntent(open).setPerson(new Person.Builder().setName(name).setKey(id).setBot(true).build())
-                .setLongLived(true).setCategories(Collections.singleton(CATEGORY)).setRank(i).build());
+        int limit = Math.max(1, all.getMaxShortcutCountPerActivity());
+        for (int i = 0; i < bots.length() && i < limit; i++) wanted.add(bots.getJSONObject(i).getString("id"));
+
+        List<ShortcutInfo> existing = new ArrayList<>(all.getDynamicShortcuts());
+        existing.sort(java.util.Comparator.comparingInt(ShortcutInfo::getRank));
+        Set<String> live = new HashSet<>(), disabled = new HashSet<>(), gone = new HashSet<>();
+        List<String> drop = new ArrayList<>();
+        int room = limit - wanted.size();
+        for (ShortcutInfo s : existing) {
+            String id = s.getId();
+            if (wanted.contains(id)) { live.add(id); continue; }
+            String host = routes.getString(id, "");
+            boolean missing = !hosts.contains(host) && !host.equals("phone");
+            boolean removed = missing && !host.startsWith("mesh:");
+            if (listed.contains(host) || removed || (missing && what.getBoolean("settled")) || room == 0) drop.add(id);
+            else room--;
+            if ((removed || listed.contains(host)) && !ids.contains(id)) gone.add(id);
         }
-        List<String> gone = new ArrayList<>(), back = new ArrayList<>();
+        published.keySet().retainAll(live);
         for (ShortcutInfo s : all.getPinnedShortcuts()) {
-            if (!there.contains(s.getId()) && s.isEnabled()) gone.add(s.getId());
-            if (there.contains(s.getId()) && !s.isEnabled()) back.add(s.getId());
+            String id = s.getId();
+            if (!s.isEnabled()) { disabled.add(id); continue; }
+            String host = routes.getString(id, "");
+            if (!ids.contains(id) && (listed.contains(host) || (!hosts.contains(host) && !host.equals("phone")
+                    && !host.startsWith("mesh:")))) gone.add(id);
         }
-        if (!back.isEmpty()) all.enableShortcuts(back);
-        all.setDynamicShortcuts(mine);
-        // (one on the home screen would open an empty chat)
-        if (!gone.isEmpty()) all.disableShortcuts(gone, "This Bot isn't there any more");
-        return new JSONObject();
+        if (!drop.isEmpty()) {
+            all.removeDynamicShortcuts(drop);
+            if (android.os.Build.VERSION.SDK_INT >= 30) all.removeLongLivedShortcuts(drop);
+        }
+        if (!gone.isEmpty()) all.disableShortcuts(new ArrayList<>(gone), what.getString("gone"));
+        android.content.SharedPreferences.Editor edit = routes.edit();
+        for (String id : gone) edit.remove(id);
+        List<ShortcutInfo> changed = new ArrayList<>();
+        for (int i = 0; i < wanted.size(); i++) {
+            JSONObject b = bots.getJSONObject(i);
+            String host = b.getString("host"), id = b.getString("id"), name = b.getString("name");
+            String signature = host + "\n" + name + "\n" + b.optString("picture");
+            if (signature.equals(published.get(id)) && !disabled.contains(id)) continue;
+            if (disabled.contains(id)) all.enableShortcuts(Collections.singletonList(id));
+            if (!host.equals(routes.getString(id, null))) edit.putString(id, host);
+            Intent open = new Intent(in, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                .putExtra(Told.OPEN, new JSONObject().put("host", host).put("id", id).toString());
+            ShortcutInfo info = new ShortcutInfo.Builder(in, id).setShortLabel(name).setLongLabel(name)
+                .setIcon(Icon.createWithAdaptiveBitmap(icon(b))).setIntent(open).setPerson(person(id, name))
+                .setLocusId(new android.content.LocusId(id)).setLongLived(true)
+                .setCategories(Collections.singleton(CATEGORY)).setRank(i).build();
+            if (android.os.Build.VERSION.SDK_INT >= 30) all.pushDynamicShortcut(info);
+            else changed.add(info);
+            published.put(id, signature);
+        }
+        edit.apply();
+        if (!changed.isEmpty() && !all.addDynamicShortcuts(changed)) { published.clear(); return false; }
+        return true;
     }
 
     /** Its picture filling what the launcher cuts it to, or its letters on its colours. */
@@ -114,9 +161,10 @@ final class Bots {
     }
 
     /** The Bot it was given to in the share sheet: {host, id}; none for Baude itself. */
-    static JSONObject to(Intent with) throws JSONException {
+    static JSONObject to(Activity in, Intent with) throws JSONException {
         String id = with.getStringExtra(Intent.EXTRA_SHORTCUT_ID);
-        int cut = id == null ? -1 : id.lastIndexOf('/');
-        return cut < 1 ? null : new JSONObject().put("host", id.substring(0, cut)).put("id", id.substring(cut + 1));
+        if (id == null) return null;
+        String host = in.getSharedPreferences("shares", 0).getString(id, null);
+        return host == null ? null : new JSONObject().put("host", host).put("id", id);
     }
 }

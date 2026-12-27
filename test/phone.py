@@ -6,6 +6,7 @@
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
     … ssh_edge --apk FILE    owner build: uncached list, 10,000 turns, table and silence on paced EDGE (five minutes connected)
+    … ssh_shortcuts    launcher conversations and direct share on an SSH-only installation
     … ssh_notifications    an SSH-only installation, Android 13 and later
     … sign_in chat_apk    install from a reply
     BAUDE_DAEMON=... python3 -I test/phone.py kotlin --apk FILE    Kotlin 0.1.247 on our daemon
@@ -1728,6 +1729,62 @@ def ssh_edge(p):
     finally:
         network("full", "none")
         p.sh(f"svc wifi {'enable' if wifi == '1' else 'disable'}; svc data {'disable' if data == '0' else 'enable'}")
+
+
+def ssh_shortcuts(p):
+    """Pixel Launcher on a fresh SSH phone. Open two different Bots, then share directly to the first."""
+    p.sh(f"pm clear {p.app}; pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
+    with _sshd(p) as (port, keys, fingerprint, server):
+        _by_ssh(p, port, keys, fingerprint, fresh=True)
+        p.see("Juniper", 50)
+        p.see("Willow", 50)
+        sid = p.rig.ids["juniper"]
+        dump = lambda: p.sh(f"dumpsys shortcut -p {p.app}")
+        _till(lambda: "shortLabel=Juniper" in dump(), "no SSH Bot shortcuts")
+        info = dump().split("ShortcutInfo {id=" + sid + ",")[-1].split("ShortcutInfo {")[0]
+        if not all(token in info for token in ("Dyn", "Liv", "baude.blood.MainActivity", "baude.blood.BOT", "persons=[android.app.Person", "LocusId", "bitmapPath=/")):
+            raise Wrong("missing conversation data: " + info[:1300])
+
+        w, h = map(int, re.findall(r"(\d+)x(\d+)", p.sh("wm size"))[-1])
+        def menu():
+            p.key("home")
+            p.sh(f"input swipe {w//2} {h*4//5} {w//2} {h//6} 350")
+            p.see("=Baude")
+            _held(p, "=Baude", "Juniper", "Willow")
+
+        def chat(name):
+            p.until(lambda f: f.find(name) and not f.find("New session") and any(c.role == "field" for c in f.controls), name + " chat", 25)
+
+        p.quit()
+        menu()
+        p.shot("phone-bot-menu.png")
+        p.press("Juniper")
+        chat("Juniper")
+        p.shot("phone-bot-cold.png")
+        menu()
+        p.press("Willow")
+        chat("Willow")
+        p.shot("phone-bot-warm.png")
+        target = f"--es android.intent.extra.shortcut.ID {sid} -n {p.app}/.MainActivity"
+        p.sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Across the water' {target}")
+        p.until(lambda f: f.find("Juniper") and _in_box(f, "Across the water"), "the share in Juniper's box")
+        p.shot("phone-bot-share.png")
+        import uuid
+        p.key("home")
+        time.sleep(1)
+        with contextlib.closing(p.rig.host("workshop")) as host:
+            host.ask("input", session=sid, msg={"type":"user", "uuid":str(uuid.uuid4()), "message":{"role":"user", "content":"WORK 3"}})
+            _till(lambda: sid in p.sh("dumpsys notification --noredact | grep shortcut="), "Bot notification had no matching shortcut id", 22)
+            p.sh("cmd statusbar expand-notifications")
+            time.sleep(1)
+            p.shot("phone-bot-note.png")
+            p.sh("cmd statusbar collapse")
+            p.sh(f"am start -W -n {p.app}/.MainActivity")
+            host.ask("bot", session=sid, bot={"name":"Maple"})
+            p.see("Maple", 25)
+            _till(lambda: "shortLabel=Maple" in dump(), "name change not published")
+            host.ask("archive", session=sid)
+            _till(lambda: not re.search(r"ShortcutInfo \{id=" + sid + r", flags=[^\n]+Dyn", dump()), "archived Bot still published")
 
 
 def ssh_notifications(p):
@@ -3525,6 +3582,10 @@ def main(argv):
             if want in (["ssh_edge"], ["put_away"], ["scroll_phone"]):
                 {"scroll_phone": scroll_phone, "ssh_edge": ssh_edge, "put_away": put_away}[want[0]](Phone(rig, serial, sign_in=False))
                 print(f"passed    {want[0]}")
+                return 0
+            if want == ["ssh_shortcuts"]:
+                ssh_shortcuts(Phone(rig, serial, sign_in=False))
+                print("passed    ssh_shortcuts")
                 return 0
             if want == ["ssh_notifications"]:
                 ssh_notifications(Phone(rig, serial, sign_in=False))

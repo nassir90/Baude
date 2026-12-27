@@ -203,6 +203,11 @@ pub fn App.send_to(mut a: App, host: str, chat: str, text: str, move files: Vec<
     a.outbox.sends.push(Outgoing { id: id.clone(), host: host.clone(), chat: chat.clone(), text: text.trim(), files: move files, now, behind, hearing, since: a.now })
     a.outbox.kept += 1
     a.said_by_you(host, chat, id)
+    if a.phone.here {
+        if a.session(host, chat) is .Some(row) && row.bot is .Some(_) {
+            a.call(.Dialogs, "phone", .Phone, PhoneAsk { does: "used", session: chat.clone() }.text())
+        }
+    }
     a.turn_told(host, chat)
     a.call_chat(host, chat, text)
     a.cut(host, chat)

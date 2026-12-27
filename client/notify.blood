@@ -90,7 +90,7 @@ pub fn App.tell_notices(mut a: App, open: Vec<Item>, looking: Vec<Item>, meta: s
         let title = if meta != "" && w.chat == meta { "Meta" } else if s.bot is .Some(b) { b.name.clone() } else { s.title.clone() }
         if title.trim() == "" { title = words.sidebar.new_session() }
         w.up = true
-        a.out.push(Out { kind: .Notify, data: Notice { id: notice_id(w.host, w.chat), title, body: one_line(body, NOTICE_CHARS), way: a.way_of(i), open: UpOne { host: w.host.clone(), id: w.chat.clone() }, button: words.common.open() }.text() })
+        a.out.push(Out { kind: .Notify, data: Notice { bot: s.bot is .Some(_), id: notice_id(w.host, w.chat), title, body: one_line(body, NOTICE_CHARS), way: a.way_of(i), open: UpOne { host: w.host.clone(), id: w.chat.clone() }, button: words.common.open() }.text() })
     }
     a.notices.watched = move watched
 }

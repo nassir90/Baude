@@ -147,7 +147,7 @@ pub struct Seat {
 
 fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Inbox(move m)) }
 
-pub fn many(s: views.Model) -> bool { s.areas.inbox.i.open is .None && !pictures_on(s) && s.areas.inbox.i.dismissable(s.areas.inbox.list).len() > 1 }
+pub fn many(s: views.Model) -> bool { s.areas.inbox.i.open is .None && s.areas.inbox.i.dismissable(s.areas.inbox.list).len() > 1 }
 
 /// How many asks and chats wait on the person: the left bar's count, the dock's badge.
 pub fn waiting(s: views.Model) -> u64 { s.areas.inbox.waiting }

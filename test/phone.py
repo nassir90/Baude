@@ -999,6 +999,28 @@ def web_picture(p):
         p.sh(f"rm -r {there}")
 
 
+def queued_buttons(p):
+    "A queued message's three buttons, long message or short, are as large as each other, evenly spaced, by its bubble and wholly on the screen; Edit puts it back"
+    p.go("Repaint the hands")
+    _send(p, "SLOW 900")
+    said = {"short": "oil the hinge", "long": "count every boat in the harbour before the tide turns and write down which of them has a lamp lit at the stern"}
+    names = ("Delete this queued", "Send now", "Edit: put this")
+    for text in said.values():
+        _send(p, text)
+    time.sleep(2)
+    for which, text in said.items():
+        row = p.until(lambda f: f.find(" ".join(text.split()[:2])), "the queued message")
+        p.press((p.wide - 45, row.rect.cy))     # (its row is as wide as the chat, its bubble at the right)
+        p.until(lambda f: all(f.find(n) for n in names), f"the {which} one's three buttons", 8)
+        time.sleep(0.5)
+        p.shot(f"phone-queued-{which}.png")
+        r = [p.now.find(n).rect for n in names]
+        if r[0].x < 4 or any(abs(b.w - r[0].w) > 0.6 or abs(b.cy - r[0].cy) > 0.6 or b.w < 34 for b in r) or abs((r[1].cx - r[0].cx) - (r[2].cx - r[1].cx)) > 0.6 or r[1].cx - r[0].cx < r[0].w - 0.6:
+            raise Wrong(f"the {which} one's buttons are at {[(b.x, b.cy, b.w, b.h) for b in r]}")
+    p.press(names[2])
+    p.until(lambda f: _in_box(f, said["long"]), "its words back in the box", 10)
+
+
 def drawer(p):
     "The wrench asks for the keyboard once. Moving the drawer leaves the list and chat alone, and Back dismisses it."
     for home in (True, False):
@@ -3420,7 +3442,7 @@ def accounts(p):
 PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])
+PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])
 PARTS.append(terminal_keys)
 
 

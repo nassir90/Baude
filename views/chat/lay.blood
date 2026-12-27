@@ -274,10 +274,17 @@ fn head(mut c: Cell, l: look.Look, left: f32, y: f32, wide: f32) -> f32 {
     h
 }
 
+/// From one of a message's round buttons to the next.
+fn round_step(l: look.Look) -> f32 { if l.touch { 36.0 } else { 26.0 } }
+
 /// A message in its bubble: the person's own, somebody else's, one on its way.
 fn bubble(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look, names: kit.text.Names) {
-    // UserTurn always reserves Revert's 24 and its gap, even while the button is hidden.
-    let room = if l.touch && c.kind is .Said && c.buttons.len() <= 1 { wide - 30.0 } else { wide * 0.86 }
+    // Its buttons have their room, even while they're hidden: a long one's would be off the left edge.
+    let step = round_step(l)
+    let shy = c.buttons.count(|b| b.shy)
+    let own = l.touch && shy <= 1 && c.kind is .Said | .Sending
+    let kept = 6.0 + (if own { 1 } else { shy }).to_f32() * step + (if c.kind is .Queued && c.many == 1 { 22.0 } else { 0.0 })
+    let room = if own { wide - kept } else { std.num.min<f32>(wide * 0.86, wide - kept) }
     let most = std.num.max<f32>(20.0, std.f32.floor(room) - BUBBLE * 2.0)
     let line = line_of(l)
     let small = line_of(l, NOTE)
@@ -354,10 +361,12 @@ fn bubble(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look, 
         }
     } else if c.buttons.len() > 0 {
         let n = c.buttons.len()
-        beside -= n.to_f32() * 26.0 - 2.0
+        let side = if l.touch { step } else { 24.0 }
+        beside -= n.to_f32() * step - (step - side)
         for k in 0..n {
             let b = c.buttons[k].clone()
-            b.at = ui.Rect.new(beside + k.to_f32() * 26.0, mid - 12.0, 24.0, 24.0)
+            b.at = ui.Rect.new(beside + k.to_f32() * step, mid - side / 2.0, side, side)
+            b.radius = side / 2.0
             c.bits.push(move b)
         }
     }

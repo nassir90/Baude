@@ -316,7 +316,9 @@ fn small_button(l: look.Look, words: str, act: Act, tip: str = "") -> Bit {
 
 /// One of the round buttons beside a message.
 fn round_button(l: look.Look, icon: look.Icon, tip: str, act: Act) -> Bit {
-    Bit { what: .Button, at: ui.Rect.zero(), text: icon.glyph(), face: look.ICONS, size: 12.0, color: ink(l, 0.6), hover: tint(l, 0.08), radius: 12.0, act, tip: tip.clone(), shy: true }
+    // The arrows fill their square; the cross and the arrow up, two thirds of it.
+    let size: f32 = (if l.touch { 22.0 } else { 15.0 }) * (if icon is .ViewRefresh { 0.7 } else { 1.0 })
+    Bit { what: .Button, at: ui.Rect.zero(), text: icon.glyph(), face: look.ICONS, size, color: ink(l, 0.6), hover: tint(l, 0.08), radius: 12.0, act, tip: tip.clone(), shy: true }
 }
 
 fn up_button(l: look.Look, tip: str) -> Bit { round_button(l, .LucideArrowUp, tip, .SendNow) }

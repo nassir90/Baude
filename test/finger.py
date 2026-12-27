@@ -13,6 +13,11 @@ class Trial {
     static class MotionEvent {
         static final int ACTION_DOWN=0, ACTION_MOVE=2, ACTION_UP=1, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5;
         int action; float x,y;
+        float[] history={};
+        int getHistorySize(){return history.length;}
+        long getHistoricalEventTime(int i){return time-(history.length-i)*10;}
+        float getHistoricalX(int i){return 0;}
+        float getHistoricalY(int i){return history[i];}
         long time; long getEventTime(){return time;}
         float getX(){return x;}
         float getY(){return y;}
@@ -26,15 +31,6 @@ class Trial {
         int getScaledMinimumFlingVelocity(){return 131;}
         int getScaledMaximumFlingVelocity(){return 21000;}
     }
-    static class VelocityTracker {
-        static int count; static float v;
-        static VelocityTracker obtain(){return new VelocityTracker();}
-        void addMovement(MotionEvent e){count++;}
-        void computeCurrentVelocity(int units,int max){}
-        float getXVelocity(){return 0;}
-        float getYVelocity(){return v;}
-        void recycle(){}
-    }
     static class Handler {
         int holds;
         void postDelayed(Object o,int d){holds++;}
@@ -45,7 +41,8 @@ class Trial {
     Ahead ahead=new Ahead();
     Trial hints=this,scroll=this,fling=this,editor=this,box=this;
     ViewConfiguration config=new ViewConfiguration();
-    VelocityTracker velocity;
+    final FingerVelocity velocity=new FingerVelocity();
+    boolean tracking;
     boolean scrolling,scrubbing,moved,dragging,holding,picking,inBox,capture,finished;
     float x,y,fromX,fromY,density=3.15f,span;
     int across;
@@ -64,7 +61,11 @@ class Trial {
     void move(long t,float dy,float dx){}
     boolean unseen(){return false;}
     boolean contains(int a,int b){return false;}
-    void send(int kind,int mods,int a,int b,long t,Object data){
+    void send(int kind,int mods,int a,int b,long t,byte[] data){
+        dispatch(worker,kind,mods,a,b,t,data);
+    }
+    int deliver(Handler owner,int kind,int mods,int a,int b,long t,byte[] data,boolean schedule){
+        if(!schedule) assert kind==SCROLL && (mods>>16==BEGAN || mods>>16==CHANGED);
         if(kind==UP) clicks++;
         if(kind==DOWN) scrubbing=capture;
         if(kind==SCROLL){
@@ -77,6 +78,7 @@ class Trial {
                 case CANCELLED:cancels++;break;
             }
         }
+        return 0;
     }
     void post(Runnable r){}
     void raise(){} void requestFrame(){}
@@ -99,17 +101,26 @@ class Trial {
             t.touch(2,21*dir);
             assert t.started==0;
             t.touch(2,24*dir);
+            t.flushDrag(t.worker);
             assert t.started==1 && t.travel==t.dp(3*dir) && t.stamp==3000000;
             for(int i=1;i<=200;i++) t.touch(2,(24+i)*dir);
-            
-            assert t.travel==t.dp(203*dir) && t.changes==200 && t.stamp==203000000;
+            t.flushDrag(t.worker);
+            t.flushDrag(t.worker);
+            assert t.travel==t.dp(203*dir) && t.changes==1 && t.stamp==203000000;
             t.touch(2,21*dir);t.touch(1,21*dir);
             assert t.travel==0 && t.ends==1;
         }
-        t=new Trial();t.finished=true;
-        t.touch(0,0); t.touch(2,18,24);t.touch(2,30,40);t.touch(2,18,24);t.touch(1,18,24);
-        assert t.started==1 && t.changes==2 && t.stamp==4000000;
-        assert t.across==t.dp(5.4f) && t.travel==t.dp(7.2f);
+        for(int dir:new int[]{1,-1}){
+            t=new Trial();t.finished=true;
+            t.touch(0,0); t.touch(2,16,dir*18);
+            assert !t.scrolling;
+            t.touch(2,18,dir*24); t.touch(2,30,dir*40); t.touch(2,18,dir*24); t.touch(1,18,dir*24);
+            assert t.started==1 && t.changes==0 && t.stamp==5000000;
+            assert t.across==0 && t.travel==t.dp(3*dir);
+            t=new Trial();t.finished=true;
+            t.touch(0,0); t.touch(2,dir*24,18); t.touch(1,dir*24,18);
+            assert t.across==t.dp(dir*7.2f) && t.travel==t.dp(5.4f);
+        }
 
         t=new Trial();
         t.touch(0,0);
@@ -123,21 +134,58 @@ class Trial {
         t=new Trial(); t.capture=true; t.touch(0,0);t.touch(2,36);t.touch(1,36);
         assert t.clicks==1 && t.started==0;
         t=new Trial(); t.finished=true;
-        VelocityTracker.count=0;
         t.touch(0,0);t.touch(2,25);t.touch(2,29);t.touch(2,36);t.touch(3,36);
-        assert t.travel==t.dp(15) && t.started==1 && t.cancels==1 && t.changes==2;
-        assert VelocityTracker.count==5;
-        for(float speed:new float[]{0,1,-1,2,-2,100,-100,132,4000}){
+        assert t.travel==t.dp(15) && t.started==1 && t.cancels==1 && t.changes==0;
+        assert !t.tracking && t.dragPhase==0;
+        t=new Trial(); t.finished=true;
+        t.touch(0,0); t.touch(2,25); t.touch(2,28);
+        assert t.started==0;
+        t.send(BLUR,0,0,0,4000000,null);
+        assert t.started==1 && t.travel==t.dp(28)-t.dp(21) && t.stamp==3000000;
+        t.touch(2,36); t.touch(1,36);
+        assert t.changes==1 && t.ends==1 && t.travel==t.dp(15);
+        for(float speed:new float[]{0,.9f,-.9f,1.1f,-1.1f,2,-2,100,-100,132,4000}){
             t=new Trial(); t.finished=true;
-            VelocityTracker.v=speed;
-            t.touch(0,0); t.touch(2,36); t.touch(1,36);
+            t.touch(0,0);
+            t.clock=199; t.touch(2,32);
+            t.clock=219; t.touch(2,32+speed*.02f);
+            t.clock=239; t.touch(2,32+speed*.04f);
+            t.clock=244; t.touch(1,500);
             assert t.finished==(Math.abs(speed)<=1);
+            assert Math.abs(t.velocity.vy-speed)<.01f;
         }
+        // Exactly three useful points, two batched. Neither the pre-slop
+        // move nor the position on release may influence the estimate.
+        for(int rest:new int[]{40,41}){
+            t=new Trial(); t.finished=true;
+            t.touch(0,0);
+            t.clock=99; t.touch(2,5);
+            MotionEvent e=new MotionEvent();
+            e.time=130; e.action=2; e.history=new float[]{30,40}; e.y=50;
+            t.handleTouch(e,null);
+            t.clock=129+rest; t.touch(1,700);
+            assert t.velocity.vy==(rest==40?1000:0);
+        }
+        FingerVelocity v=new FingerVelocity();
+        v.start(0,0,0); v.add(10,-300,400); v.add(20,-600,800);
+        v.finish(21,21000);
+        assert v.vx==-21000 && v.vy==21000;
+        v.add(61,1,1); v.finish(61,21000);
+        assert v.vx==0 && v.vy==0;
+        v.start(0,0,0);
+        for(int i=1;i<=30;i++) v.add(i,i,i*i);
+        v.finish(30,100000);
+        assert v.vx==1000 && v.vy==60000;
+        v.start(0,0,0); v.add(1,1,1); v.add(1,1,1); v.finish(1,21000);
+        assert v.vx==0 && v.vy==0;
     }
 }
 """
+java += (top/"android/java/org/bloodlang/ui/FingerVelocity.java").read_text().split("package org.bloodlang.ui;",1)[1]
 dp = next(line for line in src.splitlines() if "private int dp(float" in line)
-methods = section("private void cancelTouch(", "private void advanceFling(")
+methods = section("private int dragPhase", "private final FingerVelocity velocity")
+methods += section("private int dispatch(", "private int deliver(")
+methods += section("private void cancelTouch(", "private void advanceFling(")
 methods += section("private void handleTouch(", "@Override public boolean onHoverEvent")
 java = java.replace("DP", dp).replace("METHODS", methods)
 with tempfile.TemporaryDirectory() as d:

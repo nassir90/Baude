@@ -3,7 +3,6 @@
 namespace kit
 
 const BAR_STAYS: u64 = 2000000000
-const BAR_FADES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.0, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.0, bounce: 0.0 } }
 const BAR_LEAST: f32 = 48.0
 /// How wide an old bar is.
 const RAIL: f32 = 16.0
@@ -88,6 +87,7 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
         b.over = in_overlay(scene, ix.to_u64())
     }
     b.at = scene.scroll_of(b.id)
+    if b.until > 0 && b.at != was.at { b.until = now + BAR_STAYS }
     let (top, long) = b.thumb()
     let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
     b.near = scene.eph.pointer is .Hovers && b.until > 0 && x >= b.view.x + b.view.w - 16.0 && x < b.view.x + b.view.w && y >= top && y < top + long
@@ -109,7 +109,10 @@ pub fn State.bar_slide<Msg>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
     let (_, long) = k.bar.thumb()
     let same = k.bar.rode_tall == k.bar.view.h && k.bar.rode_long == long
     if same && got != k.bar.rode && !k.bar.held { let _ = scene.eph.scroll_by(k.bar.id, got - k.bar.rode, k.bar.most, now) }
-    k.bar.at = scene.scroll_of(k.bar.id)
+    let at = scene.scroll_of(k.bar.id)
+    // (while its area goes on moving it stays, whoever moves it)
+    if at != k.bar.at { k.bar.until = now + BAR_STAYS }
+    k.bar.at = at
     let (top, _) = k.bar.thumb()
     let room = k.bar.view.h * RIDE_ROOM
     let to = room - (top - k.bar.view.y)
@@ -184,16 +187,14 @@ pub fn bar<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, over: bool) 
     if k.classic { rails(l, k, mut v, over); return }
     let b = k.bar
     if b.over != over { return }
-    let mine = b.window == v.window && b.id != ui.NO_KEY
-    let to: f32 = if mine && b.until > 0 { 1.0 } else { 0.0 }
-    let a = if l.still { to } else { v.spring("kit-bar", to, BAR_FADES) }
-    if !mine || a < 0.01 || b.most < 0.5 { return }
+    // (there or not: gone, the library fades what was drawn of it by itself, and nothing's made again for that)
+    if b.window != v.window || b.id == ui.NO_KEY || b.until == 0 || b.most < 0.5 { return }
     let (_, long) = b.thumb()
     let bold = b.near || b.held
     let wide: f32 = if bold { 8.0 } else { 6.0 }
     let grey = if l.dark { 0x525252 } else { 0xa3a3a3 }
-    let above = v.style(ui.Style { overlay: true, blocks_input: false })
-    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(grey, (if bold { 1.0 } else { 0.9 }) * a)), radius: wide / 2.0 })
+    let above = v.style(ui.Style { overlay: true, blocks_input: false, fade_exit: !l.still })
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(grey, if bold { 1.0 } else { 0.9 })), radius: wide / 2.0, fade_exit: !l.still })
     let hold = v.style(ui.Style { caret_ink: shape(.Default) })
     let x = b.view.x + b.view.w - 16.0
     // The thumb's in something that scrolls, as long as its area is tall: `bar_slide` scrolls it to where the thumb's to be.

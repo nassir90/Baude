@@ -14,7 +14,6 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
@@ -584,6 +583,12 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private int dispatch(Handler owner, int kind, int mods, int a, int b, long ns, byte[] bytes) {
+        // Preserve the order of native input, even on UP or a change of focus.
+        flushDrag(owner);
+        return deliver(owner, kind, mods, a, b, ns, bytes, true);
+    }
+
+    private int deliver(Handler owner, int kind, int mods, int a, int b, long ns, byte[] bytes, boolean schedule) {
         scroll.eventStart();
         int flags = event(token, kind, mods, a, b, ns, bytes, null, reduced);
         carry();
@@ -593,7 +598,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             dragging = (flags & DRAGGING) != 0;
             scrubbing = (flags & CAPTURE) != 0;
         }
-        if ((flags & FRAME) != 0) post(() -> {
+        if (schedule && (flags & FRAME) != 0) post(() -> {
             if (worker == owner) requestFrame();
         });
         scroll.eventEnd();
@@ -633,7 +638,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             @Override void readOlder(long id) { parseOlder(id); }
             @Override void discard(long id) { discardLine(id); }
             @Override boolean moving() {
-                return worker == owner && visible && ready && (fingerDown || velocity != null || !fling.isFinished());
+                return worker == owner && visible && ready && (fingerDown || tracking || !fling.isFinished());
             }
             @Override void request() {
                 main.post(() -> {
@@ -773,6 +778,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         Handler owner = worker;
         owner.post(() -> {
             hints.refresh(scroll.period());
+            flushDrag(owner);
             long start = scroll.begin(ns, !fling.isFinished());
             if (visible && ready) advanceFling(owner, ns);
             boolean moving = !fling.isFinished();
@@ -797,7 +803,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             byte[] tree = reader.enabled && visible && ready ? readerState(token) : null;
             byte[] state = (flags & 2) != 0 ? editorState(token) : null;
             android.graphics.Typeface font = state == null ? null : typeface(token, state[68] & 255);
-            endFrame(start, velocity == null && !moving);
+            endFrame(start, !tracking && !moving);
             post(() -> {
                 if (worker != owner) return;
                 if (visible && ready && surfaceLive == live) {
@@ -880,7 +886,20 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if (done) hints.stop();
     }
 
-    private VelocityTracker velocity;
+    // Worker only. Sum deltas between rounded endpoints, retaining the first
+    // phase and last sample time. onTouchEvent already requested the frame.
+    private int dragPhase, dragX, dragY;
+    private long dragTime;
+
+    private void flushDrag(Handler owner) {
+        if (dragPhase == 0) return;
+        int phase = dragPhase, dx = dragX, dy = dragY;
+        dragPhase = dragX = dragY = 0;
+        deliver(owner, SCROLL, PRECISE | phase << 16, dx, dy, dragTime, null, false);
+    }
+
+    private final FingerVelocity velocity = new FingerVelocity();
+    private boolean tracking;
 
     private final SurfaceView canvas;
     /** What's drawn, for a picture of it. */
@@ -902,17 +921,17 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private void cancelTouch(long ns) {
         ahead.cancel();
+        flushDrag(worker);
         hints.stop();
         scroll.finish();
         if (!fling.isFinished()) {
             fling.cancel();
             send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
         }
-        if (velocity != null) {
+        if (tracking) {
             if (scrolling) send(SCROLL, PRECISE | CANCELLED << 16, 0, 0, ns, null);
             else send(BLUR, 0, 0, 0, ns, null);
-            velocity.recycle();
-            velocity = null;
+            tracking = false;
         }
         span = 0;
         dragging = scrolling = scrubbing = holding = moved = false;
@@ -1012,7 +1031,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if (owner != null) post(() -> owner.post(() -> { if (worker == owner && downAt == of) hold(); }));
     }
     private void hold() {
-        if (velocity == null || scrolling) return;
+        if (!tracking || scrolling) return;
         long ns = System.nanoTime();
         int px = dp(x), py = dp(y);
         if (!inBox) {
@@ -1117,7 +1136,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             downAt = e.getEventTime();
             fromX = x;
             fromY = y;
-            velocity = VelocityTracker.obtain();
+            tracking = true;
+            velocity.start(downAt, x, y);
             send(DOWN, 0, dp(x), dp(y), ns, null);
             // In a drawn box a drag scrolls, and a long press takes a word: letting go of it opens the menu.
             inBox = editor.unseen() && editor.box.contains(Math.round(x), Math.round(y));
@@ -1135,8 +1155,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             pinch(e, ns);
             return;
         }
-        if (velocity == null) return;
-        velocity.addMovement(e);
+        if (!tracking) return;
         if (action == MotionEvent.ACTION_CANCEL) cancelTouch(ns);
         else if (holding) {
             boolean up = action == MotionEvent.ACTION_UP;
@@ -1145,29 +1164,42 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             int px = dp(moved ? e.getX() : x), py = dp(moved ? e.getY() : y);
             if (up) {
                 send(UP, RIGHT, px, py, ns, null);
-                velocity.recycle();
-                velocity = null;
+                tracking = false;
                 holding = moved = false;
             } else if (moved) send(MOVE, 0, px, py, ns, null);
         } else if (action == MotionEvent.ACTION_MOVE) {
             float dx = e.getX() - x, dy = e.getY() - y;
             if (!scrolling && !scrubbing) {
-                if (Math.hypot(dx, dy) <= config.getScaledTouchSlop()) return;
-                scrubbing = dragging && Math.abs(dx) >= Math.abs(dy);
+                boolean vertical = Math.abs(dy) > Math.abs(dx);
+                int slop = config.getScaledTouchSlop();
+                double distance = vertical ? Math.abs(dy) : Math.hypot(dx, dy);
+                if (distance <= slop) return;
+                scrubbing = dragging && !vertical;
                 if (dragging && !scrubbing) send(BLUR, 0, 0, 0, ns, null);
+                if (vertical) {
+                    // The native swipe recognizer takes its direction from BEGAN.
+                    // Pass only the vertical excess so it cannot start a side swipe.
+                    x = e.getX();
+                    y += Math.copySign((float)slop, dy);
+                } else {
+                    double fraction = slop / distance;
+                    x += dx * fraction;
+                    y += dy * fraction;
+                }
             }
             if (scrubbing) {
                 send(MOVE, 0, dp(e.getX()), dp(e.getY()), ns, null);
             } else {
-                // Only travel beyond the threshold belongs to the page. Absolute
-                // positions keep fractional pixels across slow moves and reversals.
-                if (!scrolling) {
-                    double fraction = config.getScaledTouchSlop() / Math.hypot(dx, dy);
-                    x += dx * fraction;
-                    y += dy * fraction;
+                // Keep DOWN and the full history from the slop-crossing MOVE.
+                for (int i = 0; i < e.getHistorySize(); i++) {
+                    velocity.add(e.getHistoricalEventTime(i), e.getHistoricalX(i), e.getHistoricalY(i));
                 }
-                send(SCROLL, PRECISE | (scrolling ? CHANGED : BEGAN) << 16,
-                        dp(e.getX()) - dp(x), dp(e.getY()) - dp(y), ns, null);
+                velocity.add(e.getEventTime(), e.getX(), e.getY());
+                // Absolute positions keep fractional pixels across slow moves and reversals.
+                if (dragPhase == 0) dragPhase = scrolling ? CHANGED : BEGAN;
+                dragX += dp(e.getX()) - dp(x);
+                dragY += dp(e.getY()) - dp(y);
+                dragTime = ns;
                 scroll.move(ns, e.getY() - fromY, e.getX() - fromX);
                 scrolling = true;
                 x = e.getX();
@@ -1176,8 +1208,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         } else if (action == MotionEvent.ACTION_UP) {
             if (scrolling) {
                 send(SCROLL, PRECISE | ENDED << 16, 0, 0, ns, null);
-                velocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());
-                float vx = velocity.getXVelocity(), vy = velocity.getYVelocity();
+                velocity.finish(e.getEventTime(), config.getScaledMaximumFlingVelocity());
+                float vx = velocity.vx, vy = velocity.vy;
                 flick(e, (int)vx, (int)vy, ns);
                 // A gentle scroll can decay without qualifying as a sideways command.
                 if (Math.max(Math.abs(vx), Math.abs(vy)) > 1) {
@@ -1200,8 +1232,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 send(UP, 1 << 16, dp(e.getX()), dp(e.getY()), ns, null);
                 picking = false;
             }
-            velocity.recycle();
-            velocity = null;
+            tracking = false;
         }
     }
 

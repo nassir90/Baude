@@ -19,6 +19,8 @@ struct App {
     /// waits for the time after it. `put_off`: for how many frames running.
     owed: bool = false
     put_off: u32 = 0
+    /// When the making that's owed was first put off, by the clock of frames: 0 when none is.
+    owed_at: u64 = 0
     /// The library's count of scrolls as of the last step: another by the next tick, and something of its own was scrolled.
     rolled: u64 = 0
     /// For the bench: how long the making after the last frame took.
@@ -76,6 +78,8 @@ const KEY_BACK: i32 = 4
 /// again there and not shown, so the next frames only move what's made.
 const EV_AHEAD: u32 = 267
 const REQ_AHEAD: u32 = 64
+/// How long what's asked for while something's scrolled may wait for room after a frame, before it's made in one: nanoseconds.
+const PUT_OFF: u64 = 250000000
 
 extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
 extern service Chance { fn draw() -> u32 = "arc4random"; }
@@ -381,6 +385,7 @@ priv fn ahead(mut s: App, handle: u64, now_ns: u64) needs { ui.WindowHost } {
     let since = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
     s.owed = false
     s.put_off = 0
+    s.owed_at = 0
     let _ = views.ready(mut s.model, views.FIRST, now_ns)
     let _ = views.ahead(mut s.model, views.FIRST)
     s.surface.inner.window.invalidate()
@@ -424,7 +429,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
     if kind == EV_AHEAD { ahead(mut s, handle, now_ns); return 0 }
     if kind == ui.engine.EV_DOWN { s.travel = kit.page.Travel {}; s.model.pressed_ms = s.model.step_ms; s.down = true }
-    else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_SCROLL) { s.down = false; s.surface.inner.window.invalidate() }
+    // (the finger's off or has begun to scroll: a frame follows, in which the box is seen to again; one that scrolls is only painted)
+    else if s.down && kind == ui.engine.EV_SCROLL { s.down = false; s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
+    else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR) { s.down = false; s.surface.inner.window.invalidate() }
     if kind == ui.android.EV_EXTERNAL {
         if a == 113 {
             s.model.app.scroll_report(std.text.from_utf8_lossy(text))
@@ -542,16 +549,18 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { must = true }
             if started != 0 { upload += std.perf.now_ns() - since }
         }
-        // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), twice running at most.
-        if !must && waiting && scrolled && s.put_off < 2 {
+        // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), or for a frame once it has waited `PUT_OFF`.
+        if !must && waiting && scrolled && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF) {
             s.surface.inner.window.pending = .Paint
             s.owed = true
             s.put_off += 1
+            if s.owed_at == 0 { s.owed_at = now_ns }
         } else {
             if waiting { let _ = views.ahead(mut s.model, views.FIRST) }
             if must || waiting { s.surface.inner.window.invalidate() }
             s.owed = false
             s.put_off = 0
+            s.owed_at = 0
         }
         let recording = Scroll.mark(0)
         let passes = 1u32

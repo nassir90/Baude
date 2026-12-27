@@ -112,7 +112,8 @@ with tempfile.TemporaryDirectory() as d:
         result = suite('list','record')
         assert 'duplicate' in result and str(other) in result and str(existing) in result
         shutil.rmtree(other)
-        suite('list','record')
+        (home/'.local/share/baude-blood/record-blood/managed').unlink()
+        assert 'record-blood 1.0' in suite('list','record')
     for bad in ['sig','size','sha']:
         publish('1.1',bad)
         suite('update','record',fail=True)

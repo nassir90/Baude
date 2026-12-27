@@ -6,7 +6,7 @@ namespace daemon
 pub fn part_of(op: Op) -> Part {
     match op {
         .Access | .AccessExplain | .AccessSet | .HealthSeen | .Hello | .OperatorPicture | .OperatorSet | .Ping | .PresenceSet |
-            .Quit | .Restart | .RestartStatus | .Subscribe | .Update => .Core
+            .Quit | .Restart | .RestartStatus | .Subscribe | .Suite | .Update => .Core
         .AgentPolicySet | .AgentProfiles | .AlwaysAllow | .Archive | .Attach | .AttachFile | .ChatSize | .Circumvent | .Delete | .Detach |
             .DraftSave | .Held | .Input | .Nest | .Peek | .Persist | .Queue | .Rename | .ResumeCancel | .Rotate |
             .SearchChats | .Seen | .Senders | .SetCwd | .Start | .Stop | .Subagents | .Transcript | .TrustFolder | .Unarchive |
@@ -127,7 +127,7 @@ pub fn needs(op: Op, m: Message) -> Option<Vec<Need>> {
         .AgentProfiles => host(if has(m, "set") || has(m, "remove") { .HostWrite } else { .BaudeRead })
 
         // The host itself
-        .Activate | .Deactivate | .Link | .Unlink | .Quit | .Restart | .Update | .Feedback | .HealthSeen | .UsageAlertDismiss | .TelemetrySet |
+        .Activate | .Deactivate | .Link | .Unlink | .Quit | .Restart | .Suite | .Update | .Feedback | .HealthSeen | .UsageAlertDismiss | .TelemetrySet |
         .ThemeSave | .ThemeRemove => host(.HostWrite)
         // (telemetry from somebody below Host Write is answered as kept, and isn't: its part's)
         .RestartStatus | .Deps | .Themes | .ThemeFile | .Telemetry => host(.BaudeRead)

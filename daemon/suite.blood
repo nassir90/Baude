@@ -35,7 +35,7 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
         "Linux x86_64" => "x86_64-unknown-linux-gnu"
         _ => fail CliError { why: "unsupported suite target" }
     }
-    let _ = suite_run(["/bin/sh", "-ec", SUITE_INSPECT, "suite", bins()])?
+    let _ = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_INSPECT", "suite", bins(), op.clone(), std.text.join(parts, " ")])?
     let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
     let key = std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY
     let body = ""
@@ -52,10 +52,21 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
             url = client.beside(feed, r.file)
             if !r.signed_by(id, target, key) || url == "" { fail CliError { why: "invalid signed package for $id" } }
         }
-        let out = suite_run(["/bin/sh", "-ec", SUITE_SH, "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
+        let out = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
         print(trimmed(out))
     }
 }
+
+/// A checkout bundle can have an empty release and the generic display version.
+/// An unknown version is replaceable only when the signature verifies.
+const MAC_VERSION: str = r##"
+mac_version() {
+    plist=$1/Contents/Info.plist
+    release=$(/usr/bin/plutil -extract BaudeRelease raw -o - "$plist" 2>/dev/null || :)
+    case $release in ''|*[!0-9.]*) release=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null || :);; esac
+    case $release in ''|0.1|*[!0-9.]*) echo unknown;; *) echo "$release";; esac
+}
+"##
 
 /// Check every destination before even the first part writes a launcher. A glob that
 /// returns no names can't distinguish an empty Applications from a denied listing.
@@ -63,7 +74,7 @@ const SUITE_INSPECT: str = r##"
 inspect() {
     if [ -e "$1" ] || [ -L "$1" ]; then
         if [ ! -d "$1" ] || [ ! -x "$1" ] || ! /bin/ls -A "$1" >/dev/null; then
-            echo "Cannot inspect $1" >&2
+            echo "Cannot inspect $1. Nothing was changed." >&2
             exit 1
         fi
     fi
@@ -83,6 +94,26 @@ if [ "$(/usr/bin/uname)" = Darwin ]; then
     if [ "$BAUDE_SUITE_TEST" = 1 ]; then system=$HOME/System/Applications; fi
     inspect "$HOME/Applications"
     inspect "$system"
+    if [ "$2" = install ] || [ "$2" = update ]; then
+        for item in "$HOME/Applications"/*.app "$system"/*.app; do
+            [ -f "$item/Contents/Info.plist" ] || continue
+            bid=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$item/Contents/Info.plist" 2>/dev/null) || continue
+            case $bid in
+                dev.baude.Blood) label=Baude;;
+                dev.baude.Record.Blood) label=Record;;
+                dev.baude.Emission.Blood) label=Emission;;
+                dev.baude.Multiplex.Blood) label=Multiplex;;
+                *) continue;;
+            esac
+            short=$(printf %s "$label" | /usr/bin/tr A-Z a-z)
+            case " $3 " in *" $short-blood "*) ;; *) continue;; esac
+            if [ ! -x "$item/Contents/MacOS/$label Blood" ] ||
+                { [ "$(mac_version "$item")" = unknown ] && ! /usr/bin/codesign --verify --strict "$item" 2>/dev/null; }; then
+                echo "Cannot verify $item. Move it out of Applications and run the installer again. Nothing was changed." >&2
+                exit 1
+            fi
+        done
+    fi
 else
     inspect "$data/applications"
 fi
@@ -143,7 +174,7 @@ else
 fi
 read_version() {
     if [ "$mac" = yes ]; then
-        plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"
+        mac_version "$1"
     else
         sed -n 's/.*"release"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$1/release.json"
     fi
@@ -160,12 +191,13 @@ discard_version() {
 }
 present=no
 old=
-if { [ "$mac" = yes ] && [ -n "$found" ] || [ "$mac" = no ] && [ -f "$root/managed" ]; } && [ -x "$live/$binary" ]; then
+if [ -x "$live/$binary" ] && { { [ "$mac" = yes ] && [ -n "$found" ]; } ||
+    { [ "$mac" = no ] && [ -f "$root/managed" ]; }; }; then
     old=$(read_version "$live")
     present=yes
 fi
 if [ "$op" = update ] && [ "$present" = no ]; then exit 0; fi
-if [ "$present" = yes ] && [ -n "$version" ] && [ "$old" != "$version" ]; then
+if [ "$present" = yes ] && [ -n "$version" ] && [ "$old" != unknown ] && [ "$old" != "$version" ]; then
     if awk -v old="$old" -v nextver="$version" 'BEGIN {
         n=split(old,a,"[.]"); m=split(nextver,b,"[.]")
         for (i=1;i<=n || i<=m;i++) if (a[i]+0 != b[i]+0) exit (a[i]+0 > b[i]+0 ? 0 : 1)
@@ -217,7 +249,7 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
             rm -rf "$root/previous.bundle"
             mv "$new" "$root/previous.bundle"
         else
-            [ -z "$found" ] || die "cannot replace damaged bundle $found"
+            [ -z "$found" ] || die "check the executable in $found and try again"
             if [ -e "$live" ] || [ -L "$live" ]; then backup "$live"; fi
             mv "$new" "$live"
         fi
@@ -318,7 +350,7 @@ else
         apps=$data/applications
         entry=$apps/dev.baude.$name.desktop
         prepare "$entry"
-        if [ "$skip" = yes ]; then echo "$id $old"; exit 0; fi
+        if [ "$skip" = yes ]; then echo "$id ${old:-absent}"; exit 0; fi
         if [ "$present" = yes ]; then
             mkdir -p "$apps"
             icon=$live/share/baude-blood/${id%-blood}.png

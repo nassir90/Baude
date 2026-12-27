@@ -1,0 +1,35 @@
+/// The router requires HostWrite, just as for update. Never accept a command line from the wire.
+namespace daemon.core
+
+fn suite_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    let a = wire.Suite.read(m.at())
+    let args: Vec<str> = [a.action.clone()]
+    if a.action == "automatic" {
+        args.push(if a.automatic ?? false { "on" } else { "off" })
+    } else if a.action != "list" {
+        let part = a.part ?? ""
+        if (a.action != "install" && a.action != "update" && a.action != "remove") || !part.ends_with("-blood") { h.fail(who, "Invalid suite action"); return }
+        args.push(part)
+        if a.confirm ?? false { args.push("--stop-chats") }
+    }
+    let _ = h.job("suite", .Core { work: .Suite { who: who.clone(), args } })
+}
+
+fn suite_changed(args: Vec<str>) -> str needs { daemon.Away } {
+    let pref = daemon.join(daemon.home(), ".local/share/baude-blood/automatic")
+    if args[0] == "automatic" {
+        try {
+            daemon.own_dir(daemon.parent(pref))?
+            let _ = daemon.write_whole(pref, args[1], 0o600, true)?
+        } catch { e => return daemon.refusal(daemon.os_text(e, pref)) }
+    } else if args[0] != "list" {
+        let argv: Vec<str> = [daemon.own_exe(), "suite"]
+        for a in args { argv.push(a.clone()) }
+        let done = try { daemon.run(daemon.Run { argv, seconds: 620 })? } catch { e => return daemon.refusal(daemon.os_text(e, "suite")) }
+        if done.code != 0 { return daemon.refusal(done.said()) }
+    }
+    let list = try { daemon.run(daemon.Run { argv: [daemon.own_exe(), "suite", "list"], seconds: 60 })? } catch { e => return daemon.refusal(daemon.os_text(e, "suite")) }
+    if list.code != 0 { return daemon.refusal(list.said()) }
+    let automatic = try { std.sys.Fs.read_text(pref)? == "on" } catch { _ => false }
+    wire.SuiteReply { parts: list.text(), automatic }.write()
+}

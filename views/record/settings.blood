@@ -23,11 +23,6 @@ fn toggle(s: views.Model, mut v: ui.View<views.Msg>, w: f32, key: str, title: st
     views.parts.row(l, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v => views.parts.switch(l, mut v, "switch", title, on, does.clone()) }, off)
 }
 
-/// Nothing to update from is what there is to say: no build of ours follows a branch.
-pub fn update_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    toggle(s, mut v, w, "update", words.updates.auto_restart(), words.updates.no_upstream(), false, msg(at, .None), true)
-}
-
 /// After what every app's Settings has: what it's made of, what the backup has in it.
 pub fn last_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let st = s.areas.record.store

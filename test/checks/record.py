@@ -1930,17 +1930,27 @@ def record_feedback(p):
     from checks import feedback as notes
     p.rig.filing()
     p.rest(3 * rigs.longer())
-    title = used_now(p)
+    ask_meta(p, 'Chartreuse marker\nAPP add_page {"page":"Log","text":"Boats."}')
+    p.see("Added Log", 20)
+    title = used_now(p, "Amber marker")
     read_a_chat(p, title)
     p.key("cmd+.")
     p.see("Feedback", kind="text")
+    p.see("Mark regions on this capture", 20)
+    p.type("No transcript")
+    p.key("cmd+enter")
+    p.until(lambda f: len(p.rig.filed()) == 1, "the note without transcripts", 30)
+    first = p.rig.filed()[0]["body"]
+    expect("Amber marker" not in first and "Chartreuse marker" not in first, "words sent without asking for transcripts")
+    p.key("cmd+.")
     p.see("Mark regions on this capture", 20)
     p.type("The lamp is dim")
     p.press("Attach open chat transcripts")
     p.key("cmd+enter")
     notes.went(p)
-    body = p.rig.filed()[0]["body"]
-    for want in ("app: Record", "notebook: Lighthouse", f"({title})", "program: /", "Transcript of"):
+    p.until(lambda f: len(p.rig.filed()) == 2, "the note with both transcripts", 30)
+    body = p.rig.filed()[1]["body"]
+    for want in ("app: Record", "notebook: Lighthouse", f"({title})", "program: /", "Transcript of", "Amber marker", "Chartreuse marker"):
         expect(want in body, f"no {want!r} in {body[:900]!r}")
 
 
@@ -2186,3 +2196,70 @@ def table_name_card(p):
     p.shot(f"table-card-{int(p.light)}.png")
     p.move(word(p, "Beans"))
     p.gone("=Notebook", 4)
+
+
+@check("P135-2", record=books, s=90)
+def record_font_restart(p):
+    "Code Font names the next start of Record, cancels on reselecting the running font, and is in use after relaunch"
+    def general():
+        p.show("Lamp room", 10)
+        p.key("cmd+,")
+        p.press("=General")
+        down_to(p, "Code Font", p.see("Full-width text").rect)
+    def pick(old, new):
+        p.press("Code Font: " + old)
+        p.press("=" + new)
+        p.gone("Code Font: " + old)
+    general()
+    note = "Fira Code from Record's next start"
+    pick("JetBrains Mono", "Fira Code")
+    p.see(note)
+    p.shot(f"record-font-{p.name}.png")
+    p.see("=Restart")
+    pick("Fira Code", "JetBrains Mono")
+    p.gone(note)
+    p.gone("=Restart")
+    pick("JetBrains Mono", "Fira Code")
+    p.see(note)
+    p.shot(f"record-font-{p.name}.png")
+    p.rest(1)
+    p.quit()
+    p.start()
+    general()
+    p.see("Code Font: Fira Code")
+    p.gone(note)
+    p.gone("=Restart")
+
+
+@check("B-80", record=books, own=True, s=90, ways=(DARK,))
+def record_auto_restart(p):
+    "Record with no update source cannot switch on auto restart. A packaged release shows its source, starts off and remembers the switch"
+    import mac
+    if sys.platform != "darwin":
+        raise NotBuilt("a Mac bundle")
+    def general():
+        p.show("Lamp room", 10)
+        p.key("cmd+,")
+        p.press("=General")
+        down_to(p, "Auto restart on update", p.see("Full-width text").rect)
+        return p.see("=Auto restart on update", kind="control")
+    own = p.rig.root / "apps" / p.name
+    settings = own / "app/settings.json"
+    kept = lambda: json.loads(settings.read_text()) if settings.exists() else {}
+    first = general()
+    p.press(first)
+    p.rest(0.6)
+    expect(not kept().get("auto_update"), "auto restart enabled without a source")
+    p.quit()
+    app = mac.bundle(own / "place", "20260101.0900", "a" * 40, "test", "1.0", program=p.app)
+    settings.write_text(json.dumps({**kept(), "update_feed": {"url":"http://127.0.0.1:9/apps.json", "key":"test"}}))
+    p.app = app / "Contents/MacOS/Made Up"
+    p.start()
+    switch = general()
+    p.see("From 127.0.0.1:9")
+    p.shot("record-source.png")
+    expect(not kept().get("auto_update"), "on by default")
+    p.press(switch)
+    p.until(lambda f: kept().get("auto_update"), "auto restart kept")
+    p.press(switch)
+    p.until(lambda f: not kept().get("auto_update"), "auto restart off")

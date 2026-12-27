@@ -1552,3 +1552,22 @@ def original_roundtrip(p):
     p.key("esc")
     searching(p, words)
     check_screen("search")
+
+
+@check("6-25", ways=(DARK, LIGHT))
+def names_below(p):
+    "Near the top of a short window the list stays below its line as it narrows"
+    p.mine()
+    p.resize(1100, 360)
+    p.press(p.box)
+    p.key("shift+enter", 10)
+    p.key("cmd+up")
+    p.type("ask @")
+    p.see(" found", 6, kind="text")
+    for more, query in (("jun", "@jun"), ("iper", "@juniper")):
+        p.type(more)
+        p.until(lambda f: query in p.box.value, "the query")
+        p.settle(0.25, 4)
+        row = p.see("=Juniper", 6, kind="control", inside=p.box.rect)
+        p.shot(f"short-{more}-{p.name}.png")
+        expect(row.rect.y >= p.box.rect.y + 24, f"list at {row.rect.y}, box at {p.box.rect.y}")

@@ -46,8 +46,10 @@ pub fn header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>
     let start = w.inset + BUTTON * 2.0 + LIGHT
     let fixed = BUTTON * 2.0 + SIGNAL + APART * 4.0 + (if h.has_fast { BUTTON + APART + 1.0 } else { 0.0 })
     let there = if front.area is .Chat { s.present(front.host, front.id) } else { [] }
-    let name = std.f32.ceil(l.wide(first(h.title, 4), kit.TEXT)) + 1.0 + if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + BESIDE } else { 0.0 }
-    let room = r.w - start - fixed - 16.0 - name - DROPS * drops.len().to_f32()
+    // A full-height sidebar occupies the start of the title strip too. Reserve
+    // the same title face and size that title() uses before fitting the pickers.
+    let name = std.f32.ceil(l.wide(first(h.title, 4), title_size(l, ""), l.titles(look.SANS))) + 1.0 + if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + BESIDE } else { 0.0 }
+    let room = r.w - std.num.max<f32>(start, p.bar_x) - fixed - 16.0 - name - DROPS * drops.len().to_f32()
     for d in mut drops { d.w = std.f32.ceil(d.full(l)) }
     narrow(mut drops, room, 56.0 * std.num.max<f32>(l.text, 1.0))
     let end = fixed - (if drops.len() > 0 { DROPS } else { 0.0 })
@@ -154,6 +156,8 @@ priv fn narrow(mut drops: Vec<Drop>, room: f32, least: f32) {
     }
 }
 
+priv fn title_size(l: look.Look, under: str) -> f32 { kit.TEXT * if !l.skin.titled { 1.0 } else if under == "" { 1.5 } else { 1.2 } }
+
 /// The chat's name: in the middle of the window where the wider end leaves it room, else between the two.
 /// `from`: where the header starts, past a left bar as high as the window. `there`: who else has that page in front, after its name, which stays where it is as they come and go.
 priv fn title(s: views.Model, words: str, r: ui.Rect, from: f32, start: f32, end: f32, mut v: ui.View<views.Msg>, under: str = "", there: Vec<kit.Someone> = [], here_now: str = "", tip: str = "") {
@@ -169,7 +173,7 @@ priv fn title(s: views.Model, words: str, r: ui.Rect, from: f32, start: f32, end
     if room < 12.0 { return }
     // (in a theme's own font for titles they're larger)
     let face = l.titles(look.SANS)
-    let size = kit.TEXT * if !l.skin.titled { 1.0 } else if under == "" { 1.5 } else { 1.2 }
+    let size = title_size(l, under)
     let said = kit.cut(l, mut v, first(words, TITLE_CHARS), size, room, face)
     let pad = ui.Insets { left: x, top: 0.0, right: y, bottom: 0.0 }
     let side = if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + BESIDE } else { 0.0 }

@@ -547,17 +547,37 @@ def theme_signal(p, theme):
 @each(s=60)
 def theme_narrow(p, theme):
     "However narrow the window, the header's menu button is whole in it, and no part of the header lies over another"
-    p.mine()
-    for w in (1100, 820, 700, 600, 520):
+    title = p.mine()
+    for w in (1100, 820, 800, 700, 600, 520):
         p.resize(w, 760)
         p.settle(0.4, 5)
         f = p.now
+        if w == 800 and theme == "Claude":
+            # The full-height sidebar ends where the title starts.
+            names = [tidy(t.text) for t in f.lines if t.rect.bottom <= 48 and t.rect.x >= p.edge]
+            expect(any(t == title or (t.endswith("…") and len(t) > 2 and title.startswith(t[:-1].rstrip())) for t in names),
+                   f"no room for {title!r} beside the sidebar at {w}: {names}")
         menu = f.find("=Menu") or f.find("open-menu")
         expect(menu and menu.rect.right <= w and menu.rect.w >= 16, f"at {w} the menu button is at {menu and menu.rect}")
         bar = sorted((c.rect for c in f.controls if c.rect.cy < 46 and c.rect.h < 46 and 16 < c.rect.w < w / 2), key=lambda r: r.x)
         over = [(a, b) for a, b in zip(bar, bar[1:]) if b.x < a.right - 1 and b.right > a.right]
         expect(not over, f"at {w} one lies over another: {over[:2]}")
         p.shot(f"themes-{theme}-narrow-{w}.png")
+
+@each("5-103", over=("XP",), ways=(DARK, LIGHT), s=60)
+def theme_left(p, theme):
+    "in the left bar a group's heading is on a white strip, and the chats under it on pale blue"
+    row = p.mine()
+    p.rest(1)
+    get = p.pixels()
+    p.shot(f"themes-{theme}-left-{'light' if p.light else 'dark'}.png")
+    at = p.row(row).rect
+    bright = lambda c: min(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    head = next(t for t in p.now.texts if p.side.holds(t.seen.cx, t.seen.cy) and t.seen.h > 8 and t.text.split(" on ")[0] in ("clock", "library", "garden", "harbour", "atlas"))
+    on = ground(get, Rect(p.side.x + 20, head.seen.y, p.side.w - 42, head.seen.h))
+    expect(bright(on) > 200, f"the heading is on {on}")
+    on = ground(get, Rect(at.x + 10, at.bottom + 6, at.w - 20, 16))
+    expect(bright(on) > 200, f"a chat is on {on}")
 
 
 @check("6-324", ways=(DARK, LIGHT), s=80)

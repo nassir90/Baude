@@ -66,7 +66,7 @@ fn send(s: views.Model, at: views.At, text: ui.Id, room: ui.Size, mut v: ui.View
     let available = std.num.max<f32>(room.h - HEAD, 1.0)
     let needed = 12.0 + SIDE + f.edit.height() + FOOT + 2.0
     if f.note.shots.len() > 0 { needed += THUMB + GAP }
-    if s.app.has_open_chat() { needed += std.num.max<f32>(l.line(kit.TEXT), 16.0) + GAP }
+    if s.app.has_open_chat(s.record) { needed += std.num.max<f32>(l.line(kit.TEXT), 16.0) + GAP }
     let body = ui.Box { w: .Fixed(w), gap: GAP, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: SIDE } }
     let group = if needed > available { v.open_scroll("body", ui.Box { h: .Fixed(available), ..body }) } else { v.open_col("body", body) }
     if f.note.shots.len() > 0 { strip(s, at, inner, mut v) }
@@ -87,7 +87,7 @@ fn send(s: views.Model, at: views.At, text: ui.Id, room: ui.Size, mut v: ui.View
             views.voice.corner(s, at, .Note, text, ground(l), f.edit.text.trim() != "", said(at, .Save), words.common.save(), mut v)
         }
     }
-    if s.app.has_open_chat() { attach(s, at, f.note.transcripts, mut v) }
+    if s.app.has_open_chat(s.record) { attach(s, at, f.note.transcripts, mut v) }
     v.end(move group)
 }
 

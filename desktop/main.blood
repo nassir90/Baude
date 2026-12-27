@@ -957,7 +957,7 @@ pub fn main() -> u8 {
         s.testing = drive.on()
         let dump = dumper()
         let seen: u64 = 0
-        let begun = is_record || is_multiplex || is_emission
+        let begun = is_multiplex || is_emission
         if dump.verbs >= 0 { drive.live = true; s.verbs = dump.verbs }
         s.model.app.tick(now_ms())
         carry(mut s)

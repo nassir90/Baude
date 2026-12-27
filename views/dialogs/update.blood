@@ -93,13 +93,15 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
         s.app.toasts.push(if r.error != "" { "launcher: ${r.error}" } else if did == "launcher added" { "added to ${to}: ${at}" } else { "removed from ${to}" })
         did = "launcher"
     }
+    // Only packaged Record releases use a feed. Keep local notebooks independent of checkout and launcher handling.
+    if s.record && did == "mine" && !client.flag_at(std.json.Cursor.new(r.body), "release") { return } // (untyped: inspect only the release flag before handing the shell reply to Updates)
     let was = s.app.updates.said
     let next = s.app.updates.told(did, r.body, r.error)
     updates_next(mut s, move next)
     if did == "mine" {
         let went = s.app.updates.went(r.body)
         if went != "" { s.app.toasts.push(went) }
-        launcher_ask(mut s)
+        if !s.record { launcher_ask(mut s) }
         updates_tick(mut s)
     }
     if did == "launcher" {

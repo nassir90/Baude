@@ -417,7 +417,7 @@ fn save(mut s: views.Model, at: views.At) {
         for m in x.marks { r.push((m.x, m.y, m.w, m.h)) }
         pictures.push(if r.len() == 0 { "" } else { kit.marked(x.png, r, s.look.c.accent_bg_color) })
     }
-    let transcripts: Vec<(str, str)> = if s.areas.feedback.note.transcripts { s.app.open_transcripts() } else { [] }
+    let transcripts: Vec<(str, str)> = if s.areas.feedback.note.transcripts { s.app.open_transcripts(s.record) } else { [] }
     let context = context_of(s, at)
     let u = s.areas.feedback.note.to_file(s.app.token(), context, transcripts, pictures)
     u.at = (s.now() / 1000).to_f64()

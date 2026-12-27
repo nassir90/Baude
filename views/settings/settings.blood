@@ -3,6 +3,7 @@
 namespace views.settings
 
 pub enum Msg {
+    Suite(str, str, str)
     Open(str)
     Turn(str)
     Close
@@ -44,6 +45,7 @@ const FADE: u64 = 200
 
 /// What the app keeps once: the page it's on.
 pub struct State {
+    suites: Vec<SuiteHost> = []
     /// Dependencies is opened for its Voice group.
     to_voice: bool = false
     pub page: str = ""
@@ -78,6 +80,7 @@ pub struct State {
     pub system: Option<bool> = .None
     system_accent: Option<ui.Color> = .None
     font: str = ""
+    record_font: str = ""
     /// The theme's package.
     pack: Pack = Pack {}
     /// The theme that was on last, as this computer has it: worn from the first frame, whatever its host says after.
@@ -92,12 +95,12 @@ pub struct Seat { pub none: bool = false }
 
 fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Settings(move m)) }
 
-const PAGES: [str; 7] = ["general", "operator", "access", "usage", "subscriptions", "dependencies", "telemetry"]
+const PAGES: [str; 8] = ["general", "operator", "access", "usage", "subscriptions", "dependencies", "telemetry", "suite"]
 const WIDE: f32 = 820.0
 
-fn page_icon(page: str) -> look.Icon { match page { "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
+fn page_icon(page: str) -> look.Icon { match page { "suite" => .PackageXGeneric, "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
 fn page_title(page: str) -> str {
-    match page { "subscriptions" => words.subscriptions.title(), "dependencies" => words.deps.title(), "telemetry" => words.telemetry.title(), "access" => words.access.title(), "operator" => words.operators.title(), "usage" => words.subscriptions.sort_usage(), _ => words.subscriptions.general() }
+    match page { "suite" => words.updates.suite_title(), "subscriptions" => words.subscriptions.title(), "dependencies" => words.deps.title(), "telemetry" => words.telemetry.title(), "access" => words.access.title(), "operator" => words.operators.title(), "usage" => words.subscriptions.sort_usage(), _ => words.subscriptions.general() }
 }
 
 fn now_on(s: views.Model) -> str { for p in PAGES { if p == s.areas.settings.page { return p.clone() } }; "subscriptions" }
@@ -118,7 +121,9 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .None => return
         .Feedback => { let _ = s.shut(at); cmds.send(.In(at, .Feedback(.Show))) }
         .Ongoing => { let _ = s.shut(at); cmds.send(.In(at, .Frame(.Do(.Ongoing)))) }
+        .Suite(host, action, part) => suite_do(mut s, host, action, part)
         .Set(what, to) => set(mut s, what, to)
+        .StartAgain if s.record => views.dialogs.restart_app(mut s)
         .StartAgain => s.app.call(.Settings, "again", .Phone, client.PhoneAsk { does: "restart" }.text())
         .Flag(f, on) => { s.app.prefs.set_flag(f, on); s.app.keep_prefs(); s.looks += 1; views.dialogs.updates_tick(mut s) }
         .Listed(on) => views.dialogs.launcher_set(mut s, on)
@@ -150,6 +155,7 @@ fn begin(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     if page == "subscriptions" { views.accounts.begin(mut s, at, mut cmds) }
     if page == "operator" || page == "access" || page == "usage" { views.access.begin(mut s, at, page) }
     if page == "telemetry" && s.app.host_at(s.areas.settings.about) is .None { s.areas.settings.about = s.app.meta_host() }
+    if page == "suite" { suites_begin(mut s) }
     if page == "dependencies" { empty_lines(mut s); ask_deps(mut s) }
     if page == "telemetry" {
         views.telemetry.watch(mut s, s.areas.settings.about.clone())
@@ -209,7 +215,9 @@ pub fn dress(mut s: views.Model) {
     if theme != s.app.prefs.word(.Theme) { } else if on is .Some(t) { keep_last(mut s, t.name) } else if theme == "" && s.areas.settings.kept != "" { s.areas.settings.kept = ""; s.app.call(.Settings, "theme-let-go", .Keep, "{\"name\":${client.quoted(LAST)},\"text\":\"\"}") }  // (untyped: this app's own file, kept by the shell)
     let more = if on is .Some(t) { chosen(s, t) } else { "" }
     let made = "${dark} ${text} ${icons} ${s.areas.settings.themes.len()} ${theme} ${s.areas.settings.pack.sha} ${s.areas.settings.pack.whole} ${std.hash.crc32(std.bytes.of_str(more).view_of())}"
-    let font = s.app.prefs.word(.CodeFont)
+    // Record keeps the face loaded at startup, even when another window changes the preference.
+    if s.record && s.app.settled() && s.areas.settings.record_font == "" { s.areas.settings.record_font = s.app.prefs.word(.CodeFont) }
+    let font = if s.record && s.areas.settings.record_font != "" { s.areas.settings.record_font.clone() } else { s.app.prefs.word(.CodeFont) }
     let worn = "${font} ${if s.areas.settings.pack.whole { s.areas.settings.pack.sha.clone() } else { "" }}"
     if (has_fonts(s) || theme != "" || s.areas.settings.font != "") && worn != s.areas.settings.font && !(on is .Some(_) && !s.areas.settings.pack.whole && s.areas.settings.pack.sha != "") {
         s.areas.settings.font = move worn
@@ -272,6 +280,7 @@ fn fade_on(mut s: views.Model) {
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("paste ") { line_pasted(mut s, if r.tag == "paste 0" { 0 } else { 1 }, client.text_at(std.json.Cursor.new(r.body), "text")); return }
+    if r.tag == "suite" { suite_came(mut s, r); return }
     if r.tag == "deps" || r.tag == "voice" || r.tag.starts_with("decider") { deps_came(mut s, r); return }
     if r.tag.starts_with("theme-file ") { piece_came(mut s, r); return }
     if r.tag == "theme-kept" { last_came(mut s, r); return }
@@ -313,6 +322,7 @@ fn body(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w: f
 fn inside(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w: f32) {
     if page == "general" { general(s, at, w, mut v) }
     if page == "subscriptions" { views.accounts.page(s, at, w, mut v) }
+    if page == "suite" { suites_page(s, at, w, mut v) }
     if page == "dependencies" { dependencies(s, at, w, mut v) }
     if page == "telemetry" { views.telemetry.groups(s, at, w, mut v) }
     if page == "operator" || page == "access" || page == "usage" { views.access.page(s, at, page, w, mut v) }

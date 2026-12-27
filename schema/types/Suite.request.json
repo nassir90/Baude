@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Manage the signed programs on this host.",
+  "properties": {
+    "op": {
+      "const": "suite",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "action": {
+      "type": "string",
+      "description": "list, install, update, remove or automatic."
+    },
+    "part": {
+      "type": "string",
+      "description": "One suite program."
+    },
+    "confirm": {
+      "type": "boolean",
+      "description": "Confirmed stopping chats for host removal."
+    },
+    "automatic": {
+      "type": "boolean",
+      "description": "Install missing tool programs automatically."
+    }
+  },
+  "required": [
+    "op",
+    "action"
+  ],
+  "additionalProperties": false
+}

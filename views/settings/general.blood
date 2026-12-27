@@ -193,13 +193,14 @@ pub fn one(s: views.Model, at: views.At, name: str, w: f32, mut v: ui.View<views
     }
 }
 
-/// A phone has its picked one from its next start: said, with the button that starts it again.
+/// Record and the phone use the new face on the next start.
 fn font_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let font = s.app.prefs.word(.CodeFont)
-    if !s.app.font_waits() { drop(s, at, mut v, w, "font", words.shared_settings.code_font(), "", font); return }
+    let waits = if s.record { s.areas.settings.record_font != "" && font != s.areas.settings.record_font } else { s.app.font_waits() }
+    if !waits { drop(s, at, mut v, w, "font", words.shared_settings.code_font(), "", font); return }
     let again = words.shared_settings.restart()
     let side = std.f32.ceil(s.look.wide(again, kit.TEXT)) + 34.0
-    views.parts.row(s.look, mut v, "font", w, words.shared_settings.code_font(), words.shared_settings.code_font_next_start(font, words.mesh_versions.baude()), 0.0, { mut _v => {} }, views.parts.drop_w(s.look, font) + side, { mut v =>
+    views.parts.row(s.look, mut v, "font", w, words.shared_settings.code_font(), words.shared_settings.code_font_next_start(font, s.called()), 0.0, { mut _v => {} }, views.parts.drop_w(s.look, font) + side, { mut v =>
         kit.button(s.look, s.kit, mut v, "again", kit.Button { label: again.clone() }, msg(at, .StartAgain))
         views.parts.drop(s, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false, 0.0, 260.0, .None, .None, true)
     })
@@ -250,7 +251,7 @@ fn looks(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         views.parts.rule(l, mut v, "rule 7")
         switch(s, at, mut v, w, "metered", words.updates.metered(), "", p.flag(.MeteredUpdates), .MeteredUpdates)
     }
-    if u.here && !u.installs {
+    if u.here && !u.installs && !s.record {
         let can = u.by_itself()
         views.parts.rule(l, mut v, "rule 7")
         switch(s, at, mut v, w, "auto", words.updates.auto_restart(), if u.mine.release { "" } else { words.updates.local_rebuilds() }, can && p.flag(.AutoUpdate), .AutoUpdate, !can)
@@ -258,7 +259,11 @@ fn looks(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         switch(s, at, mut v, w, "rebuild", words.updates.restart_on_rebuild(), "", p.flag(.RestartOnRebuild), .RestartOnRebuild)
     }
     views.parts.rule(l, mut v, "rule 5")
-    if s.record && !u.here { views.record.update_row(s, at, w, mut v); views.parts.rule(l, mut v, "rule 9") }
+    if s.record {
+        let can = u.by_itself()
+        switch(s, at, mut v, w, "auto", words.updates.auto_restart(), if can { words.updates.auto_restart_from(u.source_host()) } else { words.updates.no_upstream() }, can && p.flag(.AutoUpdate), .AutoUpdate, !can)
+        views.parts.rule(l, mut v, "rule 9")
+    }
     switch(s, at, mut v, w, "notify", words.shared_settings.notifications(), "", p.flag(.Notify), .Notify)
 }
 
@@ -311,7 +316,7 @@ fn general_menu(s: views.Model, at: views.At, what: str, mut m: kit.Menu<views.M
         m.add(kit.Item<views.Msg> { label: effort_said(""), checked: .Some(on == ""), msg: .Some(pick(at, what, "")) })
         for e in x.efforts { m.add(kit.Item<views.Msg> { label: effort_said(e), checked: .Some(e == on), msg: .Some(pick(at, what, e)) }) }
     } }
-    if what == "font" { for f in p.code_fonts(s.look.mac && !s.app.phone.here, "") { m.add(kit.Item<views.Msg> { label: f.clone(), checked: .Some(f == p.word(.CodeFont)), msg: .Some(pick(at, what, f)) }) } }
+    if what == "font" { for f in p.code_fonts(s.look.mac && !s.app.phone.here, s.areas.settings.record_font) { m.add(kit.Item<views.Msg> { label: f.clone(), checked: .Some(f == p.word(.CodeFont)), msg: .Some(pick(at, what, f)) }) } }
     if what == "accent" {
         let on = p.word(.Accent)
         m.add(kit.Item<views.Msg> { label: accent_said(""), dot: .Some(s.look.c.accent("") ?? s.look.c.accent_bg_color), checked: .Some(on == ""), msg: .Some(pick(at, what, "")) })

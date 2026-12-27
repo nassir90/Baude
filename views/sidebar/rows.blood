@@ -127,6 +127,17 @@ fn Inks.of(l: look.Look) -> Inks {
     }
 }
 
+/// For a row whose words have an ink of their own, on `ground`.
+fn Inks.on_row(k: Inks, ground: ui.Color, said: ui.Color) -> Inks {
+    let out = k.clone()
+    out.fg = said
+    out.dim = look.mix(ground, said, 0.7)
+    out.ground = ground
+    out.line = look.mix(ground, said, 0.35)
+    out.dim_line = look.mix(ground, said, 0.25)
+    out
+}
+
 fn pointed(s: views.Model, at: views.At) -> str {
     for x in s.seats {
         if x.at.window != at.window { continue }
@@ -205,6 +216,12 @@ pub fn fold_action(mut v: ui.View<views.Msg>, folded: bool, name: str, move acti
     v.describe(if folded { 0u8 } else { ui.EXPANDED }, if name == "" { label } else { "${label} ${name}" })
     v.on_click(move action)
 }
+/// The ink of the window's own folder: the theme's own for it where it has one, else the accent.
+fn current(l: look.Look, slab: bool) -> ui.Color {
+    let c = l.ink_of(.FolderOn, l.c.accent_color)
+    if l.worn(.FolderOn) is .Some(d) { if l.worn(.Folder) is .Some(o) { if d.rest.ink == o.rest.ink { c = l.c.accent_color } } }
+    if slab || l.skin.glass is .None && c == l.c.accent_color { c } else { look.readable(c, l.c.frame, l.c.window_fg_color) }
+}
 
 /// A group's name, what folds it when it's pointed at, and its + at the end.
 fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, cached: f32, w: f32, ink: Inks, mut v: ui.View<views.Msg>) {
@@ -215,26 +232,30 @@ fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, cached: f32
     let own = l.skin.papers.on && l.skin.titled
     let face = if own { look.TITLES } else { look.SANS_BOLD }
     let size: f32 = kit.TEXT * if own { 1.45 } else { 0.85 }
+    // (a strip of the theme's own under it, as XP's: what's on it is in the ink its name has there)
+    let slab = !l.skin.papers.on && kit.grounded(l, .Heading)
+    let signs = if slab { l.ink_of(.Folder, ink.fg) } else { ink.fg }
     v.col_bytes(std.bytes.of_str(r.key).view_of(), ui.Box { h: .Fixed(h), pad: ui.Insets { left: MARGIN, top, right: MARGIN, bottom: 0.0 } }) { mut v =>
+        if slab { v.stack("coats", ui.Box { h: .Fixed(0.0) }) { mut v => kit.coats(l, s.kit, mut v, .Heading, w - MARGIN * 2.0, h - top) } }
         v.row("head", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets { left: PAD + 4.0, top: 0.0, right: PAD, bottom: 0.0 } }) { mut v =>
             let side: f32 = if l.touch { 32.0 } else { 20.0 }
             let adds = starts(s, r)
             let plus: f32 = if adds { side + 6.0 } else { 0.0 }
             let room = w - MARGIN * 2.0 - PAD * 2.0 - 4.0 - side - plus - 6.0
             let name = if !own && cached >= 0.0 && cached <= room { r.title.clone() } else { kit.cut(l, mut v, r.title, size, room, face) }
-            kit.text(l, mut v, "name", name, size, if r.current { if l.skin.glass is .Some(_) { look.readable(l.c.accent_color, l.c.frame, l.c.window_fg_color) } else { l.c.accent_color } } else { l.ink_of(.Folder, kit.solid(l, l.c.window_fg_color, 0.6)) }, face)
+            kit.text(l, mut v, "name", name, size, if r.current { current(l, slab) } else { l.ink_of(.Folder, kit.solid(l, l.c.window_fg_color, 0.6)) }, face)
             if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
             // Shown while the heading's pointed at; always where it's folded, or there's no pointer.
             let shown: f32 = if r.folded || l.touch { 0.75 } else { 0.0 }
             let quiet = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), opacity: shown, hover_opacity: .Some(kit.faded(l, 0.75)), inherit_hover: true })
             v.row("fold", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: quiet }) { mut v =>
-                kit.icon(l, mut v, "icon", if r.folded { .PanEnd } else { .PanDown }, 16.0, ink.fg)
+                kit.icon(l, mut v, "icon", if r.folded { .PanEnd } else { .PanDown }, 16.0, signs)
             }
             fold_action(mut v, r.folded, r.title, msg(at, .Fold(r.group.clone())))
             v.space()
             if adds {
                 let round = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), opacity: kit.faded(l, 0.75) })
-                v.row("add", ui.Box { w: .Fixed(side + 4.0), h: .Fixed(side + 4.0), align: .Center, justify: .Center, style: round }) { mut v => kit.icon(l, mut v, "icon", .ListAdd, 16.0, ink.fg) }
+                v.row("add", ui.Box { w: .Fixed(side + 4.0), h: .Fixed(side + 4.0), align: .Center, justify: .Center, style: round }) { mut v => kit.icon(l, mut v, "icon", .ListAdd, 16.0, signs) }
                 v.describe(0, r.start_tip)
                 v.on_click(msg(at, .NewIn(r.start_host.clone(), r.start_in.clone())))
                 kit.tip(l, s.kit, mut v, r.start_tip)
@@ -314,7 +335,10 @@ fn chat(s: views.Model, at: views.At, rows: Vec<client.Row>, i: u64, w: f32, ink
         ground = d.rest.on(under)
         over = if d.over is .Some(o) { o.on(under) } else { ground }
     }
-    let said = l.ink_of(if part is .RowOn { .RowOnWords } else { part }, l.ink_of(part, ink.fg))
+    let said = l.ink_of(if part is .RowOn { .RowOnWords } else { .RowWords }, l.ink_of(part, ink.fg))
+    // (a theme that gives a row's words an ink of their own: all that's on it is in that, fainter where it would be)
+    let own = slip is .None && said != ink.fg
+    let ink = if own { ink.on_row(ground, said) } else { ink.clone() }
     let half = r.unsaved && r.chat == ""
     // (on a card, in the room its kind leaves; the tree in it starts there too)
     let (left, right, back): (f32, f32, f32) = if slip is .Some(q) { let (a, b) = kit.card_room(q.card, q.own is .Some(_)); (CARD_SIDE + a, CARD_SIDE + b, PAD) } else { (MARGIN, MARGIN, 0.0) }
@@ -353,7 +377,7 @@ fn chat(s: views.Model, at: views.At, rows: Vec<client.Row>, i: u64, w: f32, ink
             let cached = if i < seat.widths.len() && i < seat.rows.len() && seat.rows[i].title == r.title && seat.rows[i].kind == r.kind && l.text == seat.made.text { seat.widths[i] } else { -1.0 }
             title(l, r, cached, room, body, color, if bot { look.SANS_SEMIBOLD } else { look.SANS }, ground, over, plain && !worn && (if slip is .Some(q) { l.skin.papers.uneven(q.card) } else { graded(l, .Side) }), mut v)
             if r.cloud { kit.icon(l, mut v, "cloud", .NoConnection, 16.0, ink.dim); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
-            if called { kit.icon(l, mut v, "voice", .AudioVolumeHigh, 16.0, l.c.accent_bg_color); kit.tip(l, s.kit, mut v, words.voice.on_here_tip()) }
+            if called { kit.icon(l, mut v, "voice", .AudioVolumeHigh, 16.0, if own { said } else { l.c.accent_bg_color }); kit.tip(l, s.kit, mut v, words.voice.on_here_tip()) }
             if r.held {
                 let pill = v.style(ui.Style { radius: 4.0, bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
                 v.row("held", ui.Box { w: .Fixed(tag), h: .Hug, align: .Center, justify: .Center, style: pill }) { mut v => kit.text(l, mut v, "word", words.sidebar.held(), 9.0, ink.dim) }
@@ -363,7 +387,7 @@ fn chat(s: views.Model, at: views.At, rows: Vec<client.Row>, i: u64, w: f32, ink
                 kit.people(l, s.kit, mut v, "here", there, faces, FACES, ground, .Some(over))
                 kit.tip(l, s.kit, mut v, client.here_line(s.app.people_in(r.host, r.chat)))
             }
-            dot(s, at, r, ink, mut v)
+            dot(s, at, r, ink, own, part is .RowOn, mut v)
         }
         if !half { pressed_row(s, at, r, client.row_tip(s.app.hosts, s.app.prefs, set, r.host, r.chat, s.app.now.to_f64() / 1000.0), mut v) }
     }
@@ -403,13 +427,14 @@ pub fn every_chat(s: views.Model) -> Vec<client.Row> {
     out
 }
 
-fn dot(s: views.Model, at: views.At, r: client.Row, ink: Inks, mut v: ui.View<views.Msg>) {
+/// `own`: the row has an ink of its own (`on`: as the open one, where blue on its blue wouldn't be seen).
+fn dot(s: views.Model, at: views.At, r: client.Row, ink: Inks, own: bool, on: bool, mut v: ui.View<views.Msg>) {
     let l = s.side
     let color = match r.dot {
         .None => return
-        .Working => working(s, at)
+        .Working => if own { look.mix(ink.ground, ink.fg, 0.55 * pulse(s, at)) } else { working(s, at) }
         .Waiting => ui.Color.from_rgb(0xe5a50a, 1.0)
-        .Done => ui.Color.from_rgb(0x3584e4, 1.0)
+        .Done => if own && on { ink.fg } else { ui.Color.from_rgb(0x3584e4, 1.0) }
     }
     kit.icon(l, mut v, "dot", .Dot, 16.0, if r.asleep { ink.dim } else { color })
     kit.tip(l, s.kit, mut v, r.dot.tip())

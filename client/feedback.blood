@@ -195,9 +195,13 @@ pub fn Note.said(n: Note, transcripts: Vec<(str, str)>) -> str {
 }
 
 /// The chats in sight, for "Attach open chat transcripts": each one's name with what it says.
-pub fn App.open_transcripts(a: App) -> Vec<(str, str)> {
+pub fn App.open_transcripts(a: App, record: bool = false) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for t in a.talks {
+        if record && a.meta.chat != "" && t.host == a.meta.host && t.chat == a.meta.chat {
+            out.push((words.meta_settings.title(), transcript_of(t.talk)))
+            continue
+        }
         if !t.shown || t.fed || t.tools { continue }
         let title = ""
         if a.host_at(t.host) is .Some(h) { for x in a.hosts[h].sessions { if x.id == t.chat { title = x.title.clone() } } }
@@ -206,7 +210,7 @@ pub fn App.open_transcripts(a: App) -> Vec<(str, str)> {
     out
 }
 
-pub fn App.has_open_chat(a: App) -> bool { a.talks.any(|t| t.shown && !t.fed && !t.tools) }
+pub fn App.has_open_chat(a: App, record: bool = false) -> bool { record && a.meta.chat != "" && a.talk_at(a.meta.host, a.meta.chat).is_some() || a.talks.any(|t| t.shown && !t.fed && !t.tools) }
 
 /// A chat as text, for a transcript: who said what, and each call by its name and what it's for.
 pub fn transcript_of(t: Talk) -> str {

@@ -97,5 +97,39 @@ with tempfile.TemporaryDirectory() as d:
             assert not (bins/'baude-headless').exists()
             assert not (Path(only)/'.local/share/baude-blood/host-blood/current').exists()
             assert b'record-blood 2.3.4' in subprocess.check_output([bins/'baude','list'],env=app_env)
+        # Old zip installs have no suite receipt. Try both a known release
+        # and a signed checkout whose display version isn't a release.
+        with tempfile.TemporaryDirectory() as old:
+            old_home = Path(old)
+            app_env = dict(env,HOME=old)
+            apps = old_home/'System/Applications'
+            apps.mkdir(parents=True)
+            legacy = apps/'Record Blood.app'
+            def upgrade():
+                subprocess.run(['sh',script,'--parts','record'],env=app_env,cwd=old,check=True)
+                assert plistlib.loads((legacy/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']=='2.3.4'
+                previous = old_home/'.local/share/baude-blood/record-blood/previous.bundle'
+                subprocess.run(['codesign','--verify','--strict',previous],check=True)
+                return previous
+            if len(sys.argv)>2:
+                for name in ['Record Blood.app','Baude Blood.app']:
+                    subprocess.run(['ditto',Path(sys.argv[2])/name,apps/name],check=True)
+                result = subprocess.check_output([sys.argv[1] if Path(sys.argv[1]).is_absolute() else str(Path(sys.argv[1]).resolve()),'suite','list'],env=app_env,cwd=old)
+                assert b'baude-blood 1.0.25' in result and b'record-blood 1.0.25' in result, result
+                prior = upgrade()
+                assert plistlib.loads((prior/'Contents/Info.plist').read_bytes())['BaudeRelease']=='1.0.25'
+                shutil.rmtree(legacy)
+            binary = legacy/'Contents/MacOS/Record Blood'
+            binary.parent.mkdir(parents=True)
+            plist = legacy/'Contents/Info.plist'
+            plist.write_bytes(plistlib.dumps(dict(CFBundleShortVersionString='0.1',BaudeRelease='',
+                CFBundleIdentifier='dev.baude.Record.Blood',CFBundleExecutable='Record Blood',CFBundlePackageType='APPL')))
+            broken = subprocess.run(['sh',script,'--parts','host,record'],env=app_env,cwd=old,capture_output=True)
+            assert broken.returncode and b'Nothing was changed' in broken.stderr, broken
+            assert not (old_home/'.local/bin/baude-headless').exists()
+            shutil.copyfile('/usr/bin/true',binary); binary.chmod(0o755)
+            subprocess.run(['codesign','--force','--sign','-',legacy],check=True)
+            previous = upgrade()
+            assert plistlib.loads((previous/'Contents/Info.plist').read_bytes())['BaudeRelease']==''
     server.shutdown()
     print('passed',target)

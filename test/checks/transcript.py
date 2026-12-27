@@ -537,7 +537,7 @@ def untrusted(p):
     expect(any(k.get("projects", {}).get(cwd, {}).get("hasTrustDialogAccepted") for k in kept), "Claude's config doesn't have it")
 
 
-@check("7-14", own=True, s=90)
+@check("7-14", own=True, s=90, web=True)
 def handed_and_back(p):
     "Circumvent and a model picked: the card's answered no, a chat of its own under this one does it, and its answer comes back here as a message from it"
     p.rig.link("near", "cut")
@@ -874,7 +874,7 @@ def rigs_longer():
     return rig.longer()
 
 
-@check("5-62", own=True, s=100)
+@check("5-62", own=True, s=100, web=True)
 def access_refused(p):
     "Refused for want of access, sent, queued, given from what's held or answered in the Inbox: each says Host Write is needed, keeps the words and starts nothing"
     from . import inbox

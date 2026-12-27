@@ -121,6 +121,7 @@ pub enum Op {
     Stop,
     Subagents,
     Subscribe,
+    Suite,
     Task,
     TaskAsk,
     TaskBind,
@@ -274,6 +275,7 @@ pub fn Op.of(op: str) -> Option<Op> {
         "stop" => .Some(.Stop)
         "subagents" => .Some(.Subagents)
         "subscribe" => .Some(.Subscribe)
+        "suite" => .Some(.Suite)
         "task" => .Some(.Task)
         "task_ask" => .Some(.TaskAsk)
         "task_bind" => .Some(.TaskBind)

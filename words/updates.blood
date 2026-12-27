@@ -2,6 +2,40 @@
 /// Auto restart on update and the version Baude and Record run: Settings' rows for them, and the toast after an update; the phone's own update words (its Settings row for metered networks, what it says when an update can't go ahead).
 namespace words.updates
 
+pub fn suite(host: str) -> str { "Baude suite · ${host}" }
+
+pub fn suite_title() -> str { "Suite" }
+
+pub fn suite_install() -> str { "Install" }
+
+pub fn suite_update() -> str { "Update" }
+
+pub fn suite_remove() -> str { "Remove" }
+
+pub fn suite_confirm() -> str { "Remove host and stop chats?" }
+
+pub fn suite_cancel() -> str { "Cancel" }
+
+pub fn suite_auto() -> str { "Let tools install missing apps" }
+
+pub fn suite_on() -> str { "On" }
+
+pub fn suite_off() -> str { "Off" }
+
+pub fn suite_absent() -> str { "Not installed" }
+
+pub fn suite_working() -> str { "Working…" }
+
+pub fn suite_host() -> str { "Baude host" }
+
+pub fn suite_baude() -> str { "Baude Blood" }
+
+pub fn suite_record() -> str { "Record Blood" }
+
+pub fn suite_emission() -> str { "Emission Blood" }
+
+pub fn suite_multiplex() -> str { "Multiplex Blood" }
+
 pub fn auto_restart() -> str { "Auto restart on update" }
 
 pub fn auto_restart_from(upstream: str) -> str { "From ${upstream}" }

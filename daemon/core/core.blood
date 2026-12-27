@@ -52,8 +52,8 @@ pub struct State {
     pub seen_oom: bool = false
 }
 
-pub enum Work { Look { look: Look }, Update { ask: FeedLook }, Keep { keep: ToKeep }, Picture { who: daemon.Who, dir: str, id: str, hash: str }, Room { path: str }, Socket { path: str, was: u64, ask: bool }, Stayed { dir: str }, Paths { who: daemon.Who, line: str, dir: str, home: str, paths: Vec<str> } }
-pub enum Got { Looked { health: Health }, Update { found: FeedLooked }, Kept { kept: Kept }, Picture { who: daemon.Who, line: str }, Room { why: str }, Socket { now: u64, asked: bool, why: str }, Paths { who: daemon.Who, line: str, secret: bool }, Nothing }
+pub enum Work { Suite { who: daemon.Who, args: Vec<str> }, Look { look: Look }, Update { ask: FeedLook }, Keep { keep: ToKeep }, Picture { who: daemon.Who, dir: str, id: str, hash: str }, Room { path: str }, Socket { path: str, was: u64, ask: bool }, Stayed { dir: str }, Paths { who: daemon.Who, line: str, dir: str, home: str, paths: Vec<str> } }
+pub enum Got { Suite { who: daemon.Who, line: str }, Looked { health: Health }, Update { found: FeedLooked }, Kept { kept: Kept }, Picture { who: daemon.Who, line: str }, Room { why: str }, Socket { now: u64, asked: bool, why: str }, Paths { who: daemon.Who, line: str, secret: bool }, Nothing }
 
 pub const PING_MS: u64 = 5_000
 const ASK_MS: u64 = 5_000
@@ -90,6 +90,7 @@ pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon
         }
         "health_seen" => health_seen(mut h, who, m)
         "quit" => quit(mut h, who, flag(m, "if_idle"), flag(m, "restart"))
+        "suite" => suite_asked(mut h, who, m)
         "update" => update_asked(mut h, who)
         _ => h.no_op(who, m.op)
     }
@@ -99,10 +100,10 @@ pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { 
     if tag == "socket" { listening(mut h, move ev) } else if tag == "menu" { menu_told(mut h, move ev) }
 }
 pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
-    match move got { .Job { got: g } => match move g { .Looked { health } => take_health(mut h, move health), .Update { found } => update_done(mut h, found), .Kept { kept } => profile_kept(mut h, kept), .Picture { who, line } => h.reply_line(who, line), .Room { why } => listen_again(mut h, why), .Socket { now, asked, why } => socket_looked(mut h, now, asked, why), .Paths { who, line, secret } => daemon.paths_looked(mut h, who, line, secret), .Nothing => {} }, _ => {} }
+    match move got { .Job { got: g } => match move g { .Suite { who, line } => h.reply_line(who, line), .Looked { health } => take_health(mut h, move health), .Update { found } => update_done(mut h, found), .Kept { kept } => profile_kept(mut h, kept), .Picture { who, line } => h.reply_line(who, line), .Room { why } => listen_again(mut h, why), .Socket { now, asked, why } => socket_looked(mut h, now, asked, why), .Paths { who, line, secret } => daemon.paths_looked(mut h, who, line, secret), .Nothing => {} }, _ => {} }
 }
 pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } { if tag == "health" { look_at_health(mut h, "") } }
-pub fn work(move w: Work) -> Got needs { daemon.Away } { match move w { .Look { look } => .Looked { health: looked(look) }, .Update { ask } => .Update { found: look_there(ask) }, .Keep { keep } => .Kept { kept: keep_profile(keep) }, .Picture { who, dir, id, hash } => .Picture { who, line: picture_line(dir, id, hash) },
+pub fn work(move w: Work) -> Got needs { daemon.Away } { match move w { .Suite { who, args } => .Suite { who, line: suite_changed(args) }, .Look { look } => .Looked { health: looked(look) }, .Update { ask } => .Update { found: look_there(ask) }, .Keep { keep } => .Kept { kept: keep_profile(keep) }, .Picture { who, dir, id, hash } => .Picture { who, line: picture_line(dir, id, hash) },
     .Socket { path, was, ask } => { let now = inode(path); let asked = ask && now != 0 && was != 0 && now != was; .Socket { now, asked, why: if asked { daemon.answered(path) } else { "" } } }
     .Room { path } => .Room { why: try { room_for(path)?; "" } catch { e => daemon.os_text(e, path) } }, .Stayed { dir } => { stayed_up(dir); .Nothing }
     .Paths { who, line, dir, home, paths } => { let secret = paths.any(|p| daemon.chats.secret(dir, home, p)); .Paths { who, line, secret } } } }

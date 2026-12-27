@@ -58,6 +58,10 @@ test "somebody below a request's level is told which it needs, and one not prove
     provide { std.sys.Host, Native, OnDisk } {
         let h = with(.Some(sam(true)))
         give(mut h, "operator:$SAM", "host_read")
+        for action in ["list", "install", "update", "remove", "automatic"] {
+            let denied = answer(mut h, wire.Suite { req: .Some(9), action: action.clone(), part: .Some("record-blood") }.write())
+            assert denied.contains("access_denied") && denied.contains("host_write")
+        }
         let no = answer(mut h, "{\"op\":\"quit\",\"req\":1}")
         assert no.contains("\"code\":\"access_denied\"") && no.contains("\"denied\":\"host_write\"") && !h.stopped
         assert answer(mut h, "{\"op\":\"relay\",\"req\":2,\"to\":\"x\"}").contains("\"op\":\"error\"")

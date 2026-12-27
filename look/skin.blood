@@ -8,7 +8,7 @@ namespace look
 pub enum Part {
     Header, HeadButton, HeadButtonOn, HeadEnd, HeadEndOn, HeadDrop, HeadDropOn
     Side, SideTop, New, NewIcon, Act, ActOn, Find
-    Row, RowOn, RowOnWords, SubRow, Folder
+    Row, RowWords, RowOn, RowOnWords, SubRow, Heading, Folder, FolderOn
     Inside, Inbox, InboxTabs, Ask
     Composer, Bubble, Reply, Tool, List
 }
@@ -16,8 +16,7 @@ pub enum Part {
 const BAR: str = "window.background box.baude-frame headerbar"
 const LEFT: str = "window.background box.baude-frame box.baude-sidebar.session-sidebar"
 const PAGE: str = "window.background box.baude-frame box.baude-inside"
-/// (as Baude's desktop app has it, without the `.session-sidebar` GTK's had: XP's rows have no ground of their own till one's open)
-const CHATS: str = "window.background box.baude-frame box.baude-sidebar list.navigation-sidebar"
+const CHATS: str = "window.background box.baude-frame box.baude-sidebar.session-sidebar list.navigation-sidebar"
 
 priv fn paths() -> Vec<(Part, str)> {
     let start = "${BAR} > windowhandle > box.start > button.toggle.image-button"
@@ -30,7 +29,7 @@ priv fn paths() -> Vec<(Part, str)> {
         (.HeadDrop, drop.clone()), (.HeadDropOn, "${drop}:checked"), (.Side, LEFT.clone()), (.SideTop, top.clone())
         (.New, "${top} > box:first-child > button.flat.sidebar-action"), (.NewIcon, "${top} > box:first-child > button.flat.sidebar-action > image")
         (.Act, "${top} > box:last-child > button.flat.sidebar-action"), (.ActOn, "${top} > box:last-child > button.flat.sidebar-action.current"), (.Find, "${top} entry")
-        (.Row, row.clone()), (.RowOn, "${row}:selected"), (.RowOnWords, "${row}:selected label"), (.SubRow, "${row}.sub-row"), (.Folder, "${CHATS} > row label.sidebar-folder")
+        (.Row, row.clone()), (.RowWords, "${row} label"), (.RowOn, "${row}:selected"), (.RowOnWords, "${row}:selected label"), (.SubRow, "${row}.sub-row"), (.Heading, "${CHATS} > row"), (.Folder, "${CHATS} > row label.sidebar-folder"), (.FolderOn, "${CHATS} > row label.sidebar-folder.current")
         (.Inside, PAGE.clone()), (.Inbox, "${PAGE} box.inbox-page"), (.InboxTabs, "${PAGE} box.inbox-page box.inbox-tabs"), (.Ask, "${PAGE} box.inbox-page box.ask-card.card")
         (.Composer, "${PAGE} box.composer-box"), (.Bubble, "${PAGE} box.user-bubble"), (.Reply, "${PAGE} box.user-bubble.inbox-reply"), (.Tool, "${PAGE} box.tool-card")
         (.List, "window.background list.boxed-list")

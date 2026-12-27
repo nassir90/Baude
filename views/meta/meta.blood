@@ -175,7 +175,7 @@ fn window_of(s: views.Model) -> u64 {
 pub fn revert(mut s: views.Model, at: views.At, uuid: str, text: str) {
     let (host, chat) = (s.app.meta.host.clone(), s.app.meta.chat.clone())
     if chat == "" || !s.app.revert(host, chat, uuid, s.areas.meta.edit.value()) { return }
-    refill(mut s, at, client.unindexed(text).trim())
+    refill(mut s, at, client.unindexed(text).trim(), true)
 }
 
 /// Escape while one's being taken back: it's as it was. False: none is.
@@ -186,12 +186,12 @@ fn unrevert(mut s: views.Model, at: views.At) -> bool {
     true
 }
 
-fn refill(mut s: views.Model, at: views.At, text: str) {
+fn refill(mut s: views.Model, at: views.At, text: str, keyboard: bool = false) {
     s.areas.meta.edit.follow(text)
     let n = s.areas.meta.edit.text.len
     s.areas.meta.edit.select(n, n)
     s.areas.meta.edit.fit(s.look)
-    s.focus(at.window, box_id(s, at))
+    s.focus(at.window, box_id(s, at), keyboard)
     looks_other(mut s)
 }
 

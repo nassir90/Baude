@@ -27,7 +27,7 @@ pub fn open_all(mut s: views.Model, was: views.At, typed: str = "") {
     s.open(at, views.Over { area: .Palette, kind: .Dialog, what: "transcripts", w: ALL_WIDE, h: ALL_HIGH })
     let w = s.window(at)
     let n = s.windows[w].over.len()
-    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[n - 1]).child("top"), "search"))
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[n - 1]).child("top"), "search"), true)
     if typed != "" { all_typed(mut s, at) }
 }
 

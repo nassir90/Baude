@@ -28,7 +28,7 @@ fn open_find(mut s: views.Model, at: views.At) {
         look_again(mut s, i)
     }
     s.seats[i].memory.finds.field.select_all()
-    s.focus(at.window, find_id(at))
+    s.focus(at.window, find_id(at), true)
 }
 
 fn shut_find(mut s: views.Model, at: views.At) {

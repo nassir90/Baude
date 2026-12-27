@@ -109,7 +109,7 @@ fn ask_name(mut s: views.Model, at: views.At, host: str) {
     s.seats[i].dialogs.field.edit.select_all()
     s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "name", id: host.clone(), w: 400.0 })
     let w = s.window(at)
-    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"))
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"), true)
 }
 
 /// The one asked about in front, "" if it isn't.

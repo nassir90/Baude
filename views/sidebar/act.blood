@@ -21,7 +21,7 @@ fn ask_about(mut s: views.Model, at: views.At, move q: Asking, typed: str) {
     let w = s.window(at)
     let o = s.windows[w].over[s.windows[w].over.len() - 1].clone()
     // Its box with the name in it; else Cancel, so Enter does nothing that can't be undone.
-    s.focus(at.window, if named { views.place_over(o).child("ask").child("box").child("name") } else { views.place_over(o).child("ask").child("answers").child("no") })
+    s.focus(at.window, if named { views.place_over(o).child("ask").child("box").child("name") } else { views.place_over(o).child("ask").child("answers").child("no") }, named)
 }
 
 /// Renames the open chat, or a Bot: F2, or its row's menu.

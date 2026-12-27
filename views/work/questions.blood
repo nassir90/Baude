@@ -232,7 +232,7 @@ pub fn take_back(mut s: views.Model, at: views.At, host: str, name: str, uuid: s
     s.areas.work.side.revert_to(me, key, uuid)
     let side = views.At { window: at.window }
     side_did(mut s, side, me, client.Did.none())
-    s.focus(at.window, side_box(s, side, me, key))
+    s.focus(at.window, side_box(s, side, me, key), true)
     true
 }
 

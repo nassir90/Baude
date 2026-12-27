@@ -18,7 +18,7 @@
     <!-- The hourly look for one goes on after the phone's been off. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Plain http is for a server on your own network: Wire.address refuses it for any other. -->
-    <application android:label="Baude (Blood)" android:icon="@mipmap/ic_launcher" android:theme="@style/App" android:usesCleartextTraffic="true"
+    <application android:label="Baude" android:roundIcon="@mipmap/ic_launcher" android:icon="@mipmap/ic_launcher" android:theme="@style/App" android:usesCleartextTraffic="true"
         android:allowBackup="false" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|smallestScreenSize|uiMode|density|fontScale">

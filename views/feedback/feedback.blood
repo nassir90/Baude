@@ -233,17 +233,17 @@ fn show(mut s: views.Model, at: views.At) {
     s.areas.feedback.edit.shape = note_shape(s, dialog_w(room), room)
     s.areas.feedback.edit.fit(s.look)
     s.open(at, views.Over { area: .Feedback, kind: .Dialog, what: SEND, w: SEND_W })
-    focus_note(mut s, at)
+    focus_note(mut s, at, true)
     // Where it would go is what the toast says.
     if s.areas.feedback.repo == "" { ask_where(mut s) }
     s.touch(.Feedback)
 }
 
-fn focus_note(mut s: views.Model, at: views.At) {
+fn focus_note(mut s: views.Model, at: views.At, keyboard: bool = false) {
     let w = s.window(at)
     for i in 0..s.windows[w].over.len() {
         let o = s.windows[w].over[i]
-        if o.area is .Feedback && o.what == SEND { let id = text_id(o); s.focus(at.window, id); return }
+        if o.area is .Feedback && o.what == SEND { let id = text_id(o); s.focus(at.window, id, keyboard); return }
     }
 }
 

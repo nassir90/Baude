@@ -401,7 +401,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Exit(id) => s.seats[k].browser.p.pick_exit(id)
         .Pdf => s.seats[k].browser.p.pdf()
         .OnPhone => on_phone(mut s, at)
-        .Address => s.focus(at.window, address_id(at))
+        .Address => s.focus(at.window, address_id(at), true)
         .Out => part(mut s, k)
         .Native => want_here(mut s, at, true)
         .Answer(id, yes) => answer(mut s, k, id, yes)

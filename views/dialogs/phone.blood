@@ -28,7 +28,7 @@ fn phone_does(mut s: views.Model, at: views.At, m: PhoneDo) {
             s.seats[i].dialogs.field.edit.select_all()
             s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "phone_name", w: 400.0 })
             let w = s.window(at)
-            s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"))
+            s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"), true)
         }
         .Open(chat) => s.show(views.At { window: at.window }, views.Page.chat(client.PHONE, chat))
         .Trash(chat) => views.sidebar.ask_trash(mut s, at, client.PHONE, chat)

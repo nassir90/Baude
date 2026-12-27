@@ -63,6 +63,8 @@ pub struct Window {
     /// What has the keys, as last drawn, and what's to have them once it's there.
     pub focused: ui.Id = ui.Id.none()
     pub wanted: Option<ui.Id> = .None
+    /// One explicit request to type. Ordinary focus, including a return from a menu, never raises the keyboard.
+    pub keyboard_for: Option<ui.Id> = .None
     /// The box typed in last, and how many things were open over the window then.
     typed: ui.Id = ui.Id.none()
     typed_deep: u64 = 0
@@ -90,7 +92,6 @@ pub struct Window {
     pub head: f32 = 54.0
     /// Meta's shell is under the main area, and what had the keys before it.
     pub asking: bool = false
-    pub ask_keys: bool = false
     back: ui.Id = ui.Id.none()
     /// The panes made so far, and what was opened over it.
     made: u32 = 1
@@ -156,6 +157,13 @@ pub fn Window.pane(w: Window, n: u32) -> Option<u64> { w.panes.find_index(|p| p.
 pub fn Window.now(w: Window) -> u32 { if w.peer_keys { w.peer } else { w.primary() } }
 
 pub fn Window.primary(w: Window) -> u32 { if w.front != 0 { w.front } else { w.active } }
+
+/// Android may ask for the editor more than once, or still have the previous field while this one opens.
+pub fn Window.take_keyboard(mut w: Window, id: ui.Id) -> bool {
+    if w.keyboard_for != .Some(id) { return false }
+    w.keyboard_for = .None
+    true
+}
 
 fn Window.page_at(w: Window, n: u32) -> views.Page { if w.pane(n) is .Some(i) { w.panes[i].page.clone() } else { views.Page { area: .Chat } } }
 
@@ -600,9 +608,13 @@ pub fn Model.note(mut s: Model, host: str, chat: str, text: str, wrong: bool) {
 // ---- the keys
 
 /// Gives a box the keys, as soon as it's drawn.
-pub fn Model.focus(mut s: Model, window: u32, id: ui.Id) {
+pub fn Model.focus(mut s: Model, window: u32, id: ui.Id, keyboard: bool = false) {
     let w = s.window(At { window })
     s.windows[w].wanted = .Some(id)
+    if s.app.phone.here {
+        if keyboard { s.windows[w].keyboard_for = .Some(id) }
+        else if s.windows[w].keyboard_for != .Some(id) { s.windows[w].keyboard_for = .None }
+    }
     s.kit.keep_keys()
 }
 

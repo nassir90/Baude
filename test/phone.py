@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -595,10 +595,35 @@ def find(p):
     p.press("=Menu")
     p.press("Find in chat")
     p.until(lambda f: any(c.role == "field" and "ind in chat" in (c.name or "") + (c.value or "") for c in f.controls) or f.find("No matches"), "the find bar")
+    _keyboard(p, True, "Find did not open the keyboard")
     # "hands" is in the title only. Search the body.
     p.type("the")
     p.until(lambda f: re.search(r"\d+ (of|/) \d+", f.all), "how many there are")
     p.shot("phone-find.png")
+    _back_from_typing(p, "Find")
+
+
+def _back_from_typing(p, where):
+    p.key("back")
+    _keyboard(p, False, f"Back left the keyboard up in {where}")
+    time.sleep(.8)
+    if _up(p):
+        raise Wrong(f"the keyboard came back in {where}")
+
+
+def rename_keys(p):
+    "Rename offers the keyboard once, and stays open without it after Back"
+    p.hold(p.until(lambda f: f.find("Water the seedlings"), "a chat's row"))
+    p.press("Rename")
+    p.see("=Cancel")
+    _keyboard(p, True, "Rename did not open the keyboard")
+    p.shot("phone-rename-keys.png")
+    _back_from_typing(p, "Rename")
+    p.see("=Cancel")
+    p.key("back")
+    p.see("Inbox")
+    if _up(p):
+        raise Wrong("the keyboard came back on closing Rename")
 
 
 def folder(p):
@@ -3287,7 +3312,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

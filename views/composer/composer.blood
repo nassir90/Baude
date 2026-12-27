@@ -145,7 +145,7 @@ pub fn revert(mut s: views.Model, at: views.At, uuid: str, text: str) {
     if !s.seats[i].composer.open || !s.app.owned(host, chat) || !s.app.revert(host, chat, uuid, was, s.areas.composer.held[k].files) { return }
     s.areas.composer.held[k].files = if s.app.talk_at(host, chat) is .Some(t) { s.app.talks[t].talk.sent_with(uuid) } else { [] }
     show_all(mut s, k)
-    refill(mut s, at, text)
+    refill(mut s, at, text, true)
 }
 
 /// The pictures in a box that weren't read by the shell for it: drawn from what they are.
@@ -165,12 +165,12 @@ fn unrevert(mut s: views.Model, at: views.At) -> bool {
     true
 }
 
-fn refill(mut s: views.Model, at: views.At, text: str) {
+fn refill(mut s: views.Model, at: views.At, text: str, keyboard: bool = false) {
     let i = s.seat(at)
     s.seats[i].composer.edit = at_end(kit.Edit { shape: s.seats[i].composer.edit.shape, focused: s.seats[i].composer.edit.focused, name: words.composer.label(), ..kit.Edit.new(text, rules(s.look)) })
     s.seats[i].composer.edit.fit(s.look)
     wrote(mut s, i)
-    s.focus(at.window, box_id(at))
+    s.focus(at.window, box_id(at), keyboard)
 }
 
 /// The place shows this chat's box: its words, its caret, where they were left.

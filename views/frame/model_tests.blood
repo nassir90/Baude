@@ -27,3 +27,21 @@ test "a moving phone list keeps the latest rows and coalesces hidden model picke
     let _ = views.ready(mut s, views.FIRST, 5)
     assert !s.areas.frame.models_pending && models_of(s, "here").usual == "new"
 }
+
+test "the phone offers its keyboard once to the requested editor only" {
+    let s = views.Model.new(7, false)
+    s.app.phone.here = true
+    let field = ui.key("find")
+    let menu = ui.key("search")
+    s.focus(views.FIRST, field, true)
+    assert !s.windows[0].take_keyboard(menu)
+    assert s.windows[0].take_keyboard(field)
+    assert !s.windows[0].take_keyboard(field)
+    s.focus(views.FIRST, menu)
+    assert !s.windows[0].take_keyboard(menu)
+    s.focus(views.FIRST, field)
+    assert !s.windows[0].take_keyboard(field)
+    s.focus(views.FIRST, field, true)
+    s.focus(views.FIRST, menu)
+    assert !s.windows[0].take_keyboard(field)
+}

@@ -84,6 +84,7 @@ pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: 
     // While another app's in front nothing has the keys, so no caret blinks for nobody; they go back where they were, unless
     // something was pressed.
     if !s.windows[i].looked {
+        s.windows[i].keyboard_for = .None
         if s.windows[i].wanted is .Some(id) { s.windows[i].away = .Some(id); s.windows[i].wanted = .None }
         if !w.focused().is_none() {
             s.windows[i].away = .Some(w.focused())

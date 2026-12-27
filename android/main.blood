@@ -725,10 +725,9 @@ priv fn write_editor(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
     if s.typing is .Some(t) {
         let size = write_box(s, t, mut out[0..n])
-        if size <= n && s.model.windows[0].ask_keys && t.id == views.meta.box_id(s.model, views.At {}) {
-            // The wrench explicitly asks for the keyboard once, even though its tap was outside the field.
+        if size <= n && s.model.windows[0].take_keyboard(t.id) {
+            // Only consume the request when Android gets the complete editor, including its text.
             out[72] = out[72] | 32
-            s.model.windows[0].ask_keys = false
         }
         return size
     }

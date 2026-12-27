@@ -116,7 +116,7 @@ fn to_box(mut s: views.Model, at: views.At, b: Box) {
     let n = s.windows[w].over.len()
     if n == 0 { return }
     let id = box_id(s.windows[w].over[n - 1], b)
-    s.focus(at.window, id)
+    s.focus(at.window, id, b is .Name | .Folder)
 }
 
 fn box_id(o: views.Over, b: Box) -> ui.Id {

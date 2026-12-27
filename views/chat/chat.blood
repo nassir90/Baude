@@ -204,7 +204,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Do(key, what) => {
             press_on(mut s, at, key, what)
             // The keys go where they were: to the box, or to the words being written under a question.
-            if what is .Other { question } { let id = field_id(s, at, key, question); s.focus(at.window, id) }
+            if what is .Other { question } { let id = field_id(s, at, key, question); s.focus(at.window, id, true) }
             else { box_again(mut s, at) }
         }
         .Large(key, nth, by, from) => see_large(mut s, at, key, nth, by, from)

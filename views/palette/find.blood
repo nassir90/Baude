@@ -53,7 +53,7 @@ pub fn open_find(mut s: views.Model, at: views.At, typed: str = "", area: client
         look_for(mut s, at)
     }
     s.seats[i].palette.find.field.edit.select_all()
-    keys_to_find(mut s, at)
+    keys_to_find(mut s, at, true)
     s.touch(.Palette)
 }
 
@@ -65,10 +65,10 @@ pub fn find_back(mut s: views.Model, at: views.At, typed: str, gone: str) {
     s.seats[i].palette.find.looking = true
 }
 
-fn keys_to_find(mut s: views.Model, at: views.At) {
+fn keys_to_find(mut s: views.Model, at: views.At, keyboard: bool = false) {
     let i = s.seat(at)
     let in_ = s.seats[i].palette.find.under ?? views.place(at, s.seats[i].palette.find.area)
-    s.focus(at.window, kit.field_id(in_.child("find"), "words"))
+    s.focus(at.window, kit.field_id(in_.child("find"), "words"), keyboard)
 }
 
 pub fn shut_find(mut s: views.Model, at: views.At) {

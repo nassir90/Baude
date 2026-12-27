@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <!-- A newer version of itself, put in place by Android once its person has said so. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -41,6 +43,7 @@
         <!-- A Bot's browser on this phone: a process of its own, whose WebView has that Bot's data only. -->
         <activity android:name=".BrowserActivity" android:exported="false" android:process=":browser" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender" />
+        <service android:name=".VoiceService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".BrowserService" android:exported="false" android:process=":browser" android:foregroundServiceType="remoteMessaging" />
         <service android:name=".Seen" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".Hourly" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />

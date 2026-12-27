@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     };
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (away) shell.speech.away();
             wire.tick();
             // (put away it goes on for as long as Android lets it: what ends meanwhile is told)
             clock.postDelayed(this, away ? 2000 : 500);
@@ -95,7 +96,6 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         away = true;
         left = android.os.SystemClock.elapsedRealtime();
-        // (put away, an app hears only silence)
         shell.speech.away();
         shell.films.away(true);
         shell.front(false);
@@ -157,7 +157,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (now == this) now = null;
         ((android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(net);
-        shell.speech.stop();
+        shell.speech.close();
         shell.close();
         wire.close();
         super.onDestroy();

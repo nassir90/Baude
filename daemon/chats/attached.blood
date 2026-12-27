@@ -373,8 +373,8 @@ fn size_said(bytes: u64) -> str {
     if bytes >= 1_000_000_000 { words.telemetry.size_gb(std.text.fmt_f64_fixed_ties_even(n / 1.0e9, 1)) } else { words.images.size_mb(std.text.fmt_f64_fixed_ties_even(n / 1.0e6, 1)) }
 }
 
-/// A message to an agent that takes no PDF as such (Codex, Antigravity, pi, Apple's): each kept as a file, its place said in
-/// its stead.
+/// Validate uploaded originals in the worker. Keep inline bytes for older senders. A PDF-only path
+/// replaces a document when the program cannot take it inline.
 fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = true) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { No } {
     let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
     if content == "" || !content.contains("\"document\"") && !content.contains("\"image\"") || daemon.kind_of(daemon.cursor(content)) != .Array { return msg.clone() }
@@ -382,14 +382,15 @@ fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = tru
     let it = daemon.cursor(content)
     while daemon.next_of(mut it) is .Some(b) {
         let image = daemon.text_at(b, "type") == "image"  // (untyped: agent content block)
-        if image {
+        let doc = daemon.text_at(b, "type") == "document"  // (untyped: agent content block)
+        if image || doc {
             let path = daemon.text_at(b, "original")  // (untyped: agent content block)
             if picture_here(root, chat, path) && own_folder(root) && own_folder("$root/$chat") && file_len(path) is .Some(_) {
                 out.push(daemon.raw_of(b))
                 continue
             }
         }
-        let data = if image || pdf && daemon.text_at(b, "type") == "document" { if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "data") } else { "" } } else { "" }  // (untyped: agent content block)
+        let data = if image || doc { if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "data") } else { "" } } else { "" }  // (untyped: agent content block)
         let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { _ => [] }
         if bytes.len() == 0 { out.push(daemon.raw_of(b)); continue }
         let title = daemon.text_at(b, "title")
@@ -397,7 +398,7 @@ fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = tru
         hash.update(bytes.view_of())
         let p = Piece { root: root.clone(), host: host.clone(), chat: chat.clone(), id: daemon.new_id(), name: safe_name(if image { inline_name(b) } else if title == "" { "document.pdf" } else { title }), size: bytes.len(), data, sha256: daemon.hex(hash.finish()) }
         let took = p.take(.None)
-        if image {
+        if image || !pdf {
             out.push(daemon.set_field(daemon.set_field(daemon.raw_of(b), "original", daemon.quoted(took.path)), "inline_copy", "true"))  // (untyped: agent content block)
             continue
         }
@@ -425,8 +426,8 @@ fn picture_here(root: str, chat: str, path: str) -> bool {
 }
 
 /// Only the agent's copy has the path in prose. Strip app metadata before passing blocks to providers.
-fn paths_for_agent(msg: str, root: str, chat: str) -> str {
-    if !msg.contains("\"original\"") { return msg.clone() }
+fn paths_for_agent(msg: str, root: str, chat: str, accepts_pdf: bool = true) -> str {
+    if !msg.contains("\"image\"") && !msg.contains("\"document\"") { return msg.clone() }
     let .Some(m) = daemon.node_at(daemon.cursor(msg), "message") else { return msg.clone() }  // (untyped: agent content block)
     let .Some(content) = daemon.node_at(m, "content") else { return msg.clone() }  // (untyped: agent content block)
     if daemon.kind_of(content) != .Array { return msg.clone() }
@@ -434,11 +435,12 @@ fn paths_for_agent(msg: str, root: str, chat: str) -> str {
     let it = content
     while daemon.next_of(mut it) is .Some(b) {
         let path = daemon.text_at(b, "original")  // (untyped: agent content block)
-        if daemon.text_at(b, "type") != "image" || path == "" { out.push(daemon.raw_of(b)); continue }  // (untyped: agent content block)
+        let kind = daemon.text_at(b, "type")  // (untyped: agent content block)
+        if kind != "image" && kind != "document" { out.push(daemon.raw_of(b)); continue }  // (untyped: agent content block)
         let .Some(source) = daemon.node_at(b, "source") else { out.push(daemon.raw_of(b)); continue }  // (untyped: agent content block)
-        out.push("{\"type\":\"image\",\"source\":${daemon.raw_of(source)}}")  // (untyped: agent content block)
+        if kind == "image" || accepts_pdf { out.push("{\"type\":\"$kind\",\"source\":${daemon.raw_of(source)}}") }  // (untyped: agent content block)
         if picture_here(root, chat, path) {
-            let what = if daemon.flag_at(b, "inline_copy") { "A copy of the inline picture above" } else { "The original file of the picture above" }  // (untyped: agent content block)
+            let what = if kind == "document" { "The PDF" } else if daemon.flag_at(b, "inline_copy") { "A copy of the inline picture above" } else { "The original file of the picture above" }  // (untyped: agent content block)
             let text = "<baude-original>$what is at <path>$path</path>.</baude-original>"
             out.push("{\"type\":\"text\",\"text\":${daemon.quoted(text)}}")  // (untyped: agent content block)
         }

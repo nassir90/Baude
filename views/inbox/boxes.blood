@@ -430,7 +430,7 @@ fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
         let Reading { name, path, ready, size, folder, words: said, pieces, .. } = move x
         match move ready {
             .Some(a) => {
-                if size > 0 && a.file.media_type.starts_with("image/") {
+                if size > 0 {
                     a.file.id = s.app.token()
                     a.file.path = path.clone()
                     a.file.size = size
@@ -438,7 +438,10 @@ fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
                 attach(mut s, at, named(name), move a)
             }
             // (a page is never told where a file is: what it says goes in what's written, or it can't go at all)
-            .None => if said != "" { put_in(mut s, at, "reply ${name}", said) } else if !pieces { s.toast(at, "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can") } else { given(mut s, at, name, path, size, folder) }
+            .None => if said != "" {
+                put_in(mut s, at, "reply ${name}", said)
+                if s.app.takes_files(named(name).host) { given(mut s, at, name, path, size, folder) }
+            } else if !pieces { s.toast(at, "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can") } else { given(mut s, at, name, path, size, folder) }
         }
     }
     s.areas.inbox.reading = move later

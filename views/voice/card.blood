@@ -92,6 +92,29 @@ fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, capti
     "${rest[0..rest.len - 1]},\"on\":true,\"paused\":${paused},\"send\":${send},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
 }
 
+/// Android's Stop notification. The handler gets fixed labels, never the draft.
+@derive(std.Json)
+struct MicNotice {
+    channel: str, title: str, body: str, stop: str, denied: str
+    @std.Json(omit_empty: true) paused: str = ""
+}
+
+fn mic_notice(s: views.Model, voice: bool) -> str {
+    if !s.look.native { return "" }
+    let v = s.areas.voice
+    let a = if voice { about(s, v.call_host, v.call_chat, named(v.call_to)) }
+        else { about(s, v.host, v.chat, named(v.into)) }
+    let host = if s.app.host_at(v.through.host) is .Some(i) { s.app.hosts[i].called() } else { "" }
+    let note = MicNotice {
+        channel: words.deps.voice(), denied: words.voice.microphone_denied(),
+        title: if voice { words.voice.on_title(a.name) } else { a.name.clone() },
+        body: if voice { words.voice.on_body(host) } else { words.speech.dictating() },
+        paused: if voice { "" } else { words.speech.paused() },
+        stop: if voice { words.voice.stop_tip() } else { words.speech.stop() }
+    }
+    ",\"notice\":${std.json.encode<MicNotice>(note)}"
+}
+
 /// A press on it.
 fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()

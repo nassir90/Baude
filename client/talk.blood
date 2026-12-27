@@ -771,7 +771,7 @@ fn Talk.part(mut t: Talk, part: std.json.Cursor, user: bool, uuid: str) {
         if text == "" { return }
         if user && text.starts_with("<baude-original>") && text.ends_with("</baude-original>") {
             let path = told_tag(text, "path")
-            if t.pictures_open && t.pictures.len() > 0 && path.starts_with("/") && !path.contains("/../") && (path.contains("/attachments/") || path.contains("-files/")) {
+            if !text.starts_with("<baude-original>The PDF") && t.pictures_open && t.pictures.len() > 0 && path.starts_with("/") && !path.contains("/../") && (path.contains("/attachments/") || path.contains("-files/")) {
                 let last = t.pictures.len() - 1
                 t.pictures[last].original = path
             }

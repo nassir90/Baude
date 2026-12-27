@@ -325,8 +325,8 @@ fn look(mut s: views.Model) {
 fn ask(mut s: views.Model) {
     for x in move std.mem.replace(mut s.areas.voice.ears.out, []) {
         let data = match x {
-            .Begin(to) => "{\"do\":\"dictate\",\"to\":${to},\"input\":\"${input_of(s).key()}\"}"
-            .Route(to) => "{\"do\":\"route\",\"to\":${to}}"
+            .Begin(to) => "{\"do\":\"dictate\",\"to\":${to},\"input\":\"${input_of(s).key()}\"${mic_notice(s, false)}}"
+            .Route(to) => "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}"
             .Stop => "{\"do\":\"stop\"}"
             .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
         }

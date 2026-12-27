@@ -725,11 +725,11 @@ def _where(p, colour):
 
 def attach(p):
     "A picture and a file are attached with Android's picker, seen on the box, and sent"
-    _push(p, lamp_room__png=rigs.png(4000, 3000, (90, 140, 200)), oil__txt=b"The oil is in the cellar.\n")
+    _push(p, lamp_room__png=rigs.png(4000, 3000, (90, 140, 200)), oil__txt=b"The oil is in the cellar.\r\n", lamp__pdf=b"%PDF-1.4\n%%EOF")
     p.go("Repaint the hands")
     p.press(p.box)
     p.type("look at these")                     # (first: a file of words is put in at the caret)
-    _attach(p, "lamp-room.png", "oil.txt")
+    _attach(p, "lamp-room.png", "oil.txt", "lamp.pdf")
     p.until(lambda f: f.find("oil.txt"), "the file on the box")
     p.shot("phone-attached.png")
     _press_send(p)
@@ -742,9 +742,9 @@ def attach(p):
     if os.getenv("BAUDE_DAEMON"):
         blocks = json.loads(row)["message"]["content"]
         paths = re.findall(r"<path>([^<]+)</path>", row)
-        if len(paths) != 1 or sum(b["type"] == "image" for b in blocks) != 1:
+        if len(paths) != 2 or sum(b["type"] == "image" for b in blocks) != 1 or sum(b["type"] == "document" for b in blocks) != 1:
             raise Wrong("expected one inline image and one file in the agent's input")
-        path = pathlib.Path(paths[0])
+        path = pathlib.Path(next(v for v in paths if v.endswith("lamp-room.png")))
         if p.rig.root.resolve() not in path.resolve().parents or path.name != "lamp-room.png":
             raise Wrong("wrong original path")
         phone = p.sh("sha256sum /sdcard/Download/lamp-room.png").split()[0]
@@ -753,6 +753,10 @@ def attach(p):
         if "baude-original" in p.now.all or paths[0] in p.now.all:
             raise Wrong("file path visible in chat")
         print("          original", path.name, phone)
+        for name in ("lamp.pdf", "oil.txt"):
+            file = path.parent / name
+            if str(file) not in row or file.read_bytes() != (p.rig.root / name).read_bytes():
+                raise Wrong("missing or changed " + name)
 
 
 def restart_send(p):
@@ -1524,12 +1528,12 @@ class _Sshd:
 
 
 @contextlib.contextmanager
-def _sshd(p, connect=False, edge=False):
+def _sshd(p, connect=False, edge=False, relay_to=None):
     """An ssh server of ours that only this computer can reach, with keys of its own; whatever it's asked to run, it's joined to the test's host. Says its port and its file of keys."""
     at = pathlib.Path(tempfile.mkdtemp(prefix="bb-ssh-"))
     try:
         with contextlib.closing(p.rig.host("workshop")) as h:
-            way = h.path
+            way = relay_to or h.path
         subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", str(at / "host")], check=True)
         (at / "keys").touch(0o600)
         (at / "relay.py").write_text(RELAY)

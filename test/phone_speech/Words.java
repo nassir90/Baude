@@ -1,0 +1,31 @@
+package test.speech;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.RemoteException;
+import android.speech.RecognitionService;
+import android.speech.SpeechRecognizer;
+import java.util.ArrayList;
+import java.util.Collections;
+
+/** Emulator only. No audio input: canned results through the system recognizer binder. */
+public final class Words extends RecognitionService {
+    private final Handler timer = new Handler(android.os.Looper.getMainLooper());
+    private int count;
+    @Override protected void onStartListening(Intent intent, Callback c) {
+        createContext(new android.content.ContextParams.Builder().setNextAttributionSource(c.getCallingAttributionSource()).build());
+        try { c.readyForSpeech(new Bundle()); } catch (RemoteException e) { return; }
+        timer.postDelayed(() -> {
+            Bundle result = new Bundle();
+            String phrase = "Lantern " + (++count);
+            result.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, new ArrayList<>(Collections.singleton(phrase)));
+            try { c.results(result); android.util.Log.i("RigWords", phrase); } catch (RemoteException ignored) {}
+        }, count == 0 ? 1200 : 5000);
+    }
+    @Override protected void onCancel(Callback c) { timer.removeCallbacksAndMessages(null); }
+    @Override protected void onStopListening(Callback c) {
+        onCancel(c);
+        try { c.results(new Bundle()); } catch (RemoteException ignored) {}
+    }
+}

@@ -149,6 +149,11 @@ test "a PDF sent to a program that takes none is kept as a file, and its place s
         let msg = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"read it\"},{\"type\":\"document\",\"title\":\"../a plan.pdf\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERg==\"}}]}}"
         let got = documents_as_files(root, "desk", "tea", msg)?
         assert got.contains("read it") && !got.contains("document") && got.contains("Attached file: [a_plan.pdf](<$root/tea/a_plan.pdf>) (")
+        let paper = documents_as_files(root, "desk", "tea", msg, false)?
+        let both = paths_for_agent(paper, root, "tea")
+        assert both.contains("JVBERg==") && both.contains("The PDF is at <path>$root/tea/a_plan.pdf</path>")
+        let only = paths_for_agent(paper, root, "tea", false)
+        assert !only.contains("JVBERg==") && only.contains("The PDF is at <path>$root/tea/a_plan.pdf</path>")
         let picture = r#"{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}]}}"#
         let shown = documents_as_files(root, "desk", "tea", picture, false)?
         assert !shown.contains("Attached file") && shown.contains("QUJD")

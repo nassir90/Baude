@@ -47,7 +47,7 @@ fn dial(mut s: views.Model, to: u64) {
     let req = s.app.ask(host, .Voice, CODEX, wire.VoiceCall { forward: .Some(true), history: move history }.write(), true)
     let left = std.mem.replace(mut s.areas.voice.through.left, [])
     s.areas.voice.through = Through { host, req, till: s.now() + ANSWERS, left: move left }
-    s.app.call(.Voice, "call", .Speech, "{\"do\":\"codex\",\"to\":${to}}")
+    s.app.call(.Voice, "call", .Speech, "{\"do\":\"codex\",\"to\":${to}${mic_notice(s, true)}}")
 }
 
 fn to_host(mut s: views.Model, move x: wire.VoiceSpeak) { x.call = s.areas.voice.through.id.clone(); let host = s.areas.voice.through.host.clone(); s.app.tell(host, x.write()) }

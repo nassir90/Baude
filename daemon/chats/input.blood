@@ -171,7 +171,7 @@ priv fn give(mut h: daemon.Host, id: str, conn: u64, uuid: str, msg: str, sender
     let undo: Undo = .Turn { id: id.clone(), turning: h.chats.all[i].meta.turning, busy: h.chats.all[i].busy }
     h.chats.all[i].meta.turning = .Some(h.now)
     must_save(mut h, id, not_kept(h).text, .Some(move undo))
-    to_agent(mut h, id, paths_for_agent(line, files_root(h.dir, contained(h, id)), id))
+    to_agent(mut h, id, paths_for_agent(line, files_root(h.dir, contained(h, id)), id, program(h.chats.all[i].meta.model) == "claude"))
     keep_sent(mut h, id, daemon.raw_at(daemon.cursor(line), "message"), uuid, at_turn)
     if at_turn && !h.chats.all[i].keeps_transcript() { h.chats.all[i].sent_at_turn = true }
     h.chats.all[i].turn_began = .Some(h.now)

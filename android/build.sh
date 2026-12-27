@@ -61,7 +61,12 @@ for const, name in (("PAGE_JS", "page"), ("REPL_RUN", "repl"), ("FRAME_RUN", "fr
 END
 "$BT/aapt2" compile --dir res -o out/res.zip
 "$BT/aapt2" link $AS -A out/assets -I "$JAR" --manifest AndroidManifest.xml --java out/gen -o out/base.apk out/res.zip
-javac -nowarn --release 17 -cp "$JAR:$SSH" -d out/classes $(find java out/gen -name '*.java')
+speech=java/baude/blood/Speech.java
+if [ "${VOICE_RIG:-0}" = 1 ]; then
+  python3 -I ../test/phone_speech/trial.py
+  speech=out/Speech.java
+fi
+javac -nowarn --release 17 -cp "$JAR:$SSH" -d out/classes "$speech" $(find java out/gen -name '*.java' ! -path java/baude/blood/Speech.java)
 "$BT/d8" --release --min-api 28 --lib "$JAR" --output out/apk "$SSH" $(find out/classes -name '*.class')
 (cd out/apk && zip -q ../base.apk classes.dex && zip -q -0 ../base.apk lib/arm64-v8a/libapp.so)
 "$BT/zipalign" -f -P 16 4 out/base.apk out/aligned.apk

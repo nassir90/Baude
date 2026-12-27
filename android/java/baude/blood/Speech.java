@@ -40,22 +40,37 @@ final class Speech {
     private final Wire wire;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable whenAllowed, whenNot;
+    private JSONObject notice;
+    private boolean closed;
 
     Speech(Activity in, Wire wire) { this.in = in; this.wire = wire; }
 
     /** All of it on the main thread, which Android's recogniser wants. */
     void does(String tag, String data) {
         main.post(() -> {
+            if (closed) return;
             try {
                 JSONObject d = new JSONObject(data);
                 switch (d.getString("do")) {
-                    case "dictate": { long to = d.getLong("to"); allowed(tag, () -> dictate(to)); return; }
-                    case "route": route(d.getLong("to")); break;
-                    case "codex": allowed(tag, this::call); return;
+                    case "dictate": { long to = d.getLong("to"); allowed(tag, d.getJSONObject("notice"), () -> dictate(to)); return; }
+                    case "route":
+                        if (ears != null && !stopping) {
+                            notice = d.getJSONObject("notice");
+                            route(d.getLong("to"));
+                            if (ears != null) VoiceService.keep(in, this, notice, muted);
+                        }
+                        break;
+                    case "codex": allowed(tag, d.getJSONObject("notice"), this::call); return;
                     case "opus": if (call != null) call.plays(Base64.getDecoder().decode(d.getString("data"))); break;
                     case "chime": if (call != null) call.chime(); break;
                     case "hush": if (call != null) call.hush(); break;
-                    case "mute": muted = d.getBoolean("on"); if (ears != null) { if (muted) ears.cancel(); else listen(); } break;
+                    case "mute":
+                        muted = d.getBoolean("on");
+                        if (ears != null && !stopping) {
+                            if (muted) ears.cancel(); else listen();
+                            if (ears != null) VoiceService.keep(in, this, notice, muted);
+                        }
+                        break;
                     case "stop": stop(); break;
                     case "check": says(0, "checked", hears() ? "" : NONE); break;
                     case "models": wire.answer(tag, new JSONObject().put("rows", new org.json.JSONArray())); return;
@@ -69,15 +84,21 @@ final class Speech {
 
     private interface Job { void run() throws IOException; }
 
-    private void allowed(String tag, Job then) {
+    private void allowed(String tag, JSONObject labels, Job then) {
         Runnable go = () -> {
-            try { then.run(); wire.answer(tag, new JSONObject()); }
+            if (closed || !MainActivity.inFront()) { wire.refuse(tag, labels.optString("denied")); return; }
+            try {
+                notice = labels;
+                then.run();
+                if (ears != null || call != null) VoiceService.keep(in, this, notice, muted);
+                wire.answer(tag, new JSONObject());
+            }
             catch (IOException | RuntimeException e) { stop(); wire.refuse(tag, String.valueOf(e.getMessage())); }
         };
         if (in.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { go.run(); return; }
         if (whenNot != null) whenNot.run();
         whenAllowed = go;
-        whenNot = () -> wire.refuse(tag, "Microphone permission denied");
+        whenNot = () -> wire.refuse(tag, labels.optString("denied"));
         in.requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, ASKED);
     }
 
@@ -95,9 +116,11 @@ final class Speech {
     }
 
     void stop() {
+        whenAllowed = whenNot = null;
         Call c = call;
         call = null;
         if (c != null) c.end();
+        VoiceService.drop(in, this);
         muted = false;
         if (ears == null || stopping) return;
         stopping = true;
@@ -108,12 +131,21 @@ final class Speech {
         main.postDelayed(() -> { if (stopping && ears == ending && heard == to) done(to); }, 1500);
     }
 
-    /** Put away: Android gives such an app no sound, so what was on is over, and says so. */
     void away() {
-        if (ears == null && call == null) return;
-        boolean was = call != null;
+        if (!VoiceService.keeps(this) && (ears != null || call != null)) endFromOutside();
+    }
+
+    void endFromOutside() {
+        try { wire.says("speech", new JSONObject().put("what", "card").put("press", "end")); }
+        catch (JSONException impossible) { throw new IllegalStateException(impossible); }
         stop();
-        if (was) says(0, "failed", "The call ended as Baude was put away");
+        if (ears != null) done(heard);
+    }
+
+    void close() {
+        closed = true;
+        stop();
+        if (ears != null) done(heard);
     }
 
     // ---- words
@@ -121,7 +153,8 @@ final class Speech {
     private static final String NONE = "No speech recognizer on this phone";
     private SpeechRecognizer ears;
     private long heard;
-    private boolean stopping, muted, begun;
+    private boolean stopping, begun;
+    private volatile boolean muted;
     private int busy;
 
     private boolean near() { return Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(in); }
@@ -155,18 +188,33 @@ final class Speech {
     private void listen() {
         if (ears == null || stopping || muted) return;
         last = "";
-        ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+        try {
+            ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+        } catch (RuntimeException failed) {
+            fail(failed instanceof SecurityException ? notice.optString("denied") : String.valueOf(failed.getMessage()));
+        }
     }
 
     private void listenIn(long ms) { SpeechRecognizer now = ears; main.postDelayed(() -> { if (ears == now) listen(); }, ms); }
 
+    private void fail(String why) {
+        VoiceService.drop(in, this);
+        SpeechRecognizer old = ears;
+        ears = null;
+        old.destroy();
+        says(heard, "failed", why);
+        turns("receiving", false);
+    }
+
     private void done(long to) {
         if (ears == null) return;
-        ears.destroy();
+        VoiceService.drop(in, this);
+        SpeechRecognizer old = ears;
         ears = null;
+        old.destroy();
         stopping = false;
         if (!last.isEmpty()) says(to, "said", last);
         last = "";
@@ -209,11 +257,7 @@ final class Speech {
             if (stopping) { done(heard); return; }
             if (e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_NO_MATCH) { listenIn(200); return; }
             if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && ++busy < 3) { listenIn(600); return; }
-            long to = heard;
-            ears.destroy();
-            ears = null;
-            says(to, "failed", e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Microphone permission denied" : "Android speech recognition failed (" + e + ")");
-            turns("receiving", false);
+            fail(e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? notice.optString("denied") : "Android speech recognition failed (" + e + ")");
         }
         @Override public void onRmsChanged(float v) {}
         @Override public void onBufferReceived(byte[] b) {}
@@ -323,7 +367,7 @@ final class Speech {
                     }
                 }
             } catch (RuntimeException e) {
-                if (!over) main.post(() -> { if (call == this) { call = null; end(); says(0, "failed", String.valueOf(e.getMessage())); } });
+                if (!over) main.post(() -> { if (call == this) { VoiceService.drop(in, Speech.this); call = null; end(); says(0, "failed", String.valueOf(e.getMessage())); } });
             }
             mic.release();
             packs.release();
@@ -401,6 +445,9 @@ final class Speech {
             boolean was = speaking;
             over = true;
             in.getSystemService(AudioManager.class).setMode(AudioManager.MODE_NORMAL);
+            if (recording) {
+                try { mic.stop(); } catch (IllegalStateException alreadyEnded) { }
+            }
             // startRecording can fail after playback started, before hear owns these.
             if (!recording) {
                 if (mic != null) mic.release();

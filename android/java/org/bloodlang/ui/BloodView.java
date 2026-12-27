@@ -59,7 +59,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private void carry() {
         Outbox to = outbox;
         if (to == null || token == 0) return;
-        for (byte[] m; (m = appOut(token)) != null; ) to.take(m);
+        for (byte[] m; (m = appOut(token)) != null; ) Retired.carry(to, m);
     }
 
     private static final int TICK = 1, RESIZE = 2, MOVE = 3, DOWN = 4, UP = 5, SCROLL = 6;
@@ -700,7 +700,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private void stopFrames() {
-        fingerDown = false;
+        fingerDown = gliding = false;
+        glideVsync = 0;
         main.removeCallbacks(idleRate);
         clearVote();
         clock.removeFrameCallback(frame);
@@ -734,16 +735,26 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         }
     }
 
-    // Keep the callback armed while presenting, but never start a second
-    // buffer for a refresh the last tick ran into. A busy main thread can
-    // deliver that callback even after the completion post has run.
+    // A drag must shed the extra buffer after a stall. During a glide we
+    // can still draw the current slot, preserving its original sample time.
+    // Keep only the most recent callback while the worker is presenting.
     private volatile long tickFinished;
+    private long glideVsync;
+    private boolean gliding;
+
+    private boolean currentGlide(long ns) {
+        return gliding && !fingerDown && System.nanoTime() - ns < scroll.period();
+    }
+
     private void drawFrame(long ns) {
         scheduled = false;
         if (!visible || !ready) return;
         if (getDisplay() != null && (vote != null || fingerDown)) scroll.refresh(getDisplay());
-        if (inFlight || (pending && ns <= tickFinished)) {
-            scroll.skipped++;
+        if (inFlight || (pending && ns <= tickFinished && !currentGlide(ns))) {
+            if (inFlight && gliding && !fingerDown) {
+                if (glideVsync != 0) scroll.skipped++;
+                glideVsync = ns;
+            } else scroll.skipped++;
             scheduled = true;
             clock.postFrameCallback(frame);
         } else if (pending) beginFrame(ns);
@@ -773,7 +784,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 String why = windowIssue(token);
                 main.post(() -> {
                     if (worker != owner) return;
-                    inFlight = false;
+                    inFlight = gliding = false;
+                    glideVsync = 0;
                     if (windowChange != change || surfaceLive != live) { if (pending) requestFrame(); return; }
                     if (++losses > 2) explain(why);
                     else configureWindow(canvas.getHolder(), canvas.getWidth(), canvas.getHeight(), 0);
@@ -796,8 +808,15 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                     if (tree != null) reader.update(tree, density);
                 }
                 inFlight = false;
+                long slot = glideVsync;
+                glideVsync = 0;
+                gliding = moving && !fingerDown && visible && ready && surfaceLive == live;
                 if (moving || (flags & FRAME) != 0) motion();
-                if (pending || (flags & FRAME) != 0 || moving) requestFrame();
+                if (slot != 0 && currentGlide(slot)) beginFrame(slot);
+                else {
+                    if (slot != 0) scroll.skipped++;
+                    if (pending || (flags & FRAME) != 0 || moving) requestFrame();
+                }
             });
             if ((flags & REQ_AHEAD) != 0) ahead.request(owner, live, change, ns);
         });
@@ -927,7 +946,11 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             send(MOVE, 0, -16, -16, e.getEventTime() * 1000000L, null);
             hovering = false;
         }
-        if (action == MotionEvent.ACTION_DOWN && getDisplay() != null) scroll.refresh(getDisplay());
+        if (action == MotionEvent.ACTION_DOWN) {
+            glideVsync = 0;
+            gliding = false;
+            if (getDisplay() != null) scroll.refresh(getDisplay());
+        }
         fingerDown = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
         motion();
         FrameVote request = vote;

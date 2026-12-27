@@ -265,6 +265,15 @@ static void view_discard(JNIEnv *env, jclass cls, jlong id) {
     view_check_trap();
 }
 
+extern bool blood_release_talks(uint64_t);
+
+static void view_release_talks(JNIEnv *env, jclass cls, jlong id) {
+    (void)env;
+    (void)cls;
+    blood_release_talks((uint64_t)id);
+    view_check_trap();
+}
+
 static jobject view_typeface(JNIEnv *env, jclass cls, jlong token, jint face) {
     (void)cls;
     BloodAndroidHost *s = blood_android_host_from_token(token);
@@ -298,6 +307,10 @@ int32_t blood_android_register_view(uint64_t java_vm) {
     };
     if ((*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK)
         return JNI_ERR;
+    jclass retired = (*env)->FindClass(env, "org/bloodlang/ui/Retired");
+    if (!retired) return JNI_ERR;
+    const JNINativeMethod release[] = {{"release", "(J)V", view_release_talks}};
+    if ((*env)->RegisterNatives(env, retired, release, 1) != JNI_OK) return JNI_ERR;
     blood_android_vulkan_set_jvm(vm);
     return JNI_VERSION_1_6;
 }

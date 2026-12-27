@@ -144,6 +144,7 @@ pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u
         return 0
     }
     let limit = if how.whole { 1000000000.0f32 } else { std.num.max<f32>(width, 1.0) + 0.01 }
+    let single = n >= 4096 && r.runs.len() == 1 && r.runs[0].style.atom == 0.0 && r.runs[0].style.size > 0.0
     let run = run_at(r.runs, at)
     let pen = l.ruler.pen(l.text, look.SANS)
     let inked: u64 = r.runs.len() + 1
@@ -153,6 +154,11 @@ pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u
         let x: f32 = 0.0
         let before: u32 = 0
         let broken: u64 = 0
+        // One run without tabs makes one piece. Save its advance and the
+        // width without hanging spaces at the last possible line break.
+        let simple = single
+        let ink: f32 = 0.0
+        let saved = (ink, ink)
         let ends = false
         let i = from
         let next = n
@@ -172,15 +178,24 @@ pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u
             if inked != run { pen = l.ruler.pen(st.size * l.text, st.face); inked = run }
             let g = l.ruler.next(pen, text, i, before)
             let w = if g.cp == 9 { tab(x, l, st) } else { g.w }
-            if i > from && breaks(before, g.cp) { broken = i }
+            if i > from && breaks(before, g.cp) { broken = i; saved = (x, ink) }
             // Spaces hang over the edge; nothing else does.
             if x + w > limit && i > from && g.cp != 32 && g.cp != 9 { next = if broken > from { broken } else { i }; break }
             x += w
+            if g.cp == 9 || g.cp >= 128 || g.to != i + 1 { simple = false }
+            if g.cp != 32 && g.cp != 13 { ink = x }
             before = g.cp
             i = g.to
         }
         if i >= n && !ends { next = n; ends = true }
-        close(mut out, r, l, how, from, if ends && next > from && text[next - 1] == 10 { next - 1 } else { next }, ends)
+        let to = if ends && next > from && text[next - 1] == 10 { next - 1 } else { next }
+        if simple && from < to {
+            let (advance, shown) = if next == broken { saved } else { (x, ink) }
+            let first = out.pieces.len()
+            out.pieces.push(Piece { run: 0, from: from.to_u32(), to: to.to_u32(), x: 0.0, w: advance })
+            let st = r.runs[0].style
+            finish_line(mut out, l, how, from, to, ends, first, shown, st.size, st.face, 0.0)
+        } else { close(mut out, r, l, how, from, to, ends) }
         at = next
         // Stop on a real wrap, so a word or styled run is never cut by a slice.
         if until != 0 && at >= until && at < n {
@@ -271,7 +286,11 @@ priv fn close(mut out: Laid, r: Rich, l: look.Look, how: How, from: u64, to: u64
             x += w
         }
     }
-    if size == 0.0 { size = if tall > 0.0 { 0.0 } else { look.BODY } }
+    finish_line(mut out, l, how, from, to, ends, first, ink, size, face, tall)
+}
+
+priv fn finish_line(mut out: Laid, l: look.Look, how: How, from: u64, to: u64, ends: bool, first: u64, ink: f32, size: f32, face: u8, tall: f32) {
+    let size = if size == 0.0 && tall == 0.0 { look.BODY } else { size }
     let h = if size > 0.0 { height(l, how, size) } else { 0.0 }
     let base = h / 2.0 + l.ruler.drop(size * l.text, face)
     // A thing taller than the line stands on its middle, and makes room for itself.
@@ -316,6 +335,7 @@ priv fn kind(c: u32) -> Kind {
 /// Whether a line may be broken between these two, as Unicode's rules have it, near enough.
 priv fn breaks(a: u32, b: u32) -> bool {
     if a == 0 { return false }
+    if a < 128 && b < 128 && a != 9 && a != 32 && a != 45 && a != 124 { return false }
     let (x, y) = (kind(a), kind(b))
     if y is .Space { return false }
     if x is .Space { return true }

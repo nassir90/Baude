@@ -26,6 +26,7 @@ Package {
             "blood_lend_older",
             "blood_parse_older",
             "blood_discard_line",
+            "blood_release_talks",
             "blood_android_register_view",
             "JNI_OnLoad",
             "arc4random", "scroll_mark", "scroll_sample",

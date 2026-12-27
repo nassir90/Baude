@@ -159,7 +159,8 @@ fn App.recalled(mut a: App, host: str, chat: str, move kept: Option<Mirrored>) {
     if kept is .Some(m) {
         let good = if a.listed_session(host, chat) is .Some(s) { m.fits(s) } else { true }
         if good && !a.talks[i].talk.loaded {
-            a.talks[i].talk = Talk { start: m.from, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()) }
+            let fresh = Talk { start: m.from, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()) }
+            a.replace_talk(i, move fresh)
             a.talks[i].before = Talk { start: m.from }
             a.talks[i].rotated = m.rotated
             a.talks[i].talk.page(m.data.view_of())
@@ -293,6 +294,13 @@ fn App.still_had(mut a: App, i: u64) {
     if now.taken_up != .Some(false) { a.talks[i].was = .Some(now); a.talks[i].retaken = false }
 }
 
+/// Install the replacement immediately. On the phone, let the outbox
+/// release large discarded transcripts away from the drawing thread.
+pub fn App.replace_talk(mut a: App, i: u64, move fresh: Talk) {
+    let old = std.mem.replace(mut a.talks[i].talk, move fresh)
+    if a.phone.here && old.pieces.len() >= 128 { a.retired.push(move old) }
+}
+
 /// Nothing of it held: its last part is what's read.
 fn App.from_its_end(mut a: App, i: u64, size: u64) {
     let from = if size > FIRST_PAGE { size - FIRST_PAGE } else { 0 }
@@ -300,7 +308,8 @@ fn App.from_its_end(mut a: App, i: u64, size: u64) {
     a.talks[i].next = from
     a.talks[i].size = size
     a.talks[i].span = TAIL_PAGE
-    a.talks[i].talk = Talk { start: from, cut: from > 0, cuts, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()), waiting: std.mem.replace(mut a.talks[i].talk.waiting, []) }
+    let fresh = Talk { start: from, cut: from > 0, cuts, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()), waiting: std.mem.replace(mut a.talks[i].talk.waiting, []) }
+    a.replace_talk(i, move fresh)
     a.talks[i].before = Talk { start: from }
     a.talks[i].older = false
 }

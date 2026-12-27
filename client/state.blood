@@ -91,6 +91,8 @@ pub struct App {
     listing_tries: u64 = 0
     /// The chats open here: see chats.blood.
     pub talks: Vec<Chatting> = []
+    /// Whole chats awaiting disposal by the phone's outbox.
+    pub retired: Vec<Talk> = []
     wanted: Vec<Wanted> = []
     pub meta: Meta = Meta {}
     pub search: str = ""

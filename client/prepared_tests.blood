@@ -119,3 +119,21 @@ test "prepared greetings request changes and a server-only list preserves all ro
     assert a.hosts[0].info.home == "/changed" && a.hosts[0].info.lists_changes
     assert a.heard.len() == 1 && a.heard[0].with_server && a.heard[0].body == wire
 }
+
+test "replacing a long chat detaches its old storage on the phone only" {
+    let a = joined()
+    a.see("here", "s1")
+    for i in 0..128 { a.talks[0].talk.pieces.push(client.Piece { sort: .Reply, text: "old $i" }) }
+    a.phone.here = true
+    a.replace_talk(0, client.Talk { start: 17 })
+    assert a.talks[0].talk.pieces.is_empty() && a.talks[0].talk.start == 17
+    assert a.retired.len() == 1 && a.retired[0].pieces[127].text == "old 127"
+    let batch = std.hot.box_new_shared<Vec<client.Talk>>(std.mem.take(mut a.retired))
+    assert a.retired.is_empty()
+    assert std.hot.try_box_drop<Vec<client.Talk>>(batch)
+    assert !std.hot.try_box_drop<Vec<client.Talk>>(batch)
+    a.phone.here = false
+    for i in 0..128 { a.talks[0].talk.pieces.push(client.Piece { sort: .Reply }) }
+    a.replace_talk(0, client.Talk {})
+    assert a.retired.is_empty()
+}

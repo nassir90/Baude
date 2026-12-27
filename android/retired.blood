@@ -1,0 +1,18 @@
+/// The worker detaches whole old transcripts. A background thread needs
+/// only this batch's handle, never the app or the window.
+namespace android
+
+fn retire(mut a: client.App, mut out: [u8]) -> u64 {
+    if a.retired.is_empty() { return 0 }
+    if out.len() < 9 { return 9 }
+    let old = std.mem.take(mut a.retired)
+    // If boxing failed the old talks were released here. Still fill the
+    // nine bytes we promised, leaving the following request untouched.
+    let id = match move std.hot.try_box_new_shared<Vec<client.Talk>>(move old) { .Ok(k) => k, .Err(_) => 0u64 }
+    out[0] = 114
+    std.bytes.store_u64_le_slice(mut out, 1, id)
+    9
+}
+
+@export("blood_release_talks")
+pub fn release_talks(id: u64) -> bool { std.hot.try_box_drop<Vec<client.Talk>>(id) }

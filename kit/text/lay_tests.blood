@@ -126,3 +126,24 @@ test "words and lines" {
     assert s[line.0..line.1] == "let it's = foo_bar(2);"
     assert kit.text.word_before(s, 11) == 4 && kit.text.word_after(s, 9) == 18
 }
+
+test "reusing a single run's advance matches measuring the pieces again at every line break" {
+    let source = "    spaces   and   words.|dash--end unbreakableletters\r\n\n leading tabs\t and 🌳 and é.\nRepeated short words in a long line that has a pair of words and numbers 45-99.    \n".repeat(55)
+    let r = plain(source)
+    let q = plain(source)
+    // An empty second run forces the ordinary multiple-run path.
+    q.runs.push(q.runs[0])
+    for width in [24.0f32, 63.0, 123.0, 328.0, 710.0] {
+        let a = kit.text.lay(r, width, l())
+        let b = kit.text.lay(q, width, l())
+        assert a.h == b.h && a.w == b.w && a.lines.len() == b.lines.len() && a.pieces.len() == b.pieces.len()
+        for i in 0..a.lines.len() {
+            let (x, y) = (a.lines[i], b.lines[i])
+            assert x.from == y.from && x.to == y.to && x.ends == y.ends && x.w == y.w && x.h == y.h && x.base == y.base && x.most == y.most
+        }
+        for i in 0..a.pieces.len() {
+            let (x, y) = (a.pieces[i], b.pieces[i])
+            assert x.from == y.from && x.to == y.to && x.x == y.x && x.w == y.w && x.rough == y.rough
+        }
+    }
+}

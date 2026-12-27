@@ -673,6 +673,8 @@ pub fn app_out(handle: u64, mut out: [u8]) -> u64 {
 
 priv fn write_app_out(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
+    let discarded = retire(mut s.model.app, mut out)
+    if discarded != 0 { return discarded }
     let job = s.model.kit.pictures.decode_request(mut out)
     if job > 0 { return job }
     if s.bench.csv != "" {

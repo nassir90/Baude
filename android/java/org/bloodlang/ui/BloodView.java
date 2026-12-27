@@ -1289,13 +1289,10 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                     post(this::requestFrame);
                 }
             } else {
-                Handler owner = worker;
-                int upX = dp(e.getX()), upY = dp(e.getY());
-                android.graphics.Point tap = picking ? null : new android.graphics.Point(Math.round(fromX), Math.round(fromY));
-                if (owner != null) owner.post(() -> {
-                    editorTap = tap;
-                    dispatch(owner, UP, 0, upX, upY, ns, null);
-                });
+                // handleTouch runs on the worker. Release before moving off the page,
+                // or the page takes the move for a drag while the finger is down.
+                editorTap = picking ? null : new android.graphics.Point(Math.round(fromX), Math.round(fromY));
+                send(UP, 0, dp(e.getX()), dp(e.getY()), ns, null);
                 // (nothing's under a finger that has gone)
                 if (!picking) send(MOVE, 0, -16, -16, ns, null);
             }

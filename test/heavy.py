@@ -253,7 +253,7 @@ def tools(c):
 def named(c):
     """Files it names, there and not, and addresses."""
     c.user("What did you change?")
-    c.says("I changed clock.py:3 and `docs/tower.png`, but not missing.rs. It's in docs/ as page.html says; ./README.md too.\n\n[The notes](notes.md:12) say why, and so does [the log](https://example.com/log/9).")
+    c.says("I changed clock.py:3 and `docs/tower.png`, but not missing.rs. It's in docs/ as page.html says; ./README.md too.\n\n[The notes](notes.md:12) say why.\n\n[Read the log](https://example.com/log/9).")
     c.user("Show me the tower.").says("Here:\n\n![The tower](docs/tower.png)\n\nThat's lamp.py's work.")
 
 

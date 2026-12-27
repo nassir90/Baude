@@ -424,8 +424,9 @@ def _away_menu(p, one):
 
 def _web_link(p):
     """The link to a page in the last line of a message (a reader is told of the whole message, not of its links)."""
-    f = p.until(lambda f: f.find("The notes", kind="text"), "the message with links")
-    return 221, f.rect.bottom - 14
+    f = p.until(lambda f: f.find("Read the log", kind="text"), "the message with links")
+    # The last paragraph starts with the link, regardless of earlier line breaks.
+    return f.rect.x + 36, f.rect.bottom - 12
 
 
 def motion(p):

@@ -162,7 +162,12 @@ pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Nati
         if r is .Ok(again) && !h.failed && !left_by(unwanted, LEAVE_MS) {
             daemon.core.leave(h)
             if !again { std.sys.Process.exit(0) }
-            start_again(h.exe, h.args)
+            let root = join(h.home, ".local/share/baude-blood/host-blood")
+            let entry = join(root, "current/bin/baude-daemon")
+            if h.core.updates.dir == root && is_file(entry) {
+                watch_package(root, h.args)
+                start_again(entry, h.args)
+            } else { start_again(h.exe, h.args) }
         }
         for w in move workers { w.join_ok() }
         r

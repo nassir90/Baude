@@ -60,7 +60,7 @@ fn suites_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) 
                     let absent = version == "absent" || version == "not installed"
                     let unavailable = version == "not available on Linux"
                     let source = id == "host-blood" && (h.source || absent)
-                    let about = if unavailable { words.updates.suite_linux() } else if source { words.updates.suite_source() } else if absent { words.updates.suite_absent() } else { version.clone() }
+                    let about = if unavailable { words.updates.suite_linux() } else if source && !version.contains("(running ") { words.updates.suite_source() } else if absent { words.updates.suite_absent() } else { version.clone() }
                     let confirm = h.confirm && id == "host-blood"
                     let title = if confirm { words.updates.suite_confirm() } else { suite_name(id) }
                     let first = if confirm { words.updates.suite_cancel() } else if absent { words.updates.suite_install() } else { words.updates.suite_update() }

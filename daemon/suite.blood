@@ -15,6 +15,13 @@ fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliErro
         print(daemon.tools.companion("${args[1]}-blood"))
         return
     }
+    if op == "_trial" && args.len() == 4 {
+        let version = try { run(Run { argv: [args[1].clone(), "--version"], seconds: 10 })? } catch { e => fail CliError { why: os_text(e, args[1]) } }
+        if version.code != 0 || version.late || !version.text().starts_with("baude-daemon ${args[2]} (") || !daemon.core.serves(args[1], args[3]) {
+            fail CliError { why: "host ${args[2]} failed its startup trial" }
+        }
+        return
+    }
     if op == "_swap" && args.len() == 3 {
         if OnDisk.swap_apps(c(args[1]).view_of(), c(args[2]).view_of()) != 0 { fail CliError { why: "cannot exchange bundles" } }
         return
@@ -90,6 +97,18 @@ fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, exp
         url = client.beside(feed, r.file)
         if !r.signed_by(id, target, key) || url == "" { fail CliError { why: "invalid signed package" } }
     }
+    if op == "list" && id == "host-blood" {
+        // The link is atomic. Listing a host must never compete for the updater's lock.
+        let root = join(home(), ".local/share/baude-blood/host-blood")
+        let path = join(root, "current/bin/baude-daemon")
+        if is_file(path) && is_file(join(root, "managed")) {
+            let installed = host_build(path).name
+            let running = running_host()
+            if running != "" && running != installed { print("$id $installed (running $running)") }
+            else { print("$id $installed") }
+        } else { print("$id not installed") }
+        return
+    }
     let out = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
     print(trimmed(out))
 }
@@ -102,7 +121,7 @@ fn refresh_engine(body: str, feed: str, target: str, key: str, engine: str) -> b
     if old != "" && !daemon.core.newer_version(old, r.name) { return false }
     let url = client.beside(feed, r.file)
     if !r.signed_by("host-blood", target, key) || url == "" { fail CliError { why: "invalid signed host package" } }
-    let _ = suite_run(["/bin/sh", "-ec", ENGINE_SH, "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine)])?
+    let _ = suite_run(["/bin/sh", "-ec", ENGINE_SH, "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine), own_exe()])?
     true
 }
 
@@ -123,7 +142,8 @@ if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else
 [ "${sum%% *}" = "$sha" ] || { echo 'wrong engine SHA-256' >&2; exit 1; }
 tar -xzf "$tmp/package" -C "$tmp" host-blood/bin/baude-daemon host-blood/release.json
 new=$tmp/host-blood/bin/baude-daemon
-case $("$new" --version) in "baude-daemon $version ("*) ;; *) echo 'engine failed its version check' >&2; exit 1;; esac
+[ ! -f "$root/host-blood/failed-$version" ] || { echo "host $version previously failed" >&2; exit 1; }
+"$7" suite _trial "$new" "$version" "$tmp/trial"
 dest=$root/engine-${tmp##*.}
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 1
 touch "$tmp/host-blood/.suite-engine"
@@ -300,6 +320,8 @@ if [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" 
     rm "$root/.changing/processes"
     [ "$busy" = no ] || die 'close the app or use Restart & Update'
 fi
+same=no
+if [ "$present" = yes ] && [ -n "$version" ] && [ "$version" = "$old" ]; then same=yes; fi
 if [ "$op" = remove ]; then
     if [ "$present" = yes ]; then
         if [ "$mac" = yes ]; then
@@ -316,6 +338,10 @@ if [ "$op" = remove ]; then
     present=no
 elif [ "$op" != list ] && [ "$version" != "$old" ]; then
     case $version in ''|.*|*[!0-9.]*|*..*) die 'invalid version';; esac
+    if [ "$name" = Host ]; then
+        [ ! -f "$root/failed-$version" ] || die "$version failed previously"
+        [ ! -f "$live/.pending" ] || die 'waiting for the previous update to settle'
+    fi
     mkdir -p "$dir"
     tmp=$(mktemp -d "$dir/.suite.XXXXXXXX")
     curl -q -gfsSL --proto '=https,http' --max-time 480 --max-filesize "$size" -o "$tmp/package" -- "$url"
@@ -332,6 +358,13 @@ elif [ "$op" != list ] && [ "$version" != "$old" ]; then
         tar -xzf "$tmp/package" --strip-components=1 -C "$new"
     fi
     [ -x "$new/$binary" ] && [ "$(read_version "$new")" = "$version" ] || die 'wrong package contents'
+    if [ "$name" = Host ]; then
+        if ! "$daemon" suite _trial "$new/$binary" "$version" "$tmp/trial"; then
+            touch "$root/failed-$version"
+            die "$version failed its startup trial"
+        fi
+        if [ "$present" = yes ]; then printf '%s\n' "$old" > "$new/.pending"; fi
+    fi
     if [ "$mac" = yes ]; then
         if [ "$present" = yes ]; then
             "$daemon" suite _swap "$new" "$live"
@@ -447,7 +480,8 @@ else
         if [ -d "$apps" ] && command -v update-desktop-database >/dev/null; then update-desktop-database "$apps"; fi
     fi
 fi
-if [ "$present" = yes ]; then echo "$id $old"; else echo "$id not installed"; fi
+if [ "$same" = yes ]; then echo "$id already the newest known ($old)"
+elif [ "$present" = yes ]; then echo "$id $old"; else echo "$id not installed"; fi
 
 # Keep a CLI engine even on an app-only machine. Never start a host to use it.
 live=$data/baude-blood
@@ -475,4 +509,60 @@ elif [ "$op" = remove ]; then
         rm -f "$pointer"
     done
 fi
+"##
+
+/// Only ask an already running host. In particular, never start one from list.
+fn running_host() -> str needs { std.sys.Host, Native, OnDisk } {
+    let line = try { HostLine.open(join(runtime_dir(), "host.sock"), "")? } catch { _ => return "" }
+    try { line.put(wire.Hello { client: .Some("suite"), version: .Some(1), req: .Some(1) }.write())? } catch { _ => { Native.close(line.from); return "" } }
+    let reply = line.next(1500) ?? ""
+    Native.close(line.from)
+    let .Some(server) = node_at(cursor(reply), "server") else { return "" } // (untyped: optional fields of older hosts)
+    let info = wire.Info.read(server)
+    if info.host_release != "" { info.host_release.clone() } else if info.checkout != "" { if info.commit.len >= 7 { "source ${info.commit[0..7]}" } else { "source" } } else { "" }
+}
+
+/// Arm before exec so a candidate that dies even before hello can be undone.
+/// The claim belongs to one generation. A confirmed host removes its pending file.
+fn watch_package(root: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk } {
+    let live = real(join(root, "current"))
+    if !is_file(join(live, ".pending")) { return }
+    let all: Vec<u8> = []
+    for a in ["/bin/sh", "-ec", WATCH_PACKAGE, "watch", root.clone(), live.clone(), "${Native.pid()}"] { put(mut all, a) }
+    for a in args { put(mut all, a) }
+    let env: Vec<u8> = []
+    for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
+    let pid = OnDisk.spawn(all.view_of(), env.view_of(), c("").view_of(), c(join(root, "watch.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16, 0, 0, mut to, mut from, mut errs)
+    if from >= 0 { Native.close(from) }
+    if pid < 0 { std.sys.Stdio.eprintln("baude-headless: cannot watch update: ${why(pid)}") }
+}
+
+const WATCH_PACKAGE: str = r##"
+exec >/dev/null
+root=$1 live=$2 pid=$3
+shift 3
+version=${live##*/}
+mkdir "$live/.watching" 2>/dev/null || exit 0
+while [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    case $(/bin/ps -o stat= -p "$pid" 2>/dev/null || :) in Z*) break;; esac
+    sleep 1
+done
+[ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
+old=$(cat "$live/.pending")
+case $old in ''|.*|*[!0-9.]*|*..*) exit 1;; esac
+[ -x "$root/$old/bin/baude-daemon" ] || exit 1
+while ! mkdir "$root/.changing" 2>/dev/null; do [ -d "$root" ] || exit 0; sleep 1; done
+trap 'rmdir "$root/.changing"' EXIT
+[ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
+touch "$root/failed-$version"
+ln -s "$old" "$root/.changing/back"
+if [ "$(uname)" = Darwin ]; then mv -fh "$root/.changing/back" "$root/current"; else mv -Tf "$root/.changing/back" "$root/current"; fi
+echo "$old" > "$root/managed"
+echo "$version" > "$root/previous"
+rmdir "$root/.changing"
+trap - EXIT
+echo "$version did not stay up. Restoring $old." >&2
+exec "$root/current/bin/baude-daemon" "$@"
 "##

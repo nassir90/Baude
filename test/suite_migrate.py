@@ -1,5 +1,5 @@
 """Install and roll back a feed host while an isolated source host is busy."""
-import base64, contextlib, hashlib, http.server, json, os, shutil, subprocess, sys, tarfile, tempfile, threading, time
+import signal, base64, contextlib, hashlib, http.server, json, os, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from functools import partial
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent))
@@ -32,9 +32,14 @@ with tempfile.TemporaryDirectory() as d:
     row = dict(app='host-blood',target=target,versionCode=21,versionName='2.1',file=archive.name,
                size=len(data),sha256=sha,sig=base64.b64encode(sig).decode())
     (feed/'apps.json').write_text(json.dumps(dict(apps=[row])))
-    server = http.server.ThreadingHTTPServer(('127.0.0.1',0),partial(http.server.SimpleHTTPRequestHandler,directory=str(feed)))
+    requests=[]
+    class Feed(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            super().do_GET()
+    server = http.server.ThreadingHTTPServer(('127.0.0.1',0),partial(Feed,directory=str(feed)))
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    rig.DEAD.update(BAUDE_SUITE_TEST='1',BAUDE_SUITE_KEY=base64.b64encode(key).decode(),
+    rig.DEAD.update(BAUDE_UPDATE='off',BAUDE_DAEMON_LOOK_S='1',BAUDE_SUITE_TEST='1',BAUDE_SUITE_KEY=base64.b64encode(key).decode(),
                     BAUDE_SUITE_FEED=f'http://127.0.0.1:{server.server_port}/apps.json')
     r=rig.Rig(f'migrate{os.getpid()}')
     try:
@@ -89,6 +94,9 @@ with tempfile.TemporaryDirectory() as d:
             row.update(sig=base64.b64encode(sig).decode())
             (feed/'apps.json').write_text(json.dumps(dict(apps=[row])))
             assert 'host-blood 2.1 → 2.10' in offered()
+            count = len(requests)
+            time.sleep(3)
+            assert len(requests)==count, 'BAUDE_UPDATE=off fetched a feed'
             for sibling in ['emission-blood-agent','chromium.py']:
                 assert (home/'.local/share/baude-blood/host-blood/current/bin'/sibling).read_text()=='kept'
             assert chat in h.chats()
@@ -97,6 +105,85 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:h.chats()[chat]['state']!='working','idle')
             assert h.ask('quit',if_idle=True)['op']=='quitting'
         r.stop('workshop')
+        root=home/'.local/share/baude-blood/host-blood'
+        def publish(n, fault=''):
+            v=f'2.{n}'
+            program=folder/'bin/baude-daemon'
+            program.unlink()
+            if fault:
+                action={'hang':'exec sleep 90', 'refuse':'exit 11',
+                        'die':'if [ "$2" = --state ]; then exec "'+str(source)+'" "$@"; fi; sleep 1; exit 17'}[fault]
+                program.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "baude-daemon {v} (fixture)"; exit 0; fi\n{action}\n')
+                program.chmod(0o755)
+            else:
+                shutil.copy2(source,program)
+            (folder/'release.json').write_text(json.dumps(dict(app='host-blood',target=target,code=20+n,
+                release=v,commit=commit,made=1600000000,checkout='')))
+            blob=feed/f'host-{n}.tar.gz'
+            with tarfile.open(blob,'w:gz',compresslevel=1) as t: t.add(folder,folder.name)
+            size=blob.stat().st_size
+            sha=hashlib.sha256(blob.read_bytes()).hexdigest()
+            _,signature=signed(seed,f'baude app 1\nhost-blood\n{target}\n{20+n}\n{v}\n{blob.name}\n{size}\n{sha}\n\n\n\n'.encode())
+            entry=dict(row,versionCode=20+n,versionName=v,file=blob.name,size=size,sha256=sha,sig=base64.b64encode(signature).decode())
+            (feed/'next').write_text(json.dumps(dict(apps=[entry])))
+            (feed/'next').replace(feed/'apps.json')
+
+        def running(v):
+            try:
+                with contextlib.closing(r.host()) as live:
+                    info=live.ask('hello',client='test',version=1)['server']
+                    return info['id']==before['id'] and info.get('host_release')==v
+            except (OSError,ConnectionError):
+                return False
+
+        def upgrade(h,n):
+            send(h,chat,'SILENT 18')
+            until(lambda:h.chats()[chat]['state']=='working','active turn')
+            publish(n)
+            v=f'2.{n}'
+            until(lambda:os.readlink(root/'current')==v,'staged '+v,35)
+            assert h.chats()[chat]['state']=='working'
+            label=f'host-blood {v} (running 2.{n-1})'
+            assert label in command(env,bins/'baude','list')
+            assert label in h.ask('suite',action='list')['parts']
+            until(lambda:running(v),'automatic restart '+v,45)
+            until(lambda:not (root/'current/.pending').exists(),'confirmed '+v,20)
+            assert (root/'current/bin/chromium.py').read_text()=='kept'
+            assert (root/'current/bin/emission-blood-agent').read_text()=='kept'
+            assert f'already the newest known ({v})' in command(env,bins/'baude','update','host')
+            print('automatic update passed', v,flush=True)
+
+        publish(1)
+        rig.DEAD.update(BAUDE_UPDATE='',BAUDE_DAEMON_LOOK_S='2',BAUDE_DAEMON_CONFIRM_S='3')
+        with reconnect() as h:
+            upgrade(h,2)
+        with contextlib.closing(r.host()) as h:
+            assert h.ask('quit',if_idle=True)['op']=='quitting'
+        r.stop('workshop')
+        detached=rig.env_of(r.root)
+        subprocess.run(rig.boxed(r.root,[headless,'connect']),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                       env=detached,cwd=home,timeout=30,check=True)
+        until(lambda:running('2.2'),'connect host')
+        with contextlib.closing(r.host()) as h:
+            upgrade(h,3)
+        for n,fault in [(4,'refuse'),(5,'hang'),(6,'die'),(7,'crash after hello')]:
+            publish(n,'' if n==7 else fault)
+            if n==7:
+                until(lambda:running('2.7'),'new host serving',30)
+                with contextlib.closing(r.host()) as live:
+                    own=live.ask('hello',client='test',version=1)['server']
+                    assert own['id']==before['id'] and Path(own['home']).resolve()==home.resolve()
+                    assert own['host_release']=='2.7' and own['pid']>1 and (root/'current/.pending').exists()
+                    os.kill(own['pid'],signal.SIGKILL)
+            until(lambda:(root/f'failed-2.{n}').exists(),fault,45)
+            until(lambda:running('2.3') and os.readlink(root/'current')=='2.3','recovered '+fault,25)
+            time.sleep(3)
+            assert requests.count(f'/host-{n}.tar.gz')==1,(fault,requests[-15:])
+            print('rejected',fault,flush=True)
+        with contextlib.closing(r.host()) as h:
+            assert h.ask('quit',if_idle=True)['op']=='quitting'
+        until(lambda:not running('2.3'),'stopped')
+        rig.DEAD['BAUDE_UPDATE']='off'
         command(env,bins/'baude','remove','host','--stop-chats')
         assert headless.read_bytes()==original
         with reconnect() as h:
@@ -106,5 +193,10 @@ with tempfile.TemporaryDirectory() as d:
             assert 'continued on the release' in kept(r,k)
         print('source to feed and back passed')
     finally:
+        if r.d:
+            for logfile in (r.root/'workshop.log',r.root/'home/.local/share/baude-blood/host-blood/watch.log',r.root/'data/baude/daemon/blood/host.log'):
+                if sys.exc_info()[0] and logfile.is_file(): print(logfile.name,logfile.read_text(errors='replace')[-600:])
+            with contextlib.suppress(Exception):
+                with contextlib.closing(r.host()) as h: h.ask('quit')
         r.down()
         server.shutdown()

@@ -50,6 +50,12 @@ pub struct Pictures {
     starts: Map<str, u64> = Map.new<str, u64>()
     /// When each window was last drawn.
     drew: Map<u64, u64> = Map.new<u64, u64>()
+    /// Set by a shell for a frame that only scrolls: what's asked for in it is neither read nor shrunk here till the shell's own
+    /// time after the frame (a big still's own thread may begin on it meanwhile), and `waits` says there's something.
+    pub put_off: bool = false
+    owing: bool = false
+    /// An upload gave a picture its number: what draws it has to be made again. (New pixels under a number there was are only painted.)
+    numbered_new: bool = false
 }
 
 /// For the page: a picture's file, or pixels where `w` isn't 0; nothing at all, that it's let go of. `cut`: its middle fills where it's drawn.
@@ -344,8 +350,25 @@ pub fn Pictures.received(mut p: Pictures, bytes: [u8]) {
 /// Upload frames handed in by the shell before drawing the scene.
 pub fn Pictures.pending(p: Pictures) -> bool { p.made.len() > 0 }
 
+/// Whether something waits for the shell's own time: asked for and not made while it was `put_off`, or made and not uploaded.
+pub fn Pictures.waits(p: Pictures) -> bool { p.owing || p.made.len() > 0 }
+
+/// What a window's last frame asked for and didn't get is asked for again by each frame: while it's `put_off`, the list is that
+/// frame's alone.
+fn Pictures.asked_anew(mut p: Pictures, window: u64) { if p.put_off { p.wants.retain(|w| w.window != window) } }
+
 /// Makes what the last frame asked for and hadn't. True when there's something to upload.
 pub fn Pictures.make(mut p: Pictures) -> bool {
+    if p.put_off {
+        let owing = false
+        for i in 0..p.wants.len() {
+            let w = Want { window: p.wants[i].window, key: p.wants[i].key.clone(), w: p.wants[i].w, h: p.wants[i].h, whole: p.wants[i].whole }
+            if w.key == "shade" || p.page || !p.off_thread(w) { owing = true }
+        }
+        p.owing = owing
+        return false
+    }
+    p.owing = false
     let wants = std.mem.replace(mut p.wants, [])
     let spent: u64 = 0
     for w in wants {
@@ -451,16 +474,32 @@ priv fn crop(move m: image.Image, w: u32, h: u32) -> image.Image {
 
 /// Uploads what's been made for this window and lets go of what isn't wanted. True: draw again.
 pub fn Pictures.upload<Msg>(mut p: Pictures, mut sh: ui.Window, scene: ui.Scene<Msg>, now: u64) -> bool needs { ui.WindowHost } {
-    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId { if old.is_none() { return sh.upload_image(rgba, w, h) }; sh.release_image(old); old })
+    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId {
+        if old.is_none() { return sh.upload_image(rgba, w, h) }
+        if rgba.len() > 0 { return ui.ImageId.none() }
+        sh.release_image(old)
+        old
+    })
 }
 
-/// The same for a shell with no `ui.Window`, by its host's number: Android's.
-pub fn Pictures.upload_to<Msg>(mut p: Pictures, host: u64, scene: ui.Scene<Msg>, now: u64) -> bool needs { ui.WindowHost } {
-    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId { if old.is_none() { return ui.ImageId { raw: ui.WindowHost.image(host, 0, rgba, w, h).to_u32() } }; let _ = ui.WindowHost.release_image(host, old.raw.to_u64()); old })
+/// The same for a shell with no `ui.Window`, by its host's number: Android's, which can put new pixels under a number there is.
+/// `later`: a picture that would get a number, and so have the window made again, stays for another call; what faces are drawn
+/// with and new pixels for what's drawn (a film's next frame) go now.
+pub fn Pictures.upload_to<Msg>(mut p: Pictures, host: u64, scene: ui.Scene<Msg>, now: u64, later: bool = false) -> bool needs { ui.WindowHost } {
+    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId {
+        if rgba.len() > 0 { return ui.ImageId { raw: ui.WindowHost.image(host, old.raw.to_u64(), rgba, w, h).to_u32() } }
+        let _ = ui.WindowHost.release_image(host, old.raw.to_u64())
+        old
+    }, later)
 }
 
-/// `put` uploads, or lets go of the one it's given.
-fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId) -> bool {
+/// Whether an upload since this was last asked gave a picture a number: the window's to be made again for that, and only painted
+/// for pixels that changed under a number.
+pub fn Pictures.took_new(mut p: Pictures) -> bool { std.mem.replace(mut p.numbered_new, false) }
+
+/// `put` uploads what it's given with no number, puts new pixels under a number (or says with none that it can't), or lets go of
+/// the number it's given with no pixels.
+fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId, later: bool = false) -> bool {
     let window = scene.slab.v.window
     p.drew.insert(window, now)
     for s in scene.slab.v.decl.images {
@@ -473,7 +512,12 @@ fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: 
     let rest: Vec<Made> = []
     for m in move std.mem.replace(mut p.made, []) {
         if m.window != window { rest.push(move m); continue }
+        // (new pixels for one that's drawn: put where the old were, under its number, and nothing's made again for it)
+        let old = match p.held.get_view_str("${window}:${m.key}") { .Some(h) => h.id, .None => ui.ImageId.none() }
+        if !old.is_none() && put(old, m.rgba.view_of(), m.w, m.h) == old { any = true; continue }
+        if later && !m.fixed { rest.push(move m); continue }
         any = true
+        p.numbered_new = true
         if p.count(window) >= MOST { p.evict(window, now) }
         let id = put(ui.ImageId.none(), m.rgba.view_of(), m.w, m.h)
         // A host that's full (a phone keeps 16 MB) takes it once the longest unseen have gone.

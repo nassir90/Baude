@@ -290,6 +290,7 @@ pub fn State.turn<Msg>(mut k: State, scene: ui.Scene<Msg>, l: look.Look, scale: 
     let round = if ring == k.menu_id(window) { Option<Ringed>.None } else { ring_round(scene, ring) }
     if k.rings.lookup(window) != round { moved = true; if round is .Some(r) { k.rings.insert(window, r) } else { let _ = k.rings.remove(window) } }
     k.pictures.start(l, scale, window)
+    k.pictures.asked_anew(window)
     for m in decl.marks {
         if m.value_len < 4 { continue }
         let from = m.value_at.to_u64()

@@ -52,7 +52,8 @@ with tempfile.TemporaryDirectory() as d:
     live = home/'.local/share/baude-blood/host-blood/current/bin/baude-daemon'
     assert live.is_file()
     before = live.stat().st_ino
-    subprocess.run(['sh','-s','--',*opts],input=script.read_bytes(),env=env,cwd=home,check=True)
+    again = subprocess.check_output(['sh','-s','--',*opts],input=script.read_bytes(),env=env,cwd=home)
+    assert b'host-blood already the newest known (2.3.4)' in again, again
     archive.write_bytes(b'!'+data[1:])
     p = subprocess.run(['sh','-s','--',*opts],input=script.read_bytes(),env=env,cwd=home,capture_output=True)
     assert p.returncode and b'checksum failed' in p.stderr, p

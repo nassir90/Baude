@@ -21,6 +21,8 @@ struct App {
     put_off: u32 = 0
     /// When the making that's owed was first put off, by the clock of frames: 0 when none is.
     owed_at: u64 = 0
+    /// Since when pictures that frames of a scroll asked for have waited for the time after a frame (0: none do).
+    pictures_at: u64 = 0
     /// The library's count of scrolls as of the last step: another by the next tick, and something of its own was scrolled.
     rolled: u64 = 0
     /// For the bench: how long the making after the last frame took.
@@ -463,6 +465,13 @@ priv fn ahead(mut s: App, handle: u64, now_ns: u64) needs { ui.WindowHost } {
     s.owed = false
     s.put_off = 0
     s.owed_at = 0
+    // (pictures the frames left: read, shrunk and uploaded now, so that what's made below has them)
+    s.model.kit.pictures.put_off = false
+    let _ = s.model.kit.pictures.make()
+    if s.model.kit.pictures.pending() { let _ = uploaded(mut s, handle, now_ns, false) }
+    s.pictures_at = 0
+    // (and what the rows made now ask for waits for the next time after a frame: one reading and one making a time)
+    s.model.kit.pictures.put_off = true
     let _ = views.ready(mut s.model, views.FIRST, now_ns)
     let _ = views.ahead(mut s.model, views.FIRST, now_ns)
     s.surface.inner.window.invalidate()
@@ -476,6 +485,7 @@ priv fn ahead(mut s: App, handle: u64, now_ns: u64) needs { ui.WindowHost } {
         s.surface.step(s.model, handle)
     }
     if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { s.surface.step(s.model, handle) }
+    if s.model.kit.pictures.waits() { s.owed = true; s.owed_at = now_ns; s.pictures_at = now_ns }
     // (what moves by itself in what was made: due at once, so the frame that shows it has it gone on)
     s.beats = views.beats_of(s.model, views.FIRST, views.Beats {}, false, mut s.surface.inner.window)
     s.rolled = s.surface.inner.window.eph.scroll_clock
@@ -492,7 +502,16 @@ pub fn event(
 }
 
 /// What's owed is news alone, and something still travels under a finger or by itself.
-priv fn news_alone(s: App) -> bool { !s.model.ahead && s.model.travelling }
+/// Uploads what's made of pictures. True where the window has to be made again for it, a picture it hadn't; one that only has
+/// new pixels (a film's next frame) is painted. `later`: what would have it made again stays, for the time after the frame.
+priv fn uploaded(mut s: App, handle: u64, now_ns: u64, later: bool) -> bool needs { ui.WindowHost } {
+    if !s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns, later) { return false }
+    if s.model.kit.pictures.took_new() { return true }
+    s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint)
+    false
+}
+
+priv fn news_alone(s: App) -> bool { !s.model.ahead && s.model.travelling && !s.model.kit.pictures.waits() }
 
 /// News alone waits for what travels to rest, `NEWS_OFF` at most: then it's made in the time after a frame as anything put off
 /// is, and in a frame only if that time hasn't come in `PUT_OFF` more.
@@ -686,20 +705,35 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { scrolled = true }
         let readied = if started != 0 { std.perf.now_ns() } else { 0u64 }
         faces(mut s, handle)
-        if s.model.kit.pictures.pending() {
+        // (what faces are drawn with is uploaded before anything's drawn, and a film's next frame is put where its last was and
+        // painted; a picture that's new is put off with the rest)
+        let pictures = s.model.kit.pictures.pending()
+        if pictures {
             let since = if started != 0 { std.perf.now_ns() } else { 0u64 }
-            if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { must = true }
+            if uploaded(mut s, handle, now_ns, true) { must = true }
             if started != 0 { upload += std.perf.now_ns() - since }
+            pictures = s.model.kit.pictures.pending()
         }
+        if pictures { waiting = true }
         // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), or for a frame once it has waited `PUT_OFF`.
         // (a frame between two moves of a slow finger is one of its scroll too)
         let rolls = scrolled || (s.model.travelling && s.model.travelled_at + ROLLS_MS > s.model.step_ms)
-        if !must && !s.surface.inner.window.staged && waiting && rolls && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF + (if news_alone(s) { NEWS_OFF } else { 0 })) {
+        let slid = !must && !s.surface.inner.window.staged && rolls && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF + (if news_alone(s) { NEWS_OFF } else { 0 }))
+        // Pictures asked for in a frame of a scroll aren't read, shrunk or given a number in it, whether it's made again or only
+        // moved: that's for the time after a frame as well, `PUT_OFF` at most from when the first of them waited.
+        let held = rolls && !s.surface.inner.window.staged && (s.pictures_at == 0 || now_ns < s.pictures_at + PUT_OFF)
+        s.model.kit.pictures.put_off = held
+        if slid && waiting {
             s.surface.inner.window.pending = .Paint
             s.owed = true
             s.put_off += 1
             if s.owed_at == 0 { s.owed_at = now_ns }
         } else {
+            if pictures && !held {
+                let since = if started != 0 { std.perf.now_ns() } else { 0u64 }
+                let _ = uploaded(mut s, handle, now_ns, false)
+                if started != 0 { upload += std.perf.now_ns() - since }
+            }
             if waiting { let _ = views.ahead(mut s.model, views.FIRST, now_ns) }
             if must || waiting { s.surface.inner.window.invalidate(); let _ = views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) }
             s.owed = false
@@ -720,9 +754,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         for _ in 0..3 {
             let moved = views.after(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns, scale)
             let before = if started != 0 { std.perf.now_ns() } else { 0u64 }
-            let uploaded = s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns)
+            let came = !held && uploaded(mut s, handle, now_ns, false)
             if started != 0 { upload += std.perf.now_ns() - before }
-            if !uploaded && !moved { break }
+            if !came && !moved { break }
             s.surface.inner.window.invalidate()
             let _ = views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns)
             passes += 1
@@ -731,6 +765,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         // (what the last look moved of a page without anything to make again is shown in this frame too)
         if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { passes += 1; step(mut s, handle) }
+        // (pictures this frame asked for and left: for the time after it)
+        if !s.model.kit.pictures.waits() { s.pictures_at = 0 }
+        else if held { s.owed = true; if s.owed_at == 0 { s.owed_at = now_ns }; if s.pictures_at == 0 { s.pictures_at = now_ns } }
         let _ = s.surface.inner.shell.swap_defer_encode(apart)
         together(mut s, now_ns)
         if s.early != "" {

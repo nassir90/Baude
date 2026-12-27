@@ -151,7 +151,7 @@ typedef struct BloodVkFrame {
     uint32_t vb_capacity, pixel_capacity;
     VkDescriptorSet pixel_set;
     uint64_t generation;
-    uint32_t offsets[ANDROID_IMAGE_SLOTS];
+    uint64_t stamps[ANDROID_IMAGE_SLOTS];
     bool acquire_fence_pending;
 } BloodVkFrame;
 
@@ -1025,7 +1025,7 @@ static void vk_destroy_vb(const BloodAndroidRenderer *r, BloodVkFrame *f) {
 }
 
 static bool vk_ensure_vb(BloodAndroidRenderer *r, BloodVkFrame *f, uint32_t needed) {
-    uint32_t pixels = r->images ? r->images->bytes : 0;
+    uint32_t pixels = r->images ? r->images->end : 0;
     if (needed == 0 || (needed <= f->vb_capacity && pixels <= f->pixel_capacity)) return true;
     uint32_t prefix = f->pixel_capacity ? f->pixel_capacity : 16;
     while (prefix < pixels) prefix *= 2;
@@ -1070,6 +1070,7 @@ static bool vk_ensure_vb(BloodAndroidRenderer *r, BloodVkFrame *f, uint32_t need
     f->vb = buf; f->vb_mem = mem; f->vb_mapped = mapped_tmp; f->vb_capacity = cap;
     f->pixel_capacity = prefix;
     f->generation = 0;
+    memset(f->stamps, 0, sizeof(f->stamps));
     VkDescriptorBufferInfo info = { .buffer = buf, .range = prefix };
     VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = f->pixel_set, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1078,19 +1079,12 @@ static bool vk_ensure_vb(BloodAndroidRenderer *r, BloodVkFrame *f, uint32_t need
     return true;
 }
 
-// The fence protects both the packed RGBA8 prefix and the instance data that
-// follows it. A fresh renderer or buffer starts with no uploaded generation.
+// The fence protects both the RGBA8 prefix and the instance data that follows
+// it. Every image has its own place in the prefix, the same in each frame slot,
+// and only the ones whose pixels this slot does not have yet are copied. A
+// fresh renderer or buffer has none.
 static void vk_upload_images(BloodVkFrame *f, const AndroidImages *images) {
-    if (!images || f->generation == images->generation) return;
-    uint32_t offset = 0;
-    for (uint32_t i = 0; i < ANDROID_IMAGE_SLOTS; i++) {
-        AndroidImage image = images->slots[i];
-        if (!image.rgba) continue;
-        f->offsets[i] = offset / 4;
-        memcpy((uint8_t *)f->vb_mapped + offset, image.rgba, android_image_bytes(image));
-        offset += android_image_bytes(image);
-    }
-    f->generation = images->generation;
+    if (images) (void)android_images_copy(images, &f->generation, f->stamps, f->vb_mapped);
 }
 
 enum { RECT, TRIANGLE, IMAGE, STROKE, DRAW_TYPES };
@@ -1141,7 +1135,7 @@ static uint32_t vk_pack_scene(BloodAndroidRenderer *r, BloodVkFrame *f, VkDraws 
         AndroidImage image = r->images->slots[ix];
         if (!image.rgba) continue;
         VkQuadGpu *g = &dst[n++];
-        *g = (VkQuadGpu){ .meta = { VK_IMAGE, f->offsets[ix] }, .border = { image.width, image.height } };
+        *g = (VkQuadGpu){ .meta = { VK_IMAGE, image.at / 4u }, .border = { image.width, image.height } };
         memcpy(g->rect, &m->rect, sizeof(g->rect));
         memcpy(g->radii, &m->uv, sizeof(g->radii));
         vk_unpack_f16x4(g->fill, &m->tint);

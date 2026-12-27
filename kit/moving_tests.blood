@@ -51,3 +51,51 @@ test "small bot portraits also go to the background decoder" {
     assert !p.make()
     assert p.decoding is .Some(_)
 }
+
+test "what a frame that only scrolls asks for is read in the shell's own time, not in that frame" {
+    let p = Pictures { scale: 1.0 }
+    let scene = ui.Scene.open<FilmTest>(64, 160.0, 100.0)
+    let window = scene.slab.v.window
+    p.put("dot", try { image.png_encode(image.Image { w: 3, h: 2, pixels: Vec.filled<u8>(24, 200) })? } catch { _ => [] })
+    p.put_off = true
+    for _ in 0..3 {
+        // (each frame asks again for what it hasn't)
+        p.asked_anew(window)
+        p.want("3|2|true|dot", window)
+        assert !p.make() && p.made.len() == 0 && p.waits()
+    }
+    p.put_off = false
+    assert p.make() && !p.failed("dot") && p.made.len() == 1 && p.made[0].key == "dot@3.0x2.0" && p.waits()
+    // A shell asked to leave what would get a number for later leaves it; asked again without, it's there.
+    assert !p.moved_up(scene, 1, |_old: ui.ImageId, _rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { ui.ImageId { raw: 7 } }, true)
+    assert p.waits() && !p.took_new() && !p.ready(window, "dot", 3.0, 2.0)
+    assert p.moved_up(scene, 2, |_old: ui.ImageId, _rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { ui.ImageId { raw: 7 } })
+    assert !p.waits() && p.took_new() && p.ready(window, "dot", 3.0, 2.0)
+}
+
+test "a film's next frame goes under the number its last had, where the shell can do that, and nothing has to be made again for it" {
+    let p = Pictures { plays: true }
+    let scene = ui.Scene.open<FilmTest>(64, 160.0, 100.0)
+    let window = scene.slab.v.window
+    p.put("movie", [0, 0, 0, 0, 102, 116, 121, 112, 0, 0, 0, 0])
+    p.sought("1|1|true|movie", window)
+    let n = p.to_begin()[0].slot
+    let bytes: Vec<u8> = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 20, 30, 255]
+    bytes[0] = (n & 255).to_u8()
+    bytes[1] = ((n >> 8) & 255).to_u8()
+    bytes[2] = ((n >> 16) & 255).to_u8()
+    bytes[3] = (n >> 24).to_u8()
+    let name = "${window}:frame ${n}"
+    // Its first: a number, also where what would get one is left for later (a film's frames never are).
+    p.frame(bytes.view_of())
+    assert p.moved_up(scene, 1, |old: ui.ImageId, _rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { if old.is_none() { ui.ImageId { raw: 7 } } else { old } }, true)
+    assert p.took_new() && p.held.get_view_str(name) is .Some(h) && h.id.raw == 7
+    // Its next: the same number, and no new one.
+    p.frame(bytes.view_of())
+    assert p.moved_up(scene, 2, |old: ui.ImageId, _rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { if old.is_none() { ui.ImageId { raw: 8 } } else { old } }, true)
+    assert !p.took_new() && p.held.get_view_str(name) is .Some(h) && h.id.raw == 7 && p.gone.len() == 0
+    // A shell that can't put pixels under a number gives it another, and the old one's let go of.
+    p.frame(bytes.view_of())
+    assert p.moved_up(scene, 3, |old: ui.ImageId, rgba: [u8], _w: u64, _h: u64| -> ui.ImageId { if old.is_none() { ui.ImageId { raw: 9 } } else if rgba.len() > 0 { ui.ImageId.none() } else { old } })
+    assert p.took_new() && p.held.get_view_str(name) is .Some(h) && h.id.raw == 9
+}

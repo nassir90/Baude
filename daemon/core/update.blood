@@ -90,7 +90,11 @@ fn updates_start(mut h: daemon.Host) -> bool needs { daemon.Starting } {
     let entry = daemon.join(suite, "current/bin/baude-daemon")
     if h.exe != "" && daemon.real(h.exe) == daemon.real(entry) {
         h.core.updates.dir = suite.clone()
-        h.exe = entry.clone()
+        // On macOS own_exe resolves the launch symlink again on every call.
+        // Keep this process's generation even after current has moved.
+        h.exe = daemon.real(entry)
+        h.options.auto_update = true
+        if daemon.is_file(daemon.join(suite, "current/.pending")) { h.core.updates.since = std.num.max<u64>(h.mono, 1) }
         return false
     }
     let data = h.env("XDG_DATA_HOME")
@@ -340,9 +344,12 @@ fn look_there(asked: FeedLook) -> FeedLooked needs { daemon.Away } {
     let a = asked.clone()
     if a.dir.ends_with("/baude-blood/host-blood") {
         let path = daemon.join(a.dir, "current/bin/baude-daemon")
-        let got = try { daemon.run(daemon.Run { argv: [path.clone(), "suite", "update", "host"], seconds: 610 })? } catch { _ => return FeedLooked { what: .NotNow, fed: true } }
+        if daemon.real(path) != a.exe {
+            return FeedLooked { what: .Ready, fed: true, name: daemon.trimmed(try { std.sys.Fs.read_text(daemon.join(a.dir, "managed"))? } catch { _ => "" }).to_owned() }
+        }
+        let got = try { daemon.run(daemon.Run { argv: [path.clone(), "suite", "_continue", "update", "host"], seconds: 610 })? } catch { _ => return FeedLooked { what: .NotNow, fed: true } }
         if got.code != 0 { return FeedLooked { what: .NotNow, fed: true, log: got.said() } }
-        if daemon.real(path) == daemon.real(daemon.own_exe()) { return FeedLooked { fed: true } }
+        if daemon.real(path) == a.exe { return FeedLooked { fed: true } }
         return FeedLooked { what: .Ready, fed: true, name: daemon.trimmed(got.text()).to_owned() }
     }
     let i = if a.dir == "" { Installed {} } else { read_installed(a.dir) }
@@ -360,6 +367,10 @@ fn look_there(asked: FeedLook) -> FeedLooked needs { daemon.Away } {
 
 /// It has served long enough: it's kept.
 fn stayed_up(dir: str) needs { daemon.Away } {
+    if dir.ends_with("/baude-blood/host-blood") {
+        try { std.sys.Fs.remove(daemon.join(dir, "current/.pending"))? } catch { e => std.sys.Stdio.eprintln(daemon.os_text(e, dir)) }
+        return
+    }
     let i = read_installed(dir)
     daemon.js.put(mut i.raw, "pending", .Null)
     try { write_installed(dir, i)? } catch { e => std.sys.Stdio.eprintln("baude-headless: ${daemon.os_text(e, dir)}") }
@@ -425,7 +436,7 @@ fn put_in_place(dir: str, at: str, p: Package, bytes: [u8]) -> str needs { daemo
 }
 
 /// Whether it serves, in a folder of its own and with nothing of the person's: it says where it listens within 20 s.
-fn serves(exe: str, at: str) -> bool needs { daemon.Away } {
+pub fn serves(exe: str, at: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try { std.sys.Fs.make_dir_all(daemon.join(at, "run"))? } catch { _ => return false }
     // (a socket's path has to be short: the folder it's run in is said, and the path from there)
     let env: Vec<str> = ["HOME=$at", "XDG_DATA_HOME=$at/data", "XDG_CONFIG_HOME=$at/config", "XDG_CACHE_HOME=$at/cache", "XDG_STATE_HOME=$at/state", "BAUDE_RUNTIME_DIR=$at/run", "PATH=/usr/bin:/bin",

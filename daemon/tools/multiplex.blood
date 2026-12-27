@@ -27,6 +27,7 @@ struct Terms {
     step: TermStep = .Knowing
     folder: str = ""
     exe: str = ""
+    desktop: Vec<(str, str)> = []
     /// The programs asked, in order: each one's line out, and what it said.
     each: Vec<TermAsked> = []
     /// Multiplex started for it: since when it's waited for, its child, and how it ended.
@@ -65,7 +66,7 @@ fn on_multiplex(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { 
 
 /// Where the terminals' programs listen: the folder, made if it isn't there (or why it can't be), their sockets, and
 /// Multiplex's own program.
-pub struct TermsAt { folder: str, why: str = "", paths: Vec<str> = [], exe: str = "" }
+pub struct TermsAt { desktop: Vec<(str, str)> = [], folder: str, why: str = "", paths: Vec<str> = [], exe: str = "" }
 
 fn terms_there(run: str, install: bool) -> TermsAt needs { daemon.Away } {
     let at = TermsAt { folder: "${daemon.real(run)}/multiplex-blood" }
@@ -75,6 +76,7 @@ fn terms_there(run: str, install: bool) -> TermsAt needs { daemon.Away } {
     at.paths.sort_by(|a, b| a.cmp(b))
     at.exe = own_multiplex()
     if install && at.exe == "" && at.paths.len() == 0 && install_missing("multiplex") { at.exe = own_multiplex() }
+    if install && at.exe != "" { at.desktop = desktop_env() }
     at
 }
 
@@ -91,6 +93,7 @@ fn terms_found(mut h: daemon.Host, n: u64, at: TermsAt) needs { daemon.Here } {
     }
     h.tools.terms[i].folder = at.folder.clone()
     h.tools.terms[i].exe = at.exe.clone()
+    h.tools.terms[i].desktop = at.desktop.clone()
     let t = h.tools.terms[i].clone()
     if t.op == "list" || t.op == "open" { know_terms(mut h, n, at.paths); return }
     h.tools.terms[i].step = .Asking
@@ -176,7 +179,7 @@ fn known_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     if t.child == 0 {
         let exe = t.exe.clone()
         if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here; run baude install multiplex or ask me to install it."); return }
-        let child = launch(mut h, "terms-run $n", exe, ["--empty"], log, false)
+        let child = launch(mut h, "terms-run $n", exe, ["--empty"], log, false, t.desktop)
         h.tools.terms[i].child = child
         h.tools.terms[i].end = h.mono + MULTIPLEX_START_MS
     }

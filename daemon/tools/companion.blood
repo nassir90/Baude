@@ -68,9 +68,32 @@ pub fn wrapped(script: str) -> str {
     ""
 }
 
+/// SSH can start a host before the desktop exists. Read only the three
+/// display settings in the launch job. Never evaluate shell text or change
+/// the environment of the host or any other child.
+fn desktop_env() -> Vec<(str, str)> needs { daemon.Away } {
+    let extra: Vec<(str, str)> = []
+    if !std.os.linux() { return extra }
+    let missing = [k.clone() for k in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] if (std.sys.Env.var(k) ?? "") == ""]
+    if missing.len() == 0 { return extra }
+    let got = try { daemon.run(daemon.Run { argv: ["systemctl", "--user", "show-environment"], seconds: 2, limit: 262144 })? } catch { _ => return extra }
+    if got.code != 0 || got.late || got.cut { return extra }
+    for line in std.text.split(got.text(), "\n") {
+        let i = line.find("=") ?? line.len; if i == line.len { continue }
+        let name = line[0..i].clone()
+        if !missing.contains(name) { continue }
+        let value = line[i + 1..line.len].clone()
+        if value.len >= 2 && ((value.starts_with("'") && value.ends_with("'")) || (value.starts_with("\"") && value.ends_with("\""))) {
+            value = value[1..value.len - 1].clone()
+        }
+        if value != "" { extra.push((name.clone(), value.clone())) }
+    }
+    extra
+}
+
 /// Starts one with a log its output goes on the end of, in a session of its own, so it outlives this host: its child's id.
 /// (By a shell, for its output is the file's and not this host's to read.)
-fn launch(mut h: daemon.Host, tag: str, exe: str, args: Vec<str>, log: str, detached: bool) -> u64 needs { daemon.Here } {
+fn launch(mut h: daemon.Host, tag: str, exe: str, args: Vec<str>, log: str, detached: bool, desktop: Vec<(str, str)>) -> u64 needs { daemon.Here } {
     let argv: Vec<str> = ["/bin/sh", "-c", "l=$$1; shift; exec \"$$@\" >>\"$$l\" 2>&1", "sh", log.clone(), exe.clone()]
     for a in args { argv.push(a.clone()) }
     let c = daemon.command(move argv)
@@ -78,6 +101,7 @@ fn launch(mut h: daemon.Host, tag: str, exe: str, args: Vec<str>, log: str, deta
     c.err = .Drop
     c.detached = detached
     if h.tools.run != "" { c.env = [("BAUDE_RUNTIME_DIR", h.tools.run.clone())] }
+    for e in desktop { c.env.push(e.clone()) }
     h.child(.Tools, tag, move c)
 }
 

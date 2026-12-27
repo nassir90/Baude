@@ -54,7 +54,7 @@ struct Browse {
 }
 
 /// Where a profile's browser is, and what it'd be started with (a job's answer).
-pub struct BrowserAt { pub path: str = "", pub home: str = "", pub exe: str = "", pub log: str = "", pub blank: bool = false, pub why: str = "" }
+pub struct BrowserAt { desktop: Vec<(str, str)> = [], pub path: str = "", pub home: str = "", pub exe: str = "", pub log: str = "", pub blank: bool = false, pub why: str = "" }
 
 /// A pane watching one: its connection, its request, and the line to Emission.
 struct Watching { who: daemon.Who, stream: u64 }
@@ -82,6 +82,7 @@ fn browser_at(bot: str, name: str, lazy: bool, install: bool) -> BrowserAt needs
     let program = if bot == "" { "emission-blood" } else { "emission-blood-agent" }
     a.exe = companion(program)
     if install && a.exe == "" && install_missing("emission") { a.exe = companion(program) }
+    if a.exe != "" { a.desktop = desktop_env() }
     a
 }
 
@@ -233,7 +234,7 @@ fn start_browser(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     if b.at.exe == "" { browse_over(mut h, n, .Failed { why: NOT_INSTALLED }); return }
     let args: Vec<str> = ["--agent", "--bot", b.bot.clone()]
     if b.name != "" { args.push("--name"); args.push(b.name.clone()) }
-    let child = launch(mut h, "browser-run $n", b.at.exe, args, b.at.log, true)
+    let child = launch(mut h, "browser-run $n", b.at.exe, args, b.at.log, true, b.at.desktop)
     h.tools.browses[i].child = child
     h.tools.browses[i].code = .None
     h.tools.browses[i].again = false
@@ -245,17 +246,17 @@ const NOT_INSTALLED: str = "Emission isn't installed here; run baude install emi
 
 /// Emission's own window started, unless one was just now: why it can't be.
 fn open_window(mut h: daemon.Host, at: BrowserAt) -> str needs { daemon.Here } {
-    if !has_screen(h) { return words.host_errors.browser_no_display() }
+    if !has_screen(h, at) { return words.host_errors.browser_no_display() }
     if h.tools.window_at != 0 && h.mono - h.tools.window_at < WINDOW_START_MS { return "" }
     if at.exe == "" { return NOT_INSTALLED }
     h.tools.window_at = h.mono
-    let _ = launch(mut h, "window", at.exe, [], at.log, true)
+    let _ = launch(mut h, "window", at.exe, [], at.log, true, at.desktop)
     ""
 }
 
-fn has_screen(h: daemon.Host) -> bool needs { daemon.Native } {
+fn has_screen(h: daemon.Host, at: BrowserAt) -> bool needs { daemon.Native } {
     if h.env("EMISSION_VIRTUAL_DISPLAY") != "" { return false }
-    if std.os.macos() { daemon.at_screen() } else { h.env("DISPLAY") != "" || h.env("WAYLAND_DISPLAY") != "" }
+    if std.os.macos() { daemon.at_screen() } else { h.env("DISPLAY") != "" || h.env("WAYLAND_DISPLAY") != "" || at.desktop.any(|e| e.0 == "DISPLAY" || e.0 == "WAYLAND_DISPLAY") }
 }
 
 /// Its program's ended.

@@ -171,7 +171,6 @@ fn draw_shell(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.
         if asked != "" { v.rect("run", ui.Box { w: .Fixed(room.w * 0.25), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(ink) }) }) }
     }
     if s.app.phone.here {
-        v.on_drag { ev => .Some(.In(at, .Meta(.Drawer(ev.dy, ev.kind)))) }
         let pulled = s.areas.meta.shell.pulled
         if pulled > 0.0 {
             v.col("pull", ui.Box { h: .Fixed(pulled), align: .Center, justify: .End }) { mut v =>

@@ -272,7 +272,7 @@ priv fn over_all(mut s: views.Model, at: views.At, view: str, host: str) {
 priv fn act(mut s: views.Model, at: views.At, a: Act, mut cmds: ui.Cmds<views.Msg>) {
     let page = s.here(at)
     match a {
-        .ReadOnly => if page.id != "" { let on = !s.app.prefs.has_name(.ReadOnlyChats, page.id); s.app.prefs.set_name(.ReadOnlyChats, page.id, on); s.app.keep_prefs(); s.touch(.Composer); s.touch(.Chat) }
+        .ReadOnly => if page.id != "" && (!s.app.phone.here || !archived(s, page.host, page.id) && s.app.lent(page.host, page.id) is .Write) { let on = !s.app.prefs.has_name(.ReadOnlyChats, page.id); s.app.prefs.set_name(.ReadOnlyChats, page.id, on); s.app.keep_prefs(); s.touch(.Composer); s.touch(.Chat) }
         .Wide => { let on = !s.app.prefs.flag(.FullWidth); s.app.prefs.set_flag(.FullWidth, on); s.app.keep_prefs(); s.looks += 1 }
         .Wrap => { let on = !s.app.prefs.flag_or(.CodeWrap, !s.look.touch); s.app.prefs.set_flag(.CodeWrap, on); s.app.keep_prefs(); s.looks += 1 }
         .Usage => cmds.send(.In(at, .Settings(.Open("subscriptions"))))
@@ -447,6 +447,7 @@ priv fn shell(mut s: views.Model, at: views.At) {
     if s.windows[w].right.shown && s.side_page(at).area is .Meta { let beside = s.side_page(at); views.give_keys(mut s, place, beside); return }
     if s.windows[w].asking { shut_shell(mut s, at); return }
     s.windows[w].asking = true
+    s.windows[w].ask_keys = s.app.phone.here
     s.windows[w].back = s.windows[w].focused
     views.tell_shown(mut s, place, page, true)
     views.meta.focused(mut s, place, page)
@@ -459,6 +460,7 @@ pub fn shut_shell(mut s: views.Model, at: views.At) {
     if !s.windows[w].asking { return }
     views.voice.let_go(mut s, .Meta)
     s.windows[w].asking = false
+    s.windows[w].ask_keys = false
     views.tell_shown(mut s, views.At { window: at.window }, views.Page.of(.Meta, "shell"), false)
     if !s.windows[w].back.is_none() { s.focus(at.window, s.windows[w].back) }
     s.touch(.Frame)

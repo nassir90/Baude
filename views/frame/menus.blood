@@ -117,7 +117,7 @@ priv fn efforts(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     for e in all.list[k].efforts { m.add(kit.Item<views.Msg> { label: client.effort_label(e), checked: .Some(e == now), msg: .Some(msg(at, .Effort(e.clone()))) }) }
 }
 
-priv fn archived(s: views.Model, host: str, chat: str) -> bool {
+fn archived(s: views.Model, host: str, chat: str) -> bool {
     let .Some(i) = s.app.host_at(host) else { return false }
     s.app.hosts[i].sessions.any(|c| c.id == chat && c.archived)
 }
@@ -129,18 +129,21 @@ priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     m.main = true
     m.hang = .Middle
     // (a phone has no keys for these)
-    if s.look.touch && chat {
+    if s.look.touch && (chat || s.app.phone.here) {
         m.item(words.find.placeholder(), msg(at, .Key(.Find)))
         m.item(words.transcript_search.title(), msg(at, .Key(.Transcripts)))
-        m.line()
+        if !s.app.phone.here { m.line() }
     }
     if !s.app.phone.here { m.item(words.bot_memory.open_in_record(), msg(at, .Do(.Record))) }
     m.item(words.window.copy_transcript(), msg(at, .Do(.Copy)))
     // (one that's in the archive is, whatever's picked)
     let kept = chat && archived(s, page.host, page.id)
-    m.add(kit.Item<views.Msg> { label: words.window.read_only(), checked: .Some(kept || chat && s.app.prefs.has_name(.ReadOnlyChats, page.id)), disabled: kept, msg: .Some(msg(at, .Do(.ReadOnly))) })
+    if !s.app.phone.here || chat {
+        let locked = kept || s.app.phone.here && !(s.app.lent(page.host, page.id) is .Write)
+        m.add(kit.Item<views.Msg> { label: words.window.read_only(), checked: .Some(locked || chat && s.app.prefs.has_name(.ReadOnlyChats, page.id)), disabled: locked, msg: .Some(msg(at, .Do(.ReadOnly))) })
+    }
     m.line()
-    if w.room.w >= NARROW { m.add(kit.Item<views.Msg> { label: words.window.maximise(), msg: .Some(msg(at, .Key(.Alone))) }) }
+    if !s.app.phone.here && w.room.w >= NARROW { m.add(kit.Item<views.Msg> { label: words.window.maximise(), msg: .Some(msg(at, .Key(.Alone))) }) }
     view_items(s, at, mut m)
 }
 
@@ -173,21 +176,29 @@ priv fn view_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     else if s.app.goes_apart() { m.item("Sign in", .ToSignIn) }
 }
 
+priv fn offers(s: views.Model, host: str, op: str) -> bool {
+    if host == client.PHONE { return false }
+    let .Some(i) = s.app.host_at(host) else { return false }
+    let ops = s.app.hosts[i].info.ops
+    ops.len() == 0 || ops.contains(op)
+}
+
 /// ☰'s views over the whole window, each on a host: Record's has them too.
 pub fn host_views(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     // On the host picked beside New session (in a chat on a phone, where that isn't seen, the chat's own), or by the caret on another, the picked one staying as it is.
     let hosts = client.host_list(s.app.hosts, s.list, false)
     let now = if client.chosen_host(hosts, s.app.prefs) is .Some(h) { h.host.clone() } else { s.app.new_host.clone() }
     // (a phone has one page at a time: from a chat, the chat's)
-    if s.windows[s.window(at)].narrow() { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
+    if s.windows[s.window(at)].narrow() && !(s.app.phone.here && s.windows[s.window(at)].at_home) { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
     for (name, view) in [(words.window.kubernetes(), "kube"), (words.window.docker(), "docker"), (words.window.database_schemas(), "databases"), (words.multiplex.terminal_menu(), "terminal"), (words.bot_browser.title(), "browser")] {
-        if s.app.phone.here && view == "browser" { continue }
-        // (Terminal's name is the ones there are, on no host in particular)
-        let open = kit.Item<views.Msg> { label: name.clone(), split: true, search: words.subscriptions.search_hosts(), msg: .Some(msg(at, .Host(view.clone(), if view == "terminal" { "" } else { now.clone() }))) }
+        if s.app.phone.here && (view == "browser" || !hosts.any(|h| offers(s, h.host, view))) { continue }
+        let unavailable = s.app.phone.here && !offers(s, now, view)
+        let open = kit.Item<views.Msg> { label: name.clone(), split: true, faint: unavailable, search: words.subscriptions.search_hosts(), msg: if unavailable { .None } else { .Some(msg(at, .Host(view.clone(), if view == "terminal" && !s.app.phone.here { "" } else { now.clone() }))) } }
         // (one host: a caret that's dimmed)
-        if hosts.len() < 2 { m.add(open); continue }
+        if !s.app.phone.here && hosts.len() < 2 { m.add(open); continue }
         m.sub(open) { mut m =>
             for h in hosts {
+                if s.app.phone.here && !offers(s, h.host, view) { continue }
                 m.add(kit.Item<views.Msg> {
                     label: h.name.clone(), icon: if h.host == client.HERE { .Computer } else { .NetworkServer }, checked: .Some(h.host == now), disabled: !h.there
                     msg: .Some(msg(at, .Host(view.clone(), h.host.clone())))

@@ -27,6 +27,8 @@ struct App {
     made_ns: u64 = 0
     /// Back is down, and has gone somewhere: its lifting is nobody's.
     went: bool = false
+    /// A sidebar row's menu was opened by hold or right-click and is still tracking moves until release.
+    row_held: bool = false
     /// One of our own boxes (kit/edit) has the keys: Android's editor is unseen, for its keyboard, and holds the text round the caret.
     typing: Option<kit.Typing> = .None
     around: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -312,6 +314,40 @@ priv fn put(mut s: App, ns: u64, kind: u32, mods: u32, a: i32, b: i32) {
     ui.android.route(mut s.surface.inner.window, mut s.model, ui.engine.HostEvent { kind, mods, a, b, t_ns: ns })
 }
 
+/// Synchronously runs `m` and any immediate follow-up messages it sends.
+priv fn deliver_now(mut s: App, move m: views.Msg) {
+    let queue: Vec<views.Msg> = [move m]
+    let k: u64 = 0
+    while k < queue.len() {
+        let cur = queue[k].clone()
+        k += 1
+        let out = views.on(mut s.model, move cur, ui.Cmds.new<views.Msg>())
+        while out.pop() is .Some(e) {
+            match e {
+                .After { delay_ns, msg } => s.surface.inner.window.later.push(ui.engine.Later<views.Msg> { due_ns: s.surface.inner.window.now_ns + delay_ns, msg: move msg })
+                .Send { msg } => queue.push(move msg)
+                .Focus { key } => {
+                    if key.is_none() || s.surface.inner.window.control(key) is .Some(_) {
+                        s.surface.inner.window.eph.focus = key
+                    } else {
+                        s.surface.inner.window.eph.focus = ui.Id.none()
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    s.surface.inner.window.invalidate()
+}
+
+/// Opens a sidebar row's menu directly without probing row `on_input` closures.
+priv fn try_row_menu(mut s: App, ns: u64, a: i32, b: i32) -> bool {
+    let .Some(m) = views.sidebar.row_menu_at(s.model, views.At {}, s.surface.inner.window, a.to_f32() / 16.0, b.to_f32() / 16.0, ns) else { return false }
+    deliver_now(mut s, move m)
+    if s.model.kit.open_now() != "" { s.row_held = true; return true }
+    false
+}
+
 /// A finger held still is a right press: a row's, a link's or a picture's menu opens, and words are taken. True where something was there for it;
 /// where nothing was, the press goes on as it began, and is a press like any other once it's let go of.
 priv fn hold(mut s: App, ev: ui.engine.HostEvent, at: [u8]) -> bool {
@@ -319,6 +355,7 @@ priv fn hold(mut s: App, ev: ui.engine.HostEvent, at: [u8]) -> bool {
     let (a, b) = (std.bytes.load_u32_le(at, 0).to_i32(), std.bytes.load_u32_le(at, 4).to_i32())
     put(mut s, ev.t_ns, ui.engine.EV_BLUR, 0, a, b)
     put(mut s, ev.t_ns, ui.engine.EV_MOVE, 0, a, b)
+    if try_row_menu(mut s, ev.t_ns, a, b) { return true }
     put(mut s, ev.t_ns, ui.engine.EV_DOWN, RIGHT, a, b)
     if s.surface.inner.window.eph.input_grip is .Some(_) || s.model.kit.open_now() != "" { return true }
     put(mut s, ev.t_ns, ui.engine.EV_UP, RIGHT, a, b)
@@ -543,7 +580,18 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     else if kind == ui.engine.EV_TEXT { keep_early(mut s, std.text.from_scalar(b.to_u32())) }
     // (a stroke of a finger's that takes a page along is that page's alone)
     else if s.model.strokes(ev, mut s.surface.inner.window) {}
-    else if kind < 256 { ui.android.route(mut s.surface.inner.window, mut s.model, ev) }
+    else if s.row_held && kind == ui.engine.EV_MOVE && s.model.kit.open_now() != "" {
+        deliver_now(mut s, .Kit(.MenuAt { x: a.to_f32() / 16.0, y: b.to_f32() / 16.0 }))
+    } else if s.row_held && kind == ui.engine.EV_UP && (mods & RIGHT) != 0 {
+        s.row_held = false
+        if s.model.kit.open_now() != "" {
+            deliver_now(mut s, .Kit(.MenuUp { x: a.to_f32() / 16.0, y: b.to_f32() / 16.0, ns: now_ns, held: true, also: false }))
+        }
+    } else if kind == ui.engine.EV_DOWN && (mods & RIGHT) != 0 && try_row_menu(mut s, now_ns, a, b) {}
+    else if kind < 256 {
+        if kind == ui.engine.EV_BLUR || s.model.kit.open_now() == "" { s.row_held = false }
+        ui.android.route(mut s.surface.inner.window, mut s.model, ev)
+    }
     if s.sharing {
         if s.model.share_out() { s.sharing = false; s.shared = .Some(0); s.surface.inner.window.invalidate() }
         else if s.model.shared is .None { s.sharing = false; s.shared = .Some(1) }
@@ -657,7 +705,15 @@ pub fn editor(handle: u64, mut out: [u8]) -> u64 {
 
 priv fn write_editor(mut s: App, mut out: [u8]) -> u64 {
     let n = out.len()
-    if s.typing is .Some(t) { return write_box(s, t, mut out[0..n]) }
+    if s.typing is .Some(t) {
+        let size = write_box(s, t, mut out[0..n])
+        if size <= n && s.model.windows[0].ask_keys && t.id == views.meta.box_id(s.model, views.At {}) {
+            // The wrench explicitly asks for the keyboard once, even though its tap was outside the field.
+            out[72] = out[72] | 32
+            s.model.windows[0].ask_keys = false
+        }
+        return size
+    }
     s.editor.write(s.surface, s.field, mut out[0..n])
 }
 

@@ -37,6 +37,7 @@ pub fn ahead(mut s: Model, window: u32) -> bool {
 pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: f32 = 2.0) -> bool {
     let i = s.window(At { window })
     let sized = sizes(mut s)
+    if scale > 0.0 { s.drawer_scale = scale }
     let moved = s.kit.turn(w, s.look, scale, t_ns) || sized
     views.files.movers(mut s)
     views.sidebar.photos(mut s)

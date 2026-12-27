@@ -739,6 +739,24 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
 
 fn list_id() -> ui.Id { views.place(views.At {}, .Sidebar).child("side").child("list") }
 
+/// Row menu message for a long-press or right-click at `(x, y)` on Android, where rows do not attach `on_input`.
+pub fn row_menu_at(s: views.Model, at: views.At, w: ui.Scene<views.Msg>, x: f32, y: f32, ns: u64) -> Option<views.Msg> {
+    if !s.seated(at) { return .None }
+    let win = s.windows[s.window(at)]
+    if !win.over.is_empty() || s.kit.open_now() != "" || (win.narrow() && !win.at_home) { return .None }
+    let .Some(list_r) = w.rect_of(list_id()) else { return .None }
+    if x < list_r.x || x >= list_r.x + list_r.w || y < list_r.y || y >= list_r.y + list_r.h { return .None }
+    let seat = s.seats[s.seat(at)].sidebar
+    let n = row_at(seat.tops, w.scroll_of(list_id()) + y - list_r.y)
+    if n >= seat.rows.len() { return .None }
+    let r = seat.rows[n]
+    if !is_row(r) || r.unsaved { return .None }
+    let id = list_id().child_bytes(std.bytes.of_str(r.key).view_of()).child("row")
+    let .Some(rect) = w.rect_of(id) else { return .None }
+    if x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h { return .None }
+    .Some(msg(at, .RowMenu(r.key.clone(), rect, x, y, ns, w.slab.v.window)))
+}
+
 /// Keeps what's in sight where it is as the list changes round it, and draws on as it's scrolled.
 pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
     let _ = page.id.len

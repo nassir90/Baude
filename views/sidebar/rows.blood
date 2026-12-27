@@ -239,7 +239,7 @@ fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, cached: f32
             }
         }
         // The heading's pointed at wherever the pointer is on it.
-        v.on_input { move e: ui.InputEvent => .Pass }
+        if !l.touch { v.on_input { move e: ui.InputEvent => .Pass } }
     }
 }
 
@@ -501,22 +501,24 @@ fn pressed_row(s: views.Model, at: views.At, r: client.Row, tip: str, mut v: ui.
             .Cancel => .Some(msg(at, .DragOff))
         } }
     }
-    let what = views.menu(at, .Sidebar, "row", r.key)
-    let open = s.kit.shows(what)
-    let window = v.window
-    v.on_input { move e: ui.InputEvent =>
-        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
-        match e.kind {
-            .Down { button, .. } => {
-                let add = e.mods.cmd || e.mods.ctrl  // (Ctrl is `cmd` off a Mac)
-                if (button is .Left) && (add || e.mods.shift) { return .Send(msg(at, .Pick(key.clone(), add, e.mods.shift))) }
-                if button is .Right && mac && e.mods.ctrl { return .Send(msg(at, .Pick(key.clone(), true, e.mods.shift))) }
-                if button is .Right { return .Send(msg(at, .RowMenu(key.clone(), e.rect, x, y, e.time_ns, window))) }
-                .Pass
+    if !(touch && s.look.native) {
+        let what = views.menu(at, .Sidebar, "row", r.key)
+        let open = s.kit.shows(what)
+        let window = v.window
+        v.on_input { move e: ui.InputEvent =>
+            let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+            match e.kind {
+                .Down { button, .. } => {
+                    let add = e.mods.cmd || e.mods.ctrl  // (Ctrl is `cmd` off a Mac)
+                    if (button is .Left) && (add || e.mods.shift) { return .Send(msg(at, .Pick(key.clone(), add, e.mods.shift))) }
+                    if button is .Right && mac && e.mods.ctrl { return .Send(msg(at, .Pick(key.clone(), true, e.mods.shift))) }
+                    if button is .Right { return .Send(msg(at, .RowMenu(key.clone(), e.rect, x, y, e.time_ns, window))) }
+                    .Pass
+                }
+                .Move => if open { .Send(.Kit(.MenuAt { x, y })) } else { .Pass }
+                .Up { button } => if open && !(button is .Left) { .Send(.Kit(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else { .Pass }
+                _ => .Pass
             }
-            .Move => if open { .Send(.Kit(.MenuAt { x, y })) } else { .Pass }
-            .Up { button } => if open && !(button is .Left) { .Send(.Kit(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else { .Pass }
-            _ => .Pass
         }
     }
     if !r.unsaved { kit.tip(s.look, s.kit, mut v, tip) }

@@ -90,6 +90,7 @@ pub struct Window {
     pub head: f32 = 54.0
     /// Meta's shell is under the main area, and what had the keys before it.
     pub asking: bool = false
+    pub ask_keys: bool = false
     back: ui.Id = ui.Id.none()
     /// The panes made so far, and what was opened over it.
     made: u32 = 1

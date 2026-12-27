@@ -8,7 +8,30 @@ pub fn Model.strokes(mut s: Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<
     if phase is .Began {
         let w = s.windows[0]
         let n = w.over.len()
+        s.drawer_stroke = w.asking && s.app.phone.here && n == 0 && s.kit.open_now() == "" &&
+            (if scene.rect_of(place(At {}, .Meta)) is .Some(r) { r.contains(scene.eph.pointer_x, scene.eph.pointer_y) } else { false })
+        s.drawer_delta = 0.0
+        s.drawer_time = ev.t_ns
+        s.drawer_speed = 0.0
         s.stroke = s.look.touch && w.narrow() && s.kit.open_now() == "" && ev.a.abs() > ev.b.abs() && n > 0 && !w.over[n - 1].going && w.over[n - 1].area is .Settings && w.over[n - 1].what == "settings" && views.settings.strokes(w.room, s.edges, scene.eph.pointer_y)
+    }
+    // Android sends vertical movement as a precise scroll. Keep the whole stroke,
+    // including its glide, with the drawer where the finger went down.
+    if s.drawer_stroke {
+        if glide is .None && s.windows[0].asking {
+            let dy = ev.b.to_f32() / 16.0
+            s.drawer_delta += dy
+            if ev.t_ns > s.drawer_time {
+                let elapsed = ev.t_ns - s.drawer_time
+                if dy != 0.0 { s.drawer_speed = dy * 1000000000.0 / elapsed.to_f32(); s.drawer_time = ev.t_ns }
+                else if elapsed > 80000000 { s.drawer_speed = 0.0 }
+            }
+            let kind = if phase is .Ended { ui.DragKind.End } else if phase is .Cancelled { ui.DragKind.Cancel } else { ui.DragKind.Move }
+            let by = if kind is .End && s.drawer_speed.abs() > 2400.0 / s.drawer_scale { s.drawer_speed } else { s.drawer_delta }
+            scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, .Meta(.Drawer(by, kind))) })
+            scene.invalidate()
+        }
+        return true
     }
     if !s.stroke {
         if (phase is .Changed || glide is .Changed) && ui.engine.wheel_precise(ev.mods) { return views.chat.wheel(mut s, ev, mut scene) }

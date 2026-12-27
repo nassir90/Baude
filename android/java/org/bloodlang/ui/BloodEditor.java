@@ -232,7 +232,7 @@ final class BloodEditor extends EditText {
         int keyboard = data.getInt() & 15, enter = data.getInt();
         if (getCurrentTextColor() != color) setTextColor(color);
         boolean changed = field != id || keyboard != kind || action != enter;
-        boolean touched = tap != null && (unseen ? box.contains(tap.x, tap.y)
+        boolean touched = (data.getInt(72) & 32) != 0 || tap != null && (unseen ? box.contains(tap.x, tap.y)
                 : x <= tap.x && tap.x < x + w && y <= tap.y && tap.y < y + h);
         // An echo, even one several frames old, must never reset the live Editable.
         if (!changed && revision == version) {

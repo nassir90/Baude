@@ -212,9 +212,23 @@ test "android chat list plain drag, highlight, bar, sideways-angled and caught g
     rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: rx, b: ry, t_ns: t })
     assert rig_tick(mut rig, t + 2_000_000) == 0 && rig.w.pressed() == id.child("row")
     rig_drag(mut rig, t, 0, 0, true)
-    assert rig.step_rebuilds == 0 && rig.step_paints == 5 && log_take(rig.app.log).step_calls == 0
+    assert rig.step_rebuilds == 0 && rig.step_paints == 5 && log_take(rig.app.log).step_calls == 0 && log_take(rig.app.log).probe_calls == 0
     assert (rig.w.scroll_of(list_id()) - 64.0).abs() < 0.01
+    // Row menu lookup works after scrolling (and returns .None on a group heading).
+    let (sx, sy) = row_center(rig, 5)
+    assert row_menu_at(rig.app.model, views.At {}, rig.w, sx.to_f32() / 16.0, sy.to_f32() / 16.0, t + 50_000_000) is .Some(_)
     rig_drop(rig)
+
+    // 1b. Touch-down and drag starting on a group heading also runs zero probes and zero rebuilds (F0 is Idle, F1..F4 Paint).
+    let head = synthetic_phone()
+    let (hx, hy) = row_center(head, 0)
+    assert row_menu_at(head.app.model, views.At {}, head.w, hx.to_f32() / 16.0, hy.to_f32() / 16.0, 11_000_000_000) is .None
+    let ht = 11_000_000_000u64
+    rig_route(mut head, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: hx, b: hy, t_ns: ht })
+    assert rig_tick(mut head, ht + 2_000_000) == 0
+    rig_drag(mut head, ht, 0, 0, true)
+    assert head.step_rebuilds == 0 && head.step_paints == 4 && log_take(head.app.log).step_calls == 0 && log_take(head.app.log).probe_calls == 0
+    rig_drop(head)
 
     // 2. Drag with pointer hovering so the scrollbar defers to ahead instead of rebuilding in frame.
     let bar = synthetic_phone()
@@ -227,7 +241,7 @@ test "android chat list plain drag, highlight, bar, sideways-angled and caught g
     rig_route(mut bar, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: bx, b: by, t_ns: bt })
     assert rig_tick(mut bar, bt + 2_000_000) == 0
     rig_drag(mut bar, bt, 0, 0, true)
-    assert bar.step_rebuilds == 0 && bar.step_paints == 5 && bar.app.model.ahead && log_take(bar.app.log).step_calls == 0
+    assert bar.step_rebuilds == 0 && bar.step_paints == 5 && bar.app.model.ahead && log_take(bar.app.log).step_calls == 0 && log_take(bar.app.log).probe_calls == 0
     rig_drop(bar)
 
     // 3. Sideways-angled drag paints frames 0 to 4 without rebuilding.
@@ -237,7 +251,7 @@ test "android chat list plain drag, highlight, bar, sideways-angled and caught g
     rig_route(mut angled, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ax, b: ay, t_ns: at })
     assert rig_tick(mut angled, at + 2_000_000) == 0
     rig_drag(mut angled, at, 4 * 16, 0, true)
-    assert angled.step_rebuilds == 0 && angled.step_paints == 5 && (angled.w.scroll_of(list_id()) - 64.0).abs() < 0.01
+    assert angled.step_rebuilds == 0 && angled.step_paints == 5 && log_take(angled.app.log).probe_calls == 0 && (angled.w.scroll_of(list_id()) - 64.0).abs() < 0.01
     rig_drop(angled)
 
     // 4. Drag right after catching a glide.
@@ -263,7 +277,7 @@ test "android chat list plain drag, highlight, bar, sideways-angled and caught g
     rig_route(mut caught, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_BEGAN), a: 0, b: 0, t_ns: gt })
     assert rig_tick(mut caught, gt + 2_000_000) == 0
     rig_drag(mut caught, gt, 0, 0, false)
-    assert caught.step_rebuilds == 0 && caught.step_paints == 5 && log_take(caught.app.log).step_calls == 0
+    assert caught.step_rebuilds == 0 && caught.step_paints == 5 && log_take(caught.app.log).step_calls == 0 && log_take(caught.app.log).probe_calls == 0
     assert (caught.w.scroll_of(list_id()) - 116.0).abs() < 0.01
     rig_drop(caught)
 }
@@ -275,7 +289,7 @@ test "android chat list drag defers news on frames 1 and 2, and a resting finger
     rig_route(mut f2, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: rx, b: ry, t_ns: t })
     assert rig_tick(mut f2, t + 2_000_000) == 0
     rig_drag(mut f2, t, 0, 2, true)
-    assert f2.step_rebuilds == 0 && f2.step_paints == 5 && f2.owed && log_take(f2.app.log).step_calls == 0
+    assert f2.step_rebuilds == 0 && f2.step_paints == 5 && f2.owed && log_take(f2.app.log).step_calls == 0 && log_take(f2.app.log).probe_calls == 0
     rig_drop(f2)
 
     let f1 = synthetic_phone()
@@ -284,7 +298,7 @@ test "android chat list drag defers news on frames 1 and 2, and a resting finger
     rig_route(mut f1, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: x1, b: y1, t_ns: t1 })
     assert rig_tick(mut f1, t1 + 2_000_000) == 0
     rig_drag(mut f1, t1, 0, 1, true)
-    assert f1.step_rebuilds == 0 && f1.step_paints == 5 && f1.owed && log_take(f1.app.log).step_calls == 0
+    assert f1.step_rebuilds == 0 && f1.step_paints == 5 && f1.owed && log_take(f1.app.log).step_calls == 0 && log_take(f1.app.log).probe_calls == 0
     rig_drop(f1)
 
     // A finger resting on the list without moving stops counting as rolling after 160 ms, so news is not held back forever.

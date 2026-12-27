@@ -937,6 +937,34 @@ def web_picture(p):
         p.sh(f"rm -r {there}")
 
 
+def drawer(p):
+    "The wrench asks for the keyboard once. Moving the drawer leaves the list and chat alone, and Back dismisses it."
+    for home in (True, False):
+        if not home:
+            p.go("Juniper")
+            p.box
+        def ask():
+            p.press("Meta shell")
+            p.until(lambda f: f.find("Ask Meta") and _up(p), "Meta's input with its keyboard")
+            return max((c.rect for c in p.frames[-1].controls if c.role == "field"), key=lambda r: r.cy)
+        def slide(box, dy):
+            p.sh(f"input swipe {p.px(85, box.cy)} {p.px(85, box.cy + dy)} 420")
+        slide(ask(), 135)
+        p.gone("Ask Meta")
+        p.see("Meta shell")
+        ask()
+        p.key("back")
+        p.until(lambda f: f.find("Ask Meta") and not _up(p), "the drawer without its keyboard")
+        p.key("back")
+        p.gone("Ask Meta")
+        p.see("Inbox" if home else "Juniper")
+        slide(ask(), -150)
+        p.until(lambda f: f.find("Ask Meta") and not f.find("Meta shell"), "Meta in full")
+        p.shot("phone-meta-full-" + ("list" if home else "chat") + ".png")
+        p.again()
+        p.see("Inbox")
+
+
 def menu(p):
     "A menu's rows are told apart by a screen reader, each pressed by its name; what's typed as a list opens is in its search"
     p.press("=Menu")
@@ -3203,7 +3231,7 @@ def accounts(p):
 PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([travel_files, travel_git, memory_hold])
+PARTS.extend([drawer, travel_files, travel_git, memory_hold])
 PARTS.append(terminal_keys)
 
 

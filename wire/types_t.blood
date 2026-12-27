@@ -3175,6 +3175,22 @@ pub struct Transcript {
     pub exact: Option<bool> = .None
 }
 
+pub fn Transcript.read(c: std.json.Cursor) -> Transcript {
+    let r = Transcript {}
+    let it = c
+    while next_field(mut it) is .Some(f) {
+        let v = f.value
+        if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("trace") { r.trace = if null(v) { .None } else { .Some(Trace.read(v)) } }
+        else if f.key_eq("session") { r.session = str_of(v) }
+        else if f.key_eq("agent") { r.agent = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("offset") { r.offset = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("limit") { r.limit = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("exact") { r.exact = if null(v) { .None } else { .Some(flag_of(v)) } }
+    }
+    r
+}
+
 /// As JSON, what's left unset left out.
 pub fn Transcript.write(r: Transcript) -> str {
     let o = "{"

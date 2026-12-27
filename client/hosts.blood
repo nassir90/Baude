@@ -928,13 +928,16 @@ pub fn App.hosts_kept(a: App) -> str {
         if h.place is .Some(p) { o.push(",\"where\":"); o.push(p.write()) }
         word_kept(mut o, "over", h.over)
         if h.offers != "" { o.push(",\"offers\":"); o.push(h.offers) }
-        o.push(",\"sessions\":[")
-        for i in 0..h.sessions.len() {
-            if i > 0 { o.push(",") }
-            if i < h.saved_rows.len() && h.saved_rows[i] != "" { o.push(h.saved_rows[i]) }
-            else { session_kept(mut o, h.sessions[i]) }
+        if h.listed {
+            o.push(",\"sessions\":[")
+            for i in 0..h.sessions.len() {
+                if i > 0 { o.push(",") }
+                if i < h.saved_rows.len() && h.saved_rows[i] != "" { o.push(h.saved_rows[i]) }
+                else { session_kept(mut o, h.sessions[i]) }
+            }
+            o.push("]")
         }
-        o.push("]}")
+        o.push("}")
     }
     o.push("],\"removed\":[")
     for i in 0..a.removed.len() { if i > 0 { o.push(",") }; o.push(quoted(a.removed[i])) }
@@ -1063,7 +1066,7 @@ fn App.host_came(mut a: App, x: std.json.Cursor) {
         a.hosts[i].home = text_at(x, "home")
     }
     a.hosts[i].names()
-    if !a.hosts[i].listed { if node_at(x, "sessions") is .Some(list) { let e = list; while next_of(mut e) is .Some(s) { a.hosts[i].sessions.push(wire.Session.read(s)) } }; a.hosts[i].listed = true; a.newest_folder(i) }
+    if !a.hosts[i].listed { if node_at(x, "sessions") is .Some(list) { let e = list; while next_of(mut e) is .Some(s) { a.hosts[i].sessions.push(wire.Session.read(s)) }; a.hosts[i].listed = true; a.newest_folder(i) } }
     for w in 0..a.hosts[i].ways.len() { if a.hosts[i].ways[w].link is .Away && a.wants(i, w, a.now) { a.join(i, w) } }
     a.say_link(i)
 }

@@ -381,13 +381,18 @@ static void later(void (^what)(void)) {
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
     NSString *c = [e charactersByApplyingModifiers:0].lowercaseString;
     NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
-    bool page = web_focused(NSApp.keyWindow) != nil;
+    // (the window the key came to: a page that left it alone gives it back with that)
+    WKWebView *page = web_focused(e.window ?: NSApp.keyWindow);
+    // A page may handle the chord itself. WebKit sends it back through the bar if it did not.
+    if (page && self == NSApp.mainMenu && web_keeps(page, e) && [page performKeyEquivalent:e]) return YES;
     for (NSMenuItem *i in self.itemArray) {
+        if (page && [i.submenu isKindOfClass:BaudeMenu.class] && [i.submenu performKeyEquivalent:e]) return YES;
         if (!i.keyEquivalent.length || !i.action || i.action == @selector(chosen:)) continue;
         if (![c isEqualToString:i.keyEquivalent.lowercaseString] || (e.modifierFlags & all) != i.keyEquivalentModifierMask) continue;
         // (undo, copy, paste: Blood's fields answer those themselves; a page is answered through the menu)
         if (i.tag == 2 && !page) continue;
-        if (side_there() || i.tag == 2) [NSApp sendAction:i.action to:i.target from:i]; else later(^{ [NSApp sendAction:i.action to:i.target from:i]; });
+        if (i.tag == 2) [NSApp sendAction:i.action to:page from:i];
+        else if (side_there()) [NSApp sendAction:i.action to:i.target from:i]; else later(^{ [NSApp sendAction:i.action to:i.target from:i]; });
         return YES;
     }
     return NO;

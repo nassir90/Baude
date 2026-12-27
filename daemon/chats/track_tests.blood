@@ -50,3 +50,48 @@ test "what an agent says is read leniently" {
     assert !daemon.chats.said("{\"is_error\":1}").errs
     assert daemon.chats.said("{\"parent_tool_use_id\":\"\"}").parent() is .None
 }
+
+fn agent_call(id: str, parent: str, background: bool) -> str {
+    let up = if parent == "" { "null" } else { "\"$parent\"" }
+    "{\"type\":\"assistant\",\"parent_tool_use_id\":$up,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"Agent\",\"input\":{\"description\":\"Look into $id\",\"subagent_type\":\"Explore\",\"run_in_background\":$background}}]}}"
+}
+
+fn agent_answer(id: str, text: str, failed: bool) -> str {
+    "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$id\",\"content\":\"$text\",\"is_error\":$failed}]}}"
+}
+
+fn agents_of(t: daemon.chats.Track) -> Vec<wire.Subagent> {
+    let c = std.json.Cursor.new(t.running_subagents())
+    let out: Vec<wire.Subagent> = []
+    while daemon.next_of(mut c) is .Some(x) { out.push(wire.Subagent.read(x)) }
+    out
+}
+
+fn ids(t: daemon.chats.Track) -> str { let all = [a.id.clone() for a in agents_of(t)]; all.sort(); std.text.join(all, " ") }
+
+test "each subagent running is listed by its call, one started by another under it, till it ends" {
+    let t = daemon.chats.Track {}
+    assert follow(mut t, agent_call("fore", "", false))
+    let _ = follow(mut t, agent_call("under", "fore", false))
+    let _ = follow(mut t, agent_call("back", "", true))
+    assert ids(t) == "back fore under"
+    let under = agents_of(t)[1].clone()
+    assert under.parent == .Some("fore") && under.what == .Some("Look into under") && under.kind == .Some("Explore") && under.since == .Some(5.0)
+    let _ = follow(mut t, agent_answer("back", "Async agent launched. agentId: a7 (internal)", false))
+    // (its answer ends it, and one it left unfinished)
+    let _ = follow(mut t, agent_answer("fore", "Done", false))
+    assert ids(t) == "back"
+    // (one in the background goes on past the turn; one that isn't doesn't)
+    let _ = follow(mut t, agent_call("cut", "", false))
+    let _ = follow(mut t, "{\"type\":\"result\"}")
+    assert ids(t) == "back" && agents_of(t)[0].task == .Some("a7")
+    let _ = follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"a7\"}")
+    assert ids(t) == ""
+    let _ = follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a8\",\"task_type\":\"local_agent\",\"tool_use_id\":\"told\",\"description\":\"Told of\"}")
+    assert agents_of(t)[0].what == .Some("Told of")
+    // (one whose task goes on past its answer does; one that failed is over, its task with it)
+    let _ = follow(mut t, agent_answer("told", "Started", false))
+    assert ids(t) == "told"
+    let _ = follow(mut t, agent_answer("told", "It failed", true))
+    assert ids(t) == "" && t.running_tasks() == []
+}

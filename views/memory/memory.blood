@@ -76,7 +76,7 @@ const LIST_SHUT: f32 = 24.0
 
 /// The notebook its page shows there: the open chat's Bot's.
 fn book_of(s: views.Model, at: views.At) -> Option<client.Item> {
-    if is_shared(s, at) { return s.areas.memory.docs.shared_book(s.app.hosts, seconds(s)) }
+    if is_shared(s, at) { return s.areas.memory.docs.shared_book(s.app.hosts, seconds(s), s.seats[s.seat(at)].memory.book) }
     let p = s.here(at)
     if p.id == "" { return .None }
     let h = s.app.host_at(p.host)?
@@ -383,13 +383,16 @@ fn shown_at(s: views.Model, r: client.Reply) -> views.At {
 /// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if !s.areas.memory.asked_pages { s.areas.memory.asked_pages = true; s.app.call(.Memory, "kept pages", .Kept, "{\"name\":\"${PAGES}\"}") }  // (untyped: this app's own file, kept by the shell)
-    if h.op != "sessions" { return }
-    // (a host lists its chats each time it's reached: what's waited for it goes)
-    let did = s.areas.memory.docs.listed(s.app.hosts, h.host)
-    if did.ask.len() > 0 || did.tell.len() > 0 { go(mut s, views.At {}, move did) }
+    if h.op != "sessions" && h.op != "lost" { return }
+    if h.op == "sessions" {
+        // (a host lists its chats each time it's reached: what's waited for it goes)
+        let did = s.areas.memory.docs.listed(s.app.hosts, h.host)
+        if did.ask.len() > 0 || did.tell.len() > 0 { go(mut s, views.At {}, move did) }
+    }
+    let moved = s.areas.memory.docs.shared_moved(s.app.hosts)
     for w in 0..s.windows.len() {
         let at = views.At { window: s.windows[w].id, pane: s.windows[w].now() }
-        if is_shared(s, at) && s.seated(at) && s.seats[s.seat(at)].memory.book is .None { look_for_shared(mut s, at) }
+        if is_shared(s, at) && s.seated(at) && (moved || s.seats[s.seat(at)].memory.book is .None) { look_for_shared(mut s, at) }
     }
 }
 

@@ -1,0 +1,45 @@
+namespace daemon.chats
+
+fn data_of(p: Part) -> str { std.text.from_utf8_lossy((try { std.enc.base64_decode_vec(p.data, .Standard)? } catch { _ => [] }).view_of()) }
+
+fn line_at(path: str, at: i64) -> Option<u64> needs { std.sys.Fs } { read_part(path, Asked { offset: .Some(at), limit: .Some(1000) }).line }
+
+test "a page from part way through a line says where the line starts, and a piece of one is no more than's asked" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/chat.jsonl"
+        let picture: u64 = 700000
+        daemon.keep(path, "one\n${"p".repeat(picture)}\nlast\n")
+        let last = 4 + picture.to_i64() + 1
+        assert line_at(path, 0) == .None && line_at(path, 2) == .Some(0) && line_at(path, 4) == .None && line_at(path, 5) == .Some(4) && line_at(path, last - 1) == .Some(4) && line_at(path, last) == .None
+        assert line_at(path, last + 2) == .Some(last.to_u64())
+        let piece = read_part(path, Asked { offset: .Some(100), limit: .Some(50), exact: true })
+        assert piece.next == 150 && data_of(piece) == "p".repeat(50)
+        // (that much of its end; all of a shorter one)
+        let end = read_part(path, Asked { offset: .Some(-5), limit: .Some(5) })
+        assert end.offset == last.to_u64() && end.next == end.size && data_of(end) == "last\n"
+        assert read_part(path, Asked { offset: .Some(-9_000_000), limit: .Some(4096) }).offset == 0
+    }
+}
+
+test "what comes before a subagent's page is counted, and nothing of the page" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/chat.jsonl"
+        daemon.keep(path, "{}\n")
+        std.sys.Fs.make_dir_all(subagent_dir(path))?
+        let line = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:0#.000Z\",\"message\":{\"usage\":{\"input_tokens\":#00,\"output_tokens\":1},\"content\":[{\"type\":\"tool_use\",\"id\":\"c#\",\"name\":\"Read\",\"input\":{}}]}}\n"
+        let all = ""
+        for n in 1..6 { all.push(line.replace("#", "$n")) }
+        daemon.keep("${subagent_dir(path)}/agent-a1.jsonl", all)
+        let one = line.len
+        let first = "\"first\":1796637601000"
+        let three = counted(path, "agent-a1.jsonl", one * 3)
+        assert three.contains("\"tool_uses\":3") && three.contains("\"total_tokens\":301") && three.contains(first) && three.contains("\"last\":1796637603000")
+        assert counted(path, "agent-a1.jsonl", one * 3 + 1).contains("\"tool_uses\":4")
+        assert counted(path, "agent-a1.jsonl", one * 9).contains("\"tool_uses\":5")
+        assert counted(path, "agent-none.jsonl", one) == ""
+    }
+}

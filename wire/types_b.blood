@@ -167,6 +167,27 @@ pub struct BotDocs {
     pub copy: Option<bool> = .None
 }
 
+pub fn BotDocs.read(c: std.json.Cursor) -> BotDocs {
+    let r = BotDocs {}
+    let it = c
+    while next_field(mut it) is .Some(f) {
+        let v = f.value
+        if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("trace") { r.trace = if null(v) { .None } else { .Some(Trace.read(v)) } }
+        else if f.key_eq("session") { r.session = str_of(v) }
+        else if f.key_eq("action") { r.action = BotDocsAction.of(str_of(v)) }
+        else if f.key_eq("path") { r.path = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("text") { r.text = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("was") { r.was = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("review") { r.review = if null(v) { .None } else { .Some(flag_of(v)) } }
+        else if f.key_eq("seen") { r.seen = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("revision") { r.revision = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("decision") { r.decision = if null(v) { .None } else { .Some(flag_of(v)) } }
+        else if f.key_eq("copy") { r.copy = if null(v) { .None } else { .Some(flag_of(v)) } }
+    }
+    r
+}
+
 /// As JSON, what's left unset left out.
 pub fn BotDocs.write(r: BotDocs) -> str {
     let o = "{"
@@ -192,19 +213,19 @@ pub struct BotDocsReply {
     pub req: Option<i64> = .None
     pub session: str = ""
     pub entries: Vec<BotDocsReplyEntriesItem> = []
-    pub path: str = ""
-    pub text: str = ""
+    pub path: Option<str> = .None
+    pub text: Option<str> = .None
     /// Pending changes by path.
     pub changes: Vec<(str, str)> = []
     /// The accepted text.
-    pub seen: str = ""
+    pub seen: Option<str> = .None
     /// The document revision to use when reviewing it.
-    pub revision: str = ""
+    pub revision: Option<str> = .None
     pub change: BotDocsReplyChange = .Unknown
     /// The old path of a moved document.
-    pub r#from: str = ""
+    pub r#from: Option<str> = .None
     /// This is the answering host's last copy of the Shared docs, to read only: the name of the host that keeps them.
-    pub copy_of: str = ""
+    pub copy_of: Option<str> = .None
 }
 
 pub fn BotDocsReply.read(c: std.json.Cursor) -> BotDocsReply {
@@ -215,16 +236,35 @@ pub fn BotDocsReply.read(c: std.json.Cursor) -> BotDocsReply {
         if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
         else if f.key_eq("session") { r.session = str_of(v) }
         else if f.key_eq("entries") { let e = v; while next_of(mut e) is .Some(x) { r.entries.push(BotDocsReplyEntriesItem.read(x)) } }
-        else if f.key_eq("path") { r.path = str_of(v) }
-        else if f.key_eq("text") { r.text = str_of(v) }
+        else if f.key_eq("path") { r.path = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("text") { r.text = if null(v) { .None } else { .Some(str_of(v)) } }
         else if f.key_eq("changes") { let e = v; while next_field(mut e) is .Some(x) { r.changes.push((key_of(x), str_of(x.value))) } }
-        else if f.key_eq("seen") { r.seen = str_of(v) }
-        else if f.key_eq("revision") { r.revision = str_of(v) }
+        else if f.key_eq("seen") { r.seen = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("revision") { r.revision = if null(v) { .None } else { .Some(str_of(v)) } }
         else if f.key_eq("change") { r.change = BotDocsReplyChange.of(str_of(v)) }
-        else if f.key_eq("from") { r.r#from = str_of(v) }
-        else if f.key_eq("copy_of") { r.copy_of = str_of(v) }
+        else if f.key_eq("from") { r.r#from = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("copy_of") { r.copy_of = if null(v) { .None } else { .Some(str_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn BotDocsReply.write(r: BotDocsReply) -> str {
+    let o = "{"
+    member(mut o, "op"); o.push("\"bot_docs\"")
+    if r.req is .Some(x) { member(mut o, "req"); o.push("${x}") }
+    member(mut o, "session"); quote(mut o, r.session)
+    if r.entries.len() > 0 { member(mut o, "entries"); o.push("["); for i in 0..r.entries.len() { if i > 0 { o.push(",") }; o.push(r.entries[i].write()) }; o.push("]") }
+    if r.path is .Some(x) { member(mut o, "path"); quote(mut o, x) }
+    if r.text is .Some(x) { member(mut o, "text"); quote(mut o, x) }
+    if r.changes.len() > 0 { member(mut o, "changes"); o.push("{"); for i in 0..r.changes.len() { if i > 0 { o.push(",") }; quote(mut o, r.changes[i].0); o.push(":"); quote(mut o, r.changes[i].1) }; o.push("}") }
+    if r.seen is .Some(x) { member(mut o, "seen"); quote(mut o, x) }
+    if r.revision is .Some(x) { member(mut o, "revision"); quote(mut o, x) }
+    if !(r.change is .Unknown) { member(mut o, "change"); quote(mut o, r.change.text()) }
+    if r.r#from is .Some(x) { member(mut o, "from"); if x == "" { o.push("null") } else { quote(mut o, x) } }
+    if r.copy_of is .Some(x) { member(mut o, "copy_of"); quote(mut o, x) }
+    o.push("}")
+    o
 }
 
 pub struct BotDocsReplyEntriesItem {
@@ -241,6 +281,15 @@ pub fn BotDocsReplyEntriesItem.read(c: std.json.Cursor) -> BotDocsReplyEntriesIt
         else if f.key_eq("directory") { r.directory = flag_of(v) }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn BotDocsReplyEntriesItem.write(r: BotDocsReplyEntriesItem) -> str {
+    let o = "{"
+    member(mut o, "path"); quote(mut o, r.path)
+    member(mut o, "directory"); o.push(if r.directory { "true" } else { "false" })
+    o.push("}")
+    o
 }
 
 /// What bot sets: a name and, maybe, a picture.

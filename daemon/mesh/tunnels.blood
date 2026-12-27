@@ -144,7 +144,7 @@ fn Mesh.frame(mut m: Mesh, link: u64, move frame: MeshFrame) needs { std.sys.Ran
             .Some(.Here(here)) => m.here_told(here, move msg)
             .Some(.Passed { link: other, tunnel: id }) => {
                 let .Some(o) = m.link_at(other) else { return }
-                if m.links[o].out.push(id.queue(), frame_data(id, msg), is_listing(msg)) > LINK_PASSED_MAX {
+                if m.links[o].out.push(id.queue(), frame_data(id, msg), goes(msg)) > LINK_PASSED_MAX {
                     let why = "its connection couldn't keep up"
                     m.links[o].out.forget(id.queue())
                     m.tunnel_says(link, tunnel, frame_close(tunnel, why))
@@ -167,9 +167,9 @@ fn Mesh.end_of(m: Mesh, link: u64, tunnel: MeshTunnel) -> Option<MeshEnd> {
 
 fn Mesh.first_to(mut m: Mesh, link: u64, line: str) { if m.link_at(link) is .Some(i) { m.links[i].out.push_first(line.clone()) } }
 
-/// After what the tunnel has waiting: its data, or its last words.
+/// After what the tunnel has waiting: its last words.
 fn Mesh.tunnel_says(mut m: Mesh, link: u64, tunnel: MeshTunnel, line: str) {
-    if m.link_at(link) is .Some(i) { let _ = m.links[i].out.push(tunnel.queue(), line.clone(), false) }
+    if m.link_at(link) is .Some(i) { let _ = m.links[i].out.push(tunnel.queue(), line.clone(), .Last) }
 }
 
 /// A new tunnel on a link, to this end.
@@ -297,7 +297,7 @@ pub fn Mesh.says(mut m: Mesh, here: u64, line: str) {
     if line_object(line).is_none() { return }
     let (link, tunnel) = (m.heres[i].link, m.heres[i].tunnel)
     let .Some(l) = m.link_at(link) else { return }
-    let _ = m.links[l].out.push(tunnel.queue(), frame_data(tunnel, line), is_listing(line))
+    let _ = m.links[l].out.push(tunnel.queue(), frame_data(tunnel, line), goes(line))
 }
 
 /// Whether there's room for more from an end here (what fills it waits, till there is).

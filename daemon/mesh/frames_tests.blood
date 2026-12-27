@@ -67,11 +67,18 @@ test "a record is read and passed on the same" {
     assert list[0].record.write() == line
 }
 
+test "the parts of a listing wait for what's asked for, its first part doesn't" {
+    assert goes("{\"req\":null,\"op\":\"sessions\",\"more\":true,\"changed\":[],\"server\":{}}") == .Next
+    assert goes("{\"op\":\"sessions\",\"more\":true,\"changed\":[{\"id\":\"a\"}]}") == .Later
+    assert goes("{\"changed\":[],\"more\":false,\"op\":\"sessions\"}") == .Later
+    assert goes("{\"op\":\"sessions\",\"changed\":[],\"gone\":[]}") == .Next
+}
+
 test "a listing's told from what only looks like one" {
-    assert is_listing("{\"op\":\"sessions\",\"sessions\":[],\"server\":{}}")
-    assert is_listing("{\"op\":\"sessions\",\"server\":{},\"sessions\":[]}")
+    assert goes("{\"op\":\"sessions\",\"sessions\":[],\"server\":{}}") == .Listing
+    assert goes("{\"op\":\"sessions\",\"server\":{},\"sessions\":[]}") == .Listing
     for no in ["{\"req\":1,\"op\":\"sessions\",\"sessions\":[]}", "{\"op\":\"sessions\",\"server\":{}}", "{\"op\":\"event\",\"sessions\":[]}", "{\"op\":\"sessions\",\"req\":2,\"sessions\":[]}", "[]"] {
-        assert !is_listing(no)
+        assert goes(no) == .Next
     }
 }
 

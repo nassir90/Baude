@@ -328,6 +328,7 @@ fn not_base64(p: str) -> str {
 fn shelf_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
     let c = m.at()
     let shared = daemon.text_at(c, "session") == SHARED && (m.op == "bot_docs" || m.op == "memory")
+    if shared && copy_asked(mut h, who, m) { return }
     let chat = if shared { SHARED.clone() } else { if chat_asked(mut h, who, m) is .Some(id) { id } else { return } }
     let ask: ShelfAsk = match m.op {
         "bot_docs" => {

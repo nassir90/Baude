@@ -33,7 +33,7 @@ pub enum Work {
     Blocks { ask: str, folder: str, said: str, files: Vec<str> }
     /// The Shared notebook's: this host's own pages, its skills written out.
     SharedOwn { docs: str }
-    Skills { skills: Vec<Skill>, folders: Vec<str>, manifest: str }
+    Skills { skills: Vec<Skill>, folders: Vec<str>, manifest: str, copy_at: str, copy: Option<str> }
     /// The tasks': a Bot's read, a run's log, a script's pictures, a push trigger's branch, a background task's output, this machine's.
     OpenTasks { chat: str, folder: str }
     SweepScripts { folder: str, used: Vec<str> }
@@ -83,6 +83,7 @@ pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
     load_inbox(mut h)
     start_tasks(mut h)
     start_fixes(mut h)
+    load_copy(mut h)
     // (the mesh has begun by then)
     h.after(.Bots, "shared", 0)
 }
@@ -166,7 +167,7 @@ pub fn work(move w: Work) -> Got needs { daemon.Away } {
         .AskPicture { who, asked } => .Line { who, line: ask_picture_line(asked) }
         .Blocks { ask, folder, said, files } => { let content = answer_blocks(folder, said, files); .Blocks { ask, packed: Packed { said, files, content } } }
         .SharedOwn { docs } => .SharedOwn { pages: own_pages(docs) }
-        .Skills { skills, folders, manifest } => { write_skills(skills, folders, manifest); .Skills }
+        .Skills { skills, folders, manifest, copy_at, copy } => { write_skills(skills, folders, manifest); keep_copy(copy_at, copy); .Skills }
         .SweepScripts { folder, used } => { sweep_scripts(folder, used); .None }
         .OpenTasks { chat, folder } => .OpenTasks { chat, store: open_store(folder) }
         .RunLog { who, said, base, pictures } => .Line { who, line: .Ok(run_log_line(said, base, pictures)) }

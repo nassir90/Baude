@@ -221,7 +221,7 @@ def built(tmp):
     "The shell's own part as a program with no window (shell.c); with SANITIZE, one that looks at every read and write it does."
     flags = subprocess.run(["pkg-config", "--cflags", "--libs", "dbus-1", "fontconfig", "zlib", "xcb", "wayland-client"], capture_output=True, text=True, check=True).stdout.split()
     exe, more = tmp / "shell", ["-fsanitize=" + os.environ["SANITIZE"]] if os.environ.get("SANITIZE") else []
-    subprocess.run(["clang", "-std=c23", "-g", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", *more, "-o", exe, TOP / "test/linux/shell.c", *sorted(C.glob("*.c")), *flags, "-lm", "-lpthread"], check=True)
+    subprocess.run(["clang", "-std=c23", "-D_DEFAULT_SOURCE", "-g", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", *more, "-o", exe, TOP / "test/linux/shell.c", TOP / "desktop/native/relay.c", *sorted(C.glob("*.c")), *flags, "-lm", "-lpthread"], check=True)
     return exe
 
 def main():
@@ -279,6 +279,8 @@ def main():
         ok("a code font's plain, bold and slanted", len(code) == 3 and "Bold" in code[1] and all("JetBrains" in x for x in code), code)
         ok("no such font is said to be none", json.loads(shell.ask("faces", "No Such Font At All")) == "")
 
+        (tmp / "commits").write_text("Trim lamp 60")
+        ok("Changelog reads the bundled history", shell.ask(KEPT, {"name": "+commits"})["text"] == "Trim lamp 60")
         shell.ask(KEEP, {"name": "drafts/one.json", "text": "a\"b\\ é 😀\n"})
         ok("what's kept is there again", shell.ask(KEPT, {"name": "drafts/one.json"})["text"] == "a\"b\\ é 😀\n")
         ok("it's the person's alone", (folder / "drafts/one.json").stat().st_mode & 0o777 == 0o600)

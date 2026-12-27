@@ -1221,6 +1221,31 @@ def restarted(lab):
         print(f'   {name} back in {took:.1f} s')
 
 
+def collected(lab):
+    """A host that starts again in its place collects what its earlier image had started: none stays in the process table."""
+    lab.host('a'); lab.host('b')
+    lab.link('a', 'b')
+    b, pid = lab.id('b'), lab.hosts['a'].pid
+    def ended():
+        mine = {pid, *lab.under(pid)}
+        out = []
+        for p in filter(str.isdigit, os.listdir('/proc')):
+            try:
+                with open(f'/proc/{p}/stat') as f: name, rest = f.read().rsplit(')', 1)
+            except OSError: continue
+            state, parent = rest.split()[:2]
+            if state == 'Z' and int(parent) in mine: out.append(name)
+        return out
+    for n in range(3):
+        lab.until(30, 'linked', lambda: lab.up('a') and lab.hops('a', 'b') == 1 and lab.reaches('a', b))
+        lab.ask('a', None, {'op': 'quit', 'restart': True, 'req': 9})
+        time.sleep(1.5)
+    lab.until(30, 'linked after the last', lambda: lab.up('a') and lab.hops('a', 'b') == 1 and lab.reaches('a', b))
+    try: took = lab.until(10, 'all collected', lambda: not ended())
+    except Failed: raise Failed(f'left in the process table: {ended()}')
+    print(f'   none left {took:.1f} s after the third start in its place')
+
+
 def crossing(lab):
     """Two hosts each send the other megabytes at once over a slow way: the link stays, short requests get through."""
     lab.host('a'); lab.host('b')
@@ -1485,6 +1510,49 @@ def slow_link(lab):
     assert took < 25
 
 
+def far_chat(lab):
+    """A chat opened on another host over a slow way, its list of many chats on its way: its end is there before that list is."""
+    b_home, chat, n = lab.home('b'), '5e000000-0000-4000-8000-000000000001', 1500
+    os.makedirs(b_home + '/claude/projects/-w'); os.makedirs(b_home + '/state/sessions')
+    lines = [json.dumps({'type': 'user', 'uuid': f'u{i}', 'timestamp': '2026-01-01T00:00:00.000Z', 'message': {'role': 'user', 'content': f'Bed {i} ' + 'x' * 900}}) for i in range(4000)]
+    lab.write('b', f'claude/projects/-w/{chat}.jsonl', '\n'.join(lines) + '\n')
+    for i in range(n):
+        id = chat if i == 0 else f'5e000000-0000-4000-8000-{i + 1:012d}'
+        lab.write('b', f'state/sessions/{id}.json', json.dumps({'id': id, 'cwd': '/w', 'created': 1.0 + i, 'title': f'Bed {i} is planted', 'options': {}, 'profiles': {}}))
+    lab.host('a'); lab.host('b')
+    way, b = lab.link('a', 'b'), lab.id('b')
+    lab.until(20, 'linked', lambda: lab.reaches('a', b))
+
+    def opened(parts):
+        """When the chat's end is here, and when all the list is."""
+        s = socket.socket(socket.AF_UNIX); s.connect(lab.socket('a')); s.settimeout(60)
+        f, say = s.makefile('r', encoding='utf-8'), lambda m: s.sendall((json.dumps(m) + '\n').encode())
+        say({'op': 'relay', 'to': b, 'req': 0})
+        while json.loads(f.readline())['op'] != 'relayed': pass
+        way.rate, began, text, listed, got = 150_000, time.time(), None, None, []
+        try:
+            say({'op': 'subscribe', 'req': 1, 'archived': True, 'changes': True, **({'parts': True} if parts else {})})
+            asked = False
+            while text is None or listed is None:
+                m = json.loads(f.readline())
+                if m['op'] == 'error': raise Failed(str(m))
+                if m['op'] == 'sessions':
+                    got += [x['id'] for x in m.get('sessions') or m.get('changed') or []]
+                    if not m.get('more'): listed = time.time() - began
+                    if not asked: asked = True; say({'op': 'transcript', 'req': 2, 'session': chat, 'offset': -49152, 'limit': 1048576})
+                if m['op'] == 'transcript':
+                    text = time.time() - began
+                    assert base64.b64decode(m['data']).endswith((lines[-1] + '\n').encode()) and m['offset'] == m['size'] - 49152, (m['offset'], m['size'])
+        finally: way.rate = 0; s.close()
+        assert len(set(got)) == n and chat in got, len(set(got))
+        return text, listed
+
+    (whole, all_whole), (parts, all_parts) = opened(False), opened(True)
+    print(f'   over 150 kB/s, {n} chats: its text in {parts:.1f} s and the list in {all_parts:.1f} s; the list whole, {whole:.1f} s and {all_whole:.1f} s')
+    # (what's on the wire already as the text is asked for comes first: about a second at this rate)
+    assert parts < 3 and parts < whole / 4, (parts, whole)
+
+
 def _seen(lab, name, member):
     """How a host lists another of the mesh."""
     return next((m for m in lab.server(name)['mesh']['members'] if m['name'] == member), None)
@@ -1609,7 +1677,7 @@ def asked_once(lab):
     assert 0 < asks <= 2 and hellos <= 10 and made <= 4
 
 
-ALL = [linked, held, chats, forwarded, children, scripted, tools, models, copied, mlx, agents, stopped, elsewhere, hosted, by_proxy, begins, restarted, crossing, straight, unlinked, operators, address, dropped, gone_round, many, short_outage, moved, woke, looks_alive, slow_link, longer_outage, from_afar, says_why, thinks, asked_once]
+ALL = [linked, held, chats, forwarded, children, scripted, tools, models, copied, mlx, agents, stopped, elsewhere, hosted, by_proxy, begins, restarted, collected, crossing, straight, unlinked, operators, address, dropped, gone_round, many, short_outage, moved, woke, looks_alive, slow_link, far_chat, longer_outage, from_afar, says_why, thinks, asked_once]
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser()

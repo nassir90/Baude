@@ -174,7 +174,7 @@ fn known_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     let log = "${t.folder}/start.log"
     if t.child == 0 {
         let exe = t.exe.clone()
-        if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here (it comes with Baude's desktop: README.md)"); return }
+        if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here. Run baude install multiplex or ask me to install it."); return }
         let child = launch(mut h, "terms-run $n", exe, ["--empty"], log, false)
         h.tools.terms[i].child = child
         h.tools.terms[i].end = h.mono + MULTIPLEX_START_MS

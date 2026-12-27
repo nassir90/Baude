@@ -80,8 +80,8 @@ pub enum Queued {
     IfKept { line: str, waits: Waits },
     /// The listing as it is when its turn comes: of several waiting only the last counts.
     Listing { n: u64 },
-    /// A subscribe's answer: all there is, with its request's number.
-    Whole { req: str },
+    /// A subscribe's answer: all there is, with its request's number; `parts`: the newest first, some at a time.
+    Whole { req: str, parts: bool },
     /// This host alone, for a head told whole listings.
     Info { line: str },
 }
@@ -780,7 +780,7 @@ pub fn next_line(mut h: Host, i: u64) -> Option<str> {
                 let line = daemon.core.listing(mut h, i)
                 if line != "" { return .Some(move line) }
             }
-            .Whole(req) => return .Some(daemon.core.whole(mut h, i, req)),
+            .Whole { req, parts } => return .Some(daemon.core.whole(mut h, i, req, parts)),
             .Info(line) => return .Some(move line),
         }
     }

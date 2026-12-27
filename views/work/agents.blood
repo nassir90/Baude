@@ -99,6 +99,7 @@ fn agent_read(mut s: views.Model, at: views.At, k: u64, c: u64, talk: u64, sessi
     if call != "" && s.app.talk_at(host, agent_talk(id, call)) is .None { s.seats[i].work.spots[k].agent = ""; agent_open(mut s, at, k, c, call) }
     let .Some(x) = session else { return false }
     let task = if s.app.talks[talk].talk.work.agent(call) is .Some(t) { s.app.talks[talk].talk.work.tasks[t].id.clone() } else { "" }
+    if s.app.host_at(host) is .Some(h) { s.areas.work.chats[c].files.pages = s.app.hosts[h].info.agent_pages }
     let body = s.areas.work.chats[c].files.ask(id, task, x.subagents)
     if body != "" {
         s.areas.work.chats[c].files_at = x.subagents
@@ -118,9 +119,12 @@ fn took_files(mut s: views.Model, at: views.At, r: client.Reply, id: str) {
     files.take(body, s.areas.work.chats[c].files_at)
     if n is .Some(q) {
         s.app.talks[q].talk = std.mem.replace(mut files.shown.talk, client.Talk { side: true })
+        s.app.side_file(q, id, files.shown.file, std.mem.replace(mut files.shown.anew, false))
         let runs = if find_agent(s.areas.work.chats[c], call) is .Some(w) { w.mark is .Running } else { false }
         if files.shown.read { s.app.talks[q].talk.ready(runs) }
         s.app.changed_talk(q)
+        // (its last line is longer than what was read of its end)
+        if files.shown.read && s.app.talks[q].talk.pieces.is_empty() { s.app.read_older(r.host, agent_talk(id, call)) }
     }
     s.areas.work.chats[c].files = move files
     if s.seated(at) { let _ = agents_now(mut s, at) }

@@ -115,5 +115,6 @@ test "whose lines are searched" {
     assert read("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"tool_use\",\"name\":\"x\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"two\"}]}}") == "false one\ntwo"
     assert read("{\"type\":\"user\",\"message\":{\"content\":\"hi there\"}}") == "true hi there"
     assert read("{\"type\":\"system\",\"message\":{\"content\":\"\\\"user\\\"\"}}") == "" && read("{\"type\":\"user\",\"message\":5}") == ""
+    assert read("{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"content\":\"hidden\"}}") == ""
     assert read("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"hidden\"}}") == "" && read("{\"type\":\"user\",\"turnCompanion\":true,\"message\":{\"content\":\"hidden\"}}") == ""
 }

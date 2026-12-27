@@ -7,7 +7,7 @@
 /// - What comes from here waits while its tunnel's queue is full (`room`); a tunnel passed on for another member, whose
 ///   sender can't be told to wait, is let go of past LINK_PASSED_MAX.
 /// - Of a tunnel's listings of a host's chats (each says all there is) only the newest waits, as a connection's own do: on a
-///   slow link dozens of megabytes each piled up.
+///   slow link dozens of megabytes each piled up. One in parts lets what's asked for meanwhile by.
 namespace daemon.mesh
 
 /// An end that sends nothing, or takes nothing, this long (seconds) is gone.
@@ -21,11 +21,24 @@ pub const LINK_PASSED_MAX: u64 = 67108864
 /// The most kept of frames come in part (a link sending more isn't one of ours).
 const LINK_PARTS_MAX: u64 = 536870912
 
-/// A frame's line on its way: how many of its bytes have gone, and its number if it's going in parts.
-struct LinkGoing { line: str, sent: u64 = 0, part: i64 = 0, listing: bool = false }
+/// How a frame goes among those its tunnel has waiting.
+@derive(Copy, Eq, Show)
+pub enum Goes {
+    /// After those before it, but ahead of what can wait.
+    Next
+    /// So, in place of a listing of all the chats not begun yet.
+    Listing
+    /// What can wait: a part of the listing (Sessions' `more`).
+    Later
+    /// After everything: the tunnel's close.
+    Last
+}
 
-/// What a tunnel has waiting, in order, from `at`.
-struct LinkQueue { tunnel: u64, waiting: Vec<LinkGoing> = [], at: u64 = 0, size: u64 = 0 }
+/// A frame's line on its way: how many of its bytes have gone, and its number if it's going in parts.
+struct LinkGoing { line: str, sent: u64 = 0, part: i64 = 0, goes: Goes = .Next }
+
+/// What a tunnel has waiting, in order, from `at`; `later`: how much of it can wait and isn't begun.
+struct LinkQueue { tunnel: u64, waiting: Vec<LinkGoing> = [], at: u64 = 0, size: u64 = 0, later: u64 = 0 }
 
 pub struct LinkOut {
     first: Vec<str> = []
@@ -46,17 +59,17 @@ pub fn LinkOut.waiting(l: LinkOut) -> bool { l.first.len() > 0 || l.turns.len() 
 
 priv fn LinkOut.queue_of(l: LinkOut, tunnel: u64) -> Option<u64> { l.queues.find_index({ q => q.tunnel == tunnel }) }
 
-/// A tunnel's next frame, a listing in place of any not begun yet: how much it has waiting now.
-pub fn LinkOut.push(mut l: LinkOut, tunnel: u64, move line: str, listing: bool) -> u64 {
+/// A tunnel's frame, put where it goes: how much the tunnel has waiting now.
+pub fn LinkOut.push(mut l: LinkOut, tunnel: u64, move line: str, goes: Goes) -> u64 {
     let found = l.queue_of(tunnel)
     let i = found ?? l.queues.len()
     if found.is_none() {
         l.queues.push(LinkQueue { tunnel })
         l.turns.push(tunnel)
     }
-    if listing {
+    if goes == .Listing {
         for w in l.queues[i].at..l.queues[i].waiting.len() {
-            if !l.queues[i].waiting[w].listing || l.queues[i].waiting[w].sent > 0 { continue }
+            if l.queues[i].waiting[w].goes != .Listing || l.queues[i].waiting[w].sent > 0 { continue }
             let old = l.queues[i].waiting[w].line.len
             l.queues[i].size = l.queues[i].size - std.num.min(old, l.queues[i].size)
             let _ = l.queues[i].waiting.remove(w) ?? LinkGoing { line: "" }
@@ -64,7 +77,15 @@ pub fn LinkOut.push(mut l: LinkOut, tunnel: u64, move line: str, listing: bool) 
         }
     }
     l.queues[i].size += line.len
-    l.queues[i].waiting.push(LinkGoing { line: move line, listing })
+    if goes == .Later { l.queues[i].later += line.len }
+    let going = LinkGoing { line: move line, goes }
+    let at = l.queues[i].waiting.len()
+    if l.queues[i].later > 0 && (goes == .Next || goes == .Listing) {
+        for w in l.queues[i].at..l.queues[i].waiting.len() {
+            if l.queues[i].waiting[w].goes == .Later && l.queues[i].waiting[w].sent == 0 { at = w; break }
+        }
+    }
+    try { l.queues[i].waiting.insert(at, move going)? } catch { _ => {} }
     l.queues[i].size
 }
 
@@ -76,6 +97,7 @@ pub fn LinkOut.forget(mut l: LinkOut, tunnel: u64) {
     let begun = at < l.queues[i].waiting.len() && l.queues[i].waiting[at].sent > 0
     if !begun { l.done(i); return }
     l.queues[i].waiting.truncate(at + 1)
+    l.queues[i].later = 0
     l.queues[i].size = l.queues[i].waiting[at].line.len - l.queues[i].waiting[at].sent
 }
 
@@ -85,8 +107,11 @@ priv fn LinkOut.done(mut l: LinkOut, i: u64) {
     let _ = l.queues.swap_remove(i) ?? LinkQueue { tunnel }
 }
 
-/// Whether a tunnel has room for more.
-pub fn LinkOut.room(l: LinkOut, tunnel: u64) -> bool { l.size(tunnel) < LINK_FULL }
+/// Whether a tunnel has room for more. (The parts of a listing not begun take none: what's behind them where they come from
+/// is to go ahead of them.)
+pub fn LinkOut.room(l: LinkOut, tunnel: u64) -> bool {
+    if l.queue_of(tunnel) is .Some(i) { l.queues[i].size - std.num.min(l.queues[i].later, l.queues[i].size) < LINK_FULL } else { true }
+}
 
 pub fn LinkOut.size(l: LinkOut, tunnel: u64) -> u64 {
     if l.queue_of(tunnel) is .Some(i) { l.queues[i].size } else { 0 }
@@ -116,6 +141,7 @@ pub fn LinkOut.piece(mut l: LinkOut, mut out: std.bytes.Bytes) -> bool {
                 l.queues[i].waiting[at].part = l.numbered
             }
             let sent = l.queues[i].waiting[at].sent
+            if sent == 0 { l.queues[i].begun() }
             let end = std.num.min(sent + LINK_PIECE, len)
             while !l.queues[i].waiting[at].line.is_char_boundary(end) { end -= 1 }
             let more = end < len
@@ -133,12 +159,18 @@ pub fn LinkOut.piece(mut l: LinkOut, mut out: std.bytes.Bytes) -> bool {
         out.push_str(l.queues[i].waiting[at].line)
         out.push_byte('\n')
         gone += len
+        l.queues[i].begun()
         l.queues[i].step()
     }
     if l.queues[i].at >= l.queues[i].waiting.len() { l.done(i); return true }
     l.queues[i].size = l.queues[i].size - std.num.min(gone, l.queues[i].size)
     l.turns.push(tunnel)
     true
+}
+
+/// Its first frame begins to go: it waits no longer.
+priv fn LinkQueue.begun(mut q: LinkQueue) {
+    if q.waiting[q.at].goes == .Later { q.later = q.later - std.num.min(q.waiting[q.at].line.len, q.later) }
 }
 
 /// Its first frame gone: its bytes given back at once, its place now and then (a queue of thousands isn't moved for each).

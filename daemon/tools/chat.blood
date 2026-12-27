@@ -130,6 +130,8 @@ fn shared(action: str, path: Option<str>, words: Option<str>) -> std.json.Value 
     let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s("shared")), ("action", daemon.js.s(action))]
     maybe_text(mut m, "path", path)
     maybe_text(mut m, "text", words)
+    // (where the host that keeps them's out of reach, another's last copy)
+    if action != "write" { m.push(("copy", daemon.js.b(true))) }
     op("bot_docs", move m)
 }
 
@@ -142,17 +144,28 @@ fn has_pages(entries: Vec<std.json.Value>, home: str) -> bool {
     daemon.trimmed(home) != ""
 }
 
-/// Where the Shared notebook's kept: this host if its own has pages, else the first other that has.
+/// Where the Shared notebook's kept: this host if its own has pages, else the first other that has, else the first with a copy
+/// of it.
 fn keeper(c: Call) -> Where needs { Hands } fails { Fail } {
+    let copy: Option<Where> = .None
+    let copied = false
     for p in places(c, .None)? {
         let kept = try {
             let listed = ask_for(c, p.at, shared("list", .None, .None), "BotDocsReply", 30.0)?
             let home = ask_for(c, p.at, shared("read", .Some("Home.md"), .None), "BotDocsReply", 30.0)?
+            copied = daemon.js.text_in(listed, "copy_of") != "" // (untyped: MCP tool payload)
             has_pages(items_of(listed, "entries"), daemon.js.text_in(home, "text"))
         } catch { _ => false }
-        if kept { return p.at.clone() }
+        if kept && !copied { return p.at.clone() }
+        if kept && copy is .None { copy = .Some(p.at.clone()) }
     }
-    Where {}
+    copy ?? Where {}
+}
+
+/// That they're a copy, if they are.
+fn copy_noted(mut out: Vec<(str, std.json.Value)>, got: std.json.Value) { // (untyped: MCP tool payload)
+    let whose = daemon.js.text_in(got, "copy_of") // (untyped: MCP tool payload)
+    if whose != "" { out.push(("note", daemon.js.s(words.host_errors.shared_copy(whose)))) }
 }
 
 fn shared_docs(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
@@ -164,9 +177,13 @@ fn shared_docs(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fai
     if action == "list" {
         let pages: Vec<std.json.Value> = []
         for e in items_of(got, "entries") { if !daemon.js.flag_in(e, "directory") && daemon.js.text_in(e, "path").ends_with(".md") { pages.push(member(e, "path")) } }
-        return daemon.js.obj([("pages", daemon.js.list(move pages))])
+        let out: Vec<(str, std.json.Value)> = [("pages", daemon.js.list(move pages))] // (untyped: MCP tool payload)
+        copy_noted(mut out, got)
+        return daemon.js.obj(move out)
     }
-    daemon.js.obj([("path", member(got, "path")), if action == "write" { ("proposed", daemon.js.b(true)) } else { ("text", member(got, "text")) }])
+    let out: Vec<(str, std.json.Value)> = [("path", member(got, "path")), if action == "write" { ("proposed", daemon.js.b(true)) } else { ("text", member(got, "text")) }] // (untyped: MCP tool payload)
+    copy_noted(mut out, got)
+    daemon.js.obj(move out)
 }
 
 fn wait_ask(c: Call, ask: str, wait_s: i64) -> std.json.Value needs { Hands } fails { Fail } {

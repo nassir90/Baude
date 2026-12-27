@@ -67,6 +67,8 @@ pub struct Host {
     untold: bool = false
     toggled: u64 = 0
     hops: i64 = 0
+    /// Its chats coming in parts, till the last has.
+    coming: Option<ComingSessions> = .None
     mesh_from: u64 = 0
     move_by: u64 = 0
     inbox_req: u64 = 0
@@ -235,7 +237,10 @@ fn App.rejoined(mut a: App, i: u64) {
     let changes = a.hosts[i].info.lists_changes
     // (this computer's own host asks for a chat picked in its menu bar item)
     let shows = if a.hosts[i].on is .Some(w) { a.hosts[i].ways[w].via is .Here } else { false }
-    a.send(key, "{\"op\":\"subscribe\",\"archived\":true${if changes { ",\"changes\":true" } else { "" }}${if shows { ",\"shows_chats\":true" } else { "" }}}")
+    // (all of them at once is seconds of a slow way, and what's asked for waits behind it)
+    let parts = changes && !shows
+    a.hosts[i].coming = if parts { .Some(ComingSessions {}) } else { .None }
+    a.send(key, wire.Subscribe { archived: .Some(true), changes: if changes { .Some(true) } else { .None }, parts: if parts { .Some(true) } else { .None }, shows_chats: if shows { .Some(true) } else { .None } }.write())
     a.ask_inbox(i)
     a.ask_level(i)
     if a.new_host == "" { a.first_there = key.clone(); a.new_host = key.clone(); a.new_cwd = a.hosts[i].home.clone() }
@@ -345,7 +350,7 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
         }
         // Adding a host already saved its address. Keep its first chats promptly too,
         // including a member reached later or a placeholder read from the last start.
-        let empty = a.hosts[i].sessions.is_empty()
+        let empty = a.hosts[i].sessions.is_empty() || !a.hosts[i].listed
         let regroup = !a.hosts[i].listed || with_server
         if fields.compared && fields.edition == a.hosts[i].edition && fields.receipts.len() == a.hosts[i].sessions.len() {
             for pair in move std.mem.take(mut fields.replacements) {
@@ -353,24 +358,25 @@ fn App.receive_line(mut a: App, key: str, line: str, mut fields: ReadFields) {
                 if !regroup && !same_list_row(a.hosts[i].sessions[at], row) { regroup = true }
                 a.hosts[i].sessions[at] = move row
             }
+            a.hosts[i].coming = .None
             a.hosts[i].listed = true
             a.hosts[i].edition += 1
-        } else if fields.sessions.take() is .Some(list) { regroup = a.hosts[i].list(move list, fields.whole, fields.whole) || regroup }
+        } else if fields.sessions.take() is .Some(list) { regroup = a.hosts[i].list(move list, fields.whole, fields.whole, fields.part) || regroup }
         else if fields.compared {
             // The borrowed edition changed before publication.
             regroup = a.hosts[i].list(wire.Sessions.read(std.json.Cursor.new(fields.envelope)), true) || regroup
         }
-        else { regroup = a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_)) || regroup }
+        else { regroup = a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_), false, node_at(c, "more") is .Some(_)) || regroup }
         if fields.whole {
             a.hosts[i].receipts = std.mem.take(mut fields.receipts)
             a.hosts[i].saved_rows = std.mem.take(mut fields.saved_rows)
         }
-        if a.lists_kept && empty && !a.hosts[i].sessions.is_empty() {
+        if a.lists_kept && empty && a.hosts[i].listed && !a.hosts[i].sessions.is_empty() {
             a.hosts_due = first_of(a.hosts_due, a.now + FIRST_KEEP_MS)
         }
         a.call_chats(key)
         a.newest_folder(i)
-        a.chats_gone(key)
+        if a.hosts[i].coming is .None { a.chats_gone(key) }
         a.talks_listed(key)
         a.meta_unhold()
         if !regroup { a.dots_only += 1 }
@@ -411,18 +417,41 @@ pub fn Host.local_row(mut h: Host, at: u64) {
     if at < h.receipts.len() { h.receipts[at] = "" }
 }
 
+/// A host's list of its chats on its way in parts: what was there before stays till all has come.
+struct ComingSessions {
+    /// The chats its parts have had.
+    told: Set<str> = Set.new<str>()
+    /// Those it said something newer of meanwhile, or that are gone: a part still to come has them as they were.
+    newer: Set<str> = Set.new<str>()
+}
+
+/// Whether what's known of a chat may be of before its host was last reached: its part of the list hasn't come.
+fn Host.awaits(h: Host, chat: str) -> bool { if h.coming is .Some(c) { !c.told.contains(chat) && !c.newer.contains(chat) } else { false } }
+
 /// What a `sessions` says taken in: the whole list, or (`!whole`) only what's changed and gone since the last.
-fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool, checked: bool = false) -> bool {
-    h.listed = true
+fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool, checked: bool = false, part: bool = false) -> bool {
+    if whole { h.listed = true; h.coming = .None }
     h.edition += 1
-    if whole || !f.gone.is_empty() { h.receipts.clear(); h.saved_rows.clear() }
+    if whole || part || !f.gone.is_empty() { h.receipts.clear(); h.saved_rows.clear() }
     if whole {
         h.sessions = std.mem.take(mut f.sessions)
         // The reader validated these IDs while aligning receipts and saved rows.
         if !checked { h.sessions.retain(|x| is_host_id(x.id)) }
         return true
     }
-    let regroup = !f.gone.is_empty()
+    let regroup = part || !f.gone.is_empty()
+    if part {
+        let c = std.mem.take(mut h.coming) ?? ComingSessions {}
+        f.changed.retain(|x| !c.newer.contains(x.id))
+        for x in f.changed { let _ = c.told.insert(x.id.clone()) }
+        if f.more { h.coming = .Some(move c) } else { h.sessions.retain(|x| c.told.contains(x.id) || c.newer.contains(x.id)) }
+    } else if h.coming is .Some(_) {
+        let c = std.mem.take(mut h.coming) ?? ComingSessions {}
+        for x in f.changed { let _ = c.newer.insert(x.id.clone()) }
+        for x in f.gone { let _ = c.newer.insert(x.clone()) }
+        h.coming = .Some(move c)
+    }
+    if h.coming is .None { h.listed = true }
     if f.gone.len() > 0 { h.sessions.retain(|x| !f.gone.contains(x.id)) }
     for x in move f.changed {
         if h.sessions.find_index(|y| y.id == x.id) is .Some(i) {

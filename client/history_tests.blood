@@ -1,0 +1,14 @@
+namespace client
+
+/// A merge of two lines from one commit, and a commit on neither of them.
+const MADE_OF: str = "ddddddd\u{1f}5\u{1f}bbbbbbb ccccccc\u{1f}Merge it\neeeeeee\u{1f}4\u{1f}bbbbbbb\u{1f}Elsewhere\nccccccc\u{1f}3\u{1f}aaaaaaa\u{1f}Right: a \u{1f} in it\nbbbbbbb\u{1f}2\u{1f}aaaaaaa\u{1f}Left\naaaaaaa\u{1f}1\u{1f}\u{1f}First\n"
+
+fn history_subjects(commit: str) -> str { std.text.join([c.subject.clone() for c in history_of(MADE_OF, commit)], "|") }
+
+test "an app's own commits are those the one asked for has, newest first, without merges or what came after it" {
+    assert history_subjects("ddddddd0123456789") == "Right: a \u{1f} in it|Left|First"
+    assert history_subjects("bbbbbbb") == "Left|First"
+    assert history_subjects("") == history_subjects("ddddddd")
+    assert history_subjects("fffffff") == ""
+    assert history_of("", "").len() == 0
+}

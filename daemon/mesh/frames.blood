@@ -332,13 +332,16 @@ pub fn MeshFrame.read(line: str, given: bool) -> MeshFrame {
     .Nothing
 }
 
-/// Whether a message is a host's listing of its chats, sent as they change: each says all there is. (Not a subscribe's
-/// answer, which has its req, nor the host's Info alone.) Read no further than it must: one's megabytes long.
-pub fn is_listing(msg: str) -> bool {
-    let .Some(c) = line_object(msg) else { return false }
+/// How a message goes among its tunnel's: a host's listing of its chats, sent as they change, in place of one before it (each
+/// says all there is), and a part of one after what's been asked for. (Not a subscribe's answer, which has its req, nor the
+/// host's Info alone. Nor the first part: a change passing it would come before there's a list, and the host's Info in it
+/// take the place of a newer one.) Read no further than it must: one's megabytes long.
+pub fn goes(msg: str) -> Goes {
+    let .Some(c) = line_object(msg) else { return .Next }
     let it = c
     let op = false
     let list = false
+    let (part, first_part) = (false, false)
     let sorted = true
     let first = true
     let op_first = false
@@ -347,23 +350,27 @@ pub fn is_listing(msg: str) -> bool {
         let f: Option<std.json.Field> = try { it.next_field()? } catch { _ => .None }
         let .Some(f) = f else { break }
         if f.key_eq("op") {
-            if wire.str_of(f.value) != "sessions" { return false }
+            if wire.str_of(f.value) != "sessions" { return .Next }
             op = true
             op_first = first
         } else if f.key_eq("req") {
-            if !wire.null(f.value) { return false }
+            if !wire.null(f.value) { return .Next }
         } else if f.key_eq("sessions") {
-            if !(daemon.kind_of(f.value) is .Array) { return false }
+            if !(daemon.kind_of(f.value) is .Array) { return .Next }
             list = true
             // (what's written with its op first has its req next, and a passed on message's keys are in order: none comes after)
-            if op && (op_first || sorted) { return true }
+            if op && (op_first || sorted) { return .Listing }
+        } else if f.key_eq("more") {
+            part = daemon.kind_of(f.value) is .Bool
+        } else if f.key_eq("server") {
+            first_part = true
         }
         let key = try { f.key_str()? } catch { _ => "" }
         if key < last { sorted = false }
         last = move key
         first = false
     }
-    op && list
+    if !op { .Next } else if part && !first_part { .Later } else if list { .Listing } else { .Next }
 }
 
 // ---- records

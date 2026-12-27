@@ -209,7 +209,7 @@ fn read_head(path: str, size: u64, time: i64) -> PlainHead needs { std.sys.Fs } 
             head.cwd = daemon.some_text(c, "cwd")
         }
         if head.created is .None { if daemon.opt_text(c, "timestamp") is .Some(t) { head.created = time_of(t) } }
-        if head.title is .None && kind == "user" && !daemon.flag_at(c, "isSidechain") && !daemon.flag_at(c, "isMeta") && !daemon.flag_at(c, "turnCompanion") {
+        if head.title is .None && kind == "user" && !daemon.flag_at(c, "isSidechain") && !daemon.flag_at(c, "isMeta") && !daemon.flag_at(c, "turnCompanion") && !daemon.flag_at(c, "isCompactSummary") { // (untyped: Claude transcript)
             if daemon.node_at(c, "message") is .Some(m) { head.title = title_in(m) }
         }
         if head.cwd is .Some(_) && (head.title is .Some(_) || named is .Some(_)) && head.created is .Some(_) { break }

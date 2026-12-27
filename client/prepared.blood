@@ -16,6 +16,7 @@ struct ReadFields {
     live: Option<ReadLive> = .None
     envelope: str = ""
     page: Option<ReadPage> = .None
+    part: bool = false
     sessions: Option<wire.Sessions> = .None
     catalogue: Option<client.signal.FolderIndex> = .None
     receipts: Vec<str> = []
@@ -65,7 +66,10 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
                     f.receipts.push(raw_of(row))
                 }
                 f.sessions = .Some(move list)
-            } else { f.sessions = .Some(wire.Sessions.read(c)) }
+            } else {
+                f.part = node_at(c, "more") is .Some(_) // (untyped: false marks the last part, absent means a change)
+                f.sessions = .Some(wire.Sessions.read(c))
+            }
             f.server = read_server(c)
         }
         "catalogue" => { f.catalogue = .Some(client.signal.folder_index(line)) }

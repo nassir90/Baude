@@ -122,7 +122,12 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
 }
 
 /// What's in a menu it named with `views.menu(at, .Dialogs, what, id)`: put in as it's drawn, and once more for the item picked.
-pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    // (a host's, in Mesh)
+    if what != "host" || s.app.host_at(id) is .None { return }
+    m.item(words.common.rename(), to(at, .RenameHost(id.clone())))
+    m.add(kit.Item<views.Msg> { label: words.common.remove(), msg: .Some(to(at, .AskRemove(id.clone()))), danger: true })
+}
 
 /// A row of such a menu that it draws itself (`m.own(name, h, …)`).
 pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }

@@ -18,4 +18,4 @@ def passes(tick, draw):
     return draws
 
 tick = (top / 'android/main.blood').read_text().split('if kind == ui.engine.EV_TICK {')[-1].split('s.surface.show(')[0]
-assert passes(tick, 's.surface.step(') == 1, 'Android draws the old chat position before applying scroll'
+assert passes(tick, 'step(mut s, handle)') == 1, 'Android draws the old chat position before applying scroll'

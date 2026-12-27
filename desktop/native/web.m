@@ -3,6 +3,8 @@
 #import <ImageIO/ImageIO.h>
 
 @interface Page : WKWebView
+// Its own: a window's is one for all of its tabs, and ⌘Z would take back what was done in another.
+@property(strong) NSUndoManager *edits;
 @end
 @class Driven;
 
@@ -85,6 +87,9 @@ static void told(Holder *h, NSString *what, NSDictionary *more) {
 }
 
 @implementation Page
+- (NSUndoManager *)undoManager { if (!_edits) _edits = [NSUndoManager new]; return _edits; }
+- (void)undo:(id)from { (void)from; if (_edits.canUndo) [_edits undo]; }
+- (void)redo:(id)from { (void)from; if (_edits.canRedo) [_edits redo]; }
 // (a test's window is never the one in front, where a press only brings it there)
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return g_quiet || [super acceptsFirstMouse:e]; }
 - (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; if (ok) told(holder_of(self), @"focus", @{ @"on": @YES }); return ok; }

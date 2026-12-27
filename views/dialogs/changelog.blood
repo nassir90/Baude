@@ -4,29 +4,48 @@ namespace views.dialogs
 const FIRST: u64 = 50
 const READ_MOST: i64 = 2000
 
-struct Log { host: str = "", commit: str = "", rows: Vec<wire.Commit> = [], read: bool = false, all: bool = false }
+/// `one`: a commit that was asked for, not whatever runs.
+struct Log { host: str = "", commit: str = "", one: bool = false, rows: Vec<wire.Commit> = [], read: bool = false, all: bool = false }
 
 /// `commit`: "" for the one the host runs.
 pub fn open_changelog(mut s: views.Model, was: views.At, commit: str) {
     let at = views.At { window: was.window }
     let from = s.app.hosts.find_index(|h| h.key == client.HERE && h.link is .Joined) ?? s.app.host_at(s.app.new_host) ?? s.app.hosts.find_index(|h| h.link is .Joined) ?? s.app.hosts.len()
-    let log = Log { read: true }
+    let log = Log { commit: commit.clone(), one: commit != "" }
     if from < s.app.hosts.len() {
         let of = if commit != "" { commit.clone() } else { s.app.hosts[from].info.commit.clone() }
         let folder = s.app.hosts[from].info.checkout.clone()
-        log = Log { host: s.app.hosts[from].key.clone(), commit: of.clone(), read: of == "" || folder == "" }
-        if !log.read { let _ = s.app.ask(log.host, .Dialogs, "log ${of}", wire.Git { what: .Log, cwd: .Some(move folder), rev: .Some(move of), limit: .Some(READ_MOST) }.write()) }
-    }
+        log = Log { host: s.app.hosts[from].key.clone(), commit: of.clone(), one: commit != "" }
+        if of != "" && folder != "" { let _ = s.app.ask(log.host, .Dialogs, "log ${of}", wire.Git { what: .Log, cwd: .Some(move folder), rev: .Some(move of), limit: .Some(READ_MOST) }.write()) }
+        else { packed(mut s, of) }
+    } else { packed(mut s, commit) }
     s.areas.dialogs.log = move log
     if !s.is_open(at, .Dialogs, "changelog") { s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "changelog", w: MESH_W, h: MESH_H }) }
 }
 
 fn log_read(mut s: views.Model, r: client.Reply) {
-    if r.tag != "log ${s.areas.dialogs.log.commit}" { return }
+    let of = s.areas.dialogs.log.commit.clone()
+    if r.tag == "log own $of" {
+        s.areas.dialogs.log.read = true
+        if r.error != "" || r.body == "" { return }
+        let log = client.ShellFile.read(r.body)
+        let rows = client.history_of(log, of)
+        // (a host that's from elsewhere: what this app itself has)
+        if (of == "" || rows.len() == 0) && !s.areas.dialogs.log.one {
+            rows = client.history_of(log, "")
+            if rows.len() > 0 { s.areas.dialogs.log.commit = rows[0].sha.clone() }
+        }
+        s.areas.dialogs.log.rows = move rows
+        return
+    }
+    if r.tag != "log $of" { return }
+    if r.op == "err" || r.op == "lost" { packed(mut s, of); return }
     s.areas.dialogs.log.read = true
-    if r.op == "err" || r.op == "lost" { return }
     s.areas.dialogs.log.rows = [c.clone() for c in wire.GitReply.read(std.json.Cursor.new(r.body)).commits if c.parents.len() < 2]
 }
+
+/// Where no checkout can be asked, as in an app that was given out: the commits that were packed with this one.
+priv fn packed(mut s: views.Model, of: str) { s.app.call(.Dialogs, "log own $of", .Kept, client.ShellFile { name: "+commits" }.text()) }
 
 fn changelog_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look

@@ -32,7 +32,7 @@ def mac(folder, name):
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         which = APPS.get(info["CFBundleIdentifier"])
         if not which: continue
-        if info["BaudeRelease"] != name or info["BaudeCheckout"]: sys.exit(f"{app.name} wasn't made with BAUDE_RELEASE={name}")
+        if info["CFBundleShortVersionString"] != name or info["BaudeRelease"] != name or info["BaudeCheckout"]: sys.exit(f"{app.name} wasn't made with BAUDE_RELEASE={name}")
         run("codesign", "--verify", "--strict", "--deep", app)
         arch = run("lipo", "-archs", app / "Contents/MacOS" / info["CFBundleExecutable"]).split()
         if arch != ["arm64"]: sys.exit(f"{app.name} is for {arch}")
@@ -65,11 +65,12 @@ def fetched(url):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--linux", type=pathlib.Path)
     p.add_argument("name"); p.add_argument("--mac", type=pathlib.Path); p.add_argument("--apk", type=pathlib.Path); p.add_argument("--publish", action="store_true")
     p.add_argument("--repo", default="nassir90/Baude"); p.add_argument("--key", type=pathlib.Path, required=True)
     p.add_argument("--notes", type=pathlib.Path); p.add_argument("--commit", default=""); p.add_argument("--out", type=pathlib.Path)
     a = p.parse_args()
-    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac or a.apk): p.error("a version such as 1.0.0, and what to give out")
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac or a.apk or a.linux) or (a.linux and (a.mac or a.apk)): p.error("a version such as 1.0.0, and what to give out")
     seed, tag = a.key.read_bytes(), f"blood-v{a.name}"
     if len(seed) != 32: sys.exit(f"{a.key} isn't a key")
     public = base64.b64encode(signed(seed, b"")[0]).decode()
@@ -83,6 +84,19 @@ def main():
         to = out / f"{which}-{a.name}-aarch64-apple-darwin.zip"
         run("ditto", "-c", "-k", "--keepParent", app, to)
         files.append((which, "aarch64-apple-darwin", code, to))
+    if a.linux:
+        import tarfile
+        target = "x86_64-unknown-linux-gnu"
+        with tarfile.open(a.linux, "r:gz") as t:
+            root = "baude-blood-linux-x86_64/"
+            info = json.load(t.extractfile(root+"release.json"))
+            if (info["app"], info["release"], info["target"], info["commit"], info["checkout"]) != ("baude-blood", a.name, target, a.commit, ""):
+                sys.exit("Linux package does not match release")
+            if not t.extractfile(root+"bin/baude-blood").read(4) == b"\x7fELF": sys.exit("not a Linux program")
+        to = out / f"baude-blood-{a.name}-linux-x86_64.tar.gz"
+        to.write_bytes(a.linux.read_bytes())
+        for which in ("baude-blood", "record-blood", "multiplex-blood"):
+            files.append((which, target, int(info["code"]), to))
     if a.apk:
         code = phone(a.apk, a.name)
         to = out / f"baude-blood-{a.name}-android-arm64.apk"
@@ -103,19 +117,32 @@ def main():
     (out / FEED).write_text(json.dumps({"apps": apps}, indent=1, ensure_ascii=False) + "\n")
     for o in apps: print(f"{o['app']:16} {o['target']:21} {o['versionCode']} {o['size'] / 1e6:6.1f} MB {o['sha256'][:12]}")
     if not a.publish: print(f"in {out}; nothing published"); return
-    have = subprocess.run(["gh", "api", f"repos/{a.repo}/contents/{FEED}?ref={BRANCH}"], capture_output=True, text=True)
-    old = json.loads(have.stdout) if have.returncode == 0 else None
-    if old is None and "404" not in have.stderr: sys.exit(have.stderr)
-    was = json.loads(base64.b64decode(old["content"])) if old else {"apps": []}
-    for o in was["apps"]:
-        if any((o["app"], o["target"]) == (n["app"], n["target"]) and o["versionCode"] >= n["versionCode"] for n in apps): sys.exit(f"{o['app']} {o['versionCode']} is out already")
+    def current():
+        have = subprocess.run(["gh", "api", f"repos/{a.repo}/contents/{FEED}?ref={BRANCH}"], capture_output=True, text=True)
+        old = json.loads(have.stdout) if have.returncode == 0 else None
+        if old is None and "404" not in have.stderr: sys.exit(have.stderr)
+        was = json.loads(base64.b64decode(old["content"])) if old else {"apps": []}
+        for o in was["apps"]:
+            if any((o["app"], o["target"]) == (n["app"], n["target"]) and o["versionCode"] >= n["versionCode"] for n in apps): sys.exit(f"{o['app']} {o['versionCode']} is out already")
+        return old, was
+    current()
     (out / "notes.md").write_text(notes or f"Baude Blood {a.name}")
-    run("gh", "release", "create", tag, "-R", a.repo, "--title", f"Baude Blood {a.name}", "--notes-file", out / "notes.md", *(["--target", a.commit] if a.commit else []), *(f for *_, f in files))
-    for o in apps:
+    if a.linux:
+        run("gh", "release", "upload", tag, to, "-R", a.repo)
+    else: run("gh", "release", "create", tag, "-R", a.repo, "--title", f"Baude Blood {a.name}", "--notes-file", out / "notes.md", *(["--target", a.commit] if a.commit else []), *(f for *_, f in files))
+    for o in {o["file"]:o for o in apps}.values():
         if hashlib.sha256(fetched(o["file"])).hexdigest() != o["sha256"]: sys.exit(f"{o['file']} isn't what was signed: nothing's listed")
-    keep = [o for o in was["apps"] if not any((o["app"], o["target"]) == (n["app"], n["target"]) for n in apps)]
-    body = json.dumps({"apps": keep + apps}, indent=1, ensure_ascii=False) + "\n"
-    put(a.repo, body, old, a.name)
+    # Refresh after upload and retry an optimistic write if the other
+    # platform updated the feed concurrently.
+    for attempt in range(4):
+        old, was = current()
+        keep = [o for o in was["apps"] if not any((o["app"], o["target"]) == (n["app"], n["target"]) for n in apps)]
+        body = json.dumps({"apps": keep + apps}, indent=1, ensure_ascii=False) + "\n"
+        try:
+            put(a.repo, body, old, a.name)
+            break
+        except subprocess.CalledProcessError as e:
+            if attempt == 3 or "409" not in str(e.stderr): raise
     print(f"https://github.com/{a.repo}/releases/tag/{tag}")
 
 

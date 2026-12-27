@@ -1207,15 +1207,15 @@ pub struct Subagent {
     /// Its Agent call's tool_use_id: what a head knows a subagent by.
     pub id: str = ""
     /// Its task_id, once its agent's said it: its transcript is agent-<task>.jsonl.
-    pub task: str = ""
+    pub task: Option<str> = .None
     /// What it was started for, 80 characters at most.
-    pub what: str = ""
+    pub what: Option<str> = .None
     /// The kind of subagent, where its call names one.
-    pub kind: str = ""
+    pub kind: Option<str> = .None
     /// When it started, epoch seconds.
-    pub since: f64 = 0.0
+    pub since: Option<f64> = .None
     /// The Agent call of the subagent that started it, if one did.
-    pub parent: str = ""
+    pub parent: Option<str> = .None
 }
 
 pub fn Subagent.read(c: std.json.Cursor) -> Subagent {
@@ -1224,25 +1224,38 @@ pub fn Subagent.read(c: std.json.Cursor) -> Subagent {
     while next_field(mut it) is .Some(f) {
         let v = f.value
         if f.key_eq("id") { r.id = str_of(v) }
-        else if f.key_eq("task") { r.task = str_of(v) }
-        else if f.key_eq("what") { r.what = str_of(v) }
-        else if f.key_eq("kind") { r.kind = str_of(v) }
-        else if f.key_eq("since") { r.since = num_of(v) }
-        else if f.key_eq("parent") { r.parent = str_of(v) }
+        else if f.key_eq("task") { r.task = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("what") { r.what = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("kind") { r.kind = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("since") { r.since = if null(v) { .None } else { .Some(num_of(v)) } }
+        else if f.key_eq("parent") { r.parent = if null(v) { .None } else { .Some(str_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn Subagent.write(r: Subagent) -> str {
+    let o = "{"
+    member(mut o, "id"); quote(mut o, r.id)
+    if r.task is .Some(x) { member(mut o, "task"); quote(mut o, x) }
+    if r.what is .Some(x) { member(mut o, "what"); quote(mut o, x) }
+    if r.kind is .Some(x) { member(mut o, "kind"); quote(mut o, x) }
+    if r.since is .Some(x) { member(mut o, "since"); o.push("${x}") }
+    if r.parent is .Some(x) { member(mut o, "parent"); quote(mut o, x) }
+    o.push("}")
+    o
 }
 
 /// What a stretch of a subagent's transcript says it's done.
 pub struct SubagentDone {
     /// Its tool calls.
-    pub tool_uses: i64 = 0
+    pub tool_uses: Option<i64> = .None
     /// The tokens its last reply there had in play: input, cache and output.
-    pub total_tokens: i64 = 0
+    pub total_tokens: Option<i64> = .None
     /// When its first message there was (ms since 1970).
-    pub first: i64 = 0
+    pub first: Option<i64> = .None
     /// When its last message there was (ms since 1970).
-    pub last: i64 = 0
+    pub last: Option<i64> = .None
 }
 
 pub fn SubagentDone.read(c: std.json.Cursor) -> SubagentDone {
@@ -1250,12 +1263,23 @@ pub fn SubagentDone.read(c: std.json.Cursor) -> SubagentDone {
     let it = c
     while next_field(mut it) is .Some(f) {
         let v = f.value
-        if f.key_eq("tool_uses") { r.tool_uses = int_of(v) }
-        else if f.key_eq("total_tokens") { r.total_tokens = int_of(v) }
-        else if f.key_eq("first") { r.first = int_of(v) }
-        else if f.key_eq("last") { r.last = int_of(v) }
+        if f.key_eq("tool_uses") { r.tool_uses = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("total_tokens") { r.total_tokens = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("first") { r.first = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("last") { r.last = if null(v) { .None } else { .Some(int_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn SubagentDone.write(r: SubagentDone) -> str {
+    let o = "{"
+    if r.tool_uses is .Some(x) { member(mut o, "tool_uses"); o.push("${x}") }
+    if r.total_tokens is .Some(x) { member(mut o, "total_tokens"); o.push("${x}") }
+    if r.first is .Some(x) { member(mut o, "first"); o.push("${x}") }
+    if r.last is .Some(x) { member(mut o, "last"); o.push("${x}") }
+    o.push("}")
+    o
 }
 
 /// One of a session's subagents' files, from where the client's copy is.
@@ -1310,6 +1334,23 @@ pub struct Subagents {
     pub have: Vec<(str, Vec<str>)> = []
     /// All of them together, at most.
     pub limit: Option<i64> = .None
+}
+
+pub fn Subagents.read(c: std.json.Cursor) -> Subagents {
+    let r = Subagents {}
+    let it = c
+    while next_field(mut it) is .Some(f) {
+        let v = f.value
+        if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("trace") { r.trace = if null(v) { .None } else { .Some(Trace.read(v)) } }
+        else if f.key_eq("session") { r.session = str_of(v) }
+        else if f.key_eq("name") { r.name = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("metas") { r.metas = if null(v) { .None } else { .Some(flag_of(v)) } }
+        else if f.key_eq("before") { r.before = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("have") { let e = v; while next_field(mut e) is .Some(x) { let l: Vec<str> = []; let y = x.value; while next_of(mut y) is .Some(z) { l.push(raw_of(z)) }; r.have.push((key_of(x), move l)) } }
+        else if f.key_eq("limit") { r.limit = if null(v) { .None } else { .Some(int_of(v)) } }
+    }
+    r
 }
 
 /// As JSON, what's left unset left out.

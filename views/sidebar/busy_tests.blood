@@ -1,0 +1,120 @@
+namespace views.sidebar
+
+/// Sixty chats, the first `busy` of them at work and saying something in turn: `beat` is how many times one has, so the
+/// last to have spoken is another each time and they go past each other in the list.
+fn busy_json(busy: u64, beat: u64) -> str {
+    let sessions = ""
+    for k in 0..60u64 {
+        if k > 0 { sessions.push(",") }
+        let said = if k < busy { 1700090000 + beat * 10 + (k + beat) % busy } else { 1700000000 + (60 - k) * 60 }
+        let state = if k < busy { ",\"state\":\"working\"" } else { "" }
+        sessions.push("{\"id\":\"chat-${k}\",\"title\":\"Synthetic Chat ${k} with a title\",\"cwd\":\"/work/repo\",\"updated\":${said}${state}}")
+    }
+    "{\"op\":\"sessions\",\"server\":{\"id\":\"desk\"},\"sessions\":[${sessions}]}"
+}
+
+/// The phone's list with six chats at work at its top, looked at, drawn and at rest.
+fn busy_phone() -> DragRig {
+    let rig = synthetic_phone()
+    rig.app.model.looked_at(views.FIRST, true)
+    rig_news(mut rig, busy_json(6, 0))
+    let _ = rig_tick(mut rig, 10_032_000_000)
+    let _ = rig_ahead(mut rig, 10_034_000_000)
+    let _ = rig_tick(mut rig, 10_048_000_000)
+    drain_pics(mut rig.app.model.kit.pictures)
+    rig_reset(mut rig)
+    rig
+}
+
+/// The ink of each working dot the window shows, as it's shown.
+fn dot_inks(rig: DragRig) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let decl = rig.w.slab.v.decl
+    for m in decl.marks {
+        if m.value_len < 4 { continue }
+        let from = m.value_at.to_u64()
+        let all = decl.bytes.view_of()[from..from + m.value_len.to_u64()]
+        let n = m.node.to_u64()
+        if all[0] != 0xe2 || all[1] != 0x81 || all[2] != 0xa3 || all[3] != 112 || n >= rig.w.slab.shown.style.len() { continue }
+        if rig.w.slab.shown.style[n].color is .Some(c) { out.push(c.r) }
+    }
+    out
+}
+
+/// A second of the phone's frames from `t`, the time said ten times in it as Java says it for what moves by itself; `news`:
+/// one of the six says something every sixth of a second. `stroke`: 0 no finger, 1 a finger down and still, 2 a slow drag
+/// (a point every third frame), 3 a flick and its glide, which ends before the second does. How many inks the dots had, and
+/// how often a frame made the window again while a finger or a glide was moving it. `on`: the finger was down already, and
+/// its drag goes on.
+fn busy_second(mut rig: DragRig, t: u64, stroke: u32, news: bool, on: bool = false) -> (u64, u64) {
+    let (x, y) = row_center(rig, 8)
+    let inks: Vec<f32> = []
+    let moving: u64 = 0
+    if stroke != 0 && !on { rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: x, b: y, t_ns: t }) }
+    for f in 0..120u64 {
+        let now = t + f * 8_333_333
+        if f % 12 == 0 { rig_clock(mut rig, now) }
+        if news && f % 20 == 10 { rig_news(mut rig, busy_json(6, 1 + (now / 166_000_000) % 1000)) }
+        if stroke == 2 && f % 3 == 1 {
+            rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(if f == 1 && !on { ui.engine.WHEEL_PHASE_BEGAN } else { ui.engine.WHEEL_PHASE_CHANGED }), a: 0, b: -16, t_ns: now })
+        } else if stroke == 3 {
+            if f >= 1 && f < 12 { rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(if f == 1 { ui.engine.WHEEL_PHASE_BEGAN } else { ui.engine.WHEEL_PHASE_CHANGED }), a: 0, b: -24 * 16, t_ns: now }) }
+            else if f == 12 {
+                rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_ENDED), a: 0, b: 0, t_ns: now })
+                rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_BEGAN), a: 0, b: 0, t_ns: now })
+            } else if f > 12 && f < 100 { rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_CHANGED), a: 0, b: -((100 - f) / 6).to_i32() * 16, t_ns: now }) }
+            else if f == 100 { rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: glide_mods(ui.engine.WHEEL_PHASE_ENDED), a: 0, b: 0, t_ns: now }) }
+        }
+        // (a finger that's come down counts as moving for a sixth of a second: `rolling`)
+        let travels = rig.app.model.travelling && !(stroke == 1 && f > 17)
+        let made = rig_tick(mut rig, now + 2_000_000)
+        if travels { moving += made }
+        for ink in dot_inks(rig) { if !inks.any(|i| i == ink) { inks.push(ink) } }
+        if rig.asks_ahead { let _ = rig_ahead(mut rig, now + 6_000_000) }
+    }
+    (inks.len(), moving)
+}
+
+test "a phone's list with chats at work isn't made again for their dots or for the time: left alone, under a still finger, a slow one and a flick, the dots go on in what's drawn" {
+    for stroke in 0..4u32 {
+        let rig = busy_phone()
+        assert dot_inks(rig).len() >= 6
+        let (inks, _) = busy_second(mut rig, 11_000_000_000, stroke, false)
+        assert rig.step_rebuilds == 0 && rig.step_paints >= 10
+        // (a flick takes them out of sight, and what's made past its edges is made again round where it came to: after frames)
+        assert stroke == 3 || (rig.ahead_rebuilds == 0 && inks >= 5)
+        rig_drop(rig)
+    }
+}
+
+test "news of chats at work is made in no frame of a slow drag or of a flick and its glide, in one once the finger's off, and under a finger that's still before long" {
+    let slow = busy_phone()
+    let (_, in_drag) = busy_second(mut slow, 11_000_000_000, 2, true)
+    assert in_drag == 0 && slow.step_rebuilds == 0 && slow.ahead_rebuilds == 0 && slow.owed
+    rig_route(mut slow, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: scroll_mods(ui.engine.WHEEL_PHASE_ENDED), a: 0, b: 0, t_ns: 12_000_000_000 })
+    rig_route(mut slow, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: 0, b: 0, t_ns: 12_000_000_000 })
+    assert rig_tick(mut slow, 12_002_000_000) == 1 && !slow.owed
+    rig_drop(slow)
+
+    // (what's made past the edges is made again as a flick goes, after frames, and the news with it)
+    let flick = busy_phone()
+    let (_, in_flick) = busy_second(mut flick, 11_000_000_000, 3, true)
+    assert in_flick == 0 && flick.ahead_rebuilds > 0 && !flick.owed
+    rig_drop(flick)
+
+    let still = busy_phone()
+    let (_, held) = busy_second(mut still, 11_000_000_000, 1, true)
+    assert held == 0 && still.step_rebuilds >= 3 && !still.owed
+    rig_drop(still)
+}
+
+test "news that has waited a second under a finger that goes on moving is made after a frame, and in none" {
+    let rig = busy_phone()
+    let moving: u64 = 0
+    for second in 0..3u64 {
+        let (_, made) = busy_second(mut rig, 11_000_000_000 + second * 1_000_000_000, 2, true, second > 0)
+        moving += made
+    }
+    assert moving == 0 && rig.step_rebuilds == 0 && rig.ahead_rebuilds >= 1 && rig.ahead_rebuilds <= 3
+    rig_drop(rig)
+}

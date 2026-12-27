@@ -15,9 +15,9 @@ SCHEMA = Path(os.environ.get('BAUDE_SCHEMA', HERE / 'schema'))
 TOLD_APART = {('Session', 'taken_up'), ('Session', 'spawned_by'), ('Session', 'group'), ('AccountsReply', 'claude_cli'), ('Member', 'dial'), ('OutLink', 'active'), ('Stopping', 'left')}
 # What a host says that has a writer though it makes optional fields Options: add one as its answer is made typed, and the
 # compiler shows where the apps read it. (Those with no such field have theirs anyway.)
-ANSWERED = {'VoiceEvent'}
+ANSWERED = {'BotDocsReply', 'MemoryReply', 'VoiceEvent', 'Subagent', 'SubagentDone'}
 # What the host is asked that it reads typed (the others it reads where they are).
-ASKED = {'SetCwd', 'Start', 'VoiceCall', 'VoiceSettings', 'VoiceSpeak'}
+ASKED = {'BotDocs', 'Memory', 'Subagents', 'Transcript', 'SetCwd', 'Start', 'VoiceCall', 'VoiceSettings', 'VoiceSpeak'}
 # What a request says as null when it's unset, for that means something to the host.
 TOLD_NULL = {('Bot', 'bot')}
 RESERVED = set('''as async await box break case catch class const continue default defer derive do drop else enum export extern fails false fn for from

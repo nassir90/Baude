@@ -377,6 +377,22 @@ pub struct Memory {
     pub copy: Option<bool> = .None
 }
 
+pub fn Memory.read(c: std.json.Cursor) -> Memory {
+    let r = Memory {}
+    let it = c
+    while next_field(mut it) is .Some(f) {
+        let v = f.value
+        if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
+        else if f.key_eq("trace") { r.trace = if null(v) { .None } else { .Some(Trace.read(v)) } }
+        else if f.key_eq("session") { r.session = str_of(v) }
+        else if f.key_eq("text") { r.text = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("seen") { r.seen = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("base_mtime") { r.base_mtime = if null(v) { .None } else { .Some(num_of(v)) } }
+        else if f.key_eq("copy") { r.copy = if null(v) { .None } else { .Some(flag_of(v)) } }
+    }
+    r
+}
+
 /// As JSON, what's left unset left out.
 pub fn Memory.write(r: Memory) -> str {
     let o = "{"
@@ -399,15 +415,15 @@ pub struct MemoryReply {
     /// The session's id.
     pub session: str = ""
     /// Its text.
-    pub text: str = ""
+    pub text: Option<str> = .None
     /// What the user's accepted of it.
-    pub seen: str = ""
+    pub seen: Option<str> = .None
     /// Its mtime (ns; a phone's, seconds).
     pub mtime: Option<f64> = .None
     /// Where it is, on the host.
-    pub path: str = ""
+    pub path: Option<str> = .None
     /// This is the answering host's last copy of the Shared docs, to read only: the name of the host that keeps them.
-    pub copy_of: str = ""
+    pub copy_of: Option<str> = .None
 }
 
 pub fn MemoryReply.read(c: std.json.Cursor) -> MemoryReply {
@@ -417,13 +433,28 @@ pub fn MemoryReply.read(c: std.json.Cursor) -> MemoryReply {
         let v = f.value
         if f.key_eq("req") { r.req = if null(v) { .None } else { .Some(int_of(v)) } }
         else if f.key_eq("session") { r.session = str_of(v) }
-        else if f.key_eq("text") { r.text = str_of(v) }
-        else if f.key_eq("seen") { r.seen = str_of(v) }
+        else if f.key_eq("text") { r.text = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("seen") { r.seen = if null(v) { .None } else { .Some(str_of(v)) } }
         else if f.key_eq("mtime") { r.mtime = if null(v) { .None } else { .Some(num_of(v)) } }
-        else if f.key_eq("path") { r.path = str_of(v) }
-        else if f.key_eq("copy_of") { r.copy_of = str_of(v) }
+        else if f.key_eq("path") { r.path = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("copy_of") { r.copy_of = if null(v) { .None } else { .Some(str_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn MemoryReply.write(r: MemoryReply) -> str {
+    let o = "{"
+    member(mut o, "op"); o.push("\"memory\"")
+    if r.req is .Some(x) { member(mut o, "req"); o.push("${x}") }
+    member(mut o, "session"); quote(mut o, r.session)
+    if r.text is .Some(x) { member(mut o, "text"); quote(mut o, x) }
+    if r.seen is .Some(x) { member(mut o, "seen"); if x == "" { o.push("null") } else { quote(mut o, x) } }
+    if r.mtime is .Some(x) { member(mut o, "mtime"); o.push("${x}") }
+    if r.path is .Some(x) { member(mut o, "path"); quote(mut o, x) }
+    if r.copy_of is .Some(x) { member(mut o, "copy_of"); quote(mut o, x) }
+    o.push("}")
+    o
 }
 
 /// Members' records, on a link.

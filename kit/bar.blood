@@ -17,7 +17,7 @@ struct Bar {
     view: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     at: f32 = 0.0
     most: f32 = 0.0
-    /// When it goes, 0 once it's going; and when we've asked to be woken for that.
+    /// When it goes, 0 once it's going; and the one time we've asked to be woken at for that.
     until: u64 = 0
     waking: u64 = 0
     near: bool = false
@@ -99,7 +99,13 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
     let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
     b.near = scene.eph.pointer is .Hovers && b.until > 0 && x >= b.view.x + b.view.w - 16.0 && x < b.view.x + b.view.w && y >= top && y < top + long
     if b.until > 0 && (b.near || b.held) { b.until = now + BAR_STAYS } else if b.until > 0 && now >= b.until { b.until = 0 }
-    if b.until > 0 && b.waking <= now { b.waking = b.until; scene.later.push(ui.engine.Later<Msg> { due_ns: b.until, msg: Msg.hear(.Wake) }) }
+    // (one waking, for when it goes: while it stays on, that one's put later with it, and nobody's woken to make anything in between)
+    if b.until > 0 && b.waking != b.until {
+        let put = false
+        if b.waking > now { for item in mut scene.later { if item.due_ns == b.waking { item.due_ns = b.until; put = true; break } } }
+        if !put { scene.later.push(ui.engine.Later<Msg> { due_ns: b.until, msg: Msg.hear(.Wake) }) }
+        b.waking = b.until
+    }
     // (where it's scrolled to moves the thumb by itself, where the shell only paints a scroll)
     let new = (b.until > 0) != (was.until > 0) || b.until > 0 && (b.id != was.id || !k.slides && b.at != was.at || b.most != was.most || b.near != was.near || b.held != was.held || b.over != was.over || b.view != was.view)
     k.bar = move b

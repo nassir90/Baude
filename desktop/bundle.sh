@@ -31,6 +31,8 @@ cp look/icons.ttf "$R/icons.ttf"
 cp -R desktop/logos "$R/logos"
 # What it's made of, where it's made from a checkout: Record's Version row says it.
 git log -1 --format='%H %ct' > "$R/build" 2>/dev/null && git rev-list --count HEAD >> "$R/build" || rm -f "$R/build"
+# (its commits go with it, for ☰ → Changelog where no checkout can be asked: sha, when, its parents, what it says; client/history.blood reads them)
+git -C "${BAUDE_HISTORY:-.}" log --format='%h%x1f%ct%x1f%p%x1f%s' "${BAUDE_COMMIT:-HEAD}" > "$R/commits" 2>/dev/null || rm -f "$R/commits"
 
 if [ desktop/icon.png -nt out/icon.icns ]; then
   rm -rf out/icon.iconset && mkdir out/icon.iconset
@@ -65,7 +67,7 @@ cat > "$NEW/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>$NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleShortVersionString</key><string>${RELEASE:-0.1}</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d.%H%M)</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

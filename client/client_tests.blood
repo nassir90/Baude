@@ -195,6 +195,92 @@ test "a chat opened before its host's list comes is read from its end, its call 
     assert a.talks[0].talk.has_open()
 }
 
+/// Another computer's host, reached by its own way, that lists its chats in parts.
+fn far_off(chat: str) -> client.App {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"mesh\":{\"members\":[{\"id\":\"h2\",\"name\":\"laptop\",\"dial\":true}]}}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[]}")
+    a.see("h2", chat)
+    a.opened("h2")
+    a.line("h2", "{\"op\":\"relayed\"}")
+    a.out.clear()
+    a.line("h2", "{\"op\":\"hello\",\"server\":{\"id\":\"h2\",\"lists_changes\":true,\"agent_pages\":true}}")
+    a
+}
+
+fn far_ids(a: client.App) -> str { let h = a.host_at("h2") ?? 0; std.text.join([s.id.clone() for s in a.hosts[h].sessions], " ") }
+
+test "a far host's chats are listed as their parts come, and what it said meanwhile holds" {
+    let a = far_off("")
+    assert sent(mut a, "subscribe").contains("\"parts\":true")
+    a.line("h2", "{\"op\":\"sessions\",\"more\":true,\"changed\":[{\"id\":\"s1\",\"title\":\"One\"},{\"id\":\"s2\"}]}")
+    let h = a.host_at("h2") ?? 0
+    assert far_ids(a) == "s1 s2" && !a.hosts[h].listed
+    // (left now, it isn't kept as if those were all it has)
+    assert a.hosts_kept().contains("\"key\":\"h2\"") && !a.hosts_kept().contains("\"One\"")
+    a.line("h2", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"s3\",\"title\":\"New\"}],\"gone\":[\"s4\"]}")
+    assert !a.hosts[h].listed
+    a.line("h2", "{\"op\":\"sessions\",\"more\":false,\"changed\":[{\"id\":\"s3\",\"title\":\"Old\"},{\"id\":\"s4\"},{\"id\":\"s5\"}]}")
+    assert a.hosts[h].listed && far_ids(a) == "s1 s2 s3 s5" && a.hosts[h].sessions[2].title == "New"
+    assert a.hosts_kept().contains("\"One\"")
+    // (reached again: they stay till all has come, and then one that was in no part goes)
+    a.closed("h2", "")
+    a.tick(60000)
+    a.opened("h2")
+    a.line("h2", "{\"op\":\"relayed\"}")
+    a.line("h2", "{\"op\":\"hello\",\"server\":{\"id\":\"h2\",\"lists_changes\":true,\"agent_pages\":true}}")
+    a.deliver(client.prepare("h2", std.bytes.of_str("{\"op\":\"sessions\",\"more\":true,\"changed\":[{\"id\":\"s1\"}]}").view_of()))
+    assert far_ids(a) == "s1 s2 s3 s5"
+    a.deliver(client.prepare("h2", std.bytes.of_str("{\"op\":\"sessions\",\"more\":false,\"changed\":[{\"id\":\"s5\"}]}").view_of()))
+    assert far_ids(a) == "s1 s5"
+}
+
+test "this computer's own host is asked for its chats whole" {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"lists_changes\":true,\"agent_pages\":true}}")
+    assert !sent(mut a, "subscribe").contains("parts")
+}
+
+test "what's before in a subagent's transcript is read from its file as it's scrolled to" {
+    let a = far_off("")
+    let q = a.side_talk("h2", "s1 t_o")
+    let last = "{\"type\":\"assistant\",\"isSidechain\":true,\"uuid\":\"b\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Later\"}]}}\n"
+    let t = client.Talk { side: true, start: 200, cut: true }
+    let raw = "x\n${last}"
+    t.page(std.bytes.of_str(raw).view_of())
+    t.loaded = true
+    a.talks[q].talk = move t
+    a.side_file(q, "s1", "agent-o1.jsonl", true)
+    a.read_older("h2", "s1 t_o")
+    let up = sent(mut a, "\"transcript\"")
+    assert up.contains("\"session\":\"s1\"") && up.contains("\"agent\":\"agent-o1.jsonl\"") && up.contains("\"offset\":0") && up.contains("\"limit\":202")
+    let first = "{\"type\":\"assistant\",\"isSidechain\":true,\"uuid\":\"a\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"First\"}]}}\n"
+    a.line("h2", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(up), "req")},\"session\":\"s1\",\"agent\":\"agent-o1.jsonl\",\"offset\":0,\"next\":202,\"size\":900,\"data\":\"${b64(first)}\"}")
+    assert a.talks[q].talk.pieces.len() == 2 && a.talks[q].talk.start == 0 && !a.talks[q].older
+}
+
+test "a far host's chat is read from its end before the list has come to it, its call still waiting" {
+    let a = far_off("s9")
+    a.line("h2", "{\"op\":\"sessions\",\"more\":true,\"changed\":[{\"id\":\"s1\"}]}")
+    let read = sent(mut a, "\"transcript\"")
+    assert read.contains("\"offset\":-49152")
+    let attach = sent(mut a, "\"attach\"")
+    a.line("h2", "{\"op\":\"attached\",\"req\":${client.size_at(std.json.Cursor.new(attach), "req")},\"writes\":true,\"session\":{\"id\":\"s9\",\"state\":\"waiting\",\"size\":900000}}")
+    let line = "half a line\n{\"type\":\"assistant\",\"uuid\":\"r1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"It ticks\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n"
+    a.out.clear()
+    a.line("h2", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(read), "req")},\"offset\":850848,\"next\":900000,\"size\":900000,\"data\":\"${b64(line)}\"}")
+    let t = a.talk_at("h2", "s9") ?? 0
+    assert a.talks[t].talk.loaded && a.talks[t].talk.has_open() && a.talks[t].talk.pieces.any(|x| x.text == "It ticks")
+    // (its part comes, older than what joining it said: nothing's read again)
+    a.out.clear()
+    a.line("h2", "{\"op\":\"sessions\",\"more\":false,\"changed\":[{\"id\":\"s9\",\"state\":\"idle\",\"size\":100}]}")
+    assert sent(mut a, "\"transcript\"") == "" && a.talks[t].talk.has_open()
+}
+
 test "a list that comes before a turn's start doesn't end what's streaming" {
     let a = joined()
     a.see("here", "s1")

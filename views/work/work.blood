@@ -155,7 +155,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     let (at, what) = views.asked(r.tag)
     if what.starts_with("paste ") { side_pasted(mut s, at, try { std.num.parse_i64(what[6..what.len])?.to_u64() } catch { _ => 0 }, r); return }
     if what.starts_with("out ") { took_output(mut s, at, r, what[4..what.len]) }
-    if what.starts_with("files ") { took_files(mut s, at, r, what[6..what.len]) }
+    if what.starts_with("files ") { took_files(mut s, at, r, what[6..what.len].clone()) }
 }
 
 /// Something a host said that nobody asked for. Call `s.touch(.Work)` if it changes what's drawn.

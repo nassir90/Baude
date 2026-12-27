@@ -1,0 +1,29 @@
+/// The commits an app was made of, which go with it where it's packed (desktop/bundle.sh, desktop/linux/bundle.sh): a line for each, newest first,
+/// its sha, when it was made, its parents and what it says, 0x1f between them.
+namespace client
+
+/// What `commit` has, itself and what came before it, newest first, merges left out; nothing where it isn't one of them. "": the first's.
+pub fn history_of(log: str, commit: str) -> Vec<wire.Commit> {
+    let all: Vec<wire.Commit> = []
+    for line in log.split("\n") {
+        let p = std.text.splitn(line, "\u{1f}", 4)
+        if p.len() < 4 { continue }
+        let at = try { std.num.parse_i64(p[1])? } catch { _ => continue }
+        all.push(wire.Commit { sha: p[0].clone(), parents: [x.clone() for x in p[2].split(" ") if x != ""], subject: p[3].clone(), at })
+    }
+    let places = std.BTreeMap.new<str, u64>()
+    for i in 0..all.len() { places.insert(all[i].sha.clone(), i) }
+    let has: Vec<bool> = Vec.filled<bool>(all.len(), false)
+    let next: Vec<u64> = []
+    for i in 0..all.len() { if commit == "" || same_commit(all[i].sha, commit) { next.push(i); break } }
+    loop {
+        let i = try { next.pop()? } catch { _ => break }
+        if has[i] { continue }
+        has[i] = true
+        for x in all[i].parents { if places.get_cloned(x) is .Some(j) { next.push(j) } }
+    }
+    [all[i].clone() for i in 0..all.len() if has[i] && all[i].parents.len() < 2]
+}
+
+/// Whether one's sha and another's, short or whole, are the same one's.
+fn same_commit(a: str, b: str) -> bool { a.len >= 7 && b.len >= 7 && (a.starts_with(b) || b.starts_with(a)) }

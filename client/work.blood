@@ -546,7 +546,11 @@ pub struct AgentShown {
     pub usage: TaskUsage = TaskUsage {}
     /// It's been read to its end once.
     pub read: bool = false
-    file: str = ""
+    pub file: str = ""
+    /// It began to be read, from its start or near its end.
+    pub anew: bool = false
+    /// Where what was read of it begins, when what's before is still to be counted.
+    uncounted: u64 = 0
     next: u64 = 0
     stamp: f64 = 0.0
     first: i64 = 0
@@ -564,6 +568,8 @@ pub struct AgentFiles {
     /// Its `call` is "" while none is.
     pub shown: AgentShown = AgentShown {}
     pub rev: u64 = 0
+    /// Its host sends a transcript's end first, and counts the rest itself (Info's agent_pages).
+    pub pages: bool = false
     /// Its `rev` and the work's as they were last put together.
     taken: u64 = 0
     taken_work: u64 = 0
@@ -590,11 +596,19 @@ pub fn AgentFiles.ask(mut f: AgentFiles, chat: str, task: str, stamp: f64) -> st
         f.asked = "metas"
         return f.request(chat, "", 0)
     }
+    if f.shown.call != "" && f.shown.uncounted > 0 {
+        f.asked = "before"
+        return wire.Subagents { session: chat.clone(), name: .Some(f.shown.file.clone()), before: .Some(f.shown.uncounted.to_i64()) }.write()
+    }
     if f.shown.call == "" || f.shown.stamp == stamp { return "" }
     let call = f.shown.call.clone()
     let file = f.file_of(call, task)
     if file == "" { return "" }
     if file != f.shown.file { f.shown = AgentShown { call, file: file.clone() } }
+    if f.pages && f.shown.next == 0 {
+        f.asked = "end"
+        return wire.Transcript { session: chat.clone(), agent: .Some(file), offset: .Some(-FIRST_PAGE.to_i64()), limit: .Some(FIRST_PAGE.to_i64()) }.write()
+    }
     f.asked = file.clone()
     f.request(chat, file, f.shown.next)
 }
@@ -616,12 +630,23 @@ fn AgentFiles.request(f: AgentFiles, chat: str, file: str, next: u64) -> str {
 pub fn AgentFiles.take(mut f: AgentFiles, body: Option<str>, stamp: f64) {
     let asked = std.mem.replace(mut f.asked, "")
     let .Some(body) = body else {
+        if asked == "before" { f.shown.uncounted = 0; return }
         // Asked again as the files next change.
         f.shown.stamp = stamp
         f.shown.read = true
         return
     }
+    if asked == "end" {
+        // (none is open any more, or another is)
+        if wire.TranscriptReply.read(std.json.Cursor.new(body)).agent == f.shown.file { f.shown.ended(std.json.Cursor.new(body), stamp) }
+        return
+    }
     let r = wire.SubagentsReply.read(std.json.Cursor.new(body))
+    if asked == "before" {
+        for x in r.files { if x.name == f.shown.file { f.shown.before(x.done) } }
+        f.shown.uncounted = 0
+        return
+    }
     let fresh = false
     for x in r.files {
         let (size, next, offset) = (std.num.max<i64>(x.size, 0).to_u64(), std.num.max<i64>(x.next, 0).to_u64(), std.num.max<i64>(x.offset, 0).to_u64())
@@ -649,6 +674,39 @@ pub fn AgentFiles.take(mut f: AgentFiles, body: Option<str>, stamp: f64) {
     if f.shown.file == asked && !more { f.shown.stamp = stamp; f.shown.read = true }
 }
 
+/// Its end, as it's opened: what's before is read as it's scrolled to, and counted by its host.
+fn AgentShown.ended(mut s: AgentShown, c: std.json.Cursor, stamp: f64) {
+    let data = bytes_of(c)
+    let from = size_at(c, "offset")
+    let next = size_at(c, "next")
+    s.talk = Talk { side: true, start: from, cut: from > 0 }
+    s.talk.page(data.view_of())
+    let at: u64 = 0
+    let whole = from == 0
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        if whole { s.count(std.text.from_utf8_lossy(data[at..i])) }
+        whole = true
+        at = i + 1
+    }
+    s.talk.loaded = true
+    s.anew = true
+    s.next = next
+    s.uncounted = s.talk.start
+    s.read = true
+    // (grown while it was read: the rest is asked for at once)
+    if next >= size_at(c, "size") { s.stamp = stamp }
+}
+
+/// What its lines before those come to.
+fn AgentShown.before(mut s: AgentShown, d: wire.SubagentDone) {
+    s.usage.tool_uses += std.num.max<i64>(d.tool_uses ?? 0, 0).to_u64()
+    if s.usage.tokens == 0 { s.usage.tokens = std.num.max<i64>(d.total_tokens ?? 0, 0).to_u64() }
+    if d.first is .Some(ms) { if s.first == 0 || ms < s.first { s.first = ms } }
+    if d.last is .Some(ms) { s.last = std.num.max<i64>(s.last, ms) }
+    s.usage.ms = std.num.max<i64>(s.last - s.first, 0).to_u64()
+}
+
 /// More of its transcript, whole lines. True when it was read on.
 fn AgentShown.read_on(mut s: AgentShown, offset: u64, next: u64, data: [u8]) -> bool {
     if offset == 0 && s.next > 0 {
@@ -657,6 +715,8 @@ fn AgentShown.read_on(mut s: AgentShown, offset: u64, next: u64, data: [u8]) -> 
         s.usage = TaskUsage {}
         s.first = 0
         s.last = 0
+        s.anew = true
+        s.uncounted = 0
     } else if offset != s.next { return false }
     s.next = next
     let at: u64 = 0
@@ -712,7 +772,7 @@ fn Work.told_of(mut w: Work, call: str, agent: str, parent: str, about: str, age
 /// Those its host says are running: one the turn waits for says nothing of itself till it ends, and may have started before what's read of the chat.
 pub fn Work.take_running(mut w: Work, f: AgentFiles, s: wire.Session) {
     if s.state is .Stopped { return }
-    for a in s.running_subagents { if a.id != "" { w.told_of(a.id, a.task, a.parent, a.what, a.kind) } }
+    for a in s.running_subagents { if a.id != "" { w.told_of(a.id, a.task ?? "", a.parent ?? "", a.what ?? "", a.kind ?? "") } }
     // (a host that names them by their own ids only)
     for id in s.running_tasks { if f.metas.get_cloned_str(id) is .Some(m) { if m.call != "" { w.told_of(m.call, id, "", m.about, m.agent_type) } } }
 }

@@ -178,7 +178,7 @@ fn host_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<view
         if !there && !live { about(l, s.kit, mut v, "down", words.hosts.down(name), kit.dim(l), w) }
         if d.known && (live || there) {
             if !live && rows.len() > 0 { about(l, s.kit, mut v, "stops", words.hosts.force_stops(), kit.dim(l), w) }
-            kit.card(l, mut v, "list", w) { mut v => host_rows(l, s.kit, mut v, rows, w - 2.0, list_most(room), at) }
+            kit.card(l, mut v, "list", w) { mut v => host_rows(s, mut v, rows, w - 2.0, list_most(room), at) }
         }
         v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v => {
             kit.answer(l, s.kit, mut v, "cancel", if there { words.common.cancel() } else { words.common.close() }, .Plain, each, to(at, .Shut))
@@ -190,29 +190,31 @@ fn host_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<view
     }
 }
 
-fn host_rows(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, rows: Vec<client.Holding>, w: f32, most: f32, at: views.At) {
+fn host_rows(s: views.Model, mut v: ui.View<views.Msg>, rows: Vec<client.Holding>, w: f32, most: f32, at: views.At) {
+    let l = s.look
     v.scroll("rows", ui.Box { w: .Fixed(w), h: .Hug, max_h: most }) { mut v => {
         if rows.len() == 0 {
             v.row("nothing", ui.Box { w: .Fixed(w), h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => kit.text(l, mut v, "words", words.hosts.restart_nothing(), kit.TEXT, kit.dim(l)) }
         }
         for i in 0..rows.len() {
             if i > 0 { kit.card_rule(l, mut v, "rule${i}") }
-            holding_row(l, k, mut v, i, rows[i], w, at)
+            holding_row(s, mut v, i, rows[i], w, at)
         }
     } }
 }
 
-fn holding_row(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, i: u64, x: client.Holding, w: f32, at: views.At) {
+fn holding_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, x: client.Holding, w: f32, at: views.At) {
+    let l = s.look
     let see = words.hosts.see_thread()
     let side = if x.chat != "" { std.f32.ceil(l.wide(see, kit.TEXT)) + 20.0 } else { 0.0 }
     v.row_at("row", i, ui.Box { w: .Fixed(w), h: .Fixed(kit.ROW), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => {
-        if x.bot { kit.face(l, k, mut v, "face", x.title, 20.0) } else {
+        if x.bot { kit.face(l, s.kit, mut v, "face", x.title, 20.0, views.sidebar.photo_by(s, x.host, x.chat)) } else {
             let icon = if x.waiting { look.Icon.named("baude-waiting-symbolic") } else { match x.kind { .Task => look.Icon.named("media-playback-start-symbolic"), .Agent => look.Icon.named("emblem-system-symbolic"), .Terminal => look.Icon.named("input-keyboard-symbolic"), _ => look.Icon.named("utilities-terminal-symbolic") } }
             kit.icon(l, mut v, "icon", icon, 16.0, if x.waiting { l.c.warning_color } else { kit.ink(l) })
         }
         let room = w - 24.0 - (if x.bot { 20.0 } else { 16.0 }) - 12.0 - (if side > 0.0 { side + 12.0 } else { 0.0 })
         let title = kit.cut(l, mut v, x.title, kit.TEXT, room)
         v.row("title", ui.Box { w: .Fixed(room), h: .Hug }) { mut v => kit.text(l, mut v, "words", title, kit.TEXT, kit.ink(l)) }
-        if side > 0.0 { kit.button(l, k, mut v, "see", kit.Button { label: see, small: true, w: side }, to(at, .See { host: x.host.clone(), id: x.chat.clone() })) }
+        if side > 0.0 { kit.button(l, s.kit, mut v, "see", kit.Button { label: see, small: true, w: side }, to(at, .See { host: x.host.clone(), id: x.chat.clone() })) }
     } }
 }

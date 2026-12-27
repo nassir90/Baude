@@ -802,6 +802,7 @@ def fills_as_its_held(p):
     p.grab(b)
     p.rest(0.45)
     get = p.pixels() if not isinstance(p, Web) else None      # (a page's picture takes longer than the hold: there the marks drawn say it)
+    if get: p.shot(f"review-hold-{p.name}.png")
     p.until(lambda f: not f.find("Accept", inside=panel), "all accepted", 3)
     took = time.time() - began
     p.drop()

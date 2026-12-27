@@ -1,7 +1,7 @@
 /// `baude-daemon`: the host served (only by the word `serve`), and what's asked of one from a terminal.
 namespace daemon
 
-const USAGE: str = "Usage: baude-daemon serve|socket|connect|quit|install|uninstall|list|models|stop|archive|unarchive|delete|link|unlink|activate|deactivate|mesh|oneshot|--version [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N] [--mesh]\n  A --state other than this user's own runs in no mesh (--mesh links it), on a socket in that folder unless --socket says one."
+const USAGE: str = "Usage: baude-daemon serve|socket|connect|quit|suite|install|uninstall|list|models|stop|archive|unarchive|delete|link|unlink|activate|deactivate|mesh|oneshot|--version [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N] [--mesh]\n  A --state other than this user's own runs in no mesh (--mesh links it), on a socket in that folder unless --socket says one."
 
 /// What the arguments ask for.
 pub enum Asked { Serve { options: Options, given: Given }, Print { text: str }, Wrong { why: str }, Connect { auto_update: bool, given: Given }, Relay { socket: str, run: str, name: str, token: str }, Fix { key: str, reply: Option<str> }, MenuBar { picture: str }, Peer { answers: bool }, Command { command: str, args: Vec<str> } }
@@ -35,7 +35,7 @@ pub fn asked(args: Vec<str>, state: str, run: str, given: Given) -> Asked {
             for i in 1..args.len() { if args[i].starts_with("--reply=") { reply = .Some(args[i][8..args[i].len].clone()) } else if key == "" && !args[i].starts_with("--") { key = args[i].clone() } }
             return if key == "" { .Wrong { why: "Usage: baude-daemon fix KEY [--reply=TEXT]" } } else { .Fix { key, reply } }
         }
-        "quit" | "install" | "uninstall" | "oneshot" => return .Command { command: args[0].clone(), args: args.view_of()[1..args.len()].to_vec() }
+        "suite" | "quit" | "install" | "uninstall" | "oneshot" => return .Command { command: args[0].clone(), args: args.view_of()[1..args.len()].to_vec() }
         other => if COMMANDS.any(|x| x == other) { return .Command { command: other.clone(), args: args.view_of()[1..args.len()].to_vec() } } else { return .Wrong { why: "$other isn't a word it knows\n$USAGE" } }
     }
     let socket = false
@@ -148,6 +148,7 @@ fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk, daemon.p
 
 /// A word for a terminal, on this machine's host unless it's told another's.
 fn done_here(command: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    if command == "suite" { suite(args)?; return }
     if command == "install" { print(install(args, own_exe())?); return }
     if command == "uninstall" { if args.len() > 0 { fail CliError { why: "unrecognized argument: ${args[0]}" } }; print(uninstall()?); return }
     if command != "quit" { commanded(command, args, host_here()?)?; return }

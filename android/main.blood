@@ -53,6 +53,15 @@ struct App {
     bots_new: bool = false
     /// What's to be done later (`act`): when, on `Model.step_ms`'s clock.
     later: Vec<(u64, views.Msg)> = []
+    /// What moves by itself in what the window shows (the working dots, a caret, the dots under a working chat's box): a frame
+    /// that paints changes it there, and the window isn't made again for it.
+    beats: views.Beats = views.Beats {}
+    /// A tick's steps so far drew something: it's put together once, after the last of them (`together`).
+    drew: bool = false
+    /// The clock of frames as the time of day was last heard (`Model.now`): by it Java's told when what moves is due.
+    heard_ns: u64 = 0
+    /// The `Beats.due` Java was last asked to say the time for: asked once, so nothing goes round while no frame is drawn.
+    beat_asked: u64 = 0
 }
 
 /// The ruler's file, to and from Java: measuring everything takes a while, so it's done once.
@@ -83,6 +92,11 @@ const EV_AHEAD: u32 = 267
 const REQ_AHEAD: u32 = 64
 /// How long what's asked for while something's scrolled may wait for room after a frame, before it's made in one: nanoseconds.
 const PUT_OFF: u64 = 250000000
+/// And how long news alone may, while a finger or a glide still moves it: it waits for that to rest, since making it takes
+/// longer than the room after a frame, and nothing that's scrolled into sight is missing for it.
+const NEWS_OFF: u64 = 1000000000
+/// How long after a finger's last move a frame without one is still one of its scroll: milliseconds (as `views.sidebar.rolling`).
+const ROLLS_MS: u64 = 160
 
 extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
 extern service Chance { fn draw() -> u32 = "arc4random"; }
@@ -111,6 +125,7 @@ pub fn open(snapshot: [u8]) -> u64 needs { Chance } {
     model.app.meta.reads_asks = true
     model.look.touch = true
     model.look.native = true
+    model.look.beats = true
     // (its shell plays films and GIFs: Films.java)
     model.kit.pictures.plays = true
     model.kit.pictures.background = true
@@ -461,6 +476,8 @@ priv fn ahead(mut s: App, handle: u64, now_ns: u64) needs { ui.WindowHost } {
         s.surface.step(s.model, handle)
     }
     if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { s.surface.step(s.model, handle) }
+    // (what moves by itself in what was made: due at once, so the frame that shows it has it gone on)
+    s.beats = views.beats_of(s.model, views.FIRST, views.Beats {}, false, mut s.surface.inner.window)
     s.rolled = s.surface.inner.window.eph.scroll_clock
     if since != 0 { s.made_ns += std.perf.now_ns() - since }
 }
@@ -472,6 +489,36 @@ pub fn event(
     let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
     defer { std.hot.box_put<Vec<App>>(handle, move owned) }
     run_event(mut owned[0], handle, kind, mods, a, b, now_ns, reduce_motion, text)
+}
+
+/// What's owed is news alone, and something still travels under a finger or by itself.
+priv fn news_alone(s: App) -> bool { !s.model.ahead && s.model.travelling }
+
+/// News alone waits for what travels to rest, `NEWS_OFF` at most: then it's made in the time after a frame as anything put off
+/// is, and in a frame only if that time hasn't come in `PUT_OFF` more.
+priv fn news_waits(s: App, now_ns: u64) -> bool { news_alone(s) && (s.owed_at == 0 || now_ns < s.owed_at + NEWS_OFF) }
+
+/// One step of a tick's. What it draws isn't put together for the host yet: `together` does that once, for all of them.
+priv fn step(mut s: App, handle: u64) needs { ui.WindowHost } {
+    s.surface.step(s.model, handle)
+    if s.surface.inner.window.slab.ran.any(|p| p is .Paint) { s.drew = true }
+}
+
+/// What a tick's steps drew, put together for the host once, with what moves by itself gone on in it first: the working
+/// dots' ink, a caret, the dots under a working chat's box. (Never what turns: the library keeps that going itself here.)
+priv fn together(mut s: App, now_ns: u64) {
+    if !s.drew { return }
+    s.drew = false
+    s.beats = views.beats_of(s.model, views.FIRST, views.Beats {}, false, mut s.surface.inner.window)
+    if s.beats.any() { s.beats.go(s.model, views.FIRST, mut s.surface.inner.window, now_ns) }
+    s.surface.inner.shell.encode(s.surface.inner.window, .Paint)
+}
+
+/// When what moves by itself is next to go on, as a time of day for Java to say (milliseconds): 0 when nothing does, or it
+/// was asked for already.
+priv fn beat_due(s: App) -> u64 {
+    if !s.beats.any() || s.heard_ns == 0 || s.beats.due == s.beat_asked { return 0 }
+    s.model.now() + if s.beats.due > s.heard_ns { (s.beats.due - s.heard_ns) / 1000000 + 1 } else { 1 }
 }
 
 priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost, Scroll, Marks } {
@@ -491,6 +538,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
     }
     let held = false
+    // (whether what an event from outside brought is to be seen: all of it is, but the time of day alone)
+    let again = true
     while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
     if kind == EV_AHEAD { ahead(mut s, handle, now_ns); return 0 }
     if kind == ui.engine.EV_DOWN { s.travel = kit.page.Travel {}; s.model.pressed_ms = s.model.step_ms; s.down = true }
@@ -511,8 +560,10 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             s.surface.inner.window.invalidate()
         } else if a == 100 && text.len() == 16 {
             s.model.app.stir(std.bytes.load_u64_le(text, 8))
-            s.model.app.tick(std.bytes.load_u64_le(text, 0))
-            let _ = s.model.woken()
+            s.heard_ns = now_ns
+            again = s.model.clocked(std.bytes.load_u64_le(text, 0))
+            // (what moves by itself goes on by this clock: in a frame that paints)
+            if !again && s.beats.any() { s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
         } else if a == RULER {
             if !s.faced { s.ruled = text[4..text.len()].to_vec() }
         } else if a == CODE {
@@ -536,8 +587,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             let _ = views.told(mut s.model, a.to_u32(), std.bytes.load_u32_le(text, 0), text[4..text.len()])
         }
         if s.model.inside() {
-            if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; if id != "" { s.model.open_from(views.FIRST, area, host, id) } }
-            if s.given.clone() is .Some(g) { s.given = .None; s.sharing = true; s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) }
+            if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; again = true; if id != "" { s.model.open_from(views.FIRST, area, host, id) } }
+            if s.given.clone() is .Some(g) { s.given = .None; s.sharing = true; again = true; s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) }
             if s.bots_at != s.model.app.listings || s.bot_photos != s.model.areas.sidebar.photo_revision {
                 s.bot_photos = s.model.areas.sidebar.photo_revision
                 s.bots_at = s.model.app.listings
@@ -548,7 +599,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         s.model.tell_outside()
         // (the settings come after the build's said, and say where a newer one is looked for)
         views.dialogs.updates_seen(mut s.model)
-        s.surface.inner.window.invalidate()
+        if again { s.surface.inner.window.invalidate() }
     } else if kind == ui.android.EV_TEXT_SCALE {
         // (Android's Font size, in thousandths: all text here goes with it)
         s.model.system_text = std.num.clamp<f32>(a.to_f32() / 1000.0, 0.5, 2.0)
@@ -612,7 +663,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     }
     if s.typing is .None { follow_focus(mut s) }
     if kind == ui.engine.EV_TICK {
-        if a == 1 { s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
+        // (the edge is pulled, or what moves by itself is due: a frame that paints)
+        if a == 1 || s.beats.now(now_ns) { s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint) }
         // Apply pending chat travel to the known viewport before drawing, as on desktop.
         let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
         let cpu = if started != 0 { let _ = Marks.clear(); Marks.cpu() } else { 0u64 }
@@ -640,7 +692,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if started != 0 { upload += std.perf.now_ns() - since }
         }
         // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), or for a frame once it has waited `PUT_OFF`.
-        if !must && !s.surface.inner.window.staged && waiting && scrolled && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF) {
+        // (a frame between two moves of a slow finger is one of its scroll too)
+        let rolls = scrolled || (s.model.travelling && s.model.travelled_at + ROLLS_MS > s.model.step_ms)
+        if !must && !s.surface.inner.window.staged && waiting && rolls && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF + (if news_alone(s) { NEWS_OFF } else { 0 })) {
             s.surface.inner.window.pending = .Paint
             s.owed = true
             s.put_off += 1
@@ -656,7 +710,10 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         let passes = 1u32
         let before_step = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let made = if s.surface.inner.window.pending is .Rebuild { .. } { 1u32 } else { 0u32 }
-        s.surface.step(s.model, handle)
+        // (the steps of one tick draw one frame between them)
+        let apart = s.surface.inner.shell.swap_defer_encode(true)
+        s.drew = false
+        step(mut s, handle)
         let stepped = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let scale = density(handle)
         // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
@@ -670,10 +727,12 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             let _ = views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns)
             passes += 1
             made += 1
-            s.surface.step(s.model, handle)
+            step(mut s, handle)
         }
         // (what the last look moved of a page without anything to make again is shown in this frame too)
-        if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { passes += 1; s.surface.step(s.model, handle) }
+        if views.slide(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns) { passes += 1; step(mut s, handle) }
+        let _ = s.surface.inner.shell.swap_defer_encode(apart)
+        together(mut s, now_ns)
         if s.early != "" {
             // (a press opens its list a moment after it, and quick typing is there first)
             if std.perf.now_ns() - s.early_at > EARLY { s.early = "" }
@@ -710,7 +769,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     let flags = s.surface.requests(if s.editing { 65536 } else { 0 }, false)
     if s.bench.profile != "" && s.bench.ready != 0 { flags = flags | 1 }
     // (and a frame after it, which shows what was made if nothing else does)
-    if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | REQ_AHEAD | 1 }
+    // (news that waits for what's scrolled to rest is looked at again each frame, and made in none)
+    if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | 1 | (if news_waits(s, now_ns) { 0u32 } else { REQ_AHEAD }) }
     if held { flags = flags | REQ_HELD }
     if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model) || s.model.areas.memory.docs.holding()) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }
@@ -826,9 +886,12 @@ priv fn write_app_out(mut s: App, mut out: [u8]) -> u64 {
     if size > 0 { return size }
     // Nothing more; but it may want the time sooner than the next half second.
     let at = s.model.next_wake()
+    let beat = beat_due(s)
+    if beat != 0 && (at == 0 || beat < at) { at = beat }
     if at == 0 || at >= s.model.now() + 500 || at == s.wakes { return 0 }
     if n < 13 { return 13 }
     s.wakes = at
+    s.beat_asked = s.beats.due
     out[0] = WAKE
     std.bytes.store_u32_le_slice(mut out, 1, 0)
     std.bytes.store_u64_le_slice(mut out, 5, at)

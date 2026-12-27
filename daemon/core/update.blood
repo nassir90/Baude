@@ -86,6 +86,13 @@ fn every(h: daemon.Host, name: str, ms: u64) -> u64 { if daemon.parse_int(h.env(
 /// Whether this program is the installed one, and how the update that put it there goes. True when the one before was put back: it's to
 /// be started instead.
 fn updates_start(mut h: daemon.Host) -> bool needs { daemon.Starting } {
+    let suite = daemon.join(h.home, ".local/share/baude-blood/host-blood")
+    let entry = daemon.join(suite, "current/bin/baude-daemon")
+    if h.exe != "" && daemon.real(h.exe) == daemon.real(entry) {
+        h.core.updates.dir = suite.clone()
+        h.exe = entry.clone()
+        return false
+    }
     let data = h.env("XDG_DATA_HOME")
     let dir = installed_folder(if data == "" { daemon.join(h.home, ".local/share") } else { data })
     let to = daemon.join(dir, "baude-daemon")
@@ -331,6 +338,13 @@ fn built(a: FeedLook) -> str needs { daemon.Away } fails { std.sys.IoError } {
 /// What's installed says where to look: a feed, or else the checkout it's from.
 fn look_there(asked: FeedLook) -> FeedLooked needs { daemon.Away } {
     let a = asked.clone()
+    if a.dir.ends_with("/baude-blood/host-blood") {
+        let path = daemon.join(a.dir, "current/bin/baude-daemon")
+        let got = try { daemon.run(daemon.Run { argv: [path.clone(), "suite", "update", "host"], seconds: 610 })? } catch { _ => return FeedLooked { what: .NotNow, fed: true } }
+        if got.code != 0 { return FeedLooked { what: .NotNow, fed: true, log: got.said() } }
+        if daemon.real(path) == daemon.real(daemon.own_exe()) { return FeedLooked { fed: true } }
+        return FeedLooked { what: .Ready, fed: true, name: daemon.trimmed(got.text()).to_owned() }
+    }
     let i = if a.dir == "" { Installed {} } else { read_installed(a.dir) }
     a.code = i.code
     if i.url == "" && a.root != "" { return look_for(a) }

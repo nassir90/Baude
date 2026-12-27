@@ -161,7 +161,7 @@ fn subscribe(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { dae
     // (what changed is this one's now, and still to be told to the others)
     if (h.dirty || h.core.info == "") && take_listing(mut h) { h.core.untold = true }
     if h.core.info == "" { set_info(mut h) }
-    h.conns[i].queue.push_back(.Whole { req: who.req.clone() })
+    h.conns[i].queue.push_back(.Whole { req: who.req.clone(), parts: h.conns[i].changes && flag(m, "parts") })
 }
 
 /// Of all that anybody's listing of it is made from.
@@ -237,7 +237,7 @@ pub fn info_for(h: daemon.Host, conn: u64, fields: Vec<(str, str)>) -> str {
     }
     object(out)
 }
-const OPEN_INFO: [str; 10] = ["id", "name", "host", "operator", "version", "traces", "lists_changes", "takes_once", "takes_files", "takes_originals"]
+const OPEN_INFO: [str; 11] = ["id", "name", "host", "operator", "version", "traces", "lists_changes", "takes_once", "takes_files", "takes_originals", "agent_pages"]
 
 /// (route.blood asks every part, this one too: its own are put first by info_fields)
 pub fn info(h: daemon.Host) -> Vec<(str, str)> { [] }
@@ -248,7 +248,7 @@ fn own_info(h: daemon.Host) -> Vec<(str, str)> {
     groups.sort()
     [("operator", if h.core.access.owner == "" { "null" } else { wire.quoted(h.core.access.owner) }),
      ("groups", daemon.quoted_all(groups)), ("version", "${daemon.constants.VERSION}"),
-     ("traces", "true"), ("lists_changes", "true"), ("takes_once", "true"), ("takes_files", "true"), ("takes_originals", "true"), ("host", wire.quoted(h.host)),
+     ("traces", "true"), ("lists_changes", "true"), ("takes_once", "true"), ("takes_files", "true"), ("takes_originals", "true"), ("agent_pages", "true"), ("host", wire.quoted(h.host)),
      ("home", wire.quoted(h.home)), ("pid", "${h.pid}"), ("checkout", if h.checkout == "" { "null" } else { wire.quoted(h.checkout) }),
      ("init", if h.core.identity.get_view("init") is .Some(v) { v.encode() } else { "null" }),
      ("commit", if h.commit == "" { "null" } else { wire.quoted(h.commit) }), ("made", if h.made == 0 { "null" } else { "${h.made}" }), ("behind", behind(h, h.commit)),
@@ -304,22 +304,43 @@ fn own_part(h: daemon.Host, i: u64, l: daemon.Listed) -> Option<str> {
     .Some(",\"seen\":$seen,\"can\":\"${can.name()}\"}")
 }
 
-/// A subscribe's answer: all there is.
-pub fn whole(mut h: daemon.Host, i: u64, req: str) -> str {
+/// How many chats a part of a listing has: about as much as goes on a mesh link at a time.
+const PART: u64 = 32
+
+/// A subscribe's answer: all there is. `parts`: the newest chats, with its request's number and what this host is; the rest
+/// are put next in its queue, 32 at a time (`more`).
+pub fn whole(mut h: daemon.Host, i: u64, req: str, parts: bool) -> str {
     let told = Map.new<str, u64>()
-    let o = "{\"req\":$req,\"op\":\"sessions\",\"sessions\":["
+    let o = if parts { "" } else { "{\"req\":$req,\"op\":\"sessions\",\"sessions\":[" } // (untyped: pass through already encoded session rows)
     let any = false
+    let (first, rest): (str, Vec<str>) = ("", [])
+    let n: u64 = 0
     for at in 0..h.core.listing.len() {
         let .Some(own) = own_of(h, i, h.core.listing[at]) else { continue }
+        if parts && n > 0 && n % PART == 0 {
+            if n == PART { first = move o } else { rest.push(move o) }
+            o = ""
+            any = false
+        }
+        n += 1
         if any { o.push(",") }
         any = true
         chat_line(mut o, h.core.listing[at].line, own)
         told.insert(h.core.listing[at].id.clone(), mixed(h.core.hashes[at], own))
     }
-    o.push("],\"server\":")
     let info = info_for(h, h.conns[i].id, h.core.info_fields)
-    o.push(info)
-    o.push("}")
+    if parts {
+        if n <= PART { first = move o } else { rest.push(move o) }
+        o = "{\"req\":$req,\"op\":\"sessions\",\"more\":${rest.len() > 0},\"changed\":[$first],\"server\":$info}" // (untyped: pass through already encoded session rows)
+        for k in 0..rest.len() {
+            let p = rest.len() - 1 - k
+            h.conns[i].queue.push_front(.Text { line: "{\"op\":\"sessions\",\"more\":${k > 0},\"changed\":[${rest[p]}]}" }) // (untyped: pass through already encoded session rows)
+        }
+    } else {
+        o.push("],\"server\":")
+        o.push(info)
+        o.push("}")
+    }
     h.conns[i].said = 0
     h.conns[i].told_info = hash(info)
     if h.conns[i].changes { h.conns[i].told = .Some(move told) }
@@ -330,7 +351,7 @@ pub fn whole(mut h: daemon.Host, i: u64, req: str) -> str {
 /// nothing new.
 pub fn listing(mut h: daemon.Host, i: u64) -> str {
     if !h.conns[i].changes {
-        let line = whole(mut h, i, "")
+        let line = whole(mut h, i, "", false)
         let bare = "{${line["{\"req\":,".len..line.len]}"
         let now = hash(bare)
         return if now == h.conns[i].said { "" } else { h.conns[i].said = now; bare }

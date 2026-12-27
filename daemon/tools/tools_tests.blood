@@ -14,6 +14,7 @@ const NOTE: str = "[Image: original 1900x2269, displayed at 1758x2100. Multiply 
 test "claude code's own rows and image notes are never read as said" {
     assert rec("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"$NOTE\"}}").is_none()
     assert rec("{\"type\":\"user\",\"turnCompanion\":true,\"message\":{\"content\":\"x\"}}").is_none()
+    assert rec("{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"content\":\"x\"}}").is_none()
     rec_is("{\"type\":\"user\",\"message\":{\"content\":\"$NOTE\\n$NOTE\"}}", "user", "", false)
     rec_is("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"},{\"type\":\"text\",\"text\":\"$NOTE\"}]}}", "user", "", true)
     rec_is("{\"type\":\"user\",\"message\":{\"content\":\"Can I stop getting stuff like this: $NOTE\"}}", "user", "Can I stop getting stuff like this: $NOTE", false)

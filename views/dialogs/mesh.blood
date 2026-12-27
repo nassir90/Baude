@@ -57,8 +57,7 @@ fn machine(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: u64, m: c
         kit.heading(l, mut v, "head", m.name, w) { mut v => {
             if !under { does(s, at, mut v, m) }
             if m.key != "" && !m.mine {
-                kit.button(l, s.kit, mut v, "rename", kit.Button { icon: .DocumentEdit, kind: .Flat, small: true, tip: words.mesh_versions.rename_heading(m.name) }, to(at, .RenameHost(m.key.clone())))
-                kit.button(l, s.kit, mut v, "remove", kit.Button { icon: .UserTrash, kind: .Flat, small: true, tip: words.mesh_versions.remove_heading(m.name) }, to(at, .AskRemove(m.key.clone())))
+                kit.menu_button(l, s.kit, mut v, "more", kit.Button { icon: .ViewMore, kind: .Flat, small: true, tip: words.inbox.more() }, views.menu(at, .Dialogs, "host", m.key))
             }
         } }
         if under { v.row("does", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v => does(s, at, mut v, m) } }

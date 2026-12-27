@@ -522,6 +522,7 @@ test "through a server, a phone keeps the list of chats and shows it with no net
     a.line("hosts", "{\"op\":\"server_hosts\",\"hosts\":[{\"id\":\"x\",\"name\":\"desk\",\"online\":true,\"seen\":5}]}")
     a.hosts[0].info.id = "x"
     a.hosts[0].sessions = [wire.Session { id: "s1", title: "Wind the clock" }]
+    a.hosts[0].listed = true
     let text = a.hosts_kept()
     assert text.contains("Wind the clock")
     let page = client.App.new(7, true)

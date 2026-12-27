@@ -86,10 +86,18 @@ pub fn start_again(exe: str, args: Vec<str>) needs { std.sys.Env, std.sys.Stdio,
     std.sys.Stdio.eprintln("baude-headless: couldn't start again: ${why(OnDisk.become(all.view_of(), env.view_of()))}")
 }
 
+/// What the image this one replaced had started: nobody else takes their ends, and each would stay in the process table.
+fn inherited() -> Vec<i32> needs { Native } {
+    let into = Vec.filled<u8>(16_384, 0)
+    let n = Native.inherited(mut into.view_of_mut())
+    [p.to_i32() for p in [parse_int(w) ?? 0 for w in words_of(std.text.from_utf8_lossy(into.view_of()[0..n.to_u64()]))] if p > 0]
+}
+
 /// Runs the host till it's told to end: whether it's to be started again.
 pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk } fails { Unservable } {
     let host = hostname()
     let h = Host { host, exe: exe.clone(), args: args.clone(), dir: real(options.state), home: home(), pid: Native.pid().to_i64(), options: move options }
+    h.orphans = inherited()
     lock_of(h.dir, h.host)?
     let socket = h.options.socket.clone()
     hold_socket(socket)?

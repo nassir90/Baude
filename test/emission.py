@@ -482,7 +482,7 @@ def edits(root, site):
         *press(40), *key("a"), *key("x"), *key("z"), *script(101, "return 'its own ' + own + ' [' + a.value + ']'", "its own 1 []")])
     run("⌘Z takes back what was done in its own tab, never in another", [
         *go("/lamps"), "show /lamps", "rest 1000", *boxes(101), *press(40), *key("a"), *key("x"), *both(101, "", ""),
-        "key cmd+t", "rest 700", "type " + at + "/far", "key enter", "show /far", "rest 1000", *boxes(102), *press(40), *key("z"), *both(102, "lamp oil", ""), *both(101, "", "")])
+        "key cmd+t", "rest 700", "type " + at + "/far", "key enter", "show /far", "rest 1000", *boxes(102), *press(40), *key("z"), *both(102, "lamp oil", ""), *both(101, "", ""), *shot("undo-tab")])
 
 
 def quick(root, site):

@@ -1,0 +1,45 @@
+/// A subscriber on another machine is told of its chats in parts, the newest first.
+namespace core_tests
+
+/// A host with `n` chats, c1 the oldest, and what one that asks for them in parts is told.
+fn in_parts(n: u64) -> Vec<wire.Sessions> needs { daemon.Away } fails { std.sys.IoError } {
+    let lines: Vec<wire.Sessions> = []
+    let at = std.r#test.TempDir.new()?
+    defer at.close_quiet()
+    let dir = "${at.path()}"
+    for i in 1..n + 1 { daemon.keep("$dir/sessions/c$i.json", "{\"id\":\"c$i\",\"cwd\":\"/w\",\"created\":$i.0,\"title\":\"Chat $i\"}") }
+    let h = daemon.Host.blank()
+    h.dir = dir.clone()
+    h.id = "1a000000-0000-4000-8000-000000000001"
+    h.now = 1000.0
+    h.mono = 1000
+    daemon.start(mut h)
+    h.write_now()
+    h.conns.push(daemon.Conn { id: 1 })
+    assert daemon.heard(mut h, 1, "{\"op\":\"subscribe\",\"req\":4,\"archived\":true,\"changes\":true,\"parts\":true}")
+    while daemon.next_line(mut h, 0) is .Some(line) {
+        let c = std.json.Cursor.new(line)
+        if daemon.text_at(c, "op") != "sessions" { continue }
+        assert daemon.node_at(c, "more") is .Some(_) && daemon.node_at(c, "sessions") is .None
+        assert (daemon.node_at(c, "server") is .Some(_)) == lines.is_empty()
+        lines.push(wire.Sessions.read(c))
+    }
+    lines
+}
+
+test "its chats come 32 at a time, the newest first, and the last part says it's the last" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        for x in [(0u64, 1u64), (1, 1), (32, 1), (33, 2), (96, 3)] {
+            let got = in_parts(x.0)?
+            assert got.len() == x.1
+            let ids: Vec<str> = []
+            for k in 0..got.len() {
+                assert got[k].more == (k + 1 < got.len())
+                assert (got[k].req == .Some(4)) == (k == 0)
+                for s in got[k].changed { ids.push(s.id.clone()) }
+            }
+            assert ids.len() == x.0
+            for k in 0..ids.len() { assert ids[k] == "c${x.0 - k}" }
+        }
+    }
+}

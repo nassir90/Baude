@@ -147,6 +147,28 @@ test "a compaction is one mark with its summary under it" {
     assert t.marks[0].line() == "Conversation compacted automatically · 167k tokens of context → 18k · 41s"
 }
 
+test "a summary streamed as blocks, as Claude does one mid-turn, is the mark's own and not a message; a skill's text is neither" {
+    let mark = "{'type':'system','subtype':'compact_boundary','uuid':'b1','compact_metadata':{'trigger':'auto'}}"
+    let said = "'message':{'role':'user','content':[{'type':'text','text':'This session is being continued from a previous conversation.\\n<system-reminder>\\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\\n</system-reminder>\\nSummary: did things'}]}}"
+    let live = "{'type':'user','uuid':'s1','isSynthetic':true,$said"
+    let begun = "{'type':'system','subtype':'status','status':'compacting','uuid':'s0'}"
+    let ended = "{'type':'system','subtype':'status','status':null,'compact_result':'success','uuid':'s2'}"
+    let streamed: Vec<str> = [begun.clone(), ended.clone(), mark.clone(), live.clone()]
+    let read: Vec<str> = [mark.clone(), "{'type':'user','uuid':'s1','isCompactSummary':true,$said"]
+    for rows in [streamed, read] {
+        let t = talk(rows, true)
+        assert sorts(t) == "Compaction" && t.marks[0].tools.len() == 2 && t.marks[0].summary.ends_with("Summary: did things")
+    }
+    // (joined after the mark: alone, still no message)
+    assert sorts(talk([live.clone()], true)) == "Compaction"
+    // (worded another way, it's still what comes after the mark)
+    let other = talk([mark.clone(), "{'type':'user','uuid':'s1','isSynthetic':true,'message':{'content':[{'type':'text','text':'Worded'},{'type':'text','text':'anew'}]}}"], true)
+    assert sorts(other) == "Compaction" && other.marks[0].summary == "Worded\nanew"
+    let skill = "{'type':'user','uuid':'k1','isSynthetic':true,'message':{'content':[{'type':'text','text':'How to paint'}]}}"
+    let after = talk([mark.clone(), live.clone(), skill.clone()], true)
+    assert after.marks.len() == 1 && !after.marks[0].summary.contains("paint")
+}
+
 test "Claude Code's own events, errors and warnings are quiet lines" {
     let t = talk([
         "{'type':'assistant','uuid':'a','cwd':'/p/','message':{'content':[{'type':'text','text':'x'}]}}"

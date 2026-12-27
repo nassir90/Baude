@@ -37,8 +37,10 @@ pub struct Notebook {
     pub told: str = ""
     /// Its pages' texts, as last read.
     pub pages: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
-    /// The host that keeps it, "" if none's known.
+    /// The host that keeps it, "" if none's known, and what it's called. One that can't be reached keeps it still, till it says
+    /// itself that it doesn't: `pages` are the last copy of them, kept over restarts too (shared-copy.json).
     pub keeper: str = ""
+    pub name: str = ""
     reads: u64 = 0
     misses: u64 = 0
     /// Every member answered and none has pages: this host's may start it.
@@ -232,7 +234,9 @@ fn shared_own(mut h: daemon.Host, move pages: std.BTreeMap<str, str>) needs { da
     if mine || (h.bots.shared.keeper == h.id && h.bots.shared.reads % SHARED_LOOK != 0) { let me = h.id.clone(); return keep_shared(mut h, move pages, me) }
     let near: Vec<str> = []
     for m in h.mesh.m.nearest() { if m != h.id && trusted(h, m) { near.push(m.clone()) } }
-    h.bots.shared.sure = near.len() > 0 || h.mesh.m.outs.len() == 0
+    // (the one that kept it not among them: that the others have none says nothing of it)
+    let kept = h.bots.shared.keeper.clone()
+    h.bots.shared.sure = (near.len() > 0 || h.mesh.m.outs.len() == 0) && (kept == "" || kept == h.id || near.contains(kept))
     h.bots.shared.next = move near
     look_shared(mut h)
 }
@@ -260,14 +264,14 @@ fn shared_told(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.H
     match move ev {
         .Line(text) => h.bots.shared.said.push(text.clone()),
         .Failed(_) => match step {
-            .List => { h.bots.shared.keeper = ""; find_shared(mut h) }
+            .List => find_shared(mut h)
             .Look => { h.bots.shared.sure = false; look_shared(mut h) }
             _ => shared_soon(mut h)
         }
         .Closed => match step {
             .List => {
                 let c = daemon.cursor(h.bots.shared.said[0])
-                if daemon.text_at(c, "op") == "error" { h.bots.shared.keeper = ""; return find_shared(mut h) }
+                if daemon.text_at(c, "op") == "error" { return find_shared(mut h) } // (untyped: only the operation of a page reply)
                 texts_of_shared(mut h, listed_pages(c))
             }
             .Look => {
@@ -325,13 +329,107 @@ fn keep_shared(mut h: daemon.Host, move pages: std.BTreeMap<str, str>, at: str) 
     h.bots.shared.misses = 0
     if at != "" { h.bots.shared.none_anywhere = false }
     h.bots.shared.told = shared_said([e.0.clone() for e in pages.entries_cloned()])
+    let name = if at == "" || at == h.id { "" } else { daemon.mesh.name_of(h, at) }
+    let copy: Option<str> = .None
+    if at != "" && at != h.id && (h.bots.shared.keeper != at || h.bots.shared.name != name || !same_pages(h.bots.shared.pages, pages) || h.bots.shared.reads <= 1) { copy = .Some(copy_line(at, name, pages)) }
+    if at == "" || at == h.id { copy = .Some("") }
     h.bots.shared.keeper = at.clone()
+    h.bots.shared.name = move name
     h.bots.shared.step = .Write
     let home = h.env("HOME")
     let codex = h.env("CODEX_HOME")
     let folders: Vec<str> = ["${home}/.claude/skills", if codex == "" { "${home}/.codex/skills" } else { "${codex}/skills" }]
-    let _ = h.job("shared", .Bots { work: .Skills { skills: skills_of(pages), folders, manifest: "${h.dir}/shared-skills.json" } })
+    let _ = h.job("shared", .Bots { work: .Skills { skills: skills_of(pages), folders, manifest: "${h.dir}/shared-skills.json", copy_at: copy_path(h), copy } })
     h.bots.shared.pages = move pages
+}
+
+// ---- the last copy of what another host keeps
+
+fn copy_path(h: daemon.Host) -> str { "${h.dir}/shared-copy.json" }
+
+fn same_pages(a: std.BTreeMap<str, str>, b: std.BTreeMap<str, str>) -> bool { a.len() == b.len() && a.entries_cloned() == b.entries_cloned() }
+
+/// As the Rust host writes it.
+fn copy_line(at: str, name: str, pages: std.BTreeMap<str, str>) -> str {
+    let all: Vec<str> = ["${daemon.quoted(e.0)}:${daemon.quoted(e.1)}" for e in pages.entries_cloned()]
+    let f = daemon.Fields.new()
+    f.raw("pages", "{${std.text.join(all, ",")}}") // (untyped: Rust shared-copy.json format)
+    f.text("at", at) // (untyped: Rust shared-copy.json format)
+    f.flag("none_anywhere", false) // (untyped: Rust shared-copy.json format)
+    f.text("name", name) // (untyped: Rust shared-copy.json format)
+    f.finish()
+}
+
+/// The copy written, or ("") taken away.
+fn keep_copy(at: str, copy: Option<str>) needs { daemon.Away } {
+    let .Some(text) = copy else { return }
+    if text == "" { try { std.sys.Fs.remove(at)? } catch { _ => {} }; return }
+    try { let _ = daemon.write_whole(at, text, 0o600, true)? } catch { e => std.sys.Stdio.eprintln("shared: couldn't keep the copy in $at: ${daemon.os_text(e, "")}") }
+}
+
+/// As this host starts: what it last had of another's.
+pub fn load_copy(mut h: daemon.Host) needs { daemon.Starting } {
+    let text = try { std.sys.Fs.read_text(copy_path(h))? } catch { _ => return }
+    if !daemon.is_json(text) { return }
+    let c = daemon.cursor(text)
+    let at = daemon.text_at(c, "at") // (untyped: Rust shared-copy.json format)
+    if at == "" || at == h.id { return }
+    let pages = std.BTreeMap.new<str, str>()
+    if daemon.node_at(c, "pages") is .Some(of) {
+        let it = of
+        loop {
+            let f: Option<std.json.Field> = try { it.next_field()? } catch { _ => .None }
+            let .Some(f) = f else { break }
+            pages.insert(try { f.key_str()? } catch { _ => "" }, wire.str_of(f.value))
+        }
+    }
+    h.bots.shared.told = shared_said([e.0.clone() for e in pages.entries_cloned()])
+    h.bots.shared.keeper = at
+    h.bots.shared.name = daemon.text_at(c, "name") // (untyped: Rust shared-copy.json format)
+    h.bots.shared.pages = move pages
+}
+
+/// This host has only a copy of the Shared docs: whose, by name. .None where it keeps them, or nobody does.
+pub fn copy_of(h: daemon.Host) -> Option<str> {
+    if h.bots.shared.keeper == "" || h.bots.shared.keeper == h.id { return .None }
+    if !has_pages([e.0.clone() for e in h.bots.shared.pages.entries_cloned()], h.bots.shared.pages.get_cloned(HOME_PAGE) ?? "") { return .None }
+    .Some(h.bots.shared.name.clone())
+}
+
+/// A page or the tree of the copy, as bot_docs and memory answer from the pages themselves.
+fn from_copy(h: daemon.Host, op: str, action: str, path: str, whose: str) -> std.Result<str, str> {
+    let f = wire.BotDocsReply { session: SHARED.clone(), copy_of: .Some(whose.clone()) }
+    if op == "bot_docs" && action == "list" {
+        let folders: Vec<str> = []
+        for e in h.bots.shared.pages.entries_cloned() {
+            for i in 0..e.0.len { if e.0.byte(i) == '/' { let at = e.0[0..i].clone(); if !folders.contains(at) { folders.push(at) } } }
+        }
+        for p in folders { f.entries.push(wire.BotDocsReplyEntriesItem { path: p.clone(), directory: true }) }
+        for e in h.bots.shared.pages.entries_cloned() { f.entries.push(wire.BotDocsReplyEntriesItem { path: e.0.clone() }) }
+    } else if op == "memory" {
+        let text = h.bots.shared.pages.get_cloned(HOME_PAGE) ?? ""
+        return .Ok(wire.MemoryReply { session: SHARED.clone(), text: .Some(text.clone()), seen: .Some(text.clone()), copy_of: .Some(whose.clone()) }.write())
+    } else {
+        let .Some(text) = h.bots.shared.pages.get_cloned(path) else { return .Err("$path: not found") }
+        f.path = .Some(path.clone())
+        f.text = .Some(text.clone())
+    }
+    .Ok(f.write())
+}
+
+/// What's asked of the Shared docs where this host has only a copy: read from that if asked to (`copy`), and never written
+/// here, where it'd be a second notebook. False: it's for this host's own.
+fn copy_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) -> bool {
+    let .Some(whose) = copy_of(h) else { return false }
+    let c = m.at()
+    let docs = if m.op == "memory" { wire.BotDocs {} } else { wire.BotDocs.read(c) }
+    let mem = if m.op == "memory" { wire.Memory.read(c) } else { wire.Memory {} }
+    let action = docs.action.text()
+    let writes = mem.text is .Some(_) || action == "write" || action == "review"
+    if writes { h.fail(who, words.host_errors.shared_copy(whose)); return true }
+    if !(docs.copy ?? false) && !(mem.copy ?? false) { return false }
+    match from_copy(h, m.op, action, docs.path ?? "", whose) { .Ok(line) => h.reply_line(who, line), .Err(why) => h.fail(who, why) }
+    true
 }
 
 /// It reached too little: read again sooner than its five minutes, twice as long each time in a row.

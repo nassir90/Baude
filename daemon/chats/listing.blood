@@ -49,6 +49,7 @@ pub fn Chat.entry(c: Chat, x: Beside, now: f64) -> str {
     f.raw("written", match m.written { .Some(n) => "${n}", .None => "null" })
     f.num("subagents", c.scan.subagents_time.to_f64())
     f.raw("commands", c.track.commands(c.asked_tools())); f.raw("running_tasks", daemon.quoted_all(c.track.running_tasks()))
+    f.raw("running_subagents", c.track.running_subagents()) // (untyped: forward encoded subagent rows)
     f.opt_num("cut", m.cut)
     f.raw("bot", c.bot_listing()); f.opt_num("rotated", if bot { m.rotated } else { .None })
     f.raw("autofix", x.autofix)

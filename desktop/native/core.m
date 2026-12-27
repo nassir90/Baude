@@ -168,7 +168,9 @@ static void keep(uint32_t window, NSString *key, NSDictionary *d) {
 
 static void kept(uint32_t window, NSString *key, NSDictionary *d) {
     dispatch_async(files(), ^{ @autoreleasepool {
-        NSString *path = own_file(d[@"name"]);
+        // (the commits it was made of aren't its own to keep: they came with it)
+        BOOL made = [d[@"name"] isEqual:@"+commits"];
+        NSString *path = made ? NSProcessInfo.processInfo.environment[@"BAUDE_COMMITS"] ?: came_with(@"commits") : own_file(d[@"name"]);
         if (!path) return refuse(window, key, @"no such name");
         NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
         // (Record's, from when it had one of its own)
@@ -177,7 +179,7 @@ static void kept(uint32_t window, NSString *key, NSDictionary *d) {
             if (!text) text = before(@"settings.json");
             g_settings = [text ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
         }
-        else if (!text && ![NSFileManager.defaultManager fileExistsAtPath:path]) text = before(d[@"name"]);
+        else if (!text && !made && ![NSFileManager.defaultManager fileExistsAtPath:path]) text = before(d[@"name"]);
         answer(window, key, @{ @"text": text ?: @"" });
     } });
 }

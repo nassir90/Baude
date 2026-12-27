@@ -246,6 +246,18 @@ pub fn Model.woken(mut s: Model) -> bool {
     true
 }
 
+/// The time of day, for a shell that hears it apart from its frames: true when what it brought is to be seen (something was
+/// due then, a minute began, the hosts' own time said something), and the windows are to be drawn again. The time alone is
+/// nothing to draw: what moves by itself goes on in what's drawn already (`Beats`).
+pub fn Model.clocked(mut s: Model, ms: u64) -> bool {
+    let minute = s.app.now / 60000
+    s.app.tick(ms)
+    let came = s.app.replies.len() > 0
+    if came { settle(mut s) }
+    if s.woken() { came = true }
+    came || ms / 60000 != minute
+}
+
 /// The first window, for the platforms that have one.
 pub fn draw(s: Model, mut v: ui.View<Msg>) { draw_window(s, FIRST, mut v) }
 

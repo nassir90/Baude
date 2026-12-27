@@ -56,6 +56,9 @@ pub struct Chatting {
     covered: bool = false
     /// Not a chat of its host's: its lines are read by who opened it (a subagent's, from its file). See `side_talk`.
     fed: bool = false
+    /// Which file of whose that is, to read what's before it: `side_file`.
+    of: str = ""
+    file: str = ""
     /// Its host said it was at a turn, last it listed it.
     worked: bool = false
     /// When something was last heard, and the first of that not read to be kept yet, 0 for none.
@@ -84,6 +87,8 @@ pub struct Chatting {
     size: u64 = 0
     /// Where the page asked for starts: before `next` where what's held is held against what its host has.
     asked: u64 = 0
+    /// Joined before its host's list said anything of it, and no page of it has come yet.
+    early: bool = false
     /// What this computer kept of it is being read.
     recalled: bool = false
     /// What it was, last its host had it as its own; `retaken`: it was lost since, and what can be done of that has been.
@@ -141,6 +146,14 @@ pub fn App.side_talk(mut a: App, host: str, name: str) -> u64 {
     a.talks.len() - 1
 }
 
+/// Its lines are those of `file`, a subagent's of the chat `of`: what's before them is asked for there (`read_older`). `anew`: it's
+/// been read from another place since, so what's on its way of that is no use.
+pub fn App.side_file(mut a: App, i: u64, of: str, file: str, anew: bool) {
+    a.talks[i].of = of.clone()
+    a.talks[i].file = file.clone()
+    if anew { a.talks[i].older = false; a.talks[i].span = PAGE }
+}
+
 /// What this computer kept of a chat is asked for, once it's known that the shell keeps things: `recalled` has it.
 fn App.recall(mut a: App, i: u64) {
     if !a.keeps || a.talks[i].talk.loaded || a.talks[i].attached || a.talks[i].recalled { return }
@@ -176,10 +189,12 @@ fn App.recalled(mut a: App, host: str, chat: str, move kept: Option<Mirrored>) {
     if a.talks[i].shown && !a.talks[i].attached { a.join_talk(i) }
 }
 
+fn App.unlisted_yet(a: App, host: str, chat: str) -> bool { if a.host_at(host) is .Some(h) { a.hosts[h].awaits(chat) } else { false } }
+
 /// The chat as its host lists it now, not as it did before it went.
 fn App.listed_session(a: App, host: str, chat: str) -> Option<view wire.Session> from { a } {
     if !a.there(host) { return .None }
-    if a.host_at(host) is .Some(h) { if !a.hosts[h].listed { return .None } }
+    if a.host_at(host) is .Some(h) { if !a.hosts[h].listed || a.hosts[h].awaits(chat) { return .None } }
     a.session(host, chat)
 }
 
@@ -234,9 +249,13 @@ fn App.drop_talk(mut a: App, i: u64) {
 fn App.join_talk(mut a: App, i: u64) {
     let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
     let .Some(h) = a.host_at(host) else { return }
-    // (not before its list says how long the chat is and whether its agent's at a turn: `talks_listed` comes back here)
-    if !(a.hosts[h].link is .Joined) || !a.hosts[h].listed || a.talks[i].recalled { return }
-    let (size, rotated): (u64, f64) = if a.session(host, chat) is .Some(s) { (std.num.max<i64>(s.size, 0).to_u64(), s.rotated ?? 0.0) } else { (0, a.talks[i].rotated) }
+    if !(a.hosts[h].link is .Joined) || a.talks[i].recalled { return }
+    // (its list says how long the chat is and whether its agent's at a turn: `talks_listed` comes back here. While that's coming in
+    // parts it isn't waited for: the chat's end is asked for, however long it is, and joining it says the rest)
+    let early = a.hosts[h].awaits(chat) && a.hosts[h].info.agent_pages
+    if !early && (!a.hosts[h].listed || a.hosts[h].awaits(chat)) { return }
+    a.talks[i].early = early
+    let (size, rotated): (u64, f64) = if early { (a.talks[i].next, a.talks[i].rotated) } else if a.session(host, chat) is .Some(s) { (std.num.max<i64>(s.size, 0).to_u64(), s.rotated ?? 0.0) } else { (0, a.talks[i].rotated) }
     // (rotated, or grown far past what's held: its end is read as if it was never seen. One listed shorter may only be
     // listed late: its page says so)
     let far = a.talks[i].talk.loaded && size > a.talks[i].next + MIRROR_FAR
@@ -248,8 +267,8 @@ fn App.join_talk(mut a: App, i: u64) {
     a.talks[i].attached = true
     a.talks[i].unlisted = 0
     a.talks[i].doubted = false
-    a.talks[i].foreign = a.session(host, chat) is .Some(s) && s.taken_up == .Some(false)
-    a.still_had(i)
+    a.talks[i].foreign = !early && a.session(host, chat) is .Some(s) && s.taken_up == .Some(false)
+    if !early { a.still_had(i) }
     a.talks[i].why = ""
     a.talks[i].refused = ""
     if a.talks[i].foreign { if a.take_up(i) { return } }
@@ -346,15 +365,17 @@ fn App.read_from(mut a: App, i: u64, from: u64) {
     let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
     a.talks[i].reading = true
     a.talks[i].asked = from
+    // (joined before its list said how long it is: that much of its end)
+    let ends = a.talks[i].early && from == 0 && !a.talks[i].talk.loaded
     // (listed as short, or not measured yet: then how long it is, is what's asked, and it's most often another part that's wanted)
-    let short = from == 0 && a.talks[i].size <= FIRST_PAGE && !a.talks[i].talk.loaded
-    a.expect(host, chat, .Page, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some((if short { FIRST_PAGE } else { PAGE }).to_i64()) }.write())
+    let short = ends || from == 0 && a.talks[i].size <= FIRST_PAGE && !a.talks[i].talk.loaded
+    a.expect(host, chat, .Page, wire.Transcript { session: chat.clone(), offset: .Some(if ends { -FIRST_PAGE.to_i64() } else { from.to_i64() }), limit: .Some((if short { FIRST_PAGE } else { PAGE }).to_i64()) }.write())
 }
 
 /// Near the top of what's held: what came before.
 pub fn App.read_older(mut a: App, host: str, chat: str, ahead: bool = false) {
     let .Some(i) = a.talk_at(host, chat) else { return }
-    if a.talks[i].older || !a.talks[i].talk.loaded || a.talks[i].talk.start == 0 || !a.talks[i].attached { return }
+    if a.talks[i].older || !a.talks[i].talk.loaded || a.talks[i].talk.start == 0 || !a.talks[i].attached && a.talks[i].file == "" { return }
     if ahead && a.talks[i].span > OLDER_PAGE { return }
     a.talks[i].ahead = ahead
     a.talks[i].older = true
@@ -364,13 +385,15 @@ pub fn App.read_older(mut a: App, host: str, chat: str, ahead: bool = false) {
 fn App.older_from(mut a: App, i: u64) {
     let start = a.talks[i].talk.start
     let from = if start > a.talks[i].span { start - a.talks[i].span } else { 0 }
-    a.talks[i].before = Talk { start: from, cut: from > 0 }
+    a.talks[i].before = Talk { start: from, cut: from > 0, side: a.talks[i].fed }
     a.ask_older(i, from)
 }
 
 fn App.ask_older(mut a: App, i: u64, from: u64) {
     let (host, chat, to) = (a.talks[i].host.clone(), a.talks[i].chat.clone(), a.talks[i].talk.start)
-    a.expect(host, chat, .Older, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()), exact: .Some(true) }.write())
+    let r = wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()), exact: .Some(true) }
+    if a.talks[i].file != "" { r.session = a.talks[i].of.clone(); r.agent = .Some(a.talks[i].file.clone()) }
+    a.expect(host, chat, .Older, r.write())
     a.talks[i].older_req = a.req
 }
 
@@ -419,6 +442,14 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
     match want {
         .Attach => {
             let got = wire.Attached.read(c)
+            // (its part of the list hasn't come: this is how it is now)
+            if a.unlisted_yet(host, chat) && got.session.id == chat {
+                if a.host_at(host) is .Some(h) { a.hosts[h].list(wire.Sessions { changed: [got.session.clone()] }, false, false) }
+                a.why_stopped(i)
+                a.still_had(i)
+                a.talks[i].worked = a.works(host, chat)
+                a.listings += 1
+            }
             a.talks[i].login = got.login.clone()
             a.talks[i].writes = got.writes
             a.talks[i].requests = got.asks.clone()
@@ -429,6 +460,17 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             let data = std.mem.take(mut page.data)
             // Shorter than what was read: not the file it was.
             if size < a.talks[i].next { a.start_over(i, size); return true }
+            if a.talks[i].early {
+                a.talks[i].early = false
+                if !a.talks[i].talk.loaded && a.talks[i].next == 0 {
+                    let from = size_at(c, "offset")
+                    a.talks[i].talk.start = from
+                    a.talks[i].talk.cut = from > 0
+                    a.talks[i].before = Talk { start: from }
+                    a.talks[i].next = from
+                    a.talks[i].asked = from
+                } else if size > a.talks[i].next + MIRROR_FAR { a.said_doubted(host, chat); a.start_over(i, size); return true }
+            }
             // Listed before its host had measured it: longer than was thought, so it's its end that's read, not all of it from its start.
             if !a.talks[i].talk.loaded && a.talks[i].next == 0 && next > 0 && size > next + FIRST_PAGE {
                 let from = size - FIRST_PAGE
@@ -485,7 +527,7 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
             else { page.parse(mut a.talks[i].before, limit) }
             let data = std.mem.take(mut page.data)
             // (come in one piece)
-            if next == a.talks[i].talk.start && data.len() == std.num.min<u64>(a.talks[i].span, next) { a.mirror_older(host, chat, next, data.view_of()) }
+            if !a.talks[i].fed && next == a.talks[i].talk.start && data.len() == std.num.min<u64>(a.talks[i].span, next) { a.mirror_older(host, chat, next, data.view_of()) }
             if next < a.talks[i].talk.start && data.len() > 0 { a.ask_older(i, next); return true }
             let got = std.mem.replace(mut a.talks[i].before, Talk {})
             let start = a.talks[i].talk.start
@@ -715,6 +757,8 @@ fn App.talks_listed(mut a: App, host: str) {
     for i in 0..a.talks.len() {
         if a.talks[i].host != host { continue }
         if a.talks[i].fed { continue }
+        // (what's there of it may be from before)
+        if a.unlisted_yet(host, a.talks[i].chat) { if a.talks[i].shown && !a.talks[i].attached { a.join_talk(i) }; continue }
         a.why_stopped(i)
         a.still_had(i)
         if !a.talks[i].shown {

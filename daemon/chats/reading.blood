@@ -2,9 +2,12 @@
 namespace daemon.chats
 
 pub enum Reading {
-    Page { offset: Option<i64>, limit: Option<i64> }
+    /// `agent`: one of its subagents' transcripts, by its file's name.
+    Page { agent: str, part: Asked }
     /// `only`: the one of that name. `have`: what the asker has of each, `{name: [size, mtime]}` (JSON).
     Subagents { only: Option<str>, metas: bool, have: str, limit: Option<i64> }
+    /// What the lines of one that start before `before` say it's done.
+    Before { name: str, before: u64 }
     Senders { rev: i64 }
     Size
 }
@@ -13,8 +16,15 @@ pub enum Reading {
 fn reading_of(m: daemon.Message, rev: i64) -> Option<Reading> {
     let c = m.at()
     match m.op {
-        "transcript" => .Some(.Page { offset: daemon.opt_int(c, "offset"), limit: daemon.opt_int(c, "limit") }),
-        "subagents" => .Some(.Subagents { only: daemon.opt_text(c, "name"), metas: daemon.flag_at(c, "metas"), have: daemon.raw_at(c, "have"), limit: daemon.opt_int(c, "limit") }),
+        "transcript" => {
+            let t = wire.Transcript.read(c)
+            .Some(.Page { agent: t.agent ?? "", part: Asked { offset: t.offset, limit: t.limit, exact: t.exact ?? false } })
+        }
+        "subagents" => {
+            let t = wire.Subagents.read(c)
+            if t.before is .Some(n) && t.name is .Some(name) { .Some(.Before { name: name.clone(), before: std.num.max<i64>(n, 0).to_u64() }) }
+            else { .Some(.Subagents { only: t.name.clone(), metas: t.metas ?? false, have: daemon.raw_at(c, "have"), limit: t.limit }) } // (untyped: pass through the original file stamp map)
+        }
         "senders" => .Some(.Senders { rev }),
         "chat_size" => .Some(.Size),
         _ => .None,
@@ -24,7 +34,19 @@ fn reading_of(m: daemon.Message, rev: i64) -> Option<Reading> {
 /// Its answer.
 fn Reading.answer(r: Reading, id: str, dir: str, finder: Finder) -> str needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     match r {
-        .Page { offset, limit } => "{\"op\":\"transcript\",\"session\":${daemon.quoted(id)},${read_page(finder.find(), offset, limit)}}",
+        .Page { agent, part } => {
+            let path = finder.find()
+            if agent != "" {
+                path = if path is .Some(p) { subagent_file(p, agent) } else { .None }
+                // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
+                if path is .None { return "{\"op\":\"error\",\"error\":${daemon.quoted("No subagent's transcript $agent")}}" }     // (untyped: as the others here)
+            }
+            "{\"op\":\"transcript\",\"session\":${daemon.quoted(id)},${if agent == "" { "" } else { "\"agent\":${daemon.quoted(agent)}," }}${read_page(path, part)}}" // (untyped: pass through encoded transcript bytes)
+        }
+        .Before { name, before } => {
+            let file = if finder.find() is .Some(p) { counted(p, name, before) } else { "" }
+            "{\"op\":\"subagents\",\"session\":${daemon.quoted(id)},\"files\":[$file],\"more\":false}"     // (untyped: as the others here)
+        }
         .Subagents { only, metas, have, limit } => "{\"op\":\"subagents\",\"session\":${daemon.quoted(id)},${read_subagents(if finder is .Kept { .. } { .None } else { finder.find() }, only, metas, have, limit)}}",
         .Senders { rev } => if kept_senders(dir, id) is .Some(s) { "{\"op\":\"senders\",\"session\":${daemon.quoted(id)},\"senders\":$s,\"rev\":$rev}" }
             else { "{\"op\":\"error\",\"error\":\"its sender store couldn't be read: see the host's log\"}" },
@@ -38,7 +60,12 @@ fn Reading.answer(r: Reading, id: str, dir: str, finder: Finder) -> str needs { 
 const PAGE: i64 = 1_048_576
 const LONGEST: u64 = 67_108_864
 
-pub struct Part { pub offset: u64 = 0, pub next: u64 = 0, pub size: u64 = 0, pub data: str = "" }
+/// What's asked of a file: from `offset` (negative: that much of its end), about so much of it. `exact`: just that much, though it ends part
+/// way through a line.
+pub struct Asked { pub offset: Option<i64> = .None, pub limit: Option<i64> = .None, pub exact: bool = false }
+
+/// `line`: where the line that it starts part way through begins, if it does.
+pub struct Part { pub offset: u64 = 0, pub next: u64 = 0, pub size: u64 = 0, pub data: str = "", pub line: Option<u64> = .None }
 
 /// How much is read at once, by what was asked for.
 fn page_size(limit: Option<i64>) -> u64 {
@@ -48,33 +75,92 @@ fn page_size(limit: Option<i64>) -> u64 {
 }
 
 /// Whole lines of a file from an offset: a page's worth, or the one line that's longer than that.
-fn read_part(path: str, offset: Option<i64>, limit: Option<i64>) -> Part needs { std.sys.Fs } {
+fn read_part(path: str, a: Asked) -> Part needs { std.sys.Fs } {
     let none = Part {}
-    let asked = offset ?? 0
-    if asked < 0 { return none }
+    let asked = a.offset ?? 0
     let size = try { daemon.stat_of(path)?.len } catch { _ => return none }
-    let from: u64 = if asked.to_u64() <= size { asked.to_u64() } else { 0 }
-    let chunk = page_size(limit)
+    let from: u64 = if asked < 0 { size - std.num.min<u64>((-std.num.max<i64>(asked, -(1 << 62))).to_u64(), size) } else if asked.to_u64() <= size { asked.to_u64() } else { 0 }
+    let chunk = if a.exact { std.num.clamp<i64>(a.limit ?? PAGE, 1, 16 * PAGE).to_u64() } else { page_size(a.limit) }
     let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return none }
     let got = std.bytes.Bytes.new()
     let whole: u64 = 0
+    let line = line_start(fd, from)
     while got.len() < LONGEST {
         let part = std.bytes.Bytes.with_capacity(chunk)
         let n = try { std.sys.Fs.read_at(fd, from + got.len(), chunk, mut part)? } catch { _ => 0 }
         if n == 0 { break }
         let had = got.len()
         got.push_bytes(part.view_of())
+        if a.exact { whole = got.len(); break }
         let at = got.len()
         while at > had && got.view_of()[at - 1] != 10 { at -= 1 }
         if at > had { whole = at; break }
     }
     try { std.sys.Fs.close(move fd)? } catch { _ => {} }
-    Part { offset: from, next: from + whole, size, data: std.enc.base64_str(got.view_of()[0..whole], .Standard) }
+    Part { offset: from, next: from + whole, size, data: std.enc.base64_str(got.view_of()[0..whole], .Standard), line: if line < from { .Some(line) } else { .None } }
 }
 
-pub fn read_page(path: Option<str>, offset: Option<i64>, limit: Option<i64>) -> str needs { std.sys.Fs } {
-    let p = if path is .Some(x) { read_part(x, offset, limit) } else { Part {} }
-    "\"offset\":${p.offset},\"next\":${p.next},\"size\":${p.size},\"data\":\"${p.data}\""
+/// Where the line at an offset starts: the offset itself, if it's a line's start.
+fn line_start(fd: std.os.Fd, offset: u64) -> u64 needs { std.sys.Fs } {
+    let end = offset
+    while end > 0 {
+        // (a short look first: most lines are)
+        let from = end - std.num.min<u64>(if end == offset { 4096 } else { 262_144 }, end)
+        let block = std.bytes.Bytes.with_capacity(end - from)
+        let n = try { std.sys.Fs.read_at(fd, from, end - from, mut block)? } catch { _ => 0 }
+        if n == 0 { return offset }
+        let at = n
+        while at > 0 { if block.view_of()[at - 1] == 10 { return from + at }; at -= 1 }
+        end = from
+    }
+    0
+}
+
+pub fn read_page(path: Option<str>, a: Asked) -> str needs { std.sys.Fs } {
+    let p = if path is .Some(x) { read_part(x, a) } else { Part {} }
+    "\"offset\":${p.offset},\"next\":${p.next},\"size\":${p.size},\"data\":\"${p.data}\"${if p.line is .Some(n) { ",\"line\":$n" } else { "" }}"
+}
+
+/// The transcript of a subagent of the session whose own is at `path`, by its file's name (picked from the folder's own list, so
+/// a name can't lead out of it).
+pub fn subagent_file(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !name.ends_with(".jsonl") { return .None }
+    for f in subagent_files(path) { if f.0 == name { return .Some("${subagent_dir(path)}/$name") } }
+    .None
+}
+
+/// What the lines of a subagent's transcript that start before `before` come to: its tool calls, its tokens, how long it took.
+pub fn counted(path: str, name: str, before: u64) -> str needs { std.sys.Fs } {
+    let .Some(file) = subagent_file(path, name) else { return "" }
+    let st = try { daemon.stat_of(file)? } catch { _ => return "" }
+    let lines = try { daemon.Lines.open(file, 0)? } catch { _ => return "" }
+    let (calls, tokens, from): (i64, i64, u64) = (0, 0, 0)
+    let (first, last): (Option<i64>, Option<i64>) = (.None, .None)
+    while from < before {
+        let .Some(line) = lines.next() else { break }
+        from += line.len()
+        let c = daemon.cursor(std.text.from_utf8_lossy(line))
+        if daemon.opt_text(c, "timestamp") is .Some(t) {     // (untyped: Claude's own)
+            let at: Option<i64> = try { .Some(std.time.parse_rfc3339(t)?.ns / 1_000_000) } catch { _ => .None }
+            if at is .Some(ms) {
+                first = .Some(std.num.min<i64>(first ?? ms, ms))
+                last = .Some(std.num.max<i64>(last ?? ms, ms))
+            }
+        }
+        if daemon.text_at(c, "type") != "assistant" { continue }     // (untyped: Claude's own)
+        let .Some(m) = daemon.node_at(c, "message") else { continue }
+        if daemon.node_at(m, "content") is .Some(list) {
+            if daemon.kind_of(list) is .Array { let it = list; while daemon.next_of(mut it) is .Some(b) { if is_block(b, "tool_use") { calls += 1 } } }
+        }
+        if daemon.node_at(m, "usage") is .Some(u) {
+            let n: i64 = 0
+            for k in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] { n += daemon.opt_int(u, k) ?? 0 }
+            if n > 0 { tokens = n }
+        }
+    }
+    lines.close()
+    let done = wire.SubagentDone { tool_uses: .Some(calls), total_tokens: .Some(tokens), first, last }.write()
+    "{\"name\":${daemon.quoted(name)},\"size\":${st.len},\"mtime\":${st.modified.ns},\"done\":$done}"     // (untyped: as the others here)
 }
 
 /// Its subagents' files, each from where the asker's copy ends: transcripts in whole lines, a meta.json whole when it's
@@ -104,7 +190,7 @@ pub fn read_subagents(path: Option<str>, only: Option<str>, metas: bool, have: s
         if metas && !changed { continue }
         let part = Part { offset: offset.to_u64(), next: offset.to_u64(), size: st.len }
         if changed && lines {
-            let got = read_part(file, .Some(if offset < size { offset } else { 0 }), .Some(room))
+            let got = read_part(file, Asked { offset: .Some(if offset < size { offset } else { 0 }), limit: .Some(room) })
             room -= (got.next - got.offset).to_i64()
             if got.data != "" && got.next < got.size { more = true }
             part = Part { offset: got.offset, next: got.next, size: std.num.max<u64>(st.len, got.size), data: got.data }
@@ -152,7 +238,7 @@ pub fn chat_size(path: Option<str>) -> (u64, u64, u64) needs { std.sys.Fs } {
         if !line.contains("\"user\"") && !line.contains("\"assistant\"") { continue }
         let c = daemon.cursor(line)
         let kind = daemon.text_at(c, "type")
-        if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") { continue }
+        if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") || daemon.truthy_at(c, "isCompactSummary") { continue }
         let msg = daemon.node_at(c, "message")
         let content: Option<std.json.Cursor> = if msg is .Some(x) { daemon.node_at(x, "content") } else { .None }
         if content is .Some(x) { images += images_in(x) }

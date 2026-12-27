@@ -311,11 +311,24 @@ test "accept and reject: a tap decides one, held they decide all, let go outside
     assert held.rest == words.bot_memory.changes_position(2, "2") && held.text != held.rest
     let _ = s.let_go(hosts, false, 2.5)
     assert doc_now(s).tracked.proposals.len() == 2
+    // (the first one's saved meanwhile)
+    let saved = s.tick(hosts, 2.9)
+    let _ = s.replied(hosts, answer(saved.ask[0].tag, "memory", r#"{"text":"A\nb\nC\nd\nE\n","seen":"a\nb\nC\nd\ne\n","mtime":4}"#), 2.95)
     s.press(doc_at(), true, 3.0)
-    let _ = s.tick(hosts, 4.0)
+    for i in 1..6 { let _ = s.tick(hosts, 3.0 + i.to_f64() * 0.19) }
     assert doc_now(s).tracked.kept == "A\nb\nC\nd\nE\n" && s.bar(doc_at(), 4.0) is .None
     assert s.let_go(hosts, true, 4.1).ask.len() == 0
     assert body_text(s.tick(hosts, 5.0), "seen") == "A\nb\nC\nd\nE\n"
+}
+
+test "accept held while the page stood still, and let go in the meantime, is a tap" {
+    let (s, hosts) = book_shown("A\nb\nC\nd\nE\n", "a\nb\nc\nd\ne\n")
+    s.press(doc_at(), true, 3.0)
+    let _ = s.tick(hosts, 5.0)
+    let shown = s.bar(doc_at(), 7.0) ?? client.ReviewBar { text: "", rest: "", changes: 0, on: false, can_step: false, fill: 1.0 }
+    assert shown.fill < 0.6
+    let _ = s.let_go(hosts, true, 7.0)
+    assert doc_now(s).tracked.proposals.len() == 2
 }
 
 test "past a page's last change is the next page's" {
@@ -389,4 +402,54 @@ test "the Shared notebook is this machine's if it has pages, else the first host
     let none = client.DocsState {}
     let _ = none.find_shared(hosts, 0.0)
     assert none.shared_book(hosts, 9.0) == .Some(client.Item { host: client.HERE.clone(), id: client.SHARED_BOOK.clone() })
+}
+
+/// What two hosts have of the Shared docs, the second this one.
+fn shared_told(mut s: client.DocsState, hosts: Vec<client.Host>, far: str, own: str) {
+    let did = s.find_shared(hosts, 0.0)
+    assert did.ask[0].body.contains("\"copy\":true")
+    let a = answer(did.ask[0].tag, "bot_docs", far)
+    let _ = s.replied(hosts, a, 0.0)
+    let b = answer(did.ask[1].tag, "bot_docs", own)
+    b.host = client.HERE.clone()
+    let _ = s.replied(hosts, b, 0.0)
+}
+
+fn shared_at(host: str) -> Option<client.Item> { .Some(client.Item { host: host.clone(), id: client.SHARED_BOOK.clone() }) }
+
+fn shared_page(s: client.DocsState, book: client.Item) -> (bool, str) {
+    if s.book(book) is .Some(b) { if b.page() is .Some(p) { return (p.can_write(), p.note().0.clone()) } }
+    (true, "")
+}
+
+test "the host that keeps the Shared docs comes before one with a copy, and that before an empty one" {
+    let hosts: Vec<client.Host> = [ask_host("[]"), ask_host("[]")]
+    hosts[1].key = client.HERE.clone()
+    let kept = r#"{"entries":[{"path":"Plans.md","directory":false}]}"#
+    let copy = r#"{"entries":[{"path":"Plans.md","directory":false}],"copy_of":"Attic"}"#
+    let none = r#"{"entries":[]}"#
+    let s = client.DocsState {}
+    shared_told(mut s, hosts, kept, copy)
+    assert s.shared_book(hosts, 9.0) == shared_at("h") && !s.shared_moved(hosts)
+    shared_told(mut s, hosts, copy, none)
+    assert s.shared_book(hosts, 9.0) == shared_at("h")
+    // (the one shown gone, and no copy of it: what was last read of it stays, no empty notebook in its place)
+    shared_told(mut s, hosts, none, none)
+    assert s.shared_book(hosts, 9.0, shared_at("gone")) == shared_at("gone") && s.shared_book(hosts, 9.0) == shared_at(client.HERE)
+    hosts[0].link = .Away
+    assert s.shared_moved(hosts)
+}
+
+test "a copy of the Shared docs is only read, and says whose it is, till their host answers" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let book = client.Item { host: "h", id: client.SHARED_BOOK.clone() }
+    let s = client.DocsState {}
+    let did = s.show(hosts, book)
+    assert did.ask.all(|r| r.body.contains("\"copy\":true"))
+    let home = did.ask.find_index(|r| r.body.contains("\"memory\"")) ?? 0
+    let tag = did.ask[home].tag.clone()
+    let _ = s.replied(hosts, answer(tag, "memory", r#"{"text":"Plans","seen":"Plans","copy_of":"Attic"}"#), 0.0)
+    assert shared_page(s, book) == (false, words.bot_memory.shared_copy("Attic"))
+    let _ = s.replied(hosts, answer(tag, "memory", r#"{"text":"Plans","seen":"Plans"}"#), 1.0)
+    assert shared_page(s, book) == (true, "")
 }

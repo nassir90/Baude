@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -33,6 +34,7 @@
 #endif
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <libproc.h>
 #include <mach-o/dyld.h>
 #endif
 
@@ -310,6 +312,38 @@ int32_t host_ended(int32_t pid, int32_t *code) {
     if (!got) return 0;
     *code = got < 0 ? -1 : WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
     return 1;
+}
+
+// What this process has started and knows nothing of, as one that took an earlier image's place (host_become) does: those that
+// have ended collected, the others' pids written, a space after each. How much was written.
+int32_t host_inherited(uint8_t *into, size_t len) {
+    size_t n = 0;
+    int got;
+    while ((got = waitpid(-1, 0, WNOHANG)) > 0 || (got < 0 && errno == EINTR)) {}
+    if (got < 0) return 0;
+#ifdef __APPLE__
+    pid_t all[1024];
+    int many = proc_listchildpids(getpid(), all, sizeof all);
+    for (int i = 0; i < many && i < 1024; i++) if (all[i] > 0 && n + 16 < len) n += (size_t)snprintf((char *)into + n, len - n, "%d ", all[i]);
+#else
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d && (e = readdir(d));) {
+        char at[64], line[512];
+        int pid = atoi(e->d_name), of = 0;
+        if (pid <= 0) continue;
+        snprintf(at, sizeof at, "/proc/%d/stat", pid);
+        int fd = open(at, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, line, sizeof line - 1);
+        close(fd);
+        line[r > 0 ? r : 0] = 0;
+        // (pid (name) state parent …: a name may have a bracket in it)
+        char *p = strrchr(line, ')');
+        if (p && sscanf(p + 1, " %*c %d", &of) == 1 && of == getpid() && n + 16 < len) n += (size_t)snprintf((char *)into + n, len - n, "%d ", pid);
+    }
+    if (d) closedir(d);
+#endif
+    return (int32_t)n;
 }
 
 int32_t host_signal(int32_t pid, int32_t sig) { return pid > 1 && !killpg(pid, sig) ? 0 : err(); }
@@ -641,4 +675,13 @@ int32_t host_carry(int32_t fd) {
         }
     }
     return 0;
+}
+
+int32_t host_swap_apps(const char *a, size_t an, const char *b, size_t bn) {
+#ifdef __APPLE__
+    if (an && bn && !a[an-1] && !b[bn-1]) return renamex_np(a, b, RENAME_SWAP);
+#else
+    (void)a; (void)an; (void)b; (void)bn;
+#endif
+    return -1;
 }

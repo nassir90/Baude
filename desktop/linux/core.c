@@ -298,7 +298,9 @@ static uint8_t *of_before(const char *by, const char *base, const char *in_home,
 }
 static void kept(void *arg) {
     Ask *a = arg;
-    char *path = own_file(j_str(a->d, "name"));
+    // (the commits it was made of aren't its own to keep: they came with it)
+    const char *made = getenv("BAUDE_COMMITS");
+    char *path = strcmp(j_str(a->d, "name"), "+commits") ? own_file(j_str(a->d, "name")) : made && *made ? strdup(made) : came_with("commits");
     if (!path) refuse(a->window, a->key, "no such name");
     else {
         size_t n;

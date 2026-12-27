@@ -6,6 +6,8 @@ pub shareable extern service Native {
     /// Remembers a path a full disk refused (`refused` 1; answers 1 the first time), or forgets it (0).
     fn refused(path: [u8], refused: i32) -> i32 = "host_refused";
     fn ended(pid: i32, mut code: i32) -> i32 = "host_ended";
+    /// Those an earlier image of this process started, still going: their pids, a space after each. Those that ended are collected.
+    fn inherited(mut into: [u8]) -> i32 = "host_inherited";
     fn signal(pid: i32, sig: i32) -> i32 = "host_signal";
     /// The program alone, not its group.
     fn signal_one(pid: i32, sig: i32) -> i32 = "host_signal_one";
@@ -52,6 +54,7 @@ pub shareable extern service OnDisk {
     fn inode(path: [u8]) -> u64 = "host_inode";
     fn spawn(args: [u8], envs: [u8], cwd: [u8], file: [u8], secret: [u8], flags: i32, rows: u32, cols: u32, mut to: i32, mut from: i32, mut errs: i32) -> i32 = "host_spawn";
     fn listen(on: [u8], port: u32, mut bound: u32) -> i32 = "host_listen";
+    fn swap_apps(a: [u8], b: [u8]) -> i32 = "host_swap_apps";
     fn lock(path: [u8], pid: [u8]) -> i32 = "host_lock";
     fn become(args: [u8], envs: [u8]) -> i32 = "host_become";
     /// native/machine.c: this machine, a line of "what value…" each. The home folder and the processes ("1 2 "), a 0 after each.

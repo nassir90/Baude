@@ -239,7 +239,7 @@ fn start_browser(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     call_browser(mut h, n, b.at.path, b.says, BROWSER_WAIT_MS, .Starting)
 }
 
-const NOT_INSTALLED: str = "Emission isn't installed here (it comes with Baude's desktop: README.md)"
+const NOT_INSTALLED: str = "Emission isn't installed here. Run baude install emission or ask me to install it."
 
 /// Emission's own window started, unless one was just now: why it can't be.
 fn open_window(mut h: daemon.Host, at: BrowserAt) -> str needs { daemon.Here } {

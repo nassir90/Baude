@@ -171,7 +171,7 @@ def pick(p, row):
 
 @check("3-17", "5-97", web=True, s=90)
 def mesh_of_all(p):
-    "☰ → Mesh lists every machine with its code; Restart… asks first; Rename is there and Escape goes back a step at a time"
+    "☰ → Mesh lists every machine with its code; Restart… asks first; Rename and Remove are in a machine's ⋮ and Escape goes back a step at a time"
     pick(p, "Mesh")
     p.until(lambda f: all(any(t.text == n for t in f.texts) for n in ("Workshop", "Attic", "Daemon")), "both machines", 8)
     if not isinstance(p, Web):                  # (a page isn't on the host's own machine)
@@ -187,6 +187,16 @@ def mesh_of_all(p):
     p.until(lambda f: f.find("Force Restart") and f.find("Cancel"), "its question", 5)
     p.key("enter")
     p.until(lambda f: not f.find("Force Restart") and f.find("=Restart…"), "Mesh again", 5)
+    # (another machine's Rename and Remove are in its ⋮, not beside Restart)
+    expect(not p.now.find("=Rename") and not p.now.find("=Remove"), "Rename or Remove stands in the row itself")
+    p.press(p.see("=More", 3, kind="control", last=True))
+    p.see("=Rename", 3)
+    p.see("=Remove", 1)
+    p.shot(f"mesh-more-{'light' if p.light else 'dark'}.png")
+    p.press("=Rename")
+    p.until(lambda f: f.field and "Attic" in f.field.value, "its name to write", 4)
+    p.key("esc")
+    p.until(lambda f: not f.field and f.find("=Restart…"), "Mesh once more", 5)
     p.key("esc")
     p.until(lambda f: not f.find("=Restart…"), "Mesh closed", 5)
 
@@ -260,6 +270,29 @@ def manners(p):
     p.key("esc")
     p.gone("=Cancel", 2)
     expect(p.now.find(title, inside=p.side), "Escape renamed it")
+
+
+@check("P2298", own=True, s=60)
+def changelog_given_out(p):
+    "Where no host has a checkout, as with an app that was given out, the Changelog is of the commits packed with the app: newest first, no merges, fifty and then the rest"
+    p.quit()
+    made = p.rig.root / "commits"
+    at = int(time.time()) - 86400
+    lines = [f"{n:07x}\x1f{at + n * 60}\x1f{n - 1:07x}\x1fTrim lamp {n}" for n in range(60, 1, -1)] + [f"{1:07x}\x1f{at}\x1f\x1fThe first lamp"]
+    made.write_text("\n".join([f"{99:07x}\x1f{at + 9000}\x1f{60:07x} {59:07x}\x1fMerge the lamps", *lines]) + "\n")
+    p.more["BAUDE_COMMITS"] = str(made)
+    p.start()
+    p.see("New session", 20)
+    pick(p, "Changelog")
+    p.until(lambda f: f.find("Trim lamp 60"), "the newest", 8)
+    p.shot("changelog-given-out.png")
+    expect(p.now.find(f"Version {60:07x}"), "it isn't said whose they are")
+    expect(not p.now.find("Merge the lamps"), "a merge is listed")
+    for _ in range(12):
+        if p.now.find("Show 10 more"): break
+        p.scroll(tuple(x / 2 for x in p.now.size[:2]), 900); p.settle(0.2, 3)
+    p.press("Show 10 more")
+    p.until(lambda f: not f.find("Show 10 more"), "the rest", 4)
 
 
 @check("3-17", "5-97", "6-304", web=True, own=True, s=120)

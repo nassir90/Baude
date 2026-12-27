@@ -55,3 +55,30 @@ test "this host's own pages are every agent's to be told, as they're written" {
         assert daemon.bots.shared_said(["p$i.md" for i in 0..62]).contains("p59 (and 2 more). Read") 
     }
 }
+
+test "another host's Shared docs stay to be read while it's away, over a restart too, and nothing's written in the copy" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        daemon.keep("$d/shared-copy.json", r#"{"pages":{"Home.md":"Plans","ship/How.md":"Do"},"at":"5e000000-0000-4000-8000-000000000009","none_anywhere":false,"name":"Attic"}"#)
+        let h = hosting(d, [])
+        h.vars.insert("HOME", "$d/home")
+        h.vars.insert("CODEX_HOME", "")
+        assert h.bots.shared.told.contains("Their pages: Home, ship/How. ") && !daemon.bots.shared_here(h)
+        // (looked for, and the one that keeps them isn't there to say: nobody's taken to have none)
+        for _ in 0..7 { daemon.bots.tick(mut h, "shared"); jobs(mut h) }
+        assert !h.bots.shared.none_anywhere && !daemon.bots.shared_here(h) && h.bots.shared.pages.len() == 2 && read("$d/shared-copy.json").contains("Attic")
+        let list = asked(mut h, r#"{"op":"bot_docs","session":"shared","action":"list","copy":true}"#)
+        assert at(list, "copy_of") == "Attic" && list.contains(r#"{"path":"ship","directory":true}"#) && list.contains(r#"{"path":"ship/How.md","directory":false}"#)
+        assert at(asked(mut h, r#"{"op":"bot_docs","session":"shared","action":"read","path":"ship/How.md","copy":true}"#), "text") == "Do"
+        let home = asked(mut h, r#"{"op":"memory","session":"shared","copy":true}"#)
+        assert at(home, "text") == "Plans" && at(home, "copy_of") == "Attic"
+        assert at(asked(mut h, r#"{"op":"bot_docs","session":"shared","action":"read","path":"No.md","copy":true}"#), "error") == "No.md: not found"
+        for no in [r#"{"op":"bot_docs","session":"shared","action":"write","path":"Mine.md","text":"x"}"#, r#"{"op":"memory","session":"shared","text":"x"}"#] {
+            assert at(asked(mut h, no), "error").starts_with("Attic keeps the Shared docs")
+        }
+        // (one that doesn't ask for a copy is told of this host's own)
+        assert !asked(mut h, r#"{"op":"bot_docs","session":"shared","action":"list"}"#).contains("copy_of")
+    }
+}

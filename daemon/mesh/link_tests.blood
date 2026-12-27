@@ -29,10 +29,10 @@ test "a long frame goes in parts, others go between them, and it comes out whole
     let l = LinkOut.new(true)
     let p = LinkParts {}
     let long = frame(1, 3000000)
-    let _ = l.push(1, long.clone(), false)
+    let _ = l.push(1, long.clone(), .Next)
     let begun = took(mut p, piece(mut l))
     assert begun.len() == 0
-    let _ = l.push(2, frame(2, 30), false)
+    let _ = l.push(2, frame(2, 30), .Next)
     l.push_first("{\"op\":\"mesh\"}")
     let first = took(mut p, piece(mut l))
     assert first.len() == 1 && first[0] == "{\"op\":\"mesh\"}"
@@ -47,23 +47,42 @@ test "a long frame goes in parts, others go between them, and it comes out whole
 
 test "a slow link holds each tunnel's newest listing only, and one partly gone is finished" {
     let l = LinkOut.new(true)
-    let _ = l.push(1, "old", true)
-    let _ = l.push(1, "turn_ended", false)
-    let _ = l.push(2, "two's", true)
-    let _ = l.push(1, "new", true)
-    let _ = l.push(1, "answer", false)
+    let _ = l.push(1, "old", .Listing)
+    let _ = l.push(1, "turn_ended", .Next)
+    let _ = l.push(2, "two's", .Listing)
+    let _ = l.push(1, "new", .Listing)
+    let _ = l.push(1, "answer", .Next)
     let said = ""
     while l.waiting() { said.push(piece(mut l)) }
     assert said == "turn_ended\nnew\nanswer\ntwo's\n"
     let long = "l".repeat(LINK_PIECE + 1)
-    assert l.push(1, long.clone(), true) == long.len
+    assert l.push(1, long.clone(), .Listing) == long.len
     assert piece(mut l).starts_with("{\"op\":\"part\",\"n\":1,\"data\":\"lll")
-    for _ in 0..50 { assert l.push(1, long.clone(), true) == 1 + long.len }
+    for _ in 0..50 { assert l.push(1, long.clone(), .Listing) == 1 + long.len }
+}
+
+fn lined(name: str) -> str { "${name}${"-".repeat(LINK_PIECE - 10)}" }
+
+test "what's asked for goes before the parts of a listing still waiting, and those take no room" {
+    let l = LinkOut.new(true)
+    let _ = l.push(1, lined("part1"), .Later)
+    let _ = l.push(1, lined("part2"), .Later)
+    let went: Vec<str> = [piece(mut l)[0..5].clone()]
+    let _ = l.push(1, lined("page1"), .Next)
+    let _ = l.push(1, lined("page2"), .Next)
+    let _ = l.push(1, lined("part3"), .Later)
+    let _ = l.push(1, lined("close"), .Last)
+    for _ in 0..5 { went.push(piece(mut l)[0..5].clone()) }
+    assert went == ["part1", "page1", "page2", "part2", "part3", "close"]
+    let _ = l.push(3, "x".repeat(LINK_FULL + 1), .Later)
+    assert l.room(3)
+    let _ = l.push(3, "y".repeat(LINK_FULL + 1), .Next)
+    assert !l.room(3)
 }
 
 test "a part is written as the Rust host writes it" {
     let l = LinkOut.new(true)
-    let _ = l.push(3, "a\"\\\n\t\u{1}é${"x".repeat(LINK_PIECE)}", false)
+    let _ = l.push(3, "a\"\\\n\t\u{1}é${"x".repeat(LINK_PIECE)}", .Next)
     let first = piece(mut l)
     assert first.starts_with("{\"op\":\"part\",\"n\":1,\"data\":\"a\\\"\\\\\\n\\t\\u0001éxxx")
     assert first.ends_with("xxx\",\"more\":true}\n")
@@ -73,19 +92,19 @@ test "a part is written as the Rust host writes it" {
 test "an end that takes no parts gets whole lines" {
     let l = LinkOut.new(false)
     let long = frame(1, 200000)
-    let _ = l.push(1, long.clone(), false)
+    let _ = l.push(1, long.clone(), .Next)
     assert piece(mut l) == "${long}\n"
     assert !l.waiting()
 }
 
 test "a full tunnel has no room, and one let go of does, its frame begun finished" {
     let l = LinkOut.new(true)
-    let _ = l.push(1, "x".repeat(LINK_FULL + 1), false)
+    let _ = l.push(1, "x".repeat(LINK_FULL + 1), .Next)
     assert !l.room(1) && l.room(2)
     l.forget(1)
     assert l.room(1) && !l.waiting()
-    let _ = l.push(1, "y".repeat(LINK_PIECE * 2), false)
-    let _ = l.push(1, "z", false)
+    let _ = l.push(1, "y".repeat(LINK_PIECE * 2), .Next)
+    let _ = l.push(1, "z", .Next)
     let _ = piece(mut l)
     l.forget(1)
     assert piece(mut l).ends_with("\"more\":false}\n") && !l.waiting()
@@ -94,7 +113,7 @@ test "a full tunnel has no room, and one let go of does, its frame begun finishe
 test "a queue of thousands keeps its order and its size" {
     let l = LinkOut.new(true)
     let line = "0123456789".repeat(100)
-    for n in 0..5000 { let _ = l.push(1, "${n} ${line}", false) }
+    for n in 0..5000 { let _ = l.push(1, "${n} ${line}", .Next) }
     let seen: u64 = 0
     while l.waiting() {
         for row in std.text.lines(piece(mut l)) { assert row.starts_with("${seen} "); seen += 1 }

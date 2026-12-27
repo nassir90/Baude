@@ -6,7 +6,7 @@
 A home, a session bus and a screen of its own: nothing's shown to anybody, and nothing of the person's is read."""
 import json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
 TOP = pathlib.Path(__file__).resolve().parents[2]
-APPS = ["baude", "record", "multiplex", "emission"]
+APPS = ["baude", "record", "multiplex"]
 done = 0
 def ok(what, yes, seen=""):
     global done
@@ -36,8 +36,9 @@ def main():
                "BAUDE_LAUNCHERS": str(tmp / "share"), "BAUDE_BINS": str(tmp / "bins"), "DBUS_SESSION_BUS_ADDRESS": bus, "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={tmp}/none", "GIO_USE_VFS": "local", "DISPLAY": f":{screen}"}
         def run(app, *args): return subprocess.run([root / f"bin/{app}-blood", *args], env=env, capture_output=True, text=True, timeout=15)
         x = run("baude", "--install")
+        assert not (root / "bin/emission-blood").exists()
         entries = [tmp / f"share/applications/{a}-blood.desktop" for a in APPS]
-        ok("--install puts all four among the applications", x.returncode == 0 and all(e.exists() for e in entries), x)
+        ok("--install puts all three among the applications", x.returncode == 0 and all(e.exists() for e in entries), x)
         ok("each with a logo and a command", all((tmp / f"share/icons/hicolor/scalable/apps/{a}-blood.svg").exists() and os.access(tmp / f"bins/{a}-blood", os.X_OK) for a in APPS))
         if shutil.which("desktop-file-validate"):
             v = subprocess.run(["desktop-file-validate", *entries], capture_output=True, text=True)

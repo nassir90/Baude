@@ -121,7 +121,7 @@ test "the bar stays while its list moves, and goes without the window being made
     w.invalidate()
     let kind = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
     assert kind is .Rebuild { .. } && thumb_at(w) < 0.0
-    // (the times it asked to be woken at while it stayed are heard first: once each)
+    // (the one time it asked to be woken at is heard, and that's all)
     let again: u64 = 0
     for n in 1u64..60 {
         w.input_with(mut app, ui.Input.Tick { now_ns: t + n * 16000000 }, bar_draw, bar_on)
@@ -129,5 +129,32 @@ test "the bar stays while its list moves, and goes without the window being made
         if k is .Rebuild { .. } { again += 1; assert n < 4 }
         assert !app.k.hover(mut w, t + n * 16000000)
     }
-    assert again <= 2
+    assert again <= 1
+}
+
+test "a list scrolled for longer than its bar stays is made again for the bar in none of those frames" {
+    let (w, app, sh) = bar_up(true)
+    app.l.still = false
+    let t: u64 = 2000
+    // Five seconds of it, a frame at a time as a shell that slides has them: the time, the scroll, the thumb, a step, a look.
+    for _ in 0..300 {
+        t += 16000000
+        w.input_with(mut app, ui.Input.Tick { now_ns: t }, bar_draw, bar_on)
+        wheel(mut w, mut app, 100.0, 5.0)
+        app.k.bar_slide(mut w, t)
+        let kind = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+        assert kind is .Paint
+        assert !app.k.hover(mut w, t) && thumb_at(w) >= 0.0
+        assert w.later.len() == 1
+    }
+    // At rest it's woken once, two seconds on, to go.
+    let made: u64 = 0
+    for _ in 0..200 {
+        t += 16000000
+        w.input_with(mut app, ui.Input.Tick { now_ns: t }, bar_draw, bar_on)
+        let kind = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+        if app.k.hover(mut w, t) { w.invalidate() }
+        if kind is .Rebuild { .. } { made += 1 }
+    }
+    assert made >= 1 && made <= 2 && thumb_at(w) < 0.0 && w.later.len() == 0
 }

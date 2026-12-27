@@ -68,7 +68,7 @@ test "subagents a turn waits for, read of only by their calls, are running as th
     f.take(.Some(agent_files(false, "agent-in1.meta.json", 0, "{\"toolUseId\":\"t_in\",\"parentAgentId\":\"out1\",\"description\":\"Inner\"}", 6)), 1.0)
     let says: Vec<wire.Session> = [
         wire.Session { state: .Working, running_tasks: ["in1", "out1"] },
-        wire.Session { state: .Working, running_subagents: [wire.Subagent { id: "t_out", task: "out1", what: "Outer" }, wire.Subagent { id: "t_in", parent: "t_out", what: "Inner" }] },
+        wire.Session { state: .Working, running_subagents: [wire.Subagent { id: "t_out", task: .Some("out1"), what: .Some("Outer") }, wire.Subagent { id: "t_in", parent: .Some("t_out"), what: .Some("Inner") }] },
     ]
     for s in says {
         let w = work_of([CALL_OUT.clone()], false)
@@ -134,6 +134,35 @@ test "subagents are listed by their meta files, and only the open one's transcri
     assert f.shown.talk.pieces.len() == 4
     f.show("")
     assert f.shown.talk.pieces.len() == 0 && f.ask("s", "", 2.0) == ""
+}
+
+fn reply_line(n: u64) -> str {
+    "{\"type\":\"assistant\",\"isSidechain\":true,\"uuid\":\"u${n}\",\"timestamp\":\"2026-12-07T10:00:0${n}.000Z\",\"message\":{\"usage\":{\"input_tokens\":${n * 100}},\"content\":[{\"type\":\"text\",\"text\":\"Reply ${n}\"},{\"type\":\"tool_use\",\"id\":\"c${n}\",\"name\":\"Read\",\"input\":{}}]}}\n"
+}
+
+test "a subagent's page opens at its end, and its host counts what's before" {
+    let f = client.AgentFiles { pages: true }
+    let _ = f.ask("s", "", 1.0)
+    f.take(.Some(agent_files(false, "agent-o1.meta.json", 0, "{\"toolUseId\":\"t_o\"}", 5)), 1.0)
+    f.show("t_o")
+    let one = f.ask("s", "", 1.0)
+    assert one.contains("\"transcript\"") && one.contains("\"agent\":\"agent-o1.jsonl\"") && one.contains("\"offset\":-49152")
+    let last = reply_line(5)
+    let data = "end of one\n${last}"
+    let next = 80000 + data.len
+    f.take(.Some("{\"op\":\"transcript\",\"session\":\"s\",\"agent\":\"agent-o1.jsonl\",\"offset\":80000,\"next\":${next},\"size\":${next},\"data\":\"${b64(data)}\"}"), 1.0)
+    assert f.shown.read && f.shown.anew && f.shown.talk.start == 80011 && f.shown.talk.pieces.len() == 2
+    assert f.shown.usage.tool_uses == 1 && f.shown.usage.tokens == 500
+    assert f.ask("s", "", 1.0).contains("\"before\":80011")
+    f.take(.Some("{\"op\":\"subagents\",\"session\":\"s\",\"more\":false,\"files\":[{\"name\":\"agent-o1.jsonl\",\"size\":${next},\"done\":{\"tool_uses\":7,\"total_tokens\":400,\"first\":1796637600000,\"last\":1796637604000}}]}"), 1.0)
+    assert f.shown.usage.tool_uses == 8 && f.shown.usage.tokens == 500 && f.shown.usage.ms == 5000
+    assert f.ask("s", "", 1.0) == ""
+    // (grown: read on from there, as from its start)
+    let _ = f.ask("s", "", 2.0)
+    f.take(.Some("{\"files\":[]}"), 2.0)
+    assert f.ask("s", "", 2.0).contains("[${next},0]")
+    f.take(.Some(agent_files(false, "agent-o1.jsonl", next, reply_line(6), 8)), 2.0)
+    assert f.shown.talk.pieces.len() == 4 && f.shown.usage.tool_uses == 9
 }
 
 test "the end of an output is asked for again when it's grown past the answer" {

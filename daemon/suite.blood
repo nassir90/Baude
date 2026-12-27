@@ -1,0 +1,220 @@
+/// The CLI and host jobs use the same signed packages as Restart & Update.
+namespace daemon
+
+fn suite_run(argv: Vec<str>) -> str needs { std.sys.Host, Native } fails { CliError } {
+    let r = try { run(Run { argv: argv.clone(), seconds: 600 })? } catch { e => fail CliError { why: os_text(e, "suite") } }
+    if r.code != 0 || r.cut || r.late { fail CliError { why: "suite failed: ${r.said()}" } }
+    r.text()
+}
+
+fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    let op = args.get(0) ?? ""
+    if op == "_swap" && args.len() == 3 {
+        if OnDisk.swap_apps(c(args[1]).view_of(), c(args[2]).view_of()) != 0 { fail CliError { why: "cannot exchange bundles" } }
+        return
+    }
+    if op != "list" && op != "install" && op != "update" && op != "remove" { fail CliError { why: "suite list|install|update|remove [PART ...]" } }
+    let parts: Vec<str> = []
+    let confirmed = false
+    for i in 1..args.len() {
+        if args[i] == "--stop-chats" { confirmed = true; continue }
+        let name = args[i]
+        let id = if name.ends_with("-blood") { name.clone() } else { "$name-blood" }
+        if id != "host-blood" && id != "record-blood" && id != "baude-blood" && id != "multiplex-blood" && id != "emission-blood" { fail CliError { why: "unknown part: $name" } }
+        parts.push(id)
+    }
+    if parts.len() == 0 { parts = ["baude-blood", "record-blood", "emission-blood", "multiplex-blood", "host-blood"] }
+    if op == "remove" && parts.contains("host-blood") && !confirmed { fail CliError { why: "Removing the host stops chats. Repeat with --stop-chats to confirm." } }
+    if !home().starts_with("/") || home() == "/" { fail CliError { why: "suite needs an absolute HOME" } }
+    let target = match trimmed(suite_run(["/usr/bin/uname", "-sm"])?) {
+        "Darwin arm64" => "aarch64-apple-darwin"
+        "Linux x86_64" => "x86_64-unknown-linux-gnu"
+        _ => fail CliError { why: "unsupported suite target" }
+    }
+    let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
+    let key = std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY
+    let body = ""
+    if op == "install" || op == "update" {
+        if !client.may_fetch(feed) { fail CliError { why: "invalid feed address" } }
+        body = suite_run(["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "60", "--", feed.clone()])?
+    }
+    for id in parts {
+        let r = client.Release {}
+        let url = ""
+        if op == "install" || op == "update" {
+            if client.newest_release(body, id, target) is .Some(found) { r = found }
+            else { fail CliError { why: "no release for $id on $target" } }
+            url = client.beside(feed, r.file)
+            if !r.signed_by(id, target, key) || url == "" { fail CliError { why: "invalid signed package for $id" } }
+        }
+        let out = suite_run(["/bin/sh", "-ec", SUITE_SH, "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
+        print(trimmed(out))
+    }
+}
+
+const SUITE_SH: str = r##"PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+op=$1 id=$2 url=$3 version=$4 size=$5 sha=$6 daemon=$7 bins=$8
+data=$HOME/.local/share
+root=$data/baude-blood/$id
+mkdir -p "$root" "$bins"
+die() { echo "$id: $*" >&2; exit 1; }
+mkdir "$root/.changing" || die 'another change is in progress'
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; rmdir "$root/.changing"' EXIT
+case $id in
+baude-blood) name=Baude;;
+record-blood) name=Record;;
+emission-blood) name=Emission;;
+multiplex-blood) name=Multiplex;;
+host-blood) name=Host;;
+esac
+mac=no
+if [ "$(uname)" = Darwin ] && [ "$name" != Host ]; then
+    mac=yes
+    dir=$HOME/Applications
+    live="$dir/$name Blood.app"
+    binary="Contents/MacOS/$name Blood"
+    lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    register() { [ "$BAUDE_SUITE_TEST" = 1 ] || "$lsreg" "$1" "$live"; }
+else
+    dir=$root
+    live=$root/current
+    binary=bin/$id
+    [ "$name" != Host ] || binary=bin/baude-daemon
+fi
+read_version() {
+    if [ "$mac" = yes ]; then
+        plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"
+    else
+        sed -n 's/.*"release"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$1/release.json"
+    fi
+}
+backup() {
+    dest=$1.before-baude
+    while [ -e "$dest" ] || [ -L "$dest" ]; do dest=$dest.old; done
+    mv "$1" "$dest"
+    echo "Kept $1 as $dest" >&2
+}
+discard_version() {
+    case $1 in ''|.*|*[!0-9.]*|*..*) return 0;; esac
+    if [ -f "$root/$1/.suite-owned" ]; then rm -rf "$root/$1"; fi
+}
+present=no
+old=
+if [ -f "$root/managed" ] && [ -x "$live/$binary" ]; then
+    old=$(read_version "$live")
+    present=yes
+fi
+if [ "$op" = update ] && [ "$present" = no ]; then exit 0; fi
+if [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" != "$version" ]; then
+    ps -ax -o command= > "$root/.changing/processes"
+    busy=no
+    grep -F -e "$live/" -e "$(cd "$live" && pwd -P)/" "$root/.changing/processes" | grep -v '^/bin/sh -ec ' >/dev/null && busy=yes
+    rm "$root/.changing/processes"
+    [ "$busy" = no ] || die 'close the app or use Restart & Update'
+fi
+if [ "$op" = remove ]; then
+    if [ "$present" = yes ]; then
+        if [ "$mac" = yes ]; then
+            register -u
+            rm -rf "$live" "$root/previous.bundle"
+        else
+            was=$(readlink "$live")
+            rm "$live"
+            discard_version "$was"
+            discard_version "$(cat "$root/previous" 2>/dev/null || :)"
+        fi
+    fi
+    rm -f "$root/managed" "$root/previous"
+    present=no
+elif [ "$op" != list ] && [ "$version" != "$old" ]; then
+    case $version in ''|.*|*[!0-9.]*|*..*) die 'invalid version';; esac
+    mkdir -p "$dir"
+    tmp=$(mktemp -d "$dir/.suite.XXXXXXXX")
+    curl -q -gfsSL --proto '=https,http' --max-time 480 --max-filesize "$size" -o "$tmp/package" -- "$url"
+    [ "$(wc -c < "$tmp/package")" -eq "$size" ] || die 'wrong package size'
+    if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else sum=$(shasum -a 256 < "$tmp/package"); fi
+    [ "${sum%% *}" = "$sha" ] || die 'wrong SHA-256'
+    if [ "$mac" = yes ]; then
+        ditto -x -k "$tmp/package" "$tmp"
+        new="$tmp/$name Blood.app"
+    else
+        new=$tmp/new
+        mkdir "$new"
+        tar -xzf "$tmp/package" --strip-components=1 -C "$new"
+    fi
+    [ -x "$new/$binary" ] && [ "$(read_version "$new")" = "$version" ] || die 'wrong package contents'
+    if [ "$mac" = yes ]; then
+        if [ "$present" = yes ]; then
+            "$daemon" suite _swap "$new" "$live"
+            rm -rf "$root/previous.bundle"
+            mv "$new" "$root/previous.bundle"
+        else
+            if [ -e "$live" ] || [ -L "$live" ]; then backup "$live"; fi
+            mv "$new" "$live"
+        fi
+    else
+        was=$(readlink "$live" || :)
+        touch "$new/.suite-owned"
+        if [ -e "$root/$version" ] || [ -L "$root/$version" ]; then backup "$root/$version"; fi
+        mv "$new" "$root/$version"
+        ln -s "$version" "$tmp/link"
+        if [ -e "$live" ] && [ ! -L "$live" ]; then backup "$live"; fi
+        if [ "$(uname)" = Darwin ]; then mv -fh "$tmp/link" "$live"; else mv -Tf "$tmp/link" "$live"; fi
+        before=$(cat "$root/previous" 2>/dev/null || :)
+        if [ "$before" != "$version" ] && [ "$before" != "$was" ]; then discard_version "$before"; fi
+        echo "$was" > "$root/previous"
+    fi
+    echo "$version" > "$root/managed"
+    present=yes
+    old=$version
+fi
+command_file() {
+    file=$bins/$1
+    marker="# baude: $1"
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        if [ ! -L "$file" ] && [ -f "$file" ] && [ "$(head -c 100 "$file" | sed -n '2p')" = "$marker" ]; then
+            if [ "$present" = no ]; then rm "$file"; return; fi
+        else
+            [ "$present" = yes ] || return 0
+            backup "$file"
+        fi
+    fi
+    [ "$present" = yes ] || return 0
+    script=$(mktemp "$bins/.suite.XXXXXXXX")
+    escaped=$(printf %s "$live/$2" | sed "s/'/'\\\\''/g")
+    printf '%s\n' '#!/bin/sh' "$marker" "exec '$escaped' $3\"\$@\"" > "$script"
+    chmod 755 "$script"
+    mv -f "$script" "$file"
+}
+if [ "$name" = Host ]; then
+    command_file baude-headless "$binary"
+    command_file baude-daemon "$binary"
+    command_file baude-oneshot "$binary" 'oneshot '
+else
+    command_file "$id" "$binary"
+    if [ "$mac" = yes ]; then
+        if [ "$name" = Emission ]; then command_file emission-blood-agent Contents/MacOS/emission-blood-agent; fi
+        if [ "$present" = yes ]; then register -f; fi
+    else
+        apps=$data/applications
+        entry=$apps/dev.baude.$name.desktop
+        if [ -f "$entry" ] && ! grep -q '^X-Baude-Version=' "$entry"; then
+            if [ "$present" = yes ]; then backup "$entry"; else exit 0; fi
+        fi
+        if [ "$present" = yes ]; then
+            mkdir -p "$apps"
+            icon=$live/share/baude-blood/${id%-blood}.png
+            [ -f "$icon" ] || icon=$live/share/baude-blood/icon.png
+            item=$(mktemp "$apps/.suite.XXXXXXXX")
+            printf '%s\n' '[Desktop Entry]' Type=Application "Name=$name Blood" "Exec=\"$bins/$id\"" "Icon=$icon" "StartupWMClass=$name-blood" "X-Baude-Version=$old" > "$item"
+            mv "$item" "$entry"
+        else
+            rm -f "$entry"
+        fi
+        if command -v update-desktop-database >/dev/null; then update-desktop-database "$apps"; fi
+    fi
+fi
+if [ "$present" = yes ]; then echo "$id $old"; else echo "$id absent"; fi
+"##

@@ -485,7 +485,7 @@ fn texts_of(m: std.json.Value) -> Vec<str> {
 
 fn rec_of(m: std.json.Value) -> Option<Rec> {
     let who = daemon.js.text_in(m, "type")
-    if !(who == "user" || who == "assistant") || daemon.js.truthy_in(m, "isMeta") || daemon.js.truthy_in(m, "turnCompanion") { return .None }
+    if !(who == "user" || who == "assistant") || daemon.js.truthy_in(m, "isMeta") || daemon.js.truthy_in(m, "turnCompanion") || daemon.js.truthy_in(m, "isCompactSummary") { return .None }
     if daemon.js.opt_text(member(m, "message"), "content") is .Some(s) { return .Some(Rec { who, text: if is_image_note(s) { "" } else { s }, tool: false }) }
     let tool = false
     for b in items_of(member(m, "message"), "content") {

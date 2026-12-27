@@ -53,7 +53,7 @@ fn said_of(raw: [u8], offset: u64) -> Option<Spoken> {
     if !daemon.is_json(line) { return .None }
     let c = daemon.cursor(line)
     let kind = daemon.text_at(c, "type")
-    if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") { return .None }
+    if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") || daemon.truthy_at(c, "isCompactSummary") { return .None }
     let .Some(m) = daemon.node_at(c, "message") else { return .None }
     let text = text_said(m)
     if daemon.trimmed(text) == "" { return .None }

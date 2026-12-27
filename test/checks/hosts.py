@@ -362,3 +362,21 @@ def claude_cleared_away(p):
         p.done()
         by = set(ran.read_text().split()) if ran.exists() else set()
         if name == "a new chat" or by: expect(by == {"2.1.10"}, f"{name} was answered by {by}")
+
+
+@check("D-16", ways=(DARK,), s=60)
+def far_chat_first(p):
+    "The app opened again and gone straight to a chat on another host: its last words are there at once, and that host's chats are all listed, each once"
+    p.go_to("Four hundred turns upstairs")
+    p.again()
+    began = time.time()
+    p.go("Four hundred turns upstairs")
+    p.until(lambda f: f.words(p.pane), "its text", 6)
+    took = time.time() - began
+    p.shot("far-chat-first.png")
+    quick(took < 3, f"its text took {took:.1f} s")
+    # (the oldest of them: what comes last)
+    for title in ("Read the old log, upstairs 14", "Tall ones upstairs", "Willow"):
+        p.row(title)
+    p.settle(0.4, 4)
+    p.shot("far-chats-listed.png")

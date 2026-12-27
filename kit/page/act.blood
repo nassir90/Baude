@@ -249,6 +249,7 @@ fn Page.drag(mut p: Page, l: look.Look, x: f32, y: f32) {
             let most = std.num.max<f64>(p.tall() - p.h.to_f64(), 0.0)
             p.go(most * share.to_f64())
             p.follows = p.ends && share >= 1.0
+            p.under = 0.0
             p.rolled = p.now
             p.mouse = (x, y)
         }

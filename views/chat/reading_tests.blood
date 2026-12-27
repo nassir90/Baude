@@ -181,3 +181,64 @@ test "the page and inner scroll positions of a code fence and a tool's output st
         assert !s.seats[i].chat.page.rows[0].more
     }
 }
+
+test "precise slow glide has no snap one point before the end" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    s.look.touch = true
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    one_long(mut s, "A line of text in a paragraph.\n\n".repeat(68), false)
+    let _ = level(mut s, at, box, 1)
+    let bottom = s.seats[i].chat.page.offset()
+    assert bottom > 100.0
+    s.seats[i].chat.page.scroll(-2.0625)
+    let _ = level(mut s, at, box, 2)
+    assert (bottom - s.seats[i].chat.page.offset() - 2.0625).abs() < 0.001
+    for j in 3..5 {
+        s.seats[i].chat.page.scroll(0.625)
+        let _ = level(mut s, at, box, j)
+    }
+    let left = bottom - s.seats[i].chat.page.offset()
+    assert (left - 0.8125).abs() < 0.001
+    // Second fit before present, with no change to the text or the input.
+    let _ = level(mut s, at, box, 5)
+    let again = bottom - s.seats[i].chat.page.offset()
+    assert (left - again).abs() * 3.15 < 0.5
+}
+
+test "a glide through a long reply that's still being laid moves its lines by what's scrolled, and by nothing else" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    s.look.touch = true
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    one_long(mut s, "A long reply whose lines are being wrapped, some of them more than once over.\n\n".repeat(900), false)
+    let _ = level(mut s, at, box, 1)
+    s.seats[i].chat.page.scroll(-220.0)
+    let _ = level(mut s, at, box, 2)
+    assert s.seats[i].chat.page.rows[0].more
+    let speed: f32 = -900.0
+    let (checked, unfinished): (u64, u64) = (0, 0)
+    for j in 3..400u64 {
+        if speed.abs() < 0.3 { speed = if j % 2 == 0 { 600.0 } else { -1400.0 } }
+        let was = s.seats[i].chat.page.stand()
+        if s.seats[i].chat.page.rows[0].more { unfinished += 1 }
+        s.seats[i].chat.page.scroll(speed)
+        let _ = level(mut s, at, box, j)
+        let p = s.seats[i].chat.page
+        if was.part != 0xffffffff && !p.follows && p.offset() > 0.0 {
+            let q = p.rows[0].parts[was.part.to_u64()]
+            let y = p.top_of(0) + q.y + q.prose.rect_of(s.areas.chat.look, was.place).y
+            assert (y + was.down + speed).abs() < 0.05
+            checked += 1
+        }
+        // (and with nothing scrolled, nothing moves while more of it is laid)
+        let rest = s.seats[i].chat.page.stand()
+        let _ = level(mut s, at, box, j)
+        let then = s.seats[i].chat.page.stand()
+        assert then.place == rest.place && (then.down - rest.down).abs() < 0.05
+        speed *= 0.9
+    }
+    assert checked > 200 && unfinished > 20
+}

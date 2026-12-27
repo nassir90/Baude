@@ -121,6 +121,9 @@ pub struct Page {
     // scrolled up or more comes. `still`: something is being shut now.
     room: f64 = 0.0
     still: bool = false
+    // How far short of its end it stands while it follows that: under a point, where a hand or a glide left it. It stays that
+    // far from it as more comes, so that nothing moves that nobody moved.
+    under: f64 = 0.0
     // Rows near what's in sight are still to be laid, or may be.
     ahead: bool = false
     // How far it's to be scrolled at the next `fit`, which lays what it passes.
@@ -385,7 +388,8 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
         laid = p.ready(i, if g.part == 0xffffffff { Want { down: h * 1.5 } } else { Want { from: .Place { part: g.part, place: g.place }, up: h, down: h } }, lay) || laid
         p.show(At { row: i, ..g }, l)
     } else if p.follows && p.due >= 0.0 && p.room <= 0.0 {
-        // From the end up.
+        // From the end up. (what a hand or a glide still brings takes it the rest of the way there, and no further)
+        p.under = std.num.max<f64>(p.under - p.due.to_f64(), 0.0)
         let i = p.rows.len()
         let left = h - p.tail
         while i > 0 && left > 0.0 { i -= 1; laid = p.ready(i, Want { from: .End, up: left + h / 2.0 }, lay) || laid; left -= p.rows[i].h }
@@ -438,7 +442,7 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
     if came || p.short is .Some(_) {
         p.short = .None
         // (a page shorter than its window is at its end too, till what's in it has its height)
-        if !stand.end && (p.follows || want > p.offset() + 1.0) { p.follows = false; p.short = .Some((stand, p.top, p.into)) }
+        if !stand.end && (p.follows || want > p.offset() + 1.0) { p.follows = false; p.under = 0.0; p.short = .Some((stand, p.top, p.into)) }
     }
     p.kept = if !p.follows && p.due == 0.0 && (wider || p.kept is .Some(_)) { .Some((stand, p.top, p.into)) } else { .None }
     p.due = 0.0
@@ -514,7 +518,7 @@ fn Page.ready(mut p: Page, i: u64, want: Want, lay: |mut Row, f32| -> ()) -> boo
 fn Page.known(mut p: Page, i: u64, lay: |mut Row, f32| -> ()) -> bool { if p.rows[i].laid == p.epoch { false } else { p.ready(i, Want {}, lay) } }
 
 fn Page.to_foot(mut p: Page) {
-    let left = p.tall() - p.h.to_f64()
+    let left = p.tall() - p.h.to_f64() - p.under
     p.go(std.num.max<f64>(left, 0.0))
 }
 
@@ -546,7 +550,10 @@ fn Page.keep_in(mut p: Page) {
     }
     let most = std.num.max<f64>(p.tall() - p.h.to_f64(), 0.0)
     if y > most { p.go(most) } else if y < 0.0 { p.go(0.0) }
-    p.follows = p.ends && p.offset() >= most - 1.0
+    // (within a point of its end it's at it: it goes on with what comes, from where it is)
+    let left = most - p.offset()
+    p.follows = p.ends && left <= 1.0
+    p.under = if p.follows { std.num.max<f64>(left, 0.0) } else { 0.0 }
 }
 
 /// How far down row `i` a place it was left at is now.
@@ -575,7 +582,7 @@ pub fn Page.stand(p: Page) -> Stand {
 }
 
 pub fn Page.come_back(mut p: Page, s: Stand) {
-    if s.end { p.follows = true; return }
+    if s.end { p.follows = true; p.under = 0.0; return }
     p.follows = false
     p.back = .Some(s)
     if p.find_row(s.key) is .Some(i) { p.top = i; p.rows[i].laid = 0 }
@@ -589,7 +596,7 @@ pub fn Page.stay(mut p: Page) { p.follows = false; p.still = true }
 pub fn Page.scroll(mut p: Page, dy: f32) { p.due += dy; p.rolled = p.now; if dy < 0.0 { p.follows = false } }
 
 /// To the end, and on with it.
-pub fn Page.to_end(mut p: Page) { p.room = 0.0; p.follows = true; p.due = 0.0; p.goal = .None; p.back = .None }
+pub fn Page.to_end(mut p: Page) { p.room = 0.0; p.under = 0.0; p.follows = true; p.due = 0.0; p.goal = .None; p.back = .None }
 
 pub fn Page.to_top(mut p: Page) { p.follows = false; p.top = 0; p.into = -p.lead; p.due = 0.0 }
 

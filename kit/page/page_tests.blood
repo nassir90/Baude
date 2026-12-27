@@ -408,6 +408,95 @@ test "a part in a box of its own scrolls inside it, then the page does" {
     assert (p.rows[0].parts[0].over - most).abs() < 0.5 && p.offset() == at + 40.0
 }
 
+/// How far its end is under the bottom of its window.
+fn short_by(p: kit.page.Page, h: f32 = 500.0) -> f64 { p.tall() - h.to_f64() - p.offset() }
+
+test "a glide that runs out under a point from the end leaves the page there, and what comes is followed from there" {
+    let p = filled(60)
+    step(mut p)
+    assert p.follows && short_by(p).abs() < 0.001
+    p.scroll(-2.0625)
+    step(mut p)
+    assert !p.follows && (short_by(p) - 2.0625).abs() < 0.001
+    for _ in 0..2 { p.scroll(0.625); step(mut p) }
+    // It goes on with its end from here, and nothing takes it the rest of the way by itself.
+    assert p.follows && (short_by(p) - 0.8125).abs() < 0.001
+    for _ in 0..3 {
+        assert !layout(mut p, 400.0, 500.0)
+        assert (short_by(p) - 0.8125).abs() < 0.001
+    }
+    // What still comes of the glide takes it on by as much.
+    p.scroll(0.25)
+    step(mut p)
+    assert p.follows && (short_by(p) - 0.5625).abs() < 0.001
+    // More at the end moves what's read up by as much as came, and no more.
+    let (key, y) = seen(p)
+    let was = p.tall()
+    p.push(said(9000, "New"))
+    step(mut p)
+    let came = (p.tall() - was).to_f32()
+    assert p.follows && came > 10.0 && (p.top_of(p.find_row(key) ?? 0) - y + came).abs() < 0.01
+    assert (short_by(p) - 0.5625).abs() < 0.001
+    // Scrolled on, it comes to its end and stops there; sent there, it's there.
+    p.scroll(40.0)
+    step(mut p)
+    assert p.follows && short_by(p).abs() < 0.001
+    p.scroll(-0.5)
+    step(mut p)
+    assert p.follows && (short_by(p) - 0.5).abs() < 0.001
+    p.to_end()
+    step(mut p)
+    assert p.follows && short_by(p).abs() < 0.001
+}
+
+fn dice(mut seed: u64) -> u64 { seed = (seed * 1103515245 + 12345) % 2147483648; seed / 65536 }
+
+test "whatever is scrolled, rows come and are laid again, what's read moves by what was scrolled and by nothing else" {
+    let p = kit.page.Page {}
+    let rows: Vec<kit.page.Row> = []
+    for i in 0..300u64 { rows.push(said(i + 1000, "${"Row ${i} with **words** that go on for a while. ".repeat(1 + i * 7 % 9)}\n\nAnd a paragraph under it.")) }
+    p.insert(0, move rows)
+    step(mut p)
+    let seed: u64 = 20261227
+    let (older, newer): (u64, u64) = (999, 5000)
+    let speed: f32 = 0.0
+    let checked: u64 = 0
+    for n in 0..6000u64 {
+        // A glide that runs out, then rest, then another: of every size, both ways.
+        if speed.abs() < 0.3 {
+            speed = 0.0
+            let sizes: Vec<f32> = [0.9, 3.7, 11.25, 47.0, 230.0, 900.0]
+            let back = dice(mut seed) % 2 == 0
+            if dice(mut seed) % 4 == 0 { speed = sizes[dice(mut seed) % 6]; if back { speed = -speed } }
+        }
+        match dice(mut seed) % 40 {
+            0 => { p.insert(0, [said(older, "Older ${older}. ".repeat(1 + older % 5))]); older -= 1 }
+            1 => { p.push(said(newer, "Newer ${newer}. ".repeat(1 + newer % 5))); newer += 1 }
+            2 => p.stale()
+            _ => {}
+        }
+        let (key, y) = seen(p)
+        let i = p.find_row(key) ?? 0
+        let foot = y + p.rows[i].h
+        let at_end = p.follows
+        if speed != 0.0 { p.scroll(speed) }
+        step(mut p)
+        let j = p.find_row(key) ?? 0
+        let now = p.top_of(j) + p.rows[j].h
+        // (at its top and at its end it stops, never further on than it was scrolled; at its end it goes with what comes)
+        if !at_end && !p.follows && p.offset() > 0.0 {
+            assert (now - foot + speed).abs() < 0.01
+            checked += 1
+        } else if !at_end && speed > 0.0 { assert foot - now < speed + 0.01 && foot - now > -0.01 }
+        // The same again with nothing scrolled and nothing come: nothing moves, at its end either.
+        let (again, y2) = seen(p)
+        step(mut p)
+        assert (p.top_of(p.find_row(again) ?? 0) - y2).abs() < 0.001
+        speed *= 0.93
+    }
+    assert checked > 2000
+}
+
 test "one layout consumes the scroll, the pass after drawing needs no redraw" {
     let p = filled(80)
     step(mut p)

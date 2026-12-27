@@ -37,7 +37,7 @@ const TILES: u64 = 4
 /// Where the column stands in a page `w` wide, and its width.
 fn column(s: views.Model, w: f32, side: f32) -> (f32, f32) {
     let wide = if s.app.prefs.flag(.FullWidth) { w } else { std.num.min<f32>(w, MOST) }
-    let in_ = if w < 500.0 { 12.0 } else { side }
+    let in_ = if s.look.touch && w < 500.0 { look.GAP_INSIDE } else if w < 500.0 { 12.0 } else { side }
     (std.f32.floor((w - wide) / 2.0) + in_, std.num.max<f32>(wide - in_ * 2.0, 60.0))
 }
 

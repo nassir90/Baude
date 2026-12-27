@@ -174,7 +174,7 @@ pub struct Frame {
 
 const BAR: f32 = 46.0
 const SIDE: f32 = 230.0
-const GAP: f32 = 6.0
+const GAP: f32 = look.GAP_INSIDE
 const HEAD: f32 = 30.0
 const ROW: f32 = 30.0
 const STATUS: f32 = 26.0

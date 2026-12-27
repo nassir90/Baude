@@ -147,7 +147,7 @@ fn pages(s: views.Model, at: views.At, page: str, w: f32, h: f32, mut v: ui.View
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("pages", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
         v.row("strip", ui.Box { w: .Fixed(wide + from), h: .Fixed(h), justify: if from < 0.0 { .End } else { .Start }, pad: ui.Insets { left: std.num.max<f32>(from, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            for p in shown { v.col("one ${p}", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => body(s, at, mut v, p, w, h, 14.0) } }
+            for p in shown { v.col("one ${p}", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => body(s, at, mut v, p, w, h, if s.look.touch { look.GAP_INSIDE } else { 14.0 }) } }
         }
     }
 }

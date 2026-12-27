@@ -317,7 +317,7 @@ const FACE_BIG: f32 = 32.0
 priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
     let l = s.head
     let w = s.windows[s.window(at)]
-    if w.at_home { home_header(s, at, p, mut v); return }
+    if w.at_home && !w.peer_keys { home_header(s, at, p, mut v); return }
     let metas = w.at_side() && w.side.area is .Meta || w.page_at(w.now()).area is .Meta
     if p.runs.h > 0.0 { runs_row(s, at, p.runs, if metas || w.split() { meta_runs(s, p.runs.w - 12.0) } else { chat_runs(s, at, p.runs.w - 12.0) }, mut v) }
     let r = p.header
@@ -341,7 +341,7 @@ priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vie
     // (on its side: what the page in front runs on, and the button that puts a chat's other pages beside it)
     let turned = w.turned() && !s.record
     let has = if !turned { Runs {} } else if metas { meta_runs(s, r.w * 0.5) } else if chat && (!w.at_side() || android && w.split()) { chat_runs(s, at, r.w * 0.5) } else { Runs {} }
-    let twin = turned && chat
+    let twin = turned && chat && w.peer == 0
     let inbox = android && front.area is .Inbox && views.inbox.many(s)
     let menu = !android || chat || inbox || front.area is .Terminal
     let end = if android {
@@ -376,7 +376,7 @@ priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vie
                 if s.record && !w.at_side() { kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.side_panel.toggle_tip() }, msg(at, .Right)) }
                 if menu {
                     if android { wrench(s, at, mut v) }
-                    kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: if android { words.chat_header.menu() } else { words.window.menu_tip() } }, if inbox { views.menu(views.At { window: at.window, pane: w.now() }, .Inbox, "many") } else { views.menu(at, .Frame, "chat") })
+                    kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: if android { words.chat_header.menu() } else { words.window.menu_tip() } }, if android && front.area is .Terminal { views.menu(at, .Frame, "panes-only") } else if inbox { views.menu(views.At { window: at.window, pane: w.now() }, .Inbox, "many") } else { views.menu(at, .Frame, "chat") })
                 }
             }
         }

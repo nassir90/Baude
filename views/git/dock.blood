@@ -42,7 +42,7 @@ fn draw_dock(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
     let k = s.seats[s.seat(at)].git
     let st = v.style(ui.Style { bg: .Some(l.c.inside), border: .Some(on_page(l, l.c.borders, 1.0)), border_w: 1.0, radius: l.card(kit.CARD), clip_children: true })
     let room = dock_in(s, at, g)
-    v.col("around", ui.Box { h: .Fixed(g.dock), pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col("around", ui.Box { h: .Fixed(g.dock), pad: ui.Insets { left: log_left(s.look), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         grip(s, at, mut v, .Dock, g.across)
         v.col("dock", ui.Box { w: .Fixed(g.across), h: .Fill, style: st, pad: ui.Insets.all(1.0) }) { mut v =>
             if k.view.pull is .Some(p) { pull_dock(s, at, g, p, room, mut v) }

@@ -76,6 +76,8 @@ pub struct Model {
     pub system_text: f32 = 1.0
     /// A finger's stroke sideways takes a page along (swipe.blood).
     pub stroke: bool = false
+    pub joint_span: f32 = 0.0
+    pub joint_delta: f32 = 0.0
     pub drawer_stroke: bool = false
     pub drawer_delta: f32 = 0.0
     pub drawer_time: u64 = 0
@@ -202,6 +204,7 @@ pub fn Model.back_to(s: Model) -> BackTo {
         }
         return .Shut
     }
+    if w.peer_keys { return .Home }
     if w.narrow() { if w.at_home { if s.shared is .Some(_) { .Unshare } else { .Leave } } else { .Home } } else if w.step > 0 { .Before } else { .Leave }
 }
 

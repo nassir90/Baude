@@ -39,7 +39,7 @@ pub enum TreeDo {
 
 /// As in the phone tree, text may grow beyond the minimum row. Include the gap.
 fn tree_step(l: look.Look) -> f32 { if l.touch { std.num.max<f32>(29.0, l.line(kit.TEXT) + 3.0) } else { 29.0 } }
-const TREE_MARGIN: f32 = 6.0
+const TREE_MARGIN: f32 = look.GAP_INSIDE
 /// Over the first row and under the last: with the point between rows it's 10 at the end, as every page of the side panel has.
 const TREE_TOP: f32 = 4.0
 const TREE_FOOT: f32 = 9.0

@@ -97,6 +97,11 @@ pub struct Window {
     opened: u64 = 0
     /// On a phone's width one page shows at a time: the left bar's, the chat's or the side panel's.
     pub at_home: bool = true
+    pub peer: u32 = 0
+    pub peer_keys: bool = false
+    pub peer_first: bool = false
+    pub peer_share: f32 = 0.5
+    pub peer_start: f32 = 0.5
     /// What isn't in a tab has one of its own, the first, which stays: Baude's chat. Record's tabs can all be closed.
     pub first: bool = true
     pub in_side: bool = false
@@ -116,7 +121,7 @@ fn Window.side_open(w: Window) -> bool { if w.split() { true } else if w.narrow(
 /// A phone on its side: a page at a time as upright, what a chat runs on in its bar, and its pages beside it if they're wanted there.
 pub fn Window.turned(w: Window) -> bool { w.phone && !w.only && w.room.w > w.room.h && w.room.h < PHONE }
 /// A chat with its other pages beside it, on a phone's side.
-pub fn Window.split(w: Window) -> bool { w.beside.shown && w.turned() && !w.at_home && w.chats() }
+pub fn Window.split(w: Window) -> bool { w.peer == 0 && w.beside.shown && w.turned() && !w.at_home && w.chats() }
 /// A chat's what the window's about.
 fn Window.chats(w: Window) -> bool { let p = w.page_at(w.now()); p.area is .Chat && p.what == "" }
 /// One of a chat's other pages fills the screen, on a phone's width.
@@ -148,7 +153,9 @@ fn Window.as_alone(mut w: Window, page: views.Page) {
 pub fn Window.pane(w: Window, n: u32) -> Option<u64> { w.panes.find_index(|p| p.n == n) }
 
 /// The pane that fills the main area or has its keys.
-pub fn Window.now(w: Window) -> u32 { if w.front != 0 { w.front } else { w.active } }
+pub fn Window.now(w: Window) -> u32 { if w.peer_keys { w.peer } else { w.primary() } }
+
+pub fn Window.primary(w: Window) -> u32 { if w.front != 0 { w.front } else { w.active } }
 
 fn Window.page_at(w: Window, n: u32) -> views.Page { if w.pane(n) is .Some(i) { w.panes[i].page.clone() } else { views.Page { area: .Chat } } }
 
@@ -172,7 +179,9 @@ pub fn Model.window(s: Model, at: At) -> u64 { s.windows.find_index(|w| w.id == 
 /// names and the side panel is about.
 pub fn Model.here(s: Model, at: At) -> Page {
     let w = s.windows[s.window(at)]
-    w.page_at(if at.pane == 0 { w.chat } else { at.pane })
+    let seat = if at.pane == 0 { if w.peer_keys { w.peer } else { w.chat } } else { at.pane }
+    let p = w.page_at(seat)
+    if seat == w.peer && w.peer != 0 && p.id != "" { Page.chat(p.host, p.id) } else { p }
 }
 
 /// The chat a place's Files and Git are about: the one that's there, or in Record the one read last.
@@ -222,6 +231,7 @@ fn Model.sight(s: Model, w: u64) -> Vec<(u32, Page)> {
     let narrow = win.narrow()
     if if narrow { win.at_home } else { win.left.shown } { out.push((0, s.listed())) }
     if if narrow { !win.at_home && (win.in_side || win.split()) } else { win.right.shown } { out.push((0, s.side_page(At { window: win.id }))) }
+    if win.peer != 0 { out.push((win.peer, win.page_at(win.peer))) }
     if win.asking && (!narrow || s.app.phone.here) { out.push((0, Page.of(.Meta, "shell"))) }
     if narrow && (win.at_home || win.at_side()) { return move out }
     if win.front != 0 { out.push((win.front, win.page_at(win.front))); return move out }
@@ -264,6 +274,7 @@ pub fn Model.show(mut s: Model, at: At, page: Page) {
     let w = s.window(at)
     let before = s.sight(w)
     s.windows[w].going = .None
+    s.windows[w].peer_keys = false
     s.windows[w].at_home = false
     s.windows[w].in_side = false
     s.windows[w].side_keys = false
@@ -273,7 +284,8 @@ pub fn Model.show(mut s: Model, at: At, page: Page) {
         s.windows[w].front = 0
         s.windows[w].active = n
     } else {
-        let there = s.windows[w].panes.find_index(|p| p.page.same(page) || (alone(page) && p.page.area == page.area))
+        let peer = s.windows[w].peer
+        let there = s.windows[w].panes.find_index(|p| p.n != peer && (p.page.same(page) || (alone(page) && p.page.area == page.area)))
         let n = if there is .Some(i) { s.windows[w].panes[i].page = page.clone(); s.windows[w].panes[i].n } else { s.new_pane(w, page, !alone(page)) }
         if page.area is .Meta && s.windows[w].front != n { s.windows[w].under_meta = s.windows[w].front }
         s.windows[w].front = n
@@ -307,6 +319,11 @@ fn Model.record_step(mut s: Model, w: u64) {
 /// Shows a page in the side panel, opening it if it's shut.
 pub fn Model.show_side(mut s: Model, at: At, page: Page) {
     let w = s.window(at)
+    if s.windows[w].peer_keys {
+        let chat = s.here(at)
+        s.phone_peer(at, .Some(Page { host: chat.host.clone(), id: chat.id.clone(), area: page.area, what: page.what.clone() }))
+        return
+    }
     let before = s.sight(w)
     s.windows[w].side = page.clone()
     s.windows[w].right.shown = true
@@ -350,6 +367,25 @@ pub fn Model.hide_side(mut s: Model, at: At) {
     if had { s.keys_to_page(at.window) }
 }
 
+/// The other screen on a phone has its own seat, including when both show the same chat.
+pub fn Model.phone_peer(mut s: Model, at: At, page: Option<Page>) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    let old = s.windows[w].peer
+    let n: u32 = 0
+    if page is .Some(next) { n = s.new_pane(w, next, false) }
+    s.windows[w].peer = n
+    s.windows[w].peer_keys = n != 0
+    if n == 0 { s.windows[w].peer_first = false; s.windows[w].peer_share = 0.5 }
+    s.seen_after(w, before)
+    if old != 0 {
+        views.terminal.release_pane(mut s, At { window: at.window, pane: old })
+        s.windows[w].panes.retain(|p| p.n != old)
+        s.seats.retain(|seat| seat.at.window != at.window || seat.at.pane != old)
+    }
+    if page is .Some(next) { give_keys(mut s, At { window: at.window, pane: n }, next) }
+}
+
 /// Opens a page in a tile of its own beside `at`'s: at its right, or under it.
 pub fn Model.split(mut s: Model, at: At, page: Page, down: bool) -> At {
     let w = s.window(at)
@@ -371,6 +407,7 @@ pub fn Model.split(mut s: Model, at: At, page: Page, down: bool) -> At {
 pub fn Model.close(mut s: Model, at: At) -> bool {
     let w = s.window(at)
     let .Some(i) = s.windows[w].pane(at.pane) else { return false }
+    if at.pane != 0 && at.pane == s.windows[w].peer { s.phone_peer(at, .None); return true }
     let tiled = s.windows[w].tiled()
     if tiled.contains(at.pane) && (tiled.len() == 1 || at.pane == 1) { return false }
     let before = s.sight(w)

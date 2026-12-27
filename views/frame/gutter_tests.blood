@@ -15,3 +15,39 @@ test "a phone keeps the chat card inside the safe area, upright and on its side"
         assert r.y == p.main.y && r.bottom() == p.foot.y - 6.0
     }
 }
+
+fn gutter_browser(s: views.Model, mut v: ui.View<views.Msg>) {
+    let w = s.windows[0]
+    let p = w.places(s.look, w.room, ui.Insets.all(0.0), 0.0, 1.0, 50.0)
+    v.col("window", ui.Box { w: .Fixed(340.0), h: .Fixed(700.0) }) { mut v =>
+        side(s, views.At {}, p, mut v)
+    }
+}
+
+test "phone gutters on chat and browser" {
+    let s = views.Model.new(7, false)
+    s.app.phone.here = true
+    s.app.opened("here")
+    s.app.line("here", r#"{"op":"hello","server":{"id":"desk"}}"#)
+    s.app.line("here", r#"{"op":"sessions","server":{"id":"desk"},"sessions":[{"id":"s1","title":"Notes"}]}"#)
+    views.settle(mut s)
+    s.look.touch = true
+    s.windows[0].phone = true
+    s.windows[0].room = ui.Size { w: 340.0, h: 700.0 }
+    let at = views.At { pane: 1 }
+    s.show(at, views.Page.chat("here", "s1"))
+    let w = s.windows[0]
+    let p = w.places(s.look, w.room, ui.Insets.all(0.0), 0.0, 1.0, 50.0)
+    let r = tiles_room(s, at, p)
+    let text = views.chat.words_wide(r.w - 2.0, true)
+    assert (340.0 - text) / 2.0 == look.GAP_INSIDE + 1.0 + look.GAP_CHAT_H
+    s.show_side(at, views.Page.of(.Browser))
+    let scene = ui.Scene.open<views.Msg>(4096, 340.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, gutter_browser)
+    let id = views.place(views.At {}, .Browser).child("browser")
+    let .Some(card) = scene.rect_of(id.child("body").child("page")) else { assert false; return }
+    assert card.x == r.x && card.right() == r.right()
+    let .Some(address) = scene.rect_of(id.child("bar").child("line").child("address")) else { assert false; return }
+    assert address.x >= card.x && address.right() <= card.right()
+}

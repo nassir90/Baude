@@ -456,7 +456,7 @@ fn main(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
         return
     }
     if g.pulls > 0.0 {
-        v.col("over", ui.Box { h: .Fixed(g.pulls), pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => pulls(s, at, g.across, g.pulls - GRIP, mut v); grip(s, at, mut v, .Over, g.across) }
+        v.col("over", ui.Box { h: .Fixed(g.pulls), pad: ui.Insets { left: log_left(s.look), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => pulls(s, at, g.across, g.pulls - GRIP, mut v); grip(s, at, mut v, .Over, g.across) }
     }
     v.stack("log", ui.Box { h: .Fixed(g.log), style: v.style(ui.Style { clip_children: true }) }) { mut v => draw_log(s, at, g, mut v) }
     if g.dock > 0.0 { draw_dock(s, at, g, mut v) }

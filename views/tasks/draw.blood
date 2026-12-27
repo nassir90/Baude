@@ -72,15 +72,15 @@ fn pressable(l: look.Look, mut v: ui.View<views.Msg>) -> ui.StyleId { v.style(ui
 
 fn draw_list(s: views.Model, at: views.At, p: client.TasksPage, room: ui.Size, mut v: ui.View<views.Msg>) {
     // (its edges, its card's, and a row's sides)
-    let w = room.w - views.work.LEFT - views.work.RIGHT - 2.0 - 24.0
-    v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: views.work.LEFT, top: views.work.TOP, right: views.work.RIGHT, bottom: views.work.TOP } }) { mut v => list_cards(s, at, p, w, mut v) }
+    let w = views.work.list_width(s.look, room.w) - 24.0
+    views.work.cards(mut v, "list", views.work.list_edge(s.look)) { mut v => list_cards(s, at, p, w, mut v) }
 }
 
 fn list_cards(s: views.Model, at: views.At, p: client.TasksPage, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     // (before its host has answered, nothing's said of what it has)
     if p.listed || p.tasks.len() > 0 {
-        views.work.card(l, mut v, "tasks") { mut v =>
+        views.work.card(l, mut v, "tasks", views.work.list_inset(l)) { mut v =>
             if p.tasks.len() == 0 && p.going.len() == 0 { views.work.empty(l, s.kit, mut v, words.tasks.no_tasks()) }
             for i in 0..p.tasks.len() { task_row(s, at, p.tasks[i], i > 0, w, mut v) }
             for i in 0..p.going.len() { run_row(s, at, p, "going", client.run_title(p.going[i], ""), p.going[i], i > 0 || p.tasks.len() > 0, w, mut v) }
@@ -88,7 +88,7 @@ fn list_cards(s: views.Model, at: views.At, p: client.TasksPage, w: f32, mut v: 
     }
     if p.over.len() == 0 { return }
     views.work.fold_line(l, mut v, "finished", words.meta.finished(), !p.folded, msg(at, .Finished))
-    if !p.folded { views.work.card(l, mut v, "over") { mut v => for i in 0..p.over.len() { run_row(s, at, p, "over", p.over[i].title, p.over[i].run, i > 0, w, mut v) } } }
+    if !p.folded { views.work.card(l, mut v, "over", views.work.list_inset(l)) { mut v => for i in 0..p.over.len() { run_row(s, at, p, "over", p.over[i].title, p.over[i].run, i > 0, w, mut v) } } }
 }
 
 /// Why the Bot's tasks can't be made, changed or run from here: each is a script its machine runs as its own user. "" where they can.

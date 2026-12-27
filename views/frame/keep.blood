@@ -9,6 +9,7 @@ pub fn Model.keep_window(s: Model, n: u32) -> str {
     out.push(",\"home\":${w.at_home},\"in_side\":${w.in_side},\"beside\":${bar_kept(w.beside)},\"tiles\":${w.tiles.kept()},\"panes\":[")
     for i in 0..w.panes.len() {
         let p = w.panes[i]
+        if p.n == w.peer { continue }
         out.push("${if i > 0 { "," } else { "" }}{\"n\":${p.n},\"tab\":${p.tab},\"page\":${page_kept(p.page)},\"seat\":${seat_kept(s, At { window: n, pane: p.n })}}")
     }
     out.push("],\"seat\":${seat_kept(s, At { window: n })}}")

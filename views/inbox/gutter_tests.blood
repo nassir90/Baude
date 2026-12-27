@@ -1,0 +1,10 @@
+namespace views.inbox
+
+test "phone gutters around Inbox cards and their text" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    let (x, w) = column(s, 360.0, 24.0)
+    assert x == look.GAP_INSIDE && x + w == 360.0 - look.GAP_INSIDE
+    let (a, b) = sides(.List, .None)
+    assert x + a == 360.0 - (x + w - b)
+}

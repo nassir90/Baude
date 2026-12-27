@@ -966,6 +966,29 @@ def drawer(p):
         p.see("Inbox")
 
 
+def other_pane(p):
+    "A chat opens below the list and the two swap and close from the active bar"
+    p.press("=Menu")
+    p.press("Open in Other Pane")
+    p.press("Search chats")
+    p.type("Juniper")
+    row = p.until(lambda f: f.find("=Its browser") if f.find("Juniper") and f.find("Workshop") and not f.find("Terminal on") else None, "Juniper in the picker")
+    p.press((row.rect.cx - 100, row.rect.cy))
+    def both(f):
+        names = [c.rect.cy for c in f.controls if c.name == "Juniper's browser on this phone"]
+        return names and f.find("Inbox") and f
+    f = p.until(both, "the bot and the list")
+    y = f.find("Inbox").rect.cy
+    p.press("=Menu")
+    p.press("Swap Panes")
+    p.until(lambda f: both(f) and f.find("Inbox").rect.cy > y + 100, "the list below the chat")
+    p.shot("phone-other-pane.png")
+    p.press("=Menu")
+    p.press("Close Other Pane")
+    p.gone("Inbox")
+    p.see("Juniper's browser on this phone")
+
+
 def menu(p):
     "A menu's rows are told apart by a screen reader, each pressed by its name; what's typed as a list opens is in its search"
     p.press("=Menu")
@@ -1235,6 +1258,21 @@ def travel_git(p):
         p.see("hands.py")
     finally:
         p.sh(f"cmd uimode night {'yes' if was else 'no'}")
+
+
+def memory_tap(p):
+    "Tapping low in a Bot's memory and typing inserts one character without replacing the preceding lines"
+    p.go("Juniper")
+    _along(p, "Memory")
+    sheet = p.see("Standing orders").rect
+    p.press((sheet.cx, sheet.cy))
+    p.type("Z")
+    p.shot("phone-memory-tap.png")
+    p.until(lambda f: "Z" in f.all and "# Juniper" in f.all.replace("Z", "") and
+            "Standing orders" in f.all.replace("Z", "") and "Oil before dusk" in f.all.replace("Z", ""),
+            "the inserted letter and the lines on both sides of the caret")
+    p.key("back")
+    p.again()
 
 
 def memory_hold(p):
@@ -3232,7 +3270,7 @@ def accounts(p):
 PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([drawer, travel_files, travel_git, memory_hold])
+PARTS.extend([drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap])
 PARTS.append(terminal_keys)
 
 

@@ -15,6 +15,10 @@ pub enum Msg {
     Front(u32)
     Shut(u32)
     Active(u32)
+    Peer(views.Page)
+    SwapPeer
+    ClosePeer
+    SharePeer(f32, ui.DragKind)
     /// The tabs slid sideways, and one dragged along.
     Along(f32, bool)
     /// The side panel's switcher slid sideways: by how far, from where, how far it can be, and the page shown, from 1.
@@ -115,6 +119,7 @@ pub struct State {
 
 /// What one place it's drawn in keeps.
 pub struct Seat {
+    choices: Vec<client.Name> = []
     /// Where a bar's or a gap's edge was as it was taken hold of.
     was: f32 = 0.0
     shares: Vec<f32> = []
@@ -159,7 +164,28 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Part(path, by, room, how) => part(mut s, at, path, by, room, how)
         .Front(n) => s.bring(at, n)
         .Shut(n) => { let _ = s.close(views.At { window: at.window, pane: n }) }
-        .Active(n) => s.activate(at, n)
+        .Active(n) => if s.windows[w].peer != 0 {
+            s.windows[w].peer_keys = n == s.windows[w].peer
+            s.touch(.Frame)
+        } else { s.activate(at, n) }
+        .Peer(page) => {
+            if s.is_open(at, .Frame, "pick", "panes") { let _ = s.shut(at) }
+            if page.area is .Terminal && barred_there(mut s, at, page.host) { return }
+            s.phone_peer(at, .Some(page))
+        }
+        .SwapPeer => { s.windows[w].peer_first = !s.windows[w].peer_first; s.touch(.Frame) }
+        .ClosePeer => {
+            let keep = s.windows[w].peer_first
+            let page = s.windows[w].page_at(s.windows[w].peer)
+            s.phone_peer(at, .None)
+            if keep { s.show(at, page) }
+        }
+        .SharePeer(by, kind) => {
+            if kind is .Start { s.windows[w].peer_start = s.windows[w].peer_share }
+            let start = s.windows[w].peer_start
+            s.windows[w].peer_share = if kind is .Cancel { start } else { std.num.clamp<f32>(start + by, 0.2, 0.8) }
+            s.touch(.Frame)
+        }
         .Slide(by, was, most, on) => {
             let i = s.seat(at)
             if s.seats[i].frame.slid_on != on { s.seats[i].frame.slid_on = on; s.seats[i].frame.slid = was }
@@ -196,7 +222,11 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Gone(n) => s.windows[w].toasts.retain(|t| t.n != n)
         .Details(host) => views.dialogs.open_waiting(mut s, at, host, true)
-        .Home => home(mut s, at)
+        .Home => if s.windows[w].peer_keys {
+            let page = s.windows[w].page_at(s.windows[w].peer)
+            if page.id != "" && !(page.area is .Chat) { s.phone_peer(at, .Some(views.Page.chat(page.host, page.id))) }
+            else { s.phone_peer(at, .None) }
+        } else { home(mut s, at) }
         .Phone => views.dialogs.open_phone(mut s, at)
         .Outside(url) => s.app.call(.Frame, at.tag("url"), .Url, url)
         .Inside(url) => views.browser.open(mut s, at, url)
@@ -217,6 +247,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Put(k) => open_beside(mut s, at, k)
         .Sheet(what) => {
             let i = s.seat(at)
+            if what == "panes" { s.seats[i].frame.choices = client.chat_names(s.app.hosts, s.now().to_f64() / 1000.0) }
             s.seats[i].frame.seek = kit.Field.new(s.look, "", true)
             s.open(at, views.Over { area: .Frame, kind: .Dialog, what: "pick", id: what, w: 280.0 })
             // (with fingers the search waits for a press: a phone's keyboard would be over the list)
@@ -263,6 +294,10 @@ priv fn over_all(mut s: views.Model, at: views.At, view: str, host: str) {
         let page = views.Page { area: .Browser, what: "default", host: host.clone() }
         // (a page of the web's, and a phone, have one window)
         if s.own_sign_in || s.look.touch { s.show(at, page) } else { let _ = s.open_alone(page) }
+        return
+    }
+    if s.app.phone.here && view == "terminal" {
+        if !barred_there(mut s, at, host) { s.show(at, views.Page { area: .Terminal, host: host.clone() }) }
         return
     }
     if views.resources.bring(mut s, at.window, view, host) { return }

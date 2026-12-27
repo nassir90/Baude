@@ -37,6 +37,7 @@ pub struct Places {
     /// Where the header's own ground starts: at the window's edge, or past a left bar that goes up to the window's top.
     pub bar_x: f32 = 0.0
     pub left: ui.Rect
+    pub peer: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     pub main: ui.Rect
     pub right: ui.Rect
     /// On a phone's width, with a chat or Meta open: what it runs on, and at the foot its pages. No height where they aren't there.
@@ -77,10 +78,10 @@ pub fn Window.places(w: Window, l: look.Look, room: ui.Size, edges: ui.Insets, l
     let narrow = w.narrow() || room.w < NARROW
     if narrow {
         let front = w.page_at(w.now())
-        let chat = !w.at_home && front.area is .Chat && front.what == ""
+        let chat = (!w.at_home || w.peer_keys) && (front.area is .Chat && front.what == "" || w.peer_keys && front.id != "")
         let head = y + w.head
         // (Meta's has its own settings there)
-        let meta = !w.at_home && (if w.at_side() { w.side.area is .Meta } else { front.area is .Meta })
+        let meta = (!w.at_home || w.peer_keys) && (if w.at_side() { w.side.area is .Meta } else { front.area is .Meta })
         // (on its side they're in the bar)
         let runs = if (chat && !w.at_side() || meta) && pages > 0.0 && !w.turned() { RUNS } else { 0.0 }
         // (the keyboard comes over the pages' row, not under it)
@@ -98,10 +99,20 @@ pub fn Window.places(w: Window, l: look.Look, room: ui.Size, edges: ui.Insets, l
         }
         let page = rect(x, head + runs, width, foot - head - runs - row)
         let none = rect(x, y, 0.0, foot - y)
+        let peer = none
+        if w.peer != 0 {
+            let down = !w.turned()
+            let span = (if down { page.h } else { page.w }) - 8.0
+            let a = std.f32.round(span * w.peer_share)
+            let first = if down { rect(x, page.y, width, a) } else { rect(x, page.y, a, page.h) }
+            let last = if down { rect(x, page.y + a + 8.0, width, span - a) } else { rect(x + a + 8.0, page.y, span - a, page.h) }
+            peer = if w.peer_first { first } else { last }
+            page = if w.peer_first { last } else { first }
+        }
         return Places {
-            narrow, header: rect(x, y, width, w.head), left: if w.at_home { page } else { none }
+            narrow, peer, header: rect(x, y, width, w.head), left: if w.at_home { page } else { none }
             main: if w.at_home || w.at_side() { none } else { page }, right: if !w.at_home && w.at_side() { page } else { none }
-            runs: rect(x, head, width, runs), foot: rect(x, foot - row, width, row), left_w: width, right_w: width
+            runs: rect(x, head, width, runs), foot: rect(x, foot - row, width, row), left_w: page.w, right_w: page.w
         }
     }
     // (with no gutters the page is the window's own, and keeps clear of its right and its foot)

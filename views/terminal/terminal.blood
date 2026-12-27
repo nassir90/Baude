@@ -276,6 +276,15 @@ fn end(mut s: views.Model, at: views.At, n: u64) {
 /// A window of terminals with none left. (The last of Multiplex's is Multiplex's end.)
 priv fn gone(mut s: views.Model, window: u32) { if !s.close_window(window) && s.multiplex { s.app.out.push(client.Out { kind: .Quit }) } }
 
+/// The phone has closed a pane and its shells with it.
+pub fn release_pane(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    for n in move std.mem.replace(mut s.seats[i].terminal.tabs, []) {
+        ended_there(mut s, n)
+        if tab(s, n) is .Some(k) { let _ = s.areas.terminal.tabs.try_remove(k) }
+    }
+}
+
 /// All that a window has, ended, and the window with them.
 pub fn end_all(mut s: views.Model, window: u32) {
     for i in 0..s.seats.len() {

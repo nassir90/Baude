@@ -3,17 +3,48 @@ namespace views
 
 /// True where the scroll is such a stroke's: nothing else is to have it, nor the glide after it.
 pub fn Model.strokes(mut s: Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<Msg>) -> bool {
+    if ev.kind == ui.engine.EV_DOWN && s.app.phone.here && s.windows.len() > 0 && s.windows[0].peer != 0 {
+        let w = s.windows[0]
+        if w.over.len() == 0 && !w.asking && s.kit.open_now() == "" {
+            let p = w.places(s.look, w.room, s.edges, 1.0, 1.0, views.frame.pages_h(s))
+            let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+            let other = p.peer.contains(x, y)
+            if other != w.peer_keys && (other || p.main.contains(x, y) || p.left.contains(x, y) || p.right.contains(x, y)) {
+                s.windows[0].peer_keys = other
+                s.touch(.Frame)
+                scene.invalidate()
+            }
+        }
+    }
     if ev.kind != ui.engine.EV_SCROLL || !s.inside() { return false }
     let (phase, glide) = (ui.engine.wheel_phase(ev.mods), ui.engine.wheel_momentum_phase(ev.mods))
     if phase is .Began {
         let w = s.windows[0]
         let n = w.over.len()
+        s.joint_span = 0.0
+        if w.peer != 0 && !w.asking && n == 0 && s.kit.open_now() == "" && !w.turned() {
+            let p = w.places(s.look, w.room, s.edges, 1.0, 1.0, views.frame.pages_h(s))
+            let joint = if w.peer_first { p.peer.bottom() + 4.0 } else { p.peer.y - 4.0 }
+            if (scene.eph.pointer_y - joint).abs() <= 8.0 {
+                s.joint_span = p.peer.h + (if p.left.w > 0.0 { p.left.h } else if p.main.w > 0.0 { p.main.h } else { p.right.h })
+                s.joint_delta = 0.0
+            }
+        }
         s.drawer_stroke = w.asking && s.app.phone.here && n == 0 && s.kit.open_now() == "" &&
             (if scene.rect_of(place(At {}, .Meta)) is .Some(r) { r.contains(scene.eph.pointer_x, scene.eph.pointer_y) } else { false })
         s.drawer_delta = 0.0
         s.drawer_time = ev.t_ns
         s.drawer_speed = 0.0
         s.stroke = s.look.touch && w.narrow() && s.kit.open_now() == "" && ev.a.abs() > ev.b.abs() && n > 0 && !w.over[n - 1].going && w.over[n - 1].area is .Settings && w.over[n - 1].what == "settings" && views.settings.strokes(w.room, s.edges, scene.eph.pointer_y)
+    }
+    if s.joint_span > 0.0 {
+        if glide is .None && s.windows[0].peer != 0 {
+            s.joint_delta += ev.b.to_f32() / 16.0
+            let kind = if phase is .Began { ui.DragKind.Start } else if phase is .Cancelled { ui.DragKind.Cancel } else if phase is .Ended { ui.DragKind.End } else { ui.DragKind.Move }
+            scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, .Frame(.SharePeer(s.joint_delta / s.joint_span, kind))) })
+            scene.invalidate()
+        }
+        return true
     }
     // Android sends vertical movement as a precise scroll. Keep the whole stroke,
     // including its glide, with the drawer where the finger went down.

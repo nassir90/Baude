@@ -1,0 +1,16 @@
+namespace views.memory
+
+test "a phone tap after a multibyte prefix leaves one caret when the finger leaves the sheet" {
+    let l = views.Model.new(7, false).look
+    l.touch = true
+    let t = Sheet {}
+    let prefix = "Café 🪔\n\nTurn the "
+    let _ = t.put(l, "Home", client.Tracked { kept: "${prefix}lamp" }, 1, .None, true, true, ground(l), 0, |_name| false, 320.0, 640.0)
+    let r = t.e.rect_of(l, prefix.len)
+    let rect = ui.Rect.new(0.0, 0.0, 320.0, 640.0)
+    let tap = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: r.x, y: r.y + r.h / 2.0, rect, mods: ui.Mods {}, time_ns: 1 }
+    let _ = t.hear(l, .In(tap.clone()))
+    let _ = t.hear(l, .In(ui.InputEvent { kind: .Up { button: .Left }, ..tap.clone() }))
+    let _ = t.hear(l, .In(ui.InputEvent { kind: .Move, x: -1.0, y: -1.0, ..tap }))
+    assert t.e.caret == prefix.len && t.e.anchor == prefix.len
+}

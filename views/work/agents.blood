@@ -201,25 +201,26 @@ fn draw_agents(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views
 }
 
 fn no_agents(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>) {
-    cards(mut v, "list") { mut v => card(l, mut v, "rows") { mut v => empty(l, k, mut v, words.side_panel.no_subagents()) } }
+    cards(mut v, "list", list_edge(l)) { mut v => card(l, mut v, "rows", list_inset(l)) { mut v => empty(l, k, mut v, words.side_panel.no_subagents()) } }
 }
 
 fn agent_list(s: views.Model, at: views.At, rows: Rows, spot: Spot, room: ui.Size, mut v: ui.View<views.Msg>) {
-    let w = room.w - LEFT - RIGHT - 2.0
-    cards(mut v, "list") { mut v => agent_cards(s, at, rows, w, mut v) }
+    let l = s.look
+    let w = list_width(l, room.w)
+    cards(mut v, "list", list_edge(l)) { mut v => agent_cards(s, at, rows, w, mut v) }
 }
 
 fn agent_cards(s: views.Model, at: views.At, rows: Rows, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     if rows.live.len() > 0 || rows.done.len() == 0 {
-        card(l, mut v, "rows") { mut v =>
+        card(l, mut v, "rows", list_inset(l)) { mut v =>
             if rows.live.len() == 0 { empty(l, s.kit, mut v, words.side_panel.no_subagents()) }
             for i in 0..rows.live.len() { agent_row(s, at, rows.live[i], i > 0, true, false, w, mut v) }
         }
     }
     if rows.done.len() == 0 { return }
     fold_line(l, mut v, "finished", words.meta.finished(), rows.finished, msg(at, .Finished))
-    if rows.finished { card(l, mut v, "done") { mut v => for i in 0..rows.done.len() { agent_row(s, at, rows.done[i], i > 0, true, false, w, mut v) } } }
+    if rows.finished { card(l, mut v, "done", list_inset(l)) { mut v => for i in 0..rows.done.len() { agent_row(s, at, rows.done[i], i > 0, true, false, w, mut v) } } }
 }
 
 /// Opens it as the press goes down: what's pressed is another node by the time it's let go, while the rows are on their way back.

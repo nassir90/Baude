@@ -22,15 +22,17 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
     let book = s.areas.memory.docs.book(k)
     let listed = book is .Some(b) && b.listed
     let edge = look.mix(ground(l), l.c.borders, l.c.borders.a)
-    let st = v.style(ui.Style { bg: if l.skin.glass is .Some(_) { .None } else { .Some(ground(l)) }, border: .Some(edge), border_w: 1.0, radius: 4.0, clip_children: true })
+    // Shared docs already sits in the phone frame’s card.
+    let framed = l.touch && views.shared_book(page) && s.windows[s.window(at)].narrow()
+    let st = if framed { v.style(ui.Style { clip_children: true }) } else { v.style(ui.Style { bg: if l.skin.glass is .Some(_) { .None } else { .Some(ground(l)) }, border: .Some(edge), border_w: 1.0, radius: 4.0, clip_children: true }) }
     v.col("page", ui.Box { h: .Fill }) { mut v =>
         if book is .Some(b) {
             // (a phone's is along the foot, its menus opening upwards)
             if listed && !l.touch { bar(s, at, b, room.w, mut v) }
-            let gap = if l.touch && !l.skin.flush { look.GAP_INSIDE } else { 0.0 }
+            let gap = if l.touch && !framed && !l.skin.flush { look.GAP_INSIDE } else { 0.0 }
             v.row("inside", ui.Box { h: .Fill, pad: ui.Insets.xy(gap, 0.0) }) { mut v =>
                 if listed { list(s, at, b, mut v) }
-                v.col("main", ui.Box { h: .Fill, style: st, pad: ui.Insets.all(1.0) }) { mut v => main(s, at, b, mut v) }
+                v.col("main", ui.Box { h: .Fill, style: st, pad: ui.Insets.all(if framed { 0.0 } else { 1.0 }) }) { mut v => main(s, at, b, mut v) }
             }
             if listed && l.touch { bar(s, at, b, room.w, mut v) }
         } else if views.shared_book(page) {

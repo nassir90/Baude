@@ -9,3 +9,31 @@ test "a phone memory sheet has the chat column inside the card" {
     let (_, x, wide) = t.top()
     assert x == look.GAP_CHAT_H && wide == views.chat.words_wide(width, true)
 }
+
+fn phone_book(s: views.Model, mut v: ui.View<views.Msg>) {
+    let at = views.At { pane: 1 }
+    let page = s.here(at)
+    let side = if views.shared_book(page) { look.GAP_INSIDE + 1.0 } else { 0.0 }
+    v.col("frame", ui.Box { w: .Fixed(360.0), h: .Fixed(700.0), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+        draw(s, at, page, ui.Size { w: 360.0 - 2.0 * side, h: 700.0 }, mut v)
+    }
+}
+
+test "phone gutters for Shared docs and bot memory" {
+    for name in ["", client.SHARED_BOOK] {
+        let s = views.Model.new(7, false)
+        s.look.touch = true
+        s.windows[0].room = ui.Size { w: 360.0, h: 700.0 }
+        let at = views.At { pane: 1 }
+        s.windows[0].panes[0].page = views.Page.of(.Memory, name)
+        let key = client.Item { host: "here", id: "book" }
+        let _ = s.areas.memory.docs.show([], key)
+        s.seats[s.seat(at)].memory.book = .Some(key)
+        let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, phone_book)
+        let .Some(r) = w.rect_of(ui.key("frame").child("page").child("inside").child("main")) else { assert false; return }
+        let edge = look.GAP_INSIDE + (if name == "" { 0.0 } else { 1.0 })
+        assert r.x == edge && r.x + r.w == 360.0 - edge
+    }
+}

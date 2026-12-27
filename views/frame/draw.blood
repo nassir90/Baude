@@ -39,6 +39,7 @@ pub fn draw_window(s: Model, window: u32, mut v: ui.View<Msg>) {
                 v.col("page", ui.Box { w: .Fixed(p.left_w), h: .Fill }) { mut v => draw_page(s, at, s.listed(), ui.Size { w: p.left_w, h: p.left.h }, mut v) }
             }
         }
+        if p.peer.w > 0.0 { views.frame.other_screen(s, at, p, mut v) }
         if p.main.w > 0.0 { views.frame.main(s, at, p, mut v) }
         if p.right.w > 0.0 { views.frame.side(s, at, p, mut v) }
         if drawer > 0.0 {

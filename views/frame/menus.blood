@@ -30,6 +30,8 @@ pub fn link_items(at: views.At, url: str, mut m: kit.Menu<views.Msg>) {
 /// What's in the frame's menu `what`.
 pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
     match what {
+        "panes" => picker(s, at, mut m)
+        "panes-only" => pane_items(s, at, mut m)
         "main" => main_menu(s, at, mut m)
         "chat" => chat_menu(s, at, mut m)
         "home" => home_menu(s, at, mut m)
@@ -160,8 +162,11 @@ priv fn view_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     m.add(kit.Item<views.Msg> { label: words.meta_settings.full_width(), checked: .Some(s.app.prefs.flag(.FullWidth)), msg: .Some(msg(at, .Do(.Wide))) })
     m.add(kit.Item<views.Msg> { label: words.code_view.wrap(), checked: .Some(s.app.prefs.flag_or(.CodeWrap, !s.look.touch)), msg: .Some(msg(at, .Do(.Wrap))) })
     m.line()
+    let home = s.windows[s.window(at)].at_home && !s.windows[s.window(at)].peer_keys
+    if s.app.phone.here && home { pane_items(s, at, mut m); m.line() }
     host_views(s, at, mut m)
     m.line()
+    if s.app.phone.here && !home { pane_items(s, at, mut m); m.line() }
     usage_item(s, at, mut m)
     m.add(kit.Item<views.Msg> { label: words.window.settings_title(), keys: "<Primary>comma", msg: .Some(msg(at, .Do(.Settings))) })
     m.item(words.changelog.title(), msg(at, .Do(.Changelog)))
@@ -189,7 +194,7 @@ pub fn host_views(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     let hosts = client.host_list(s.app.hosts, s.list, false)
     let now = if client.chosen_host(hosts, s.app.prefs) is .Some(h) { h.host.clone() } else { s.app.new_host.clone() }
     // (a phone has one page at a time: from a chat, the chat's)
-    if s.windows[s.window(at)].narrow() && !(s.app.phone.here && s.windows[s.window(at)].at_home) { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
+    if s.windows[s.window(at)].narrow() && !(s.app.phone.here && s.windows[s.window(at)].at_home && !s.windows[s.window(at)].peer_keys) { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
     for (name, view) in [(words.window.kubernetes(), "kube"), (words.window.docker(), "docker"), (words.window.database_schemas(), "databases"), (words.multiplex.terminal_menu(), "terminal"), (words.bot_browser.title(), "browser")] {
         if s.app.phone.here && (view == "browser" || !hosts.any(|h| offers(s, h.host, view))) { continue }
         let unavailable = s.app.phone.here && !offers(s, now, view)
@@ -205,6 +210,46 @@ pub fn host_views(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
                 })
             }
         }
+    }
+}
+
+priv fn pane_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.item(words.panes.open_in(), msg(at, .Sheet("panes")))
+    if s.windows[s.window(at)].peer != 0 {
+        m.item(words.panes.swap(), msg(at, .SwapPeer))
+        m.item(words.panes.close(), msg(at, .ClosePeer))
+    }
+}
+
+priv fn picker(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.search = words.panes.search()
+    m.none = words.find.no_matches()
+    let k = s.seats[s.seat(at)].frame
+    let win = s.windows[s.window(at)]
+    let q = std.text.lower(k.seek.text())
+    if q == "" {
+        let chat = s.here(at)
+        if (!win.at_home || win.peer_keys) && chat.id != "" && chat.area is .Chat {
+            m.head(words.panes.this_chat())
+            m.item(words.chats.chat(), msg(at, .Peer(chat.clone())))
+            for p in views.side_pages(s, at) {
+                let (icon, label) = side_page_named(p)
+                m.add(kit.Item<views.Msg> { icon, label, msg: .Some(msg(at, .Peer(views.Page { host: chat.host.clone(), id: chat.id.clone(), area: p.area, what: p.what.clone() }))) })
+            }
+        }
+        m.head(words.multiplex.terminal_menu())
+        for h in client.host_list(s.app.hosts, s.list, false) {
+            if offers(s, h.host, "terminal") { m.item(words.panes.terminal_on(h.name), msg(at, .Peer(views.Page { area: .Terminal, host: h.host.clone() }))) }
+        }
+        m.head(words.panes.places())
+        m.item(words.meta_settings.title(), msg(at, .Peer(views.Page.of(.Meta))))
+        m.item(words.inbox.title(), msg(at, .Peer(views.Page.of(.Inbox))))
+    }
+    m.head(words.this_phone.chats())
+    for c in k.choices {
+        if q != "" && !std.text.lower(c.surface).contains(q) { continue }
+        let host = if s.app.host_at(c.host) is .Some(i) { client.host_label(s.app.hosts[i]) } else { c.host.clone() }
+        m.add(kit.Item<views.Msg> { label: c.surface.clone(), note: host, msg: .Some(msg(at, .Peer(views.Page.chat(c.host, c.chat)))) })
     }
 }
 
@@ -252,7 +297,7 @@ fn sheet(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>
     let still = v.style(ui.Style { caret_ink: kit.shape(.Default) })
     let searched = m.search != ""
     // (one searched has its search and its rows as tall as each other: the owner's)
-    let tall: f32 = if searched { std.num.max<f32>(kit.TALL, l.line(kit.TEXT) + 8.0) } else if l.touch { 48.0 } else { 36.0 }
+    let tall: f32 = if o.id == "panes" { 48.0 } else if searched { std.num.max<f32>(kit.TALL, l.line(kit.TEXT) + 8.0) } else if l.touch { 48.0 } else { 36.0 }
     let w = s.windows[s.window(o.at)]
     let clear = std.num.max<f32>(w.room.h - 2.0 * std.num.max<f32>(w.foot + 8.0, HEADER), 160.0)
     let most = std.num.min<f32>(std.num.min<f32>(room.h, clear), 420.0) - (if searched { tall + 10.0 } else { 0.0 })
@@ -272,8 +317,17 @@ fn sheet(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>
             v.row_ix(i, ui.Box { h: .Fixed(tall), gap: 8.0, align: .Center, style: if it.msg is .Some(_) { if it.disabled { still } else { hover } } else { ui.StyleId.none() }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 if !(it.icon is .None) { kit.icon(l, mut v, "mark", it.icon, 16.0, kit.ink(l)) }
                 let room = room.w - 24.0 - 12.0 - (if it.icon is .None { 0.0 } else { 24.0 }) - 24.0
-                kit.line(l, mut v, "name", it.label, kit.TEXT, if it.msg is .Some(_) && !it.disabled { kit.ink(l) } else { kit.dim(l) }, room)
-                v.space()
+                if o.id == "panes" && it.note != "" && it.msg is .Some(.In(_, .Frame(.Peer(page)))) {
+                    v.col("chat", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        kit.line(l, mut v, "name", it.label, kit.TEXT, kit.ink(l), room - 24.0)
+                        kit.line(l, mut v, "host", it.note, 11.0, kit.dim(l), room - 24.0)
+                    }
+                    let browser = views.Page { area: .Browser, host: page.host.clone(), id: page.id.clone() }
+                    kit.button(l, s.kit, mut v, "browser", kit.Button { icon: .WebBrowser, tip: words.panes.its_browser(), kind: .Flat, h: tall }, msg(o.at, .Peer(browser)))
+                } else {
+                    kit.line(l, mut v, "name", it.label, kit.TEXT, if it.msg is .Some(_) && !it.disabled { kit.ink(l) } else { kit.dim(l) }, room)
+                    v.space()
+                }
                 if it.checked == .Some(true) { kit.icon(l, mut v, "tick", .ObjectSelect, 16.0, kit.ink(l)) }
             }
             if it.msg is .Some(_) { v.on_click(msg(o.at, .Picked(o.id.clone(), i, it.label.clone()))); if it.disabled { kit.unlit(mut v, it.label) } }

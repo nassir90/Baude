@@ -1,0 +1,31 @@
+namespace views
+
+fn gutter_lists(s: Model, mut v: ui.View<Msg>) {
+    let room = ui.Size { w: 360.0, h: 180.0 }
+    let at = At {}
+    v.col("lists", ui.Box { w: .Fixed(room.w), h: .Fill }) { mut v =>
+        for page in [Page.of(.Work, "subagents"), Page.of(.Work, "artifacts"), Page.of(.Tasks)] {
+            v.col("group ${page.what}", ui.Box { h: .Fixed(room.h) }) { mut v => draw_page(s, at, page, room, mut v) }
+        }
+    }
+}
+
+test "phone gutters around Subagents Artifacts and Tasks" {
+    let s = Model.new(7, false)
+    s.look.touch = true
+    s.seats[s.seat(At {})].tasks.t.page = .Some(client.TasksPage { bot: client.Item { host: "here", id: "book" }, listed: true })
+    let w = ui.Scene.open<Msg>(4096, 360.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, gutter_lists)
+    for path in ["group subagents/list/rows", "group artifacts/artifacts/list/rows", "group /list/tasks"] {
+        let id = ui.key("lists")
+        for part in path.split("/") { id = id.child(part) }
+        let .Some(card) = w.rect_of(id) else { assert false; return }
+        assert card.x == look.GAP_INSIDE && card.x + card.w == 360.0 - look.GAP_INSIDE
+        let .Some(row) = w.rect_of(id.child("empty")) else { assert false; return }
+        let .Some(words) = w.rect_of(id.child("empty").child("words")) else { assert false; return }
+        assert row.x + 12.0 == look.GAP_INSIDE + 1.0 + look.GAP_CHAT_H
+        assert row.x * 2.0 + row.w == 360.0
+        assert (words.x * 2.0 + words.w - 360.0).abs() <= 1.0
+    }
+}

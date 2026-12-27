@@ -59,6 +59,22 @@ const TAG: f32 = 10.0
 
 fn ink(l: look.Look, a: f32) -> ui.Color { kit.glaze(l, l.c.window_fg_color, a) }
 
+/// The other screen shares the bars with the one that was open first.
+pub fn other_screen(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    let r = p.peer
+    let down = !w.turned()
+    let span = if down { r.h + p.left.h + p.main.h + p.right.h } else { r.w + p.left.w + p.main.w + p.right.w }
+    let handle = if down { rect(r.x, if w.peer_first { r.bottom() } else { r.y - 8.0 }, r.w, 8.0) } else { rect(if w.peer_first { r.right() } else { r.x - 8.0 }, r.y, 8.0, r.h) }
+    one(s, at, w, w.peer, phone_card(r), true, false, mut v)
+    views.part(mut v, "joint", handle) { mut v =>
+        v.row("grip", ui.Box { w: .Fixed(handle.w), h: .Fixed(handle.h), align: .Center, justify: .Center }) { mut v =>
+            v.rect("line", ui.Box { w: if down { .Fill } else { .Fixed(1.0) }, h: if down { .Fixed(1.0) } else { .Fill }, style: v.style(ui.Style { bg: .Some(s.look.c.rule) }) })
+        }
+        v.on_drag { ev => .Some(msg(at, .SharePeer((if down { ev.dy } else { ev.dx }) / span, ev.kind))) }
+    }
+}
+
 /// The main area: its tabs, and what's in front or the tiles.
 pub fn main(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
     let w = s.windows[s.window(at)]
@@ -70,7 +86,7 @@ pub fn main(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) 
             v.col("page", ui.Box { w: .Fixed(line.w), h: .Fill }) { mut v => views.draw_page(s, at, views.Page.of(.Meta, "shell"), ui.Size { w: line.w, h: line.h }, mut v) }
         }
     }
-    if p.narrow || w.front != 0 { one(s, at, w, w.now(), r, true, false, mut v); return }
+    if p.narrow || w.front != 0 { one(s, at, w, w.primary(), r, true, false, mut v); return }
     let (tiles, gaps) = w.tile(r)
     for t in tiles { one(s, at, w, t.pane, t.at, !w.only, tiles.len() > 1, mut v) }
     for i in 0..gaps.len() { gap(s, at, gaps[i], i, mut v) }
@@ -83,7 +99,7 @@ fn tiles_room(s: views.Model, at: views.At, p: Places) -> ui.Rect {
     let r = p.main
     if p.narrow {
         // Android's Modifier.inside: the frame is outside the card, under the header.
-        if s.look.skin.flush || w.page_at(w.now()).area is .Inbox { return r }
+        if s.look.skin.flush || w.page_at(w.primary()).area is .Inbox { return r }
         return phone_card(r)
     }
     if w.panes.any(|x| x.tab) { r = rect(r.x, r.y + TABS, r.w, r.h - TABS) }
@@ -116,7 +132,7 @@ priv fn one(s: views.Model, at: views.At, w: Window, n: u32, r: ui.Rect, card: b
         let bar = if barred { BAR } else { 0.0 }
         // A press anywhere in it makes it the one with the keys. (Always listened for, on the page itself: a node that starts or
         // stops listening takes the keys from the box in it, and the pane's own is as big as all that's left of it and above.)
-        let other = (barred && w.active != n) || w.side_keys
+        let other = (barred && w.active != n) || w.side_keys || w.peer != 0 && w.now() != n
         if barred {
             pane_bar(s, at, n, page, r.w, mut v)
             v.on_drag { ev => .Some(msg(at, .Carry(n, ev.x, ev.y, ev.kind))) }
@@ -217,7 +233,7 @@ pub fn pages_h(s: views.Model) -> f32 { switcher_h(s.look) }
 pub fn pages_row(s: views.Model, at: views.At, r: ui.Rect, mut v: ui.View<views.Msg>) {
     let w = s.windows[s.window(at)]
     let ground = v.style(ui.Style { bg: .Some(s.look.c.sidebar_bg_color) })
-    let now = if w.at_side() || w.split() { s.side_page(at) } else { views.Page.of(.Chat) }
+    let now = if w.peer_keys { w.page_at(w.peer) } else if w.at_side() || w.split() { s.side_page(at) } else { views.Page.of(.Chat) }
     views.part(mut v, "foot", r) { mut v =>
         v.col("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: ground }) { mut v => switcher(s, at, now, r.w, 0.0, r.h, mut v) }
     }

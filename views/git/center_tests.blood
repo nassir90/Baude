@@ -72,6 +72,9 @@ test "Git phone row centres" {
         faults.push(check_row(w, "log/rows/@/in/line", ["title/number", "title/words/0", "end/merge/icon", "end/delta/more/words", "end/delta/less/words", "end/who", "end/when"]))
         let row = ui.key("git").child("log").child("rows").index(0)
         let .Some(box) = w.rect_of(row) else { assert false; return }
+        assert box.x == look.GAP_INSIDE && box.right() == 360.0 - look.GAP_INSIDE
+        let .Some(line) = w.rect_of(row.child("in").child("line")) else { assert false; return }
+        assert line.x > box.x && line.right() < box.right()
         let .Some(face) = w.rect_of(row.child("in").child("line").child("end").child("who")) else { assert false; return }
         assert (box.y + dot_y(s.seats[i].git.rows[0], g.line) - face.y - face.h / 2.0).abs() * 3.15 <= 0.5
         assert faults == ""

@@ -17,8 +17,8 @@ fn copy_link(mut s: views.Model, at: views.At, url: str) {
 fn draw_artifacts(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look
     let list = artifacts_of(s, at)
-    let w = room.w - LEFT - RIGHT - 2.0
-    v.stack("artifacts", ui.Box { h: .Fill }) { mut v => cards(mut v, "list") { mut v => card(l, mut v, "rows") { mut v =>
+    let w = list_width(l, room.w)
+    v.stack("artifacts", ui.Box { h: .Fill }) { mut v => cards(mut v, "list", list_edge(l)) { mut v => card(l, mut v, "rows", list_inset(l)) { mut v =>
         if list.len() == 0 { empty(l, s.kit, mut v, words.side_panel.no_artifacts()) }
         for i in 0..list.len() {
             let a = list[i]

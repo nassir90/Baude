@@ -75,11 +75,11 @@ fn draw_log(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
     }
     let from = row_at(k.tops, k.drawn - OVER)
     let to = std.num.min<u64>(n, row_at(k.tops, k.drawn + std.num.max<f32>(g.log, 200.0) + OVER) + 1)
-    v.scroll("rows", ui.Box { w: .Fixed(g.across + SIDES), h: .Fill, pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: if k.view.more { 0.0 } else { 10.0 } } }) { mut v =>
+    v.scroll("rows", ui.Box { w: .Fixed(g.across + log_left(s.look)), h: .Fill, pad: ui.Insets { left: log_left(s.look), top: 0.0, right: 0.0, bottom: if k.view.more { 0.0 } else { 10.0 } } }) { mut v =>
         v.spacer("above", .Fill, .Fixed(k.tops[from]))
         for i in from..to { if i < k.view.rows.len() { log_row(s, at, g, i, mut v) } }
         v.spacer("below", .Fill, .Fixed(k.tops[n] - k.tops[to]))
-        if k.view.more { v.row("more", ui.Box { h: .Fixed(MORE_H), align: .Center, justify: .Center, pad: ui.Insets { left: CLEAR - SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.button(l, s.kit, mut v, "button", kit.Button { label: words.git.show_more(), kind: .Flat, small: true }, msg(at, .More)) } }
+        if k.view.more { v.row("more", ui.Box { h: .Fixed(MORE_H), align: .Center, justify: .Center, pad: ui.Insets { left: log_right(s.look) - log_left(s.look), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.button(l, s.kit, mut v, "button", kit.Button { label: words.git.show_more(), kind: .Flat, small: true }, msg(at, .More)) } }
     }
 }
 

@@ -19,16 +19,22 @@ pub const TOP: f32 = 10.0
 
 pub fn line_of(l: look.Look, size: f32) -> f32 { size * l.text * LEAD }
 
+/// On the phone, keep the same usable row width as the chat column.
+pub fn list_edge(l: look.Look) -> f32 { if l.touch { look.GAP_INSIDE } else { LEFT } }
+pub fn list_inset(l: look.Look) -> f32 { if l.touch { look.GAP_CHAT_H - PAD } else { 0.0 } }
+
+pub fn list_width(l: look.Look, w: f32) -> f32 { w - 2.0 * (list_edge(l) + 1.0 + list_inset(l)) }
+
 /// A page's cards one over another, scrolling.
 @inline
-pub fn cards(mut v: ui.View<views.Msg>, key: str, body: |mut ui.View<views.Msg>| -> ()) {
-    v.scroll(key, ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: LEFT, top: TOP, right: RIGHT, bottom: TOP } }) { mut v => body(mut v) }
+pub fn cards(mut v: ui.View<views.Msg>, key: str, edge: f32 = LEFT, body: |mut ui.View<views.Msg>| -> ()) {
+    v.scroll(key, ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: edge, top: TOP, right: edge, bottom: TOP } }) { mut v => body(mut v) }
 }
 
 @inline
-pub fn card(l: look.Look, mut v: ui.View<views.Msg>, key: str, body: |mut ui.View<views.Msg>| -> ()) {
+pub fn card(l: look.Look, mut v: ui.View<views.Msg>, key: str, inset: f32 = 0.0, body: |mut ui.View<views.Msg>| -> ()) {
     let st = if l.touch { kit.boxed_list(l, mut v, l.c.inside, l.card(CARD)) } else { v.style(ui.Style { bg: .Some(l.c.inside), border: .Some(look.mix(l.c.sidebar_bg_color, l.c.borders, l.c.borders.a)), border_w: 1.0, radius: l.card(CARD), clip_children: true }) }
-    v.col(key, ui.Box { style: st, pad: ui.Insets.all(1.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: st, pad: ui.Insets.xy(1.0 + inset, 1.0) }) { mut v => body(mut v) }
 }
 
 pub fn rule(l: look.Look, mut v: ui.View<views.Msg>, key: str) {

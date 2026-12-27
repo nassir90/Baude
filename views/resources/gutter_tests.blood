@@ -1,0 +1,22 @@
+namespace views.resources
+
+fn gutter_page(s: views.Model, mut v: ui.View<views.Msg>) {
+    v.col("root", ui.Box { w: .Fixed(360.0), h: .Fixed(700.0) }) { mut v =>
+        whole(s, Frame { n: 1, which: .Docker, at: views.At {}, filter: views.parts.field(s.look, ""), find: views.parts.field(s.look, "") }, ui.Size { w: 360.0, h: 700.0 }, mut v)
+    }
+}
+
+test "phone gutters in resources" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    let w = ui.Scene.open<views.Msg>(8192, 360.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, gutter_page)
+    let id = ui.key("root")
+    for part in "all/lower/card".split("/") { id = id.child(part) }
+    let .Some(card) = w.rect_of(id) else { assert false; return }
+    assert card.x == look.GAP_INSIDE && card.x + card.w == 360.0 - look.GAP_INSIDE
+    for part in "left".split("/") { id = id.child(part) }
+    let .Some(content) = w.rect_of(id) else { assert false; return }
+    assert content.x >= card.x && content.x + content.w <= card.x + card.w
+}

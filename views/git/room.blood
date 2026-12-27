@@ -8,6 +8,9 @@ const ROOMY: f32 = 560.0
 const END: f32 = 16.0
 const SIDES: f32 = 4.0
 const CLEAR: f32 = 10.0
+
+fn log_left(l: look.Look) -> f32 { if l.touch { look.GAP_INSIDE } else { SIDES } }
+fn log_right(l: look.Look) -> f32 { if l.touch { look.GAP_INSIDE } else { CLEAR } }
 /// The column's width till it's dragged, the narrowest it's any use, and the room left beside it.
 const COLUMN: f32 = 232.0
 const COLUMN_LEAST: f32 = 150.0
@@ -94,7 +97,7 @@ fn room_of(s: views.Model, at: views.At) -> Room {
         side = part + GRIP
     }
     let main = k.w - side
-    let across = std.num.max<f32>(main - SIDES - CLEAR, 40.0)
+    let across = std.num.max<f32>(main - log_left(l) - log_right(l), 40.0)
     let fixes = autofix_shown(s, at)
     let stands: f32 = if roomy { 0.0 } else if fixes { std.num.max<f32>(32.0, small_of(l) + 12.0) } else if k.view.standing().len() > 0 { small_of(l) + 6.0 } else { 0.0 }
     let folder: f32 = if repo && k.view.where_said(home(s, at)) != "" { small_of(l) + 4.0 } else { 0.0 }

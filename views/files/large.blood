@@ -42,6 +42,7 @@ struct Large {
     /// Where the picture's middle is from the stage's.
     pan_x: f32 = 0.0
     pan_y: f32 = 0.0
+    direct: bool = false
     held: Option<Held> = .None
     /// When it was first drawn (0: not yet).
     seen: u64 = 0
@@ -183,12 +184,12 @@ priv fn fit(size: ui.Size, stage: ui.Rect) -> f32 {
 priv fn most(k: f32) -> f32 { std.num.max<f32>(MOST / (k * 2.0), 1.0) }
 
 /// Kept so a zoomed picture covers the stage it's larger than, and is in its middle where it isn't.
-priv fn Large.keep_in(mut l: Large, size: ui.Size, stage: ui.Rect) {
+priv fn Large.keep_in(mut l: Large, size: ui.Size, stage: ui.Rect, from_x: f32 = 0.0, from_y: f32 = 0.0) {
     let k = fit(size, stage) * l.zoom
     let x = std.num.max<f32>((size.w * k - stage.w) / 2.0, 0.0)
     let y = std.num.max<f32>((size.h * k - stage.h) / 2.0, 0.0)
-    l.pan_x = std.num.clamp<f32>(l.pan_x, 0.0 - x, x)
-    l.pan_y = std.num.clamp<f32>(l.pan_y, 0.0 - y, y)
+    l.pan_x = std.num.clamp<f32>(l.pan_x, std.num.min<f32>(0.0 - x, from_x), std.num.max<f32>(x, from_x))
+    l.pan_y = std.num.clamp<f32>(l.pan_y, std.num.min<f32>(0.0 - y, from_y), std.num.max<f32>(y, from_y))
 }
 
 /// Zoomed to `to`, what's at the point `x`, `y` staying there.
@@ -210,6 +211,7 @@ priv fn drawn(size: ui.Size, stage: ui.Rect, zoom: f32, x: f32, y: f32) -> ui.Re
 
 priv fn Large.step(mut l: Large, by: i64) {
     let n = l.items.len().to_i64()
+    l.direct = false
     l.at = ((l.at.to_i64() + by + n) % n).to_u64()
     l.zoom = 1.0
     l.pan_x = 0.0
@@ -231,6 +233,55 @@ pub fn leave(mut s: views.Model, window: u32) -> bool {
     s.touch(.Files)
     s.touch(.Chat)
     true
+}
+
+pub fn pannable(s: views.Model, window: u32) -> bool {
+    let .Some(i) = s.areas.files.of(window) else { return false }
+    let g = s.areas.files.large[i]
+    !g.leaving && (g.items[g.at].pdf || g.zoom > 1.0)
+}
+
+/// Scale about the old midpoint, then move it to the new one before constraining the result.
+pub fn pinch(mut s: views.Model, window: u32, k: f32, x: f32, y: f32, dx: f32, dy: f32) {
+    let .Some(i) = s.areas.files.of(window) else { return }
+    let g = s.areas.files.large[i]
+    if g.leaving || g.items[g.at].film { return }
+    let room = s.windows[s.window(views.At { window })].room
+    // A negative ratio carries only the remaining finger’s or glide’s displacement.
+    if k < 0.0 {
+        if g.items[g.at].pdf { pages_did(mut s, i, room, .Pan(x, y)); return }
+        let size = size_at(s, g, g.at)
+        let (old_x, old_y) = (g.pan_x, g.pan_y)
+        s.areas.files.large[i].direct = true
+        s.areas.files.large[i].pan_x += x
+        s.areas.files.large[i].pan_y += y
+        s.areas.files.large[i].keep_in(size, stage_of(room, s.edges), old_x, old_y)
+        s.touch(.Files)
+        return
+    }
+    if g.items[g.at].pdf {
+        if k > 0.0 { pages_did(mut s, i, room, .Zoom(k, x, y), dx, dy) }
+        return
+    }
+    let size = size_at(s, g, g.at)
+    let stage = stage_of(room, s.edges)
+    let high = most(fit(size, stage))
+    let z = g.zoom
+    if k == 0.0 {
+        s.areas.files.large[i].direct = false
+        s.areas.files.large[i].zoom_to(size, stage, z, x, y)
+    } else {
+        let next = z * k
+        if next < 1.0 && k < 1.0 { next = std.num.max<f32>(0.87, std.num.min<f32>(z, 1.0) + (next - std.num.min<f32>(z, 1.0)) * 0.25) }
+        if next > high && k > 1.0 { next = std.num.min<f32>(high * 1.12, std.num.max<f32>(z, high) + (next - std.num.max<f32>(z, high)) * 0.25) }
+        let (a, b) = (x - stage.x - stage.w / 2.0, y - stage.y - stage.h / 2.0)
+        let (px, py) = (a + (g.pan_x + dx - a) * next / z, b + (g.pan_y + dy - b) * next / z)
+        s.areas.files.large[i].direct = true
+        s.areas.files.large[i].zoom = next
+        s.areas.files.large[i].pan_x = px
+        s.areas.files.large[i].pan_y = py
+    }
+    s.touch(.Files)
 }
 
 fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.Msg>) {
@@ -256,7 +307,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let l = s.areas.files.large[i]
             let on = l.zoom > 1.0 || drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y)
             let z: f32 = if l.zoom > 1.0 { 1.0 } else { 2.0 }
-            if clicks == 2 && on && !item.film && !item.pdf { s.areas.files.large[i].held = .None; s.areas.files.large[i].zoom_to(size, stage, z, x, y); return }
+            if clicks == 2 && on && !item.film && !item.pdf { s.areas.files.large[i].direct = false; s.areas.files.large[i].held = .None; s.areas.files.large[i].zoom_to(size, stage, z, x, y); return }
             let held = Held { x, y, pan_x: l.pan_x, pan_y: l.pan_y, moved: false, t_ns }
             s.areas.files.large[i].held = .Some(held)
         }
@@ -264,6 +315,11 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let .Some(h) = s.areas.files.large[i].held else { return }
             let (dx, dy) = (x - h.x, y - h.y)
             let moved = h.moved || std.f32.abs(dx) + std.f32.abs(dy) > 3.0
+            if item.pdf && s.app.phone.here && moved {
+                s.areas.files.large[i].held = .Some(Held { x, y, pan_x: 0.0, pan_y: 0.0, moved: true, t_ns: h.t_ns })
+                pages_did(mut s, i, room, .Pan(dx, dy))
+                return
+            }
             let next = Held { x: h.x, y: h.y, pan_x: h.pan_x, pan_y: h.pan_y, moved, t_ns: h.t_ns }
             let from = (h.pan_x, h.pan_y)
             s.areas.files.large[i].held = .Some(next)
@@ -273,7 +329,11 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
                 s.areas.files.large[i].pan_x = from.0 + dx
                 s.areas.files.large[i].pan_y = from.1 + dy
                 s.areas.files.large[i].keep_in(size, stage)
+            } else if s.app.phone.here && !item.film && std.f32.abs(dy) > std.f32.abs(dx) {
+                s.areas.files.large[i].pan_x = 0.0
+                s.areas.files.large[i].pan_y = dy
             } else if swipes {
+                s.areas.files.large[i].pan_y = 0.0
                 // (the first and the last stop it)
                 let edge = (dx > 0.0 && nth == 0) || (dx < 0.0 && nth + 1 == s.areas.files.large[i].items.len())
                 s.areas.files.large[i].pan_x = if edge { dx / 4.0 } else { dx }
@@ -285,7 +345,13 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             s.areas.files.large[i].held = .None
             let zoomed = s.areas.files.large[i].zoom > 1.0
             if moved {
-                if zoomed || !s.look.touch { return }
+                if zoomed || !s.look.touch || (item.pdf && s.app.phone.here) { return }
+                let down = s.areas.files.large[i].pan_y
+                if down != 0.0 {
+                    s.areas.files.large[i].pan_y = 0.0
+                    if std.f32.abs(down) > room.h / 5.0 || (quick && std.f32.abs(down) > 48.0) { let _ = s.shut(at) }
+                    return
+                }
                 let far = std.f32.abs(dx) > room.w / 2.0 || (quick && std.f32.abs(dx) > 40.0)
                 let last = nth + 1 == s.areas.files.large[i].items.len()
                 if far && dx > 0.0 && nth > 0 { s.areas.files.large[i].step(0 - 1) } else if far && dx < 0.0 && !last { s.areas.files.large[i].step(1) } else { s.areas.files.large[i].pan_x = 0.0 }
@@ -294,7 +360,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let on = if item.pdf { on_page(s.areas.files.large[i], x, y, room) } else { drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y) }
             if !zoomed && !on { let _ = s.shut(at) } else if item.film { film_turned(mut s, i) }
         }
-        .Drop => { s.areas.files.large[i].held = .None; if s.areas.files.large[i].zoom <= 1.0 { s.areas.files.large[i].pan_x = 0.0 } }
+        .Drop => { s.areas.files.large[i].held = .None; if s.areas.files.large[i].zoom <= 1.0 { s.areas.files.large[i].pan_x = 0.0; s.areas.files.large[i].pan_y = 0.0 } }
         .Close => { let _ = s.shut(at) }
         .Copy => {
             let data = base64_of(s, finest(s.areas.files.large[i], item))
@@ -571,10 +637,11 @@ fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
     let size = size_at(s, g, g.at)
     let stage = stage_of(room, s.edges)
     let hand = g.held is .Some(_)
-    let zoom = v.spring("zoom ${g.at}", g.zoom, ZOOMS)
-    let x = v.spring("x ${g.at}", g.pan_x, if hand { AT_ONCE } else { ZOOMS })
-    let y = v.spring("y ${g.at}", g.pan_y, if hand { AT_ONCE } else { ZOOMS })
-    let to = if item.pdf { opens_at(s, g, room) } else { drawn(size, stage, zoom, if hand { g.pan_x } else { x }, if hand { g.pan_y } else { y }) }
+    let direct = g.direct && !g.leaving
+    let zoom = v.spring("zoom ${g.at}", g.zoom, if direct { AT_ONCE } else { ZOOMS })
+    let x = v.spring("x ${g.at}", g.pan_x, if hand || direct { AT_ONCE } else { ZOOMS })
+    let y = v.spring("y ${g.at}", g.pan_y, if hand || direct { AT_ONCE } else { ZOOMS })
+    let to = if item.pdf { opens_at(s, g, room) } else { drawn(size, stage, if direct { g.zoom } else { zoom }, if hand || direct { g.pan_x } else { x }, if hand || direct { g.pan_y } else { y }) }
     let home = g.at == g.first && g.from.w > 0.0
     let rect = if !flies { to } else if home {
         ui.Rect { x: g.from.x + (to.x - g.from.x) * e, y: g.from.y + (to.y - g.from.y) * e, w: g.from.w + (to.w - g.from.w) * e, h: g.from.h + (to.h - g.from.h) * e }
@@ -599,15 +666,15 @@ fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
         if read is .Some(p) { pages(s, g, p, room, item.key, mut v) }
         else { views.part(mut v, "cut", cut) { mut v =>
             v.stack("in", ui.Box { w: .Fixed(cut.w), h: .Fixed(cut.h), style: clipped }) { mut v =>
-                // At its own pixels once it's zoomed, for the shells that make one image for a size.
-                let own = if zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
+                // Prepare the phone's detail copy before the first pinch.
+                let own = if s.app.phone.here && !item.film && !item.pdf && (!flies || g.zoom > 1.0) { s.kit.pictures.detail(size) } else if zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
                 at_rect(mut v, "picture", ui.Size { w: cut.w, h: cut.h }, ui.Rect { x: rect.x - cut.x, y: rect.y - cut.y, w: rect.w, h: rect.h }) { mut v =>
                     let live = g.film is .Some(f) && f.item == g.at && (s.kit.pictures.going(f.slot, at.window.to_u64()) || s.kit.pictures.page && f.length > 0.0)
                     if live && !g.leaving { kit.lively(s.kit.pictures, mut v, "film", FILMS + at.window, rect.w, rect.h) }
                     else if item.film && !s.kit.pictures.page && s.kit.pictures.is_film(item.key) { if s.kit.pictures.going_as(at.window.to_u64(), item.key) is .Some(n) { kit.lively(s.kit.pictures, mut v, "film", n, rect.w, rect.h) } }
                     else { kit.stretched(s.kit.pictures, mut v, "drawn", item.key, own, rect.w, rect.h, true, faint) }
                 }
-                if l.touch && g.zoom <= 1.0 && x != 0.0 { beside(s, g, room, stage, x, mut v) }
+                if l.touch && !direct && g.zoom <= 1.0 && x != 0.0 { beside(s, g, room, stage, x, mut v) }
             }
         } }
         v.rect("stage", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) })

@@ -93,6 +93,8 @@ class Trial {
     void post(Runnable r){}
     void raise(){} void requestFrame(){}
     void flick(MotionEvent e,int vx,int vy,long ns){}
+    int PINCH, centerX, centerY;
+    void panPicture(int dx,int dy,long ns){}
     void pinch(MotionEvent e,long ns){}
     DP
     METHODS
@@ -230,7 +232,7 @@ class EdgeEffect {
 edge=(top/"android/java/org/bloodlang/ui/EdgePull.java").read_text()
 java += edge[edge.index("final class EdgePull"):].replace("Context context","Object context")
 dp = next(line for line in src.splitlines() if "private int dp(float" in line)
-methods = section("private int dragPhase", "private final FingerVelocity velocity")
+methods = section("private boolean picturePan", "private final FingerVelocity velocity")
 methods += section("private int dispatch(", "private int deliver(")
 methods += section("private void cancelTouch(", "private void advanceFling(")
 methods += section("private void handleTouch(", "@Override public boolean onHoverEvent").replace("android.graphics.Point", "java.awt.Point")

@@ -135,7 +135,7 @@ fn page_came(mut s: views.Model, window: u32) {
 fn measure(t: str) -> f32 { try { std.num.parse_f64(t)?.to_f32() } catch { _ => 1.0 } }
 
 /// Scrolled or zoomed.
-fn pages_did(mut s: views.Model, i: u64, room: ui.Size, move what: Do) {
+fn pages_did(mut s: views.Model, i: u64, room: ui.Size, move what: Do, pan_x: f32 = 0.0, pan_y: f32 = 0.0) {
     let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
     let place = pages_box(room)
     let (z, x, y): (f32, f32, f32) = match what {
@@ -146,12 +146,23 @@ fn pages_did(mut s: views.Model, i: u64, room: ui.Size, move what: Do) {
         _ => return
     }
     z = std.num.clamp<f32>(z, NEAREST, FARTHEST)
+    p.x += pan_x
+    p.y -= pan_y
     if z != p.zoom {
         // What's at the point stays there.
         let k = z / p.zoom
         let (dx, dy) = (x - place.x - place.w / 2.0, y - place.y)
         p.x = dx + (p.x - dx) * k
-        p.y = (p.y + dy) * k - dy
+        let fixed: f32 = 0.0
+        if s.app.phone.here {
+            // The gaps above the touched page stay the same height.
+            let (laid, _) = pages_laid(p.sizes, page_wide(p.zoom, place))
+            for page in laid {
+                fixed += AROUND
+                if page.0 + page.1 >= p.y + dy { break }
+            }
+        }
+        p.y = (p.y + dy - fixed) * k + fixed - dy
         p.zoom = z
     }
     p.keep_in(place)

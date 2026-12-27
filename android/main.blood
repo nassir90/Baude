@@ -84,8 +84,7 @@ const BOTS: u8 = 106
 /// To Java, of that: what's under the finger took it, and hears where it goes till it's lifted, as the right button.
 const REQ_HELD: u32 = 128
 const RIGHT: u32 = 1u32 << 16
-/// A scroll of a finger's own, with ⌘: what zooms a picture.
-const PINCHED: u32 = (1u32 << 22) | 1u32
+const REQ_PAN: u32 = 1u32 << 20
 /// Android's own number for the Back key, sent as an Escape with it.
 const KEY_BACK: i32 = 4
 /// From Java (BloodView's Ahead) in the time left after a frame went out, when a tick asked with `REQ_AHEAD`: the window's made
@@ -385,10 +384,10 @@ priv fn hold(mut s: App, ev: ui.engine.HostEvent, at: [u8]) -> bool {
 priv fn pinch(mut s: App, ev: ui.engine.HostEvent, by: [u8]) {
     if !views.by_hand(s.model) { return }
     let k = std.f32.from_bits(ev.mods)
-    put(mut s, ev.t_ns, ui.engine.EV_MOVE, 0, ev.a, ev.b)
-    // (a picture is zoomed by a two-hundredth for each point: views/files/large.blood)
-    if k > 0.0 && k != 1.0 { put(mut s, ev.t_ns, ui.engine.EV_SCROLL, PINCHED, 0, ((k - 1.0) * 3200.0).to_i32()) }
-    if by.len() == 8 { put(mut s, ev.t_ns, ui.engine.EV_SCROLL, PINCHED - 1u32, std.bytes.load_u32_le(by, 0).to_i32(), std.bytes.load_u32_le(by, 4).to_i32()) }
+    let dx = if by.len() == 8 { std.bytes.load_u32_le(by, 0).to_i32().to_f32() / 16.0 } else { 0.0 }
+    let dy = if by.len() == 8 { std.bytes.load_u32_le(by, 4).to_i32().to_f32() / 16.0 } else { 0.0 }
+    views.files.pinch(mut s.model, views.FIRST, k, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, dx, dy)
+    s.surface.inner.window.invalidate()
 }
 
 /// Something done with no press of the window's behind it. What it does a while later waits in `later`: only the window's own presses have its clock.
@@ -810,6 +809,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     // (and a frame after it, which shows what was made if nothing else does)
     // (news that waits for what's scrolled to rest is looked at again each frame, and made in none)
     if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | 1 | (if news_waits(s, now_ns) { 0u32 } else { REQ_AHEAD }) }
+    if (kind == ui.engine.EV_DOWN || kind == ui.android.EV_PINCH) && views.by_hand(s.model) && views.files.pannable(s.model, views.FIRST) { flags = flags | REQ_PAN }
     if held { flags = flags | REQ_HELD }
     if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model) || s.model.areas.memory.docs.holding()) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }

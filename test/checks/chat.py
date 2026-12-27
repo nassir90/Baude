@@ -981,8 +981,14 @@ def sharpened(p):
     for f in frames[out:]:
         r = large(f)
         expect(abs(r.x - last.x) < 1 and abs(r.w - last.w) < 1 and abs(r.y - last.y) < 1, f"it moved as it sharpened: {r} then {last}")
+    from person import PRECISE
+    p.scroll((last.cx, last.cy), -50)
+    p.until(lambda f: "125%" in f.words(), "wheel zoom", 3)
+    with p.held("cmd"):
+        p._wheel(0, 20, PRECISE)
+    p.until(lambda f: "138%" in f.words(), "precise zoom about the pointer", 3)
     p.key("=")
-    p.until(lambda f: large(f).w > last.w * 1.05, "it to zoom", 3)
+    p.until(lambda f: large(f).w > last.w * 1.5, "it to zoom", 3)
     p.key("esc")
     p.gone("Close (Esc)", 3)
 

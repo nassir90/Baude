@@ -303,6 +303,13 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
     p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
 }
 
+/// Keep a large still within the background decoder's pixel budget and leave room for the fitted copy.
+pub fn Pictures.detail(p: Pictures, size: ui.Size) -> ui.Size {
+    let k = std.num.min<f32>(1.0, std.f32.sqrt(1990000.0 / (size.w * size.h)))
+    let scale = std.num.max<f32>(p.scale, 1.0)
+    ui.Size { w: size.w * k / scale, h: size.h * k / scale }
+}
+
 /// The native image decoder is only asked about stills big enough to stall scrolling, by what's read or by what's made of it (a
 /// small one drawn large is enlarged pixel by pixel). No second compressed file waits in Java.
 fn Pictures.off_thread(mut p: Pictures, w: Want) -> bool {

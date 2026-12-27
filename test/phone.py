@@ -155,6 +155,7 @@ def boot(avd, software=False):
     """An emulator of our own, nothing of it kept: its serial."""
     global GOING
     for port in range(PORT, 5680, 2):
+        if port == 5600: continue
         with socket.socket() as a, socket.socket() as b:
             try:
                 a.bind(("127.0.0.1", port)), b.bind(("127.0.0.1", port + 1))
@@ -2979,6 +2980,21 @@ def returns(p):
         _home(p)
 
 
+def zoom(p):
+    "Two fingers on a picture keep its centre under their midpoint"
+    from motion.zoom import probe
+    p.go("Three hundred pictures")
+    p.box
+    time.sleep(2)
+    p.press((150, 500))
+    p.see("Close (")
+    time.sleep(1)
+    p.shot("zoom-start.png")
+    probe(p, SDK)
+    p.shot("zoom-end.png")
+    p.press("Close (")
+
+
 def viewer(p):
     "A picture opened large: its buttons are clear of Android's own bar, and its × closes it"
     p.go("Three hundred pictures")
@@ -3439,7 +3455,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

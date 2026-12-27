@@ -595,6 +595,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         carry();
         if ((flags & SNAPSHOT) != 0) snapshot();
         reportBack(owner, flags);
+        if (kind == DOWN || kind == PINCH) picturePan = (flags & (1 << 20)) != 0;
         if (kind == DOWN) {
             dragging = (flags & DRAGGING) != 0;
             scrubbing = (flags & CAPTURE) != 0;
@@ -893,6 +894,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     // Worker only. Sum deltas between rounded endpoints, retaining the first
     // phase and last sample time. onTouchEvent already requested the frame.
+    private boolean picturePan, continuing, pictureGlide;
     private int dragPhase, dragX, dragY;
     private long dragTime;
 
@@ -973,14 +975,16 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         scroll.finish();
         if (!fling.isFinished()) {
             fling.cancel();
-            send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
+            if (!pictureGlide) send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
         }
         if (tracking) {
             if (scrolling) send(SCROLL, PRECISE | CANCELLED << 16, 0, 0, ns, null);
             else send(BLUR, 0, 0, 0, ns, null);
             tracking = false;
         }
+        if (span > 0 || continuing) send(PINCH, 0, centerX, centerY, ns, null);
         span = 0;
+        continuing = pictureGlide = false;
         dragging = scrolling = scrubbing = holding = moved = false;
     }
 
@@ -991,6 +995,13 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         if (!fling.isFinished() && nextX == flingX && nextY == flingY) return;
         int phase = fling.isFinished() ? ENDED : CHANGED;
         int dy = nextY - flingY;
+        if (pictureGlide) {
+            panPicture(nextX - flingX, dy, ns);
+            flingX = nextX;
+            flingY = nextY;
+            if (!picturePan) fling.cancel();
+            return;
+        }
         if (Math.abs(dy) > Math.abs(nextX - flingX)) {
             int side = limit();
             if (dy * side > 0) {
@@ -1051,10 +1062,21 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private float span;
     private int centerX, centerY;
+    private void panPicture(int dx, int dy, long ns) {
+        send(PINCH, Float.floatToIntBits(-1f), dx, dy, ns, null);
+    }
+
     private void pinch(MotionEvent e, long ns) {
         int action = e.getActionMasked();
         if (e.getPointerCount() != 2 || action == MotionEvent.ACTION_POINTER_UP ||
                 action == MotionEvent.ACTION_CANCEL) {
+            if (picturePan && action == MotionEvent.ACTION_POINTER_UP && e.getPointerCount() == 2) {
+                int left = 1 - e.getActionIndex();
+                fromX = x = e.getX(left);
+                fromY = y = e.getY(left);
+                velocity.start(e.getEventTime(), x, y);
+                tracking = scrubbing = continuing = true;
+            } else if (span > 0) send(PINCH, 0, centerX, centerY, ns, null);
             span = 0;
             return;
         }
@@ -1270,7 +1292,12 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 }
             }
             if (scrubbing) {
-                send(MOVE, 0, dp(e.getX()), dp(e.getY()), ns, null);
+                if (picturePan) velocity.add(e.getEventTime(), e.getX(), e.getY());
+                if (continuing) {
+                    panPicture(dp(e.getX()) - dp(x), dp(e.getY()) - dp(y), ns);
+                    x = e.getX();
+                    y = e.getY();
+                } else send(MOVE, 0, dp(e.getX()), dp(e.getY()), ns, null);
             } else {
                 // Keep DOWN and the full history from the slop-crossing MOVE.
                 for (int i = 0; i < e.getHistorySize(); i++) {
@@ -1307,6 +1334,19 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                     glideAt = ns;
                     fling.start(ns, vx, vy, density, ViewConfiguration.getScrollFriction());
                     send(SCROLL, PRECISE | BEGAN << 19, 0, 0, ns, null);
+                    post(this::requestFrame);
+                }
+            } else if (picturePan && scrubbing) {
+                if (continuing) {
+                    send(PINCH, 0, centerX, centerY, ns, null);
+                    continuing = false;
+                } else send(UP, 0, dp(e.getX()), dp(e.getY()), ns, null);
+                velocity.finish(e.getEventTime(), config.getScaledMaximumFlingVelocity());
+                float vx = velocity.vx, vy = velocity.vy;
+                if (Math.max(Math.abs(vx), Math.abs(vy)) > config.getScaledMinimumFlingVelocity()) {
+                    pictureGlide = true;
+                    flingX = flingY = 0;
+                    fling.start(ns, vx, vy, density, ViewConfiguration.getScrollFriction());
                     post(this::requestFrame);
                 }
             } else {

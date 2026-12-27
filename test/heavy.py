@@ -30,10 +30,14 @@ def prose(r, n):
     return text[:1].upper() + text[1:] + "."
 
 
-def png(w, h, a, b, stripes=0):
+def png(w, h, a, b, stripes=0, target=False):
     rows = []
     for y in range(h):
         c = bytes(round(x + (z - x) * y / max(1, h - 1)) for x, z in zip(a, b))
+        if target and h // 2 - 120 <= y < h // 2 + 120:
+            left = w // 2 - 120
+            rows.append(b"\0" + c * left + bytes((255, 0, 255)) * 240 + c * (w - left - 240))
+            continue
         rows.append(b"\0" + (c * w if not stripes or y // stripes % 2 else bytes(255 - v for v in c) * w))
     part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(rows), 6)) + part(b"IEND", b"")
@@ -211,7 +215,7 @@ def pictures(c, home):
     read("broken.png", broken[: len(broken) // 2])
     c.call("Read", {"file_path": str(docs / "empty.png")}, "File is empty", True)
     c.says(f"In the text too:\n\n![The harbour]({docs}/plain.png)\n\n![Moving]({docs}/moving.gif)\n\n![Gone]({docs}/nowhere.png)\n\nand a film: {docs}/film.mp4")
-    c.pictures("", [png(480, 300, (60, 90, 160), (20, 30, 60))])
+    c.pictures("", [png(4000, 3000, (60, 90, 160), (20, 30, 60), target=True)])
     c.says("The last one is the best.")
 
 

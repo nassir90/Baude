@@ -575,7 +575,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if started != 0 { upload += std.perf.now_ns() - since }
         }
         // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), or for a frame once it has waited `PUT_OFF`.
-        if !must && waiting && scrolled && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF) {
+        if !must && !s.surface.inner.window.staged && waiting && scrolled && (s.owed_at == 0 || now_ns < s.owed_at + PUT_OFF) {
             s.surface.inner.window.pending = .Paint
             s.owed = true
             s.put_off += 1
@@ -644,7 +644,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     // (and a frame after it, which shows what was made if nothing else does)
     if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | REQ_AHEAD | 1 }
     if held { flags = flags | REQ_HELD }
-    if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model)) { flags = flags | ui.android.REQ_CAPTURE }
+    if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model) || s.model.areas.memory.docs.holding()) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }
 }
 

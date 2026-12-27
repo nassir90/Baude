@@ -724,7 +724,7 @@ pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
     if here { s.seats[i].sidebar.back = true }
 }
 
-pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = page.id.len; s.focus(at.window, search_id()) }
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = page.id.len; if !s.look.touch { s.focus(at.window, search_id()) } }
 
 /// Escape lets go of what's picked, and of what's cut.
 pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {

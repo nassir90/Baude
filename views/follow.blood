@@ -152,6 +152,7 @@ priv fn keys_at(mut w: ui.Scene<Msg>, id: ui.Id, owner: Option<ui.authority.Owne
 /// Blood gives the keys to whatever's pressed, a button too. The box that had them has them back, unless what was pressed takes keys
 /// itself, or the keyboard went there.
 fn Model.keys_kept(mut s: Model, i: u64, w: ui.Scene<Msg>) {
+    if s.look.touch { s.windows[i].typed = ui.Id.none(); return }
     if s.kit.awaits() { return }
     let on = if s.kit.keeper() == .Some(w.focused()) && s.holding == 0 { ui.Id.none() } else { w.focused() }
     let deep = s.windows[i].over.len()

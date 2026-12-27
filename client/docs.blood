@@ -713,7 +713,7 @@ fn Notebook.bar(b: Notebook, held: Option<bool>, fill: f64) -> Option<ReviewBar>
         _ => words.bot_memory.changes_position(n, "${std.num.min<u64>(p.index, n - 1) + 1}")
     }
     let rest = text.clone()
-    if held is .Some(yes) { if fill > 0.0 { text = if yes { words.bot_memory.accept_holding(n) } else { words.bot_memory.reject_holding(n) } } }
+    if held is .Some(yes) { if fill > 0.14 { text = if yes { words.bot_memory.accept_holding(n) } else { words.bot_memory.reject_holding(n) } } }
     .Some(ReviewBar { text, rest, changes: n, on: !p.failed && (p.sending == 0 || !p.whole()), can_step: n > 1 || b.other_marked(1) != "", fill, accept_held: held ?? false })
 }
 

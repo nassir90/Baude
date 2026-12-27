@@ -191,10 +191,9 @@ final class BloodEditor extends EditText {
         lastLine = line;
     }
 
-    void sync(byte[] bytes, float scale, Typeface font) {
+    void sync(byte[] bytes, float scale, Typeface font, android.graphics.Point tap) {
         if (bytes == null) {
             if (field == 0) return;
-            left();
             field = 0;
             unseen = false;
             ime.hideSoftInputFromWindow(getWindowToken(), 0);
@@ -233,14 +232,16 @@ final class BloodEditor extends EditText {
         int keyboard = data.getInt() & 15, enter = data.getInt();
         if (getCurrentTextColor() != color) setTextColor(color);
         boolean changed = field != id || keyboard != kind || action != enter;
+        boolean touched = tap != null && (unseen ? box.contains(tap.x, tap.y)
+                : x <= tap.x && tap.x < x + w && y <= tap.y && tap.y < y + h);
         // An echo, even one several frames old, must never reset the live Editable.
         if (!changed && revision == version) {
+            if (touched && hasFocus()) ime.showSoftInput(this, 0);
             if (face != lastFace || size != lastSize || line != lastLine) {
                 configure(face, size, line, font);
             }
             return;
         }
-        if (changed) left();
         updating = true;
         field = id;
         revision = version;
@@ -256,25 +257,7 @@ final class BloodEditor extends EditText {
         requestFocus();
         updating = false;
         ime.restartInput(this);
-        // (given the keys back as a menu closes, it brings no keyboard its person had put away; pressed, it does)
-        boolean quiet = id == put && !owner.pressedIn(box);
-        if (changed) post(() -> {
-            if (!hasFocus()) return;
-            if (quiet) ime.hideSoftInputFromWindow(getWindowToken(), 0); else ime.showSoftInput(this, 0);
-        });
-    }
-
-    /** Its box was pressed. */
-    void raise() { if (unseen() && hasFocus()) ime.showSoftInput(this, 0); }
-
-    /** The box last left with the keyboard down. */
-    private long put;
-
-    private void left() {
-        if (field == 0) return;
-        android.view.WindowInsets now = getRootWindowInsets();
-        boolean up = now != null && now.getSystemWindowInsetBottom() > now.getStableInsetBottom();
-        if (!up) put = field; else if (put == field) put = 0;
+        if (touched && hasFocus()) ime.showSoftInput(this, 0);
     }
 
     private void place(ByteBuffer data, int x, int y, int h) {

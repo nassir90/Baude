@@ -804,6 +804,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if ((flags & SNAPSHOT) != 0) snapshot();
             if (visible && ready) reportBack(owner, flags);
             byte[] tree = reader.enabled && visible && ready ? readerState(token) : null;
+            android.graphics.Point tap = editorTap;
+            editorTap = null;
             byte[] state = (flags & 2) != 0 ? editorState(token) : null;
             android.graphics.Typeface font = state == null ? null : typeface(token, state[68] & 255);
             endFrame(start, !tracking && !moving);
@@ -811,7 +813,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 if (worker != owner) return;
                 if (visible && ready && surfaceLive == live) {
                     if (covered && configured) cover(false);
-                    editor.sync(state, density, font);
+                    editor.sync(state, density, font, tap);
                     for (Grip g : grips) g.follow();
                     if (afterTab) resumeKeys();
                     if (tree != null) reader.update(tree, density);
@@ -1076,7 +1078,9 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private long downAt;
 
     /** Whether a finger came down there a moment ago. */
-    boolean pressedIn(android.graphics.Rect box) { return android.os.SystemClock.uptimeMillis() - downAt < 1500 && box.contains(Math.round(x), Math.round(y)); }
+    // On the worker, carried only to the frame that handles the release.
+    private android.graphics.Point editorTap;
+
 
     /** Held still, and what's under it took that: it goes on as the right button. */
     private boolean holding;
@@ -1285,11 +1289,15 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                     post(this::requestFrame);
                 }
             } else {
-                send(UP, 0, dp(e.getX()), dp(e.getY()), ns, null);
+                Handler owner = worker;
+                int upX = dp(e.getX()), upY = dp(e.getY());
+                android.graphics.Point tap = picking ? null : new android.graphics.Point(Math.round(fromX), Math.round(fromY));
+                if (owner != null) owner.post(() -> {
+                    editorTap = tap;
+                    dispatch(owner, UP, 0, upX, upY, ns, null);
+                });
                 // (nothing's under a finger that has gone)
                 if (!picking) send(MOVE, 0, -16, -16, ns, null);
-                // (a box that has the keys already changes nothing by being pressed: its keyboard, put away, comes again all the same)
-                if (inBox && !picking) post(editor::raise);
             }
             if (picking) {
                 send(DOWN, 1 << 16, dp(e.getX()), dp(e.getY()), ns, null);

@@ -158,7 +158,7 @@ fn rig_tick(mut rig: DragRig, now_ns: u64) -> u64 {
     let must = match rig.w.pending { .Idle => false, .Paint => false, .Rebuild { cause } => !(cause is .Msg), _ => true }
     if views.ready(mut rig.app.model, views.FIRST, now_ns) { must = true }
     rig.app.model.kit.bar_slide(mut rig.w, now_ns)
-    if !must && waiting && scrolled && (rig.owed_at == 0 || now_ns < rig.owed_at + RIG_PUT_OFF) {
+    if !must && !rig.w.staged && waiting && scrolled && (rig.owed_at == 0 || now_ns < rig.owed_at + RIG_PUT_OFF) {
         rig.w.pending = .Paint
         rig.owed = true
         if rig.owed_at == 0 { rig.owed_at = now_ns }
@@ -299,4 +299,21 @@ test "android chat list drag defers news on frames 1 and 2, and a resting finger
     assert rest.app.model.travelling && !rolling(rest.app.model, rest.app.model.seats[0].sidebar)
     assert rest.app.model.seats[0].sidebar.made.listings == rest.app.model.app.placements()
     rig_drop(rest)
+}
+
+test "android chat list drag after Search keeps all four deltas and leaves focus alone" {
+    let rig = synthetic_phone()
+    rig.app.model.focus(views.FIRST, search_id())
+    let _ = rig_tick(mut rig, 10_100_000_000)
+    let _ = rig_tick(mut rig, 10_116_000_000)
+    assert rig.w.focused() == search_id()
+    rig_reset(mut rig)
+    let (rx, ry) = row_center(rig, 3)
+    let t = 11_000_000_000u64
+    rig_route(mut rig, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: rx, b: ry, t_ns: t })
+    let _ = rig_tick(mut rig, t + 2_000_000)
+    rig_drag(mut rig, t, 0, 0, true)
+    assert rig.w.focused() != search_id()
+    assert (rig.w.scroll_of(list_id()) - 64.0).abs() < 0.01
+    rig_drop(rig)
 }

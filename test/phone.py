@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -1206,6 +1206,31 @@ def travel_git(p):
         p.see("hands.py")
     finally:
         p.sh(f"cmd uimode night {'yes' if was else 'no'}")
+
+
+def memory_hold(p):
+    "Holding Accept or Reject decides every proposed edit on the page before the finger lifts"
+    docs = p.rig.root / "data/baude/server/bots/Juniper/docs"
+    home = docs / "Home.md"
+    seen = docs.parent / "memory.seen.md"
+    before = seen.read_text()
+    proposal = home.read_text().replace("I look after the lamps.", "I tend the lanterns.")
+    home.write_text(proposal)
+    p.go("Juniper")
+    _along(p, "Memory")
+    p.see("I tend the lanterns")
+    for action, path, expected in (("Accept", seen, proposal), ("Reject", home, proposal)):
+        button = p.until(lambda f: f.find("=" + action) if f.find("Next change") else None, action)
+        xy = p.px(button.rect.cx, button.rect.cy)
+        p.sh(f"input swipe {xy} {xy} 1100")
+        p.until(lambda f: not f.find("Next change") and path.read_text() == expected, action + " all", 8)
+        if action == "Accept":
+            p.again()
+            home.write_text(before)
+            p.go("Juniper")
+            _along(p, "Memory")
+            p.see("I look after the lamps")
+    p.again()
 
 
 def pages(p):
@@ -2592,6 +2617,51 @@ def picker_keys(p):
         p.see("Inbox")
 
 
+def back_keys(p):
+    "Back keeps Search and a live draft quiet until the next tap, through drags and a picker's focus return"
+    def dismiss():
+        _keyboard(p, True, "the keyboard did not come on a tap")
+        p.key("back")
+        _keyboard(p, False, "Back left the keyboard open")
+
+    def quiet(where):
+        time.sleep(.6)
+        if _up(p):
+            raise Wrong("the keyboard came back " + where)
+
+    p.press("Search sessions")
+    dismiss()
+    p.press("All groups")
+    p.press("Search groups")
+    dismiss()
+    p.key("back")
+    p.see("Inbox")
+    quiet("as the picker closed")
+    for dy in (80, -80):
+        p.press("Search sessions")
+        dismiss()
+        p.fling((165, 520), dy)
+        quiet("after dragging the chat list")
+    p.go("Repaint the hands")
+    _send(p, "SLOW 750")
+    p.show("The clock keeps", 20)
+    if _up(p):
+        dismiss()
+    p.press(p.box)
+    p.type("kept draft")
+    dismiss()
+    for n in range(10):
+        quiet(f"while receiving lines, pass {n}")
+        if n in (2, 6):
+            p.fling((155, 340), 65)
+            quiet("after dragging the chat")
+        p.press((150, p.box.rect.cy))
+        dismiss()
+    quiet("after the last Back")
+    p.until(lambda f: _in_box(f, "kept draft"), "the draft kept")
+    p.shot("phone-back-draft.png")
+
+
 def keyboard(p):
     "The keyboard comes as a box is pressed, also when Back had put it away and the box has the caret still; no page brings it by being opened"
     p.go("Repaint the hands")
@@ -3125,10 +3195,10 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([travel_files, travel_git])
+PARTS.extend([travel_files, travel_git, memory_hold])
 PARTS.append(terminal_keys)
 
 

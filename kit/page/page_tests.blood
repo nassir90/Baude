@@ -314,6 +314,12 @@ test "a finger's long press takes the word under it, more as it moves, and hangs
     let _ = p.on(.Down { x: 100.0, y: 60.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
     let tapped = p.on(.Up { x: 100.0, y: 60.0, ns: 0 }, hand)
     assert tapped is .Nothing && !p.selects()
+    let _ = p.on(.Down { x: 100.0, y: 20.0, clicks: 2, shift: false, right: false, add: false, ns: 0 }, hand)
+    let _ = p.on(.Up { x: 100.0, y: 20.0, ns: 0 }, hand)
+    assert p.copied(false, |mut r, w| r.stack(w, look, names)) == one
+    let _ = p.on(.Down { x: 100.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
+    let _ = p.on(.Up { x: 100.0, y: 20.0, ns: 0 }, hand)
+    assert !p.selects()
 }
 
 test "a window's edge dragged there and back leaves what's read where it was" {

@@ -34,3 +34,19 @@ test "scrolled no further than its ends, and coloured" {
     assert (l.y + 20.0 - l.all()).abs() < 0.01
     assert l.hues[1].made && l.hues[1].runs.len() > 1 && !l.hues[0].made
 }
+
+test "on a phone a double tap selects a code word and a tap releases it" {
+    let l = three()
+    let k = look.Look.of(true)
+    k.touch = true
+    let x = l.before() + l.cell * 3.0
+    l.on(.Down { x, y: l.tall * 2.5, clicks: 2, shift: false }, k)
+    l.on(.Up, k)
+    assert l.copied() == "let"
+    l.on(.Down { x, y: 2.0, clicks: 1, shift: false }, k)
+    l.on(.Cancel, k)
+    assert l.copied() == "let"
+    l.on(.Down { x, y: 2.0, clicks: 1, shift: false }, k)
+    l.on(.Up, k)
+    assert l.selection() is .None
+}

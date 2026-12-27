@@ -1260,6 +1260,24 @@ def travel_git(p):
         p.sh(f"cmd uimode night {'yes' if was else 'no'}")
 
 
+def selection_tap(p):
+    "A tap away from the message box's text menu releases the word before the next letter"
+    p.go("Repaint the hands")
+    p.press(p.box)
+    draft = "alpha beta gamma delta"
+    p.type(draft)
+    r = p.box.rect
+    _held(p, (r.x + 65, r.cy), "Cut", "Copy")
+    p.press((8, 120))
+    p.gone("=Cut")
+    p.shot("phone-selection-tap.png")
+    p.sh("input text Z")
+    p.until(lambda f: any("Z" in c.value and c.value.replace("Z", "") == draft
+                          for c in f.controls if c.role == "field" and c.value),
+            "an insertion leaving the whole draft intact")
+    p.again()
+
+
 def memory_tap(p):
     "Tapping low in a Bot's memory and typing inserts one character without replacing the preceding lines"
     p.go("Juniper")
@@ -3272,7 +3290,7 @@ def accounts(p):
 PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap])
+PARTS.extend([drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])
 PARTS.append(terminal_keys)
 
 

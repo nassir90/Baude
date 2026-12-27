@@ -918,7 +918,7 @@ pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
 }
 
 fn title_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("over").child("title").child("text") }
-fn text_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("sheet").child("text") }
+pub fn text_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("sheet").child("text") }
 
 /// The page was opened or pressed: its text has the keys.
 pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { if page.what == "page" || page.what == "gone" { s.focus(at.window, text_id(at)) } }

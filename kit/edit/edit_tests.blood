@@ -866,3 +866,33 @@ test "Android Backspace in a terminal never types a box's replacement command" {
     assert t.typed("aéx", 4, 4, "ab", 2, 2) == .ReplaceKeys { back: 2, text: "b" }
     assert t.typed("a", 1, 1, "ab", 2, 2) == .Text { text: "b" }
 }
+
+test "dismissing the phone selection menu inside and outside a box preserves its text" {
+    let hand = l()
+    hand.touch = true
+    let r = ui.Rect.new(40.0, 170.0, 280.0, 62.0)
+    for rules in [FIELD, CHAT, PLAIN] {
+        let e = box("one ^two| three", rules)
+        e.dismiss(hand, .Some(r), r.x + 45.0, r.y + 12.0)
+        assert show(e) == "one t|wo three"
+        e.select_all()
+        e.dismiss(hand, .Some(r), 0.0, 0.0)
+        assert e.selected() == ""
+        let _ = press(mut e, "'!'")
+        assert e.text == "one two three!"
+    }
+}
+
+test "touch fields release a word on blur except while its own menu takes focus" {
+    let hand = l()
+    hand.touch = true
+    for rules in [FIELD, CHAT, PLAIN] {
+        let e = box("one ^two| three", rules)
+        e.menu_selection = true
+        let _ = e.apply(hand, event(.Blur))
+        assert e.selected() == "two"
+        let _ = e.apply(hand, event(.Focus))
+        let _ = e.apply(hand, event(.Blur))
+        assert show(e) == "one two| three"
+    }
+}

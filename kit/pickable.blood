@@ -89,9 +89,10 @@ pub fn pickable<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: st
     let window = v.window
     v.on_input { move e: ui.InputEvent =>
         let by: Option<PickBy> = match e.kind {
+            .Down { button, .. } if look_.touch && button is .Right => .Some(.Down { clicks: 2 })
             .Down { button, clicks } => if button is .Left { .Some(.Down { clicks }) } else { .None }
             .Move => .Some(.Move)
-            .Up { .. } => .Some(.Up)
+            .Up { .. } | .Cancel => .Some(.Up)
             _ => .None
         }
         let .Some(how) = by else { return .Pass }

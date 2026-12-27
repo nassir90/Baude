@@ -112,6 +112,8 @@ pub struct Edit {
     pub before: bool = false
     pub rules: Rules = Rules {}
     pub focused: bool = false
+    /// The selection belongs to a text menu while it takes focus.
+    pub menu_selection: bool = false
     /// Goes up with every change of the text.
     pub rev: u64 = 1
     /// What's being composed, a stretch of `text`.

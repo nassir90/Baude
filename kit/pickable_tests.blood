@@ -1,0 +1,11 @@
+namespace kit
+
+test "a tap away releases a picked caption, even if the pointer moves again" {
+    let k = State {}
+    let text = "é 🪔 lamp"
+    k.pick_on("caption", text, "", text.len - 1, .Down { clicks: 2 })
+    assert k.picked() == "lamp"
+    assert k.unpick()
+    k.pick_on("caption", text, "", 0, .Move)
+    assert k.picked() == ""
+}

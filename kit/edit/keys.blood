@@ -116,7 +116,15 @@ pub fn Edit.apply(mut e: Edit, l: look.Look, move ev: ui.InputEvent) -> Did {
         .Up { .. } | .Cancel => { e.grab = .None; .Took }
         .Wheel { dy, .. } => { let was = e.scroll; e.scroll = std.num.clamp<f32>(e.scroll + dy, 0.0, e.laid.over()); if r.rolls && e.scroll == was { .Pass } else { .Took } }
         .Focus => { e.focused = true; e.unseen = !e.rules.lines && e.anchor == e.caret; e.clock.typed = e.clock.now; .Took }
-        .Blur => { e.settle(); e.focused = false; e.grab = .None; e.joined = false; .Took }
+        .Blur => {
+            e.settle()
+            if l.touch && !e.menu_selection { e.anchor = e.caret }
+            e.menu_selection = false
+            e.focused = false
+            e.grab = .None
+            e.joined = false
+            .Took
+        }
         _ => .Pass
     }
     e.fit(l)
@@ -574,4 +582,14 @@ fn Edit.pull(e: Edit) -> f32 {
     let past = if g.y < top { g.y - top } else if g.y > foot { g.y - foot } else { return 0.0 }
     if (past < 0.0 && e.scroll <= 0.0) || (past > 0.0 && e.scroll >= e.laid.over()) { return 0.0 }
     std.num.clamp<f32>(past * 0.02, -2.0, 2.0)
+}
+
+/// A tap that closed the selection menu. It can't start a drag or open a link.
+pub fn Edit.dismiss(mut e: Edit, l: look.Look, box: Option<ui.Rect>, x: f32, y: f32) {
+    e.grab = .None
+    if box is .Some(r) && r.contains(x, y) {
+        let (at, before) = e.hit(l, x - r.x, y - r.y)
+        e.select(at, at)
+        e.before = before
+    } else { e.select(e.caret, e.caret) }
 }

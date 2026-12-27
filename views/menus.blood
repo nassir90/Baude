@@ -91,7 +91,34 @@ fn menu_pasted(mut s: Model, text: str) {
 
 /// A menu's just been opened: what it shows may want asking for.
 fn menu_opened(mut s: Model, at: At, a: client.Area, what: str, id: str) {
+    if s.look.touch && what == "text" && s.seated(at) {
+        let i = s.seat(at)
+        match a {
+            .Composer => s.seats[i].composer.edit.menu_selection = true
+            .Memory => s.seats[i].memory.sheet.e.menu_selection = true
+            .Record => s.seats[i].record.sheet.e.menu_selection = true
+            _ => {}
+        }
+    }
     if a is .Frame && what == "account" { views.frame.accounts_again(mut s, at) }
     if a is .Frame && (what == "main" || what == "chat" || what == "home") || a is .Record && what == "main" { views.frame.ask_usage(mut s, at) }
     let _ = id.len
+}
+
+/// A tap beside a selection menu belongs to the text too. Use the current
+/// box, since hiding the keyboard can move it while the menu is up.
+pub fn Model.dismiss_selection(mut s: Model, was: str, w: ui.Scene<Msg>, x: f32, y: f32) {
+    let .Some((a, at, what, _)) = menu_of(was) else { return }
+    if !s.seated(at) { return }
+    if a is .Chat && what == "page" { let _ = views.chat.key(mut s, at, .Escape); return }
+    if what != "text" { return }
+    let i = s.seat(at)
+    let l = if a is .Memory | .Record { views.memory.page_look(s) } else { s.look.clone() }
+    match a {
+        .Composer => s.seats[i].composer.edit.dismiss(l, w.rect_of(views.composer.box_id(at)), x, y)
+        .Memory => s.seats[i].memory.sheet.e.dismiss(l, w.rect_of(views.memory.box_id(at)), x, y)
+        .Record => s.seats[i].record.sheet.e.dismiss(l, w.rect_of(views.record.text_id(at)), x, y)
+        _ => return
+    }
+    s.touch(a)
 }

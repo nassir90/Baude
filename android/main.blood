@@ -597,7 +597,12 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     } else if kind == ui.engine.EV_DOWN && (mods & RIGHT) != 0 && try_row_menu(mut s, now_ns, a, b) {}
     else if kind < 256 {
         if kind == ui.engine.EV_BLUR || s.model.kit.open_now() == "" { s.row_held = false }
+        let menu = if kind == ui.engine.EV_DOWN && (mods & RIGHT) == 0 { s.model.kit.open_now() } else { "" }
+        if kind == ui.engine.EV_DOWN && menu == "" && s.model.kit.unpick() { s.model.touch(.Frame) }
         ui.android.route(mut s.surface.inner.window, mut s.model, ev)
+        if menu != "" && s.model.kit.open_now() == "" {
+            s.model.dismiss_selection(menu, s.surface.inner.window, a.to_f32() / 16.0, b.to_f32() / 16.0)
+        }
     }
     if s.sharing {
         if s.model.share_out() { s.sharing = false; s.shared = .Some(0); s.surface.inner.window.invalidate() }

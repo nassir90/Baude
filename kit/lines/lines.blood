@@ -38,6 +38,7 @@ pub enum Act {
     Down { x: f32, y: f32, clicks: u8, shift: bool }
     Move { x: f32, y: f32 }
     Up
+    Cancel
     Wheel { dx: f32, dy: f32 }
     Zoom { dy: f32, precise: bool, ns: u64 }
     Leave
@@ -440,7 +441,7 @@ pub fn Lines.on(mut l: Lines, a: Act, k: look.Look) {
                 l.drag(k, x, y)
                 return
             }
-            if k.touch { l.grip = .Pan; l.held = l.now; return }
+            if k.touch && clicks != 2 { l.grip = .Pan; l.held = l.now; return }
             l.grip = .Words
             let p = l.at(k, x, y)
             if shift && l.from is .Some(_) { l.unit = 1; l.moved = true; l.to = p; return }
@@ -450,7 +451,15 @@ pub fn Lines.on(mut l: Lines, a: Act, k: look.Look) {
             l.to = l.first.1
         }
         .Move { x, y } => l.drag(k, x, y)
-        .Up => { if !l.moved && (l.grip is .Words && l.unit == 1 || l.grip is .Pan) { l.hit = l.link_at(k, l.mouse.0, l.mouse.1) }; if l.grip is .Pan && l.now > l.held + 80000000 { l.speed = 0.0 }; l.grip = .None }
+        .Up => {
+            if !l.moved && (l.grip is .Words && l.unit == 1 || l.grip is .Pan) {
+                if l.grip is .Pan { l.from = .None }
+                l.hit = l.link_at(k, l.mouse.0, l.mouse.1)
+            }
+            if l.grip is .Pan && l.now > l.held + 80000000 { l.speed = 0.0 }
+            l.grip = .None
+        }
+        .Cancel => l.grip = .None
         .Zoom { .. } => {} // handled by the page which owns the text size
         .Leave => l.near = false
     }
@@ -572,10 +581,11 @@ pub fn Lines.draw<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, k: look.Look, gr
         if l.barred() { l.bars(mut v, k, ground) }
     }
     v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, .. } if k.touch && button is .Right => .Send(send(.Down { x: e.x, y: e.y, clicks: 2, shift: false }))
         .Down { button, clicks } => if button is .Left { .Send(send(.Down { x: e.x, y: e.y, clicks: std.num.min<u32>(clicks, 3).to_u8(), shift: e.mods.shift })) } else { .Pass }
         .Move => if l.grip is .None && (e.x > l.w - 14.0 || e.y > l.h - 14.0) == l.near && (l.link_at(k, e.x, e.y) is .Some(_)) == l.on_link { .Take } else { .Send(send(.Move { x: e.x, y: e.y })) }
         .Up { .. } => .Send(send(.Up))
-        .Cancel => .Send(send(.Up))
+        .Cancel => .Send(send(.Cancel))
         .Wheel { dx, dy, precise } => if zoomable && (e.mods.ctrl || e.mods.cmd) { .Send(send(.Zoom { dy, precise, ns: e.time_ns })) } else { .Send(send(.Wheel { dx, dy })) }
         .Leave => if l.near { .Send(send(.Leave)) } else { .Pass }
         _ => .Pass

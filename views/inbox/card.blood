@@ -222,16 +222,17 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
     let y = pad
     let line = line_h(l)
     let small = line_h(l, kit.TEXT)
+    let more_h = if l.touch { press_h(l) } else { small }
     let total = c.a.ask.versions.len()
     let open = c.n == total && (c.a.waiting() || c.a.stopped()) && !(c.a.ask.status is .Answered | .Withdrawn)
     let gone = c.mode is .Page && (if s.areas.inbox.i.page() is .Some(p) { p.gone } else { false })
 
-    let head: f32 = if c.mode is .List { ROW } else { std.num.max<f32>(line, 22.0) }
+    let head: f32 = if l.touch { press_h(l) } else if c.mode is .List { ROW } else { std.num.max<f32>(line, 22.0) }
     pieces.push(Piece { bit: .Head, at: rect(x, y, inner, head) })
     y += head + GAP
     if !(c.mode is .Chat) {
-        pieces.push(Piece { bit: .From, at: rect(x, y, inner, kit.TALL) })
-        y += kit.TALL + GAP
+        pieces.push(Piece { bit: .From, at: rect(x, y, inner, press_h(l)) })
+        y += press_h(l) + GAP
     }
     // Its body.
     let tall = if parts.len() > 0 { parts[0].prose.h } else { 0.0 }
@@ -240,7 +241,7 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
     spots.push((x, y))
     if shows > 0.0 { pieces.push(Piece { bit: .Body, at: rect(x, y, inner, shows) }); y += shows + GAP }
     if c.tasting { pieces.push(Piece { bit: .Tastes, at: rect(x, y, inner, TASTE) }); y += TASTE + GAP }
-    else if long || c.previews.len() > 0 { pieces.push(Piece { bit: .More, at: rect(x, y, inner, small) }); y += small + GAP }
+    else if long || c.previews.len() > 0 { pieces.push(Piece { bit: .More, at: rect(x, y, inner, more_h) }); y += more_h + GAP }
 
     let end = c.a.ended()
     let by = c.n == total && s.app.is_other(end.by)
@@ -622,7 +623,7 @@ fn from(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<vi
     let a = c.a
     let older = c.n < a.ask.versions.len()
     let side = if older { client_version(s, c) } else { "" }
-    let room = w - kit.TALL - 6.0 - (if side != "" { l.wide(side, kit.TEXT) + 6.0 } else { 0.0 })
+    let room = w - h - 6.0 - (if side != "" { l.wide(side, kit.TEXT) + 6.0 } else { 0.0 })
     v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
         let left = room - (if a.bot != "" { FACE + 6.0 } else { 0.0 }) - (if a.gone { 22.0 } else { 0.0 })
         v.row("from", ui.Box { w: .Hug, h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
@@ -634,7 +635,7 @@ fn from(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<vi
         if a.ask.session != "" { v.on_click(msg(at, .Chat(a.chat()))) }
         v.space()
         if side != "" { kit.text(l, mut v, "version", side, kit.TEXT, caption_ink(l, c.mode)) }
-        kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .ViewMore, kind: .Flat, tip: words.inbox.more(), rolls: true }, views.menu(at, .Inbox, "ask-more", name_of(a.item())))
+        kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .ViewMore, kind: .Flat, w: h, h, tip: words.inbox.more(), rolls: true }, views.menu(at, .Inbox, "ask-more", name_of(a.item())))
     }
 }
 
@@ -646,7 +647,9 @@ pub fn bot_picture(host: str, chat: str, stamp: Option<f64>) -> str { views.side
 fn more(s: views.Model, at: views.At, c: Card, mut v: ui.View<views.Msg>) {
     let l = s.on_card(c.paper)
     let box = v.style(ui.Style { color: .Some(kit.dim(l)), hover_color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD) })
-    kit.styled(l, mut v, "more", if c.whole { words.inbox.show_less() } else { words.git.show_more() }, kit.TEXT, look.SANS_BOLD, box)
+    v.row("more", ui.Box { w: .Hug, h: .Fixed(if l.touch { press_h(l) } else { line_h(l) }), align: .Center }) { mut v =>
+        kit.styled(l, mut v, "said", if c.whole { words.inbox.show_less() } else { words.git.show_more() }, kit.TEXT, look.SANS_BOLD, box)
+    }
     v.on_click(msg(at, .More(c.key.clone())))
 }
 

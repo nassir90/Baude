@@ -172,7 +172,12 @@ fn Page.down(mut p: Page, l: look.Look, x: f32, y: f32, clicks: u8, shift: bool,
         p.drag(l, x, y)
         return .Nothing
     }
-    if l.touch { p.grip = .Pan; p.held = DOWN; return .Nothing }
+    if l.touch {
+        p.grip = .Pan
+        p.held = DOWN
+        if clicks == 2 && on.2 is .Words { .. } { p.hold(l); p.held = 0 }
+        return .Nothing
+    }
     match on.2 {
         .Slide { block, across } => { p.grip = .Slide { row: on.0, part: on.1, block, across }; return .Nothing }
         .Copy { .. } => { p.grip = .Words; p.pressed = true; return .Nothing }

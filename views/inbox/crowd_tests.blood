@@ -20,7 +20,7 @@ fn check_boxes(mut errors: Vec<str>, where_: str, boxes: Vec<CheckBox>, w: f32, 
 fn check_ask(s: views.Model, mut errors: Vec<str>, where_: str, n: u64, w: f32) {
     let v = wire.InboxVersion { n: 1, title: "Check workshop releases before Monday morning", body: if n % 2 == 0 { "Allow Bash?\n\n`./build/workshop --target workshop-build-machine-03.example --verify package-manifest.json --archive`" } else { "Plan\n\n1. Check the release archive.\n2. Compare the package signatures and report any differences." } }
     for i in 0..2 + n % 4 { v.buttons.push(wire.InboxButton { label: "Check package $i against the signed workshop archive before publishing" }) }
-    let a = client.AskRef { host: "shop", host_name: "workshop-build-machine-03.example", asker: "Schedule the workshop release", ask: wire.InboxAsk { id: "$n", session: "build", at: 120.0, status: if n == 7 { .Answered } else { .Waiting }, versions: [v.clone()] } }
+    let a = client.AskRef { host: "shop", host_name: "workshop-build-machine-03.example", asker: "Schedule the workshop release", bot: if n % 2 == 0 { "Station" } else { "" }, ask: wire.InboxAsk { id: "$n", session: "build", at: 120.0, status: if n == 7 { .Answered } else { .Waiting }, versions: [v.clone()] } }
     let c = Card { a, mode: .List, n: 1, key: "$n", cutting: true, whole: false, previews: [], tasting: false, wants: [Want { role: .Body, src: v.body.clone(), w: w - 28.0 }], v }
     let r = kit.page.Row { key: n }
     let at = views.At { pane: 1 }
@@ -31,7 +31,16 @@ fn check_ask(s: views.Model, mut errors: Vec<str>, where_: str, n: u64, w: f32) 
         let name = match p.bit {
             .Head => "title", .From => "source", .Body => "description", .Button(i) => "option $i", .Dismiss => "dismiss", .Quietly => "quietly", .Forward => "forward", .Reply => "reply", .More => "more", _ => "part ${boxes.len()}"
         }
-        boxes.push(CheckBox { name, r: p.at, control: is_act(p.bit) })
+        boxes.push(CheckBox { name, r: p.at, control: is_act(p.bit) || p.bit is .More | .Head | .From })
+        if p.bit is .Head {
+            let when = c.a.when(now(s), zone(s))
+            let title = p.at.w - s.look.wide(when, kit.TEXT) - GAP - 1.0
+            if title < s.look.wide("Check wo…", kit.TEXT, look.SANS_BOLD) { errors.push("$where_ short title") }
+        }
+        if p.bit is .From {
+            let room = p.at.w - p.at.h - 6.0 - (if c.a.bot == "" { 0.0 } else { FACE + 6.0 })
+            if room < s.look.wide("Schedule…", kit.TEXT) { errors.push("$where_ short source") }
+        }
         if p.bit is .Button(i) {
             if kit.para_h(s.look, c.v.buttons[i].label, kit.TEXT, p.at.w - 24.0, look.SANS_BOLD) > p.at.h { errors.push("$where_ clipped label $i") }
         }
@@ -69,4 +78,107 @@ test "crowded Inbox permission buttons follow the full description" {
             assert press_h(l) >= 48.0
         }
     }
+}
+
+fn draw_crowd(s: views.Model, mut v: ui.View<views.Msg>) {
+    let w = s.windows[0].room.w
+    let at = views.At { pane: 1 }
+    v.col("crowd", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        filters(s, at, w, stack_filters(s, w), mut v)
+        for pending in [true, false] {
+            let all = if pending { s.areas.inbox.list.pending.view_of() } else { s.areas.inbox.list.running.view_of() }
+            for n in 0..all.len() {
+                if !pending && starts_source(all, n) {
+                    v.stack_at("caption", n, ui.Box { w: .Fixed(w), h: .Fixed(caption(s, n, w).h) }) { mut v => source(s, n, w, mut v) }
+                }
+                let h = chat_h(s, all[n], pending, inner_w(w, deep(all, n)))
+                v.stack_at(if pending { "pending" } else { "running" }, n, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+                    chat(s, at, all, n, pending, 0.0, w, mut v)
+                }
+            }
+        }
+    }
+}
+
+fn check_chat(scene: ui.Scene<views.Msg>, l: look.Look, mut errors: Vec<str>, where_: str, c: client.ChatRow, pending: bool, n: u64) {
+    let id = ui.key("crowd").child(if pending { "pending" } else { "running" }).index(n)
+    let .Some(row) = scene.rect_of(id) else { errors.push("$where_ missing row"); return }
+    let boxes: Vec<CheckBox> = []
+    let names: Vec<str> = ["row/@/it/first/title", "row/@/it/first/dot"]
+    if c.bot != "" { names.push("row/@/it/first/it") }
+    if pending { names.push("row/@/it/tag"); names.push("acts/@/it/allow"); names.push("acts/@/it/deny") }
+    if c.runs.len() > 0 { names.push("row/@/it/run/@/said"); names.push("row/@/it/run/@/dot") }
+    if c.peeks { names.push("row/@/it/doing/browser"); names.push("row/@/it/doing/terminal") }
+    for path in names {
+        let key = id
+        for part in path.split("/") { key = if part == "@" { key.index(0) } else { key.child(part) } }
+        let .Some(r) = scene.rect_of(key) else { errors.push("$where_ missing $path"); continue }
+        if path.ends_with("title") || path.ends_with("said") {
+            let text = if path.ends_with("title") { c.title.clone() } else { c.runs[0].name.clone() }
+            if r.w < l.wide(text[0..8], kit.TEXT) + l.wide("…", kit.TEXT) { errors.push("$where_ short $path") }
+        }
+        boxes.push(CheckBox { name: path.clone(), r: rect(r.x - row.x, r.y - row.y, r.w, r.h), control: path.starts_with("acts") || path.ends_with("browser") })
+    }
+    check_boxes(mut errors, where_, boxes, row.w, row.h)
+}
+
+test "crowded Inbox chat rows and grouped sources" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    let errors: Vec<str> = []
+    for n in 0..12 {
+        s.areas.inbox.i.filters.bots.push("Station $n")
+        s.areas.inbox.i.filters.hosts.push("workshop-build-machine-0${n}.example")
+    }
+    for n in 0..44 {
+        let host = "workshop-build-machine-0${n / 6}.example"
+        let c = client.ChatRow { item: client.Item.of(host, "$n"), host_name: host.clone(), title: "Check workshop releases for next Sunday — $$12.50 · 24 minutes · 16 changes", model: "GPT 6.3 Astra (extended thinking)", bot: if n % 2 == 0 { "Station" } else { "" }, dot: .Working, dead: false, depth: n % 6 }
+        if n < 6 {
+            c.tag = "Allow: ./build/workshop --target $host --verify package-manifest.json --archive"
+            c.permission = .Some(wire.Ask {})
+            s.areas.inbox.list.pending.push(move c)
+        } else {
+            if n % 3 == 0 { c.runs.push(client.RunRow { name: "Compare signatures of the previous release", asking: true }) }
+            if n % 4 == 0 { c.peeks = true; s.areas.inbox.i.peeks.insert(c.item.clone(), wire.PeekReply { browser: .Some(wire.PeekReplyBrowser { w: 1280, h: 720 }), terminal: ["building", "testing", "build complete"] }) }
+            s.areas.inbox.list.running.push(move c)
+        }
+    }
+    for w in [320.0f32, 360.0, 412.0, 600.0] {
+        for size in [1.0f32, 1.3, 1.5] {
+            s.look.text = size
+            let width = column(s, w, 24.0).1
+            s.windows[0].room = ui.Size { w: width, h: 12000.0 }
+            let scene = ui.Scene.open<views.Msg>(4096, width, 12000.0)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_crowd)
+            let top = ui.key("crowd").child("top")
+            let stack = stack_filters(s, width)
+            let split = stack && rest_w(s) > width
+            let picks = if split { top.child("hosts") } else if stack { top.child("rest") } else { top }
+            let segments = if split { top.child("views") } else { picks.child("views") }
+            let filters_: Vec<CheckBox> = []
+            for (name, key) in [("search", top.child("find").child("entry")), ("bots", picks.child("bots")), ("hosts", picks.child("hosts")), ("asks", segments.child("asks")), ("pictures", segments.child("pictures"))] {
+                if scene.rect_of(key) is .Some(r) { filters_.push(CheckBox { name: name.clone(), r, control: true }) }
+                else { errors.push("$w $size missing $name") }
+            }
+            check_boxes(mut errors, "$w $size filters", filters_, width, filter_h(s, width))
+            let x = s.areas.inbox.list
+            for n in 0..x.pending.len() { check_chat(scene, s.look, mut errors, "$w $size pending $n", x.pending[n], true, n) }
+            for n in 0..x.running.len() {
+                let c = x.running[n]
+                check_chat(scene, s.look, mut errors, "$w $size running ${c.item.id}", c, false, n)
+                assert starts_source(x.running.view_of(), n) == (n % 6 == 0)
+                if n % 6 == 0 {
+                    let cap = caption(s, n, width)
+                    let icon = if cap.mark is .None { 0.0 } else { kit.icon_size(s.look, 14.0) + 4.0 }
+                    let right = icon + cap.model_w
+                    let boxes: Vec<CheckBox> = [CheckBox { name: "model", r: rect(icon, 0.0, cap.model_w, cap.model_h) }, CheckBox { name: "host", r: rect(if cap.below { 0.0 } else { right + 8.0 }, if cap.below { cap.model_h + 4.0 } else { 0.0 }, cap.host_w, cap.host_h) }]
+                    if icon > 0.0 { boxes.push(CheckBox { name: "model icon", r: rect(0.0, 0.0, icon - 4.0, cap.model_h) }) }
+                    check_boxes(mut errors, "$w $size source $n", boxes, width, cap.h)
+                }
+            }
+        }
+    }
+    provide { std.sys.SystemStdio } { for e in errors { std.sys.Stdio.eprintln(e) } }
+    assert errors.len() == 0
 }

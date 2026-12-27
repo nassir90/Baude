@@ -37,7 +37,8 @@ fn dress(l: look.Look, key: str, w: f32, on: Mode, corner: f32) -> kit.edit.Shap
         return kit.edit.Shape { width: w, size: kit.PHONE_BODY, pad_x: 0.0, pad_y: 1.0, least: h, most: h, ground: .Some(form_ground(l)) }
     }
     let on = if key == "search" { look.mix(l.c.frame, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }
-    kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(std.f32.round((ENTRY - line) / 2.0), 2.0), least: ENTRY, most: ENTRY, ground: .Some(on) }
+    let height = if key == "search" { filter_line(l) - 2.0 } else { ENTRY }
+    kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(std.f32.round((height - line) / 2.0), 2.0), least: height, most: height, ground: .Some(on) }
 }
 
 fn rules_of(l: look.Look, key: str) -> kit.Rules {
@@ -171,7 +172,7 @@ fn entry(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f
     let find = key == "search"
     let edge = if bad { l.c.error_color } else if live { l.c.accent_bg_color } else { kit.solid(l, l.c.borders) }
     let box = v.style(ui.Style { bg: .Some(if find { ink(l, 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }), radius: l.control(), border_w: if !find && (bad || live) { 1.0 } else { 0.0 }, border: .Some(edge) })
-    v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(ENTRY + 2.0), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+    v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(if find { filter_line(l) } else { ENTRY + 2.0 }), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
         if !(icon is .None) { v.spacer("in", .Fixed(8.0), .Fixed(1.0)); kit.icon(l, mut v, "icon", icon, 14.0, kit.dim(l)) }
         if which is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", hint, { move e => msg(at, .Box(key.clone(), move e)) }) }
     }

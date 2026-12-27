@@ -433,7 +433,7 @@ pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
     s.focus(at.window, box_id(at))
 }
 
-fn box_id(at: views.At) -> ui.Id { main_id(at).child("room").child("sheet").child("text") }
+pub fn box_id(at: views.At) -> ui.Id { main_id(at).child("room").child("sheet").child("text") }
 
 /// A key of the window's, offered first to the page with the keys. True if it's been taken.
 pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {

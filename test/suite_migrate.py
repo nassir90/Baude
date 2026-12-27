@@ -136,6 +136,15 @@ with tempfile.TemporaryDirectory() as d:
             except (OSError,ConnectionError):
                 return False
 
+        # The two-second automatic feed check can overlap a manual change.
+        def manual(*args):
+            def attempt():
+                result=subprocess.run([bins/'baude',*args],cwd=home,env=env,capture_output=True,text=True)
+                if result.returncode and 'another change is in progress' in result.stderr: return False
+                assert result.returncode==0,result.stderr
+                return result
+            return until(attempt,'installer free',5).stdout
+
         def upgrade(h,n):
             send(h,chat,'SILENT 18')
             until(lambda:h.chats()[chat]['state']=='working','active turn')
@@ -150,7 +159,7 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:not (root/'current/.pending').exists(),'confirmed '+v,20)
             assert (root/'current/bin/chromium.py').read_text()=='kept'
             assert (root/'current/bin/emission-blood-agent').read_text()=='kept'
-            assert f'already the newest known ({v})' in command(env,bins/'baude','update','host')
+            assert f'already the newest known ({v})' in manual('update','host')
             print('automatic update passed', v,flush=True)
 
         publish(1)
@@ -161,20 +170,48 @@ with tempfile.TemporaryDirectory() as d:
             assert h.ask('quit',if_idle=True)['op']=='quitting'
         r.stop('workshop')
         detached=rig.env_of(r.root)
-        subprocess.run(rig.boxed(r.root,[headless,'connect']),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                       env=detached,cwd=home,timeout=30,check=True)
+        def connect():
+            subprocess.run(rig.boxed(r.root,[headless,'connect']),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                           env=detached,cwd=home,timeout=30,check=True)
+        connect()
         until(lambda:running('2.2'),'connect host')
         with contextlib.closing(r.host()) as h:
             upgrade(h,3)
-        for n,fault in [(4,'refuse'),(5,'hang'),(6,'die'),(7,'crash after hello')]:
-            publish(n,'' if n==7 else fault)
+        def pending_host(v):
+            until(lambda:running(v),'new host serving '+v,30)
+            with contextlib.closing(r.host()) as live:
+                own=live.ask('hello',client='test',version=1)['server']
+                assert own['id']==before['id'] and Path(own['home']).resolve()==home.resolve()
+                assert own['host_release']==v and own['pid']>1 and (root/'current/.pending').exists()
+                return own['pid']
+
+        def watcher(host):
+            claim=root/'current/.watching.owner'
+            def identity():
+                fields=claim.read_text().split() if claim.exists() else []
+                if len(fields)!=2: return False
+                pid,started=map(int,fields)
+                assert pid>1 and abs(time.time()-started)<30
+                args=subprocess.check_output(['/bin/ps','-ww','-p',str(pid),'-o','command='],text=True)
+                assert str(root) in args and str(host) in args and '.pending' in args
+                return pid
+            return until(identity,'watcher claim',2)
+
+        for n,fault in [(4,'refuse'),(5,'hang'),(6,'die'),(7,'crash after hello'),(8,'lost watcher')]:
+            publish(n,'' if n>=7 else fault)
             if n==7:
-                until(lambda:running('2.7'),'new host serving',30)
-                with contextlib.closing(r.host()) as live:
-                    own=live.ask('hello',client='test',version=1)['server']
-                    assert own['id']==before['id'] and Path(own['home']).resolve()==home.resolve()
-                    assert own['host_release']=='2.7' and own['pid']>1 and (root/'current/.pending').exists()
-                    os.kill(own['pid'],signal.SIGKILL)
+                os.kill(pending_host('2.7'),signal.SIGKILL)
+            if n==8:
+                host=pending_host('2.8')
+                first=watcher(host)
+                os.kill(first,signal.SIGKILL)
+                os.kill(host,signal.SIGKILL)
+                until(lambda:not rig.born(first) and not rig.born(host),'both stopped')
+                assert (root/'current/.pending').exists()
+                connect()
+                restarted=pending_host('2.8')
+                assert restarted!=host and watcher(restarted)!=first
+                os.kill(restarted,signal.SIGKILL)
             until(lambda:(root/f'failed-2.{n}').exists(),fault,45)
             until(lambda:running('2.3') and os.readlink(root/'current')=='2.3','recovered '+fault,25)
             time.sleep(3)
@@ -184,7 +221,7 @@ with tempfile.TemporaryDirectory() as d:
             assert h.ask('quit',if_idle=True)['op']=='quitting'
         until(lambda:not running('2.3'),'stopped')
         rig.DEAD['BAUDE_UPDATE']='off'
-        command(env,bins/'baude','remove','host','--stop-chats')
+        manual('remove','host','--stop-chats')
         assert headless.read_bytes()==original
         with reconnect() as h:
             restored=h.ask('hello',client='test',version=1)['server']

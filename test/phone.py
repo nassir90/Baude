@@ -2357,8 +2357,20 @@ def updates(p):
             if (yes := p.sh("uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml")) and "Do you want to update this app" in yes:
                 p.press("=Update")
             time.sleep(2)
-        p.sh("am start -W -n baude.blood/.MainActivity")
-        p.see("Juniper", 30)
+        # (Android says the new version before it has ended the old one, and ends what's opened meanwhile with it. That's no crash: a crash is said)
+        p.sh("logcat -b crash -c")
+        for again in (True, False):
+            time.sleep(3)
+            p.sh("am start -W -n baude.blood/.MainActivity")
+            try:
+                p.see("Juniper", 30)
+                break
+            except Wrong:
+                crash = p.sh("logcat -b crash -d")
+                if "baude.blood" in crash:
+                    raise Wrong("the new version crashed: " + crash[-1500:])
+                if not again:
+                    raise
         if p.now.find("=Update"):
             raise Wrong("it says Update still")
     finally:

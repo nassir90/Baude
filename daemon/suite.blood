@@ -532,8 +532,17 @@ fn watch_package(root: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk
     for a in args { put(mut all, a) }
     let env: Vec<u8> = []
     for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
-    let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
-    let pid = OnDisk.spawn(all.view_of(), env.view_of(), c("").view_of(), c(join(root, "watch.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16, 0, 0, mut to, mut from, mut errs)
+    // The watcher inherits this lock on stdin. Even SIGKILL or a reboot releases
+    // it. The recorded identity is diagnostic, never a guess about PID reuse.
+    let claim = join(live, ".watching.owner")
+    let fd = OnDisk.lock(c(claim).view_of(), c("").view_of())
+    if fd < 0 {
+        if fd != Native.again() { std.sys.Stdio.eprintln("baude-headless: $claim: ${why(fd)}") }
+        return
+    }
+    let (to, from, errs): (i32, i32, i32) = (fd, -1, -1)
+    let pid = OnDisk.spawn(all.view_of(), env.view_of(), c("").view_of(), c(join(root, "watch.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16 | 64, 0, 0, mut to, mut from, mut errs)
+    Native.close(fd)
     if from >= 0 { Native.close(from) }
     if pid < 0 { std.sys.Stdio.eprintln("baude-headless: cannot watch update: ${why(pid)}") }
 }
@@ -543,11 +552,11 @@ exec >/dev/null
 root=$1 live=$2 pid=$3
 shift 3
 version=${live##*/}
-mkdir "$live/.watching" 2>/dev/null || exit 0
+printf '%s %s\n' "$$" "$(date +%s)" >&0
 while [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ]; do
     kill -0 "$pid" 2>/dev/null || break
     case $(/bin/ps -o stat= -p "$pid" 2>/dev/null || :) in Z*) break;; esac
-    sleep 1
+    sleep 1 </dev/null
 done
 [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
 old=$(cat "$live/.pending")
@@ -564,5 +573,5 @@ echo "$version" > "$root/previous"
 rmdir "$root/.changing"
 trap - EXIT
 echo "$version did not stay up. Restoring $old." >&2
-exec "$root/current/bin/baude-daemon" "$@"
+exec "$root/current/bin/baude-daemon" "$@" </dev/null
 "##

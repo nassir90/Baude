@@ -38,7 +38,7 @@
 #include <mach-o/dyld.h>
 #endif
 
-enum { NEW_SESSION = 1, INPUT = 2, ERR_DROP = 4, ERR_MERGED = 8, ERR_FILE = 16, TERMINAL = 32 };
+enum { NEW_SESSION = 1, INPUT = 2, ERR_DROP = 4, ERR_MERGED = 8, ERR_FILE = 16, TERMINAL = 32, INPUT_FD = 64 };
 
 static int err(void) { return errno ? -errno : -EIO; }
 
@@ -238,6 +238,8 @@ int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, si
     (void)file_len;
     int i[2] = {-1, -1}, o[2] = {-1, -1}, x[2] = {-1, -1}, s[2] = {-1, -1}, say[2] = {-1, -1}, master = -1, once = -1, why = 0, pid = -1, held = 0;
     char tty[128] = "";
+    // INPUT_FD borrows the caller's descriptor as stdin. The caller closes its copy after spawn.
+    int borrowed = flags & INPUT_FD ? *in : -1;
     *in = *out = *e = -1;
     // (a disk may hold this up, and the lock isn't held meanwhile)
     if (flags & ERR_FILE && !(flags & TERMINAL)) x[1] = open(file, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
@@ -277,7 +279,7 @@ int32_t host_spawn(const uint8_t *args, size_t args_len, const uint8_t *envs, si
     pid = fork();
     if (pid < 0) goto failed;
     if (pid) { pthread_mutex_unlock(&starting); held = 0; }
-    else child(argv, env, at, cwd, strlen(cwd) + 1 < cwd_len ? cwd + strlen(cwd) + 1 : 0, flags, i[0], o[1], x[1], s[0], tty, say[1]);
+    else child(argv, env, at, cwd, strlen(cwd) + 1 < cwd_len ? cwd + strlen(cwd) + 1 : 0, flags, borrowed >= 0 ? borrowed : i[0], o[1], x[1], s[0], tty, say[1]);
     // (its group here too: a signal to it now mustn't miss)
     if (!(flags & (NEW_SESSION | TERMINAL))) setpgid(pid, pid);
     shut(&say[1]);

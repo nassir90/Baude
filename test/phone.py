@@ -871,6 +871,11 @@ def halfway(p):
         wrong.append("the chat's words are gone")
     if not (f.find("lamp-room.png") or f.find("Remove")):
         wrong.append("its picture is gone: " + f.all[-300:])
+    _keyboard(p, True, "Rename did not open the keyboard")
+    _back_from_typing(p, "Rename")
+    p.shot("phone-rows-selected.png")
+    p.press("=Cancel")
+    p.see("Inbox")
     if wrong:
         raise Wrong(" | ".join(wrong))
 

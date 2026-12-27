@@ -27,9 +27,11 @@ const OVER: f32 = 500.0
 
 fn is_row(r: client.Row) -> bool { r.kind is .Chat | .Bot }
 
+pub fn plain_row_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(ROW, l.line(kit.TEXT) + 4.0) } }
+
 /// How tall a row is, with the space over it.
 fn row_h(l: look.Look, r: client.Row, first: bool) -> f32 {
-    let one = if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(ROW, l.line(kit.TEXT) + 4.0) }
+    let one = plain_row_h(l)
     SPACE + match r.kind {
         .Group => one + if first { 0.0 } else { HEAD_TOP }
         .Bot => if l.roomy() { TOUCH_ROW * 2.0 } else { std.num.max<f32>(BOT_ROW, one) }

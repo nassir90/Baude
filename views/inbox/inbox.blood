@@ -77,6 +77,13 @@ pub struct State {
     pub i: client.InboxState = client.InboxState {}
     /// The page as last made.
     pub list: client.Inbox = client.Inbox {}
+    sources: Vec<Source> = []
+    order: Vec<str> = []
+    until: u64 = 0
+    pressed: bool = false
+    deferred: bool = false
+    pointer_x: f32 = -1.0
+    pointer_y: f32 = -1.0
     pub waiting: u64 = 0
     /// The Bots its filter offers.
     bots: Vec<str> = []
@@ -199,6 +206,7 @@ fn refresh(mut s: views.Model, at: views.At) {
     let (x, did) = i.refreshed(s.app.hosts, now(s), zone(s))
     s.areas.inbox.waiting = client.waiting_count(s.app.hosts, i)
     s.areas.inbox.i = move i
+    arrange(mut s, mut x)
     s.areas.inbox.list = move x
     s.areas.inbox.turn += 1
     s.areas.inbox.bots = client.inbox_bots(s.app.hosts)
@@ -232,7 +240,16 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             did = with(mut s, { mut x, h => x.open_ask(h, item) })
         }
         .Pick(item) => if client.live_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.pick(a) }
-        .Chat(item) => { s.show(at, views.Page.chat(item.host, item.id)); return }
+        .Chat(item) => {
+            let full = ""
+            if s.areas.inbox.list.running.find_index(|r| r.item == item) is .Some(i) {
+                let r = s.areas.inbox.list.running[i]
+                if s.areas.inbox.sources[i].host != r.host_name { full = r.host_name.clone() }
+            }
+            s.show(at, views.Page.chat(item.host, item.id))
+            if full != "" { s.toast(at, full) }
+            return
+        }
         .Browser(item) => { s.show(at, views.Page.chat(item.host, item.id)); s.show_side(at, views.Page.of(.Browser)); return }
         .Press(item, i) => { views.voice.let_go(mut s, .Reply(reply_key(item))); let phone = s.app.phone.here; did = with(mut s, { mut x, h => x.press(h, item, i, phone) }) }
         .Dismiss(item, quiet) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.dismiss(h, item, quiet) }) }
@@ -401,7 +418,7 @@ pub fn closed(mut s: views.Model, o: views.Over) {
 pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
     if !(page.area is .Inbox) { return }
     s.areas.inbox.i.shown_now = here
-    if here { refresh(mut s, at) }
+    if here { refresh(mut s, at) } else { s.areas.inbox.pressed = false; s.areas.inbox.until = 0 }
 }
 
 /// Meta reads the ask that's open, or fills in its form.

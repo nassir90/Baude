@@ -14,6 +14,18 @@ pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<vi
     }
     if what == "many-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true))); return }
     let item = named(id)
+    if what == "running" {
+        for c in s.areas.inbox.list.running {
+            if c.item != item { continue }
+            let w = std.num.min<f32>(s.windows[s.window(at)].room.w - 60.0, 320.0)
+            m.least = w + 16.0
+            for line in kit.wrap(s.look, c.host_name, kit.TEXT, w - 24.0, look.SANS_BOLD) { m.head(line) }
+            if c.model != "" { m.head(views.frame.models_of(s, item.host).name(c.model)) }
+            m.item(c.title, msg(at, .Chat(item.clone())))
+            break
+        }
+        return
+    }
     if what == "ask-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Dismiss(item.clone(), true))); return }
     let .Some(a) = s.areas.inbox.i.ask(s.app.hosts, item) else { return }
     if what == "ask-more" {

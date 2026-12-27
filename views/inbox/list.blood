@@ -92,75 +92,14 @@ fn list_of(s: views.Model, w: f32) -> Vec<(u64, Line)> {
         if shut { continue }
         for n in 0..rows {
             let item = if pending { x.pending[n].item.clone() } else { x.running[n].item.clone() }
-            if !pending && starts_source(x.running.view_of(), n) {
-                add(mut out, "source ${name_of(item)}", .Source(n))
+            if !pending && s.areas.inbox.sources[n].heading {
+                add(mut out, "source ${item.host}", .Source(n))
             }
             add(mut out, "${name} ${name_of(item)}", .Chat(n, pending, n + 1 == rows))
         }
     }
     if x.empty != "" { add(mut out, "empty", .Empty(x.empty.clone(), 48.0)) }
     out
-}
-
-/// Keep the list in activity order. Adjacent chats from one host and model share a caption.
-fn starts_source(rows: [client.ChatRow], n: u64) -> bool {
-    n == 0 || rows[n].item.host != rows[n - 1].item.host || rows[n].model != rows[n - 1].model
-}
-
-struct Caption {
-    model: str
-    mark: look.Icon
-    host: str
-    model_w: f32
-    model_h: f32
-    host_w: f32
-    host_h: f32
-    below: bool
-    h: f32
-}
-
-fn caption(s: views.Model, n: u64, w: f32) -> Caption {
-    let l = s.look
-    let c = s.areas.inbox.list.running[n]
-    let model = if c.model == "" { "" } else { views.frame.models_of(s, c.item.host).name(c.model) }
-    let mark = look.Icon.named(client.model_icon(c.model, model))
-    let icon = if mark is .None { 0.0 } else { kit.icon_size(l, 14.0) + 4.0 }
-    let mw = std.num.min<f32>(w - icon, std.f32.ceil(l.wide(model, 12.0)) + 1.0)
-    let hw = std.num.min<f32>(w, std.f32.ceil(l.wide(c.host_name, 11.0, look.MONO)) + 11.0)
-    let mh = if model == "" { 0.0 } else { kit.para_h(l, model, 12.0, mw) }
-    let hh = kit.para_h(l, c.host_name, 11.0, hw - 10.0, look.MONO)
-    let below = model != "" && mw + icon + 8.0 + hw > w
-    Caption { model, mark, host: c.host_name.clone(), model_w: mw, model_h: mh, host_w: hw, host_h: hh, below, h: if below { mh + 4.0 + hh } else { std.num.max<f32>(mh, hh) } }
-}
-
-fn source_model(l: look.Look, c: Caption, mut v: ui.View<views.Msg>) {
-    if c.model == "" { return }
-    v.row("model", ui.Box { w: .Hug, h: .Fixed(c.model_h), gap: 4.0, align: .Center }) { mut v =>
-        if !(c.mark is .None) { kit.icon(l, mut v, "mark", c.mark, 14.0, kit.dim(l)) }
-        kit.para(l, mut v, "said", c.model, 12.0, kit.dim(l), c.model_w)
-    }
-}
-
-fn source_host(l: look.Look, c: Caption, mut v: ui.View<views.Msg>) {
-    let box = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), radius: look.RADIUS_STATUS })
-    v.row("host", ui.Box { w: .Fixed(c.host_w), h: .Fixed(c.host_h), style: box, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-        kit.para(l, mut v, "said", c.host, 11.0, kit.dim(l), c.host_w - 10.0, look.MONO)
-    }
-}
-
-fn source(s: views.Model, n: u64, w: f32, mut v: ui.View<views.Msg>) {
-    let c = caption(s, n, w)
-    if c.below {
-        v.col("source", ui.Box { w: .Fixed(w), h: .Fixed(c.h), gap: 4.0 }) { mut v =>
-            source_model(s.look, c, mut v)
-            source_host(s.look, c, mut v)
-        }
-    } else {
-        v.row("source", ui.Box { w: .Fixed(w), h: .Fixed(c.h), gap: 8.0, align: .Center }) { mut v =>
-            source_model(s.look, c, mut v)
-            source_host(s.look, c, mut v)
-        }
-    }
 }
 
 /// An opened ask's: itself, and its thread.
@@ -313,11 +252,11 @@ fn lay(s: views.Model, at: views.At, rows: Vec<Line>, mut r: kit.page.Row, w: f3
             let (x, cw) = column(s, w, 24.0)
             if card_of(s, item, .List, cw) is .Some(c) { lay_card(s, at, c, mut r, x, cw); r.h += LIST_GAP } else { r.parts.clear(); r.h = 0.0 }
         }
-        .Source(k) => r.h = 8.0 + caption(s, k, column(s, w, 24.0).1).h
+        .Source(_) => r.h = fold_h(l) + 1.0
         .Heading(_) => r.h = 8.0 + line + LIST_GAP
-        .Fold(_, _) => r.h = fold_h(l) + LIST_GAP
+        .Fold(_, _) => r.h = fold_h(l) + 6.0
         .Day(_) => r.h = ROW + LIST_GAP
-        .Warning(_) => r.h = std.num.max<f32>(line, if l.touch { 48.0 } else { 16.0 }) + LIST_GAP
+        .Warning(_) => r.h = fold_h(l) + 6.0
         .Chat(k, pending, last) => {
             let x = s.areas.inbox.list
             r.h = 0.0
@@ -352,11 +291,11 @@ fn row_of(s: views.Model, at: views.At, p: kit.page.Page, rows: Vec<Line>, i: u6
         .Filters => put_at(mut v, "filters", 0, rect(x, 0.0, w, h - LIST_GAP)) { mut v => filters(s, at, w, stack_filters(s, w), mut v) }
         .Bar => put_at(mut v, "bar", 0, rect(x, 0.0, w, press_h(l))) { mut v => bar(s, at, w, mut v) }
         .Ask(item) => if card_of(s, item, .List, w) is .Some(c) { card(s, at, c, p, i, x, w, mut v) }
-        .Source(k) => put_at(mut v, "source", 0, rect(x, 6.0, w, h - 8.0)) { mut v => source(s, k, w, mut v) }
+        .Source(k) => put_at(mut v, "source", 0, rect(x, 1.0, w, h - 1.0)) { mut v => source(s, at, k, w, mut v) }
         .Heading(t) => put_at(mut v, "heading", 0, rect(x, 8.0, w, line)) { mut v => kit.line(l, mut v, "it", t, kit.TEXT, kit.dim(l), w, look.SANS_BOLD) }
         .Fold(name, open) => fold(s, at, name, open, x, w, mut v)
         .Day(t) => put_at(mut v, "day", 0, rect(x, 0.0, w, ROW)) { mut v => v.row("it", ui.Box { h: .Fixed(ROW), align: .Center }) { mut v => kit.line(l, mut v, "it", t, 11.0, kit.dim(l), w, look.SANS_SEMIBOLD) } }
-        .Warning(n) => put_at(mut v, "warning", 0, rect(x, 0.0, w, h - LIST_GAP)) { mut v => warning(s, at, n, w, mut v) }
+        .Warning(n) => put_at(mut v, "warning", 0, rect(x, 0.0, w, h)) { mut v => warning(s, at, n, w, mut v) }
         .Chat(n, pending, _) => {
             let all = if pending { s.areas.inbox.list.pending.view_of() } else { s.areas.inbox.list.running.view_of() }
             if n < all.len() { chat(s, at, all, n, pending, x, w, mut v) }
@@ -393,14 +332,16 @@ fn search_w(s: views.Model, w: f32) -> f32 {
 }
 
 /// What stands beside the search: whose, where, and asks or pictures.
-fn filter_line(l: look.Look) -> f32 { if l.touch { 50.0 } else { 34.0 } }
+fn filter_line(l: look.Look) -> f32 { views.sidebar.find_h(l) + if l.touch { 8.0 } else { 0.0 } }
+fn filter_gap(l: look.Look) -> f32 { if l.touch { 0.0 } else { 8.0 } }
 fn stack_filters(s: views.Model, w: f32) -> bool { w < NARROW || w < rest_w(s) + 160.0 }
 fn separate_picks(s: views.Model, w: f32) -> bool {
     has_bots(s) && pick_w(s.look, bots_said(s)) + 8.0 + pick_w(s.look, hosts_said(s)) > w
 }
 fn filter_h(s: views.Model, w: f32) -> f32 {
     let line = filter_line(s.look)
-    if !stack_filters(s, w) { line } else if separate_picks(s, w) { line * 4.0 + 24.0 } else if rest_w(s) > w { line * 3.0 + 16.0 } else { line * 2.0 + 8.0 }
+    let rows: f32 = if !stack_filters(s, w) { 1.0 } else if separate_picks(s, w) { 4.0 } else if rest_w(s) > w { 3.0 } else { 2.0 }
+    line * rows + (rows - 1.0) * filter_gap(s.look)
 }
 
 fn picks(s: views.Model, at: views.At, narrow: bool, mut v: ui.View<views.Msg>) {
@@ -415,20 +356,30 @@ fn segments(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let edge = kit.solid(l, l.c.borders)
     let box = v.style(ui.Style { radius: l.card(8.0), border_w: 1.0, border: .Some(edge), clip_children: true })
     let split = v.style(ui.Style { bg: .Some(edge) })
-    v.row("views", ui.Box { w: .Hug, h: .Fixed(filter_line(l)), align: .Center, style: box, pad: ui.Insets.all(1.0) }) { mut v =>
-        segment(s, at, "asks", words.inbox.view_asks(), false, mut v)
-        v.rect("split", ui.Box { w: .Fixed(1.0), h: .Fixed(filter_line(l) - 2.0), style: split })
-        segment(s, at, "pictures", words.inbox.view_pictures(), true, mut v)
+    v.stack("views", ui.Box { w: .Fixed(segs_w(l)), h: .Fixed(filter_line(l)), align: .Center, justify: .Center }) { mut v =>
+        v.row("frame", ui.Box { w: .Fixed(segs_w(l)), h: .Fixed(views.sidebar.find_h(l)), align: .Center, style: box, pad: ui.Insets.all(1.0) }) { mut v =>
+            segment(s, at, "asks", words.inbox.view_asks(), false, mut v)
+            v.rect("split", ui.Box { w: .Fixed(1.0), h: .Fixed(views.sidebar.find_h(l) - 2.0), style: split })
+            segment(s, at, "pictures", words.inbox.view_pictures(), true, mut v)
+        }
+        if l.touch {
+            v.row("press", ui.Box { w: .Fixed(segs_w(l)), h: .Fixed(filter_line(l)) }) { mut v =>
+                v.spacer("asks", .Fixed(l.wide(words.inbox.view_asks(), 13.0, look.SANS_SEMIBOLD) + 25.0), .Fixed(filter_line(l)))
+                v.on_click(msg(at, .Pictures(false)))
+                v.spacer("pictures", .Fill, .Fixed(filter_line(l)))
+                v.on_click(msg(at, .Pictures(true)))
+            }
+        }
     }
 }
 
 fn filters(s: views.Model, at: views.At, w: f32, narrow: bool, mut v: ui.View<views.Msg>) {
     let l = s.look
     if narrow {
-        v.col("top", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+        v.col("top", ui.Box { w: .Fixed(w), h: .Hug, gap: filter_gap(l) }) { mut v =>
             v.row("find", ui.Box { w: .Fixed(w), h: .Fixed(filter_line(l)) }) { mut v => entry(s, at, mut v, "search", w, false, words.inbox.search()) }
             if separate_picks(s, w) {
-                v.col("hosts", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+                v.col("hosts", ui.Box { w: .Fixed(w), h: .Hug, gap: filter_gap(l) }) { mut v =>
                     filter(s, at, "bots", bots_said(s), words.inbox.bots_tip(), mut v)
                     filter(s, at, "hosts", hosts_said(s), "", mut v)
                 }
@@ -456,8 +407,8 @@ fn segment(s: views.Model, at: views.At, key: str, said: str, pictures: bool, mu
     let l = s.look
     let on = pictures_on(s) == pictures
     let box = v.style(ui.Style { bg: if on { .Some(ink(l, 0.12)) } else { .None }, hover_bg: if on { .None } else { .Some(ink(l, 0.06)) } })
-    v.row(key, ui.Box { w: .Fixed(l.wide(said, 13.0, look.SANS_SEMIBOLD) + 24.0), h: .Fixed(filter_line(l) - 2.0), align: .Center, justify: .Center, style: box }) { mut v => kit.text(l, mut v, "said", said, 13.0, kit.ink(l), if on { look.SANS_SEMIBOLD } else { look.SANS }) }
-    v.on_click(msg(at, .Pictures(pictures)))
+    v.row(key, ui.Box { w: .Fixed(l.wide(said, 13.0, look.SANS_SEMIBOLD) + 24.0), h: .Fixed(views.sidebar.find_h(l) - 2.0), align: .Center, justify: .Center, style: box }) { mut v => kit.text(l, mut v, "said", said, 13.0, kit.ink(l), if on { look.SANS_SEMIBOLD } else { look.SANS }) }
+    if !l.touch { v.on_click(msg(at, .Pictures(pictures))) }
 }
 
 /// All Bots ▾, All hosts ▾.
@@ -498,15 +449,15 @@ fn bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     }
 }
 
-fn fold_h(l: look.Look) -> f32 { std.num.max<f32>(if l.touch { 48.0 } else { ROW }, 8.0 + line_h(l)) }
+fn fold_h(l: look.Look) -> f32 { views.sidebar.plain_row_h(l) }
 
 fn fold(s: views.Model, at: views.At, name: str, open: bool, x: f32, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let said = match name { "dismissed" => words.inbox.dismissed(), "warnings" => words.usage_alerts.warnings(), "pending" => words.inbox.pending_requests(), _ => words.signal.running() }
-    let h = fold_h(l)
+    let h = fold_h(l) + 6.0
     let wide = std.num.min<f32>(w, l.wide(said, kit.TEXT, look.SANS_BOLD) + 4.0 + kit.icon_size(l, 12.0) + 1.0)
     put_at(mut v, "fold", 0, rect(x, 0.0, wide, h)) { mut v =>
-        v.row("it", ui.Box { w: .Fixed(wide), h: .Fixed(h), gap: 4.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("it", ui.Box { w: .Fixed(wide), h: .Fixed(h), gap: 4.0, align: .Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l), look.SANS_BOLD)
             kit.icon(l, mut v, "arrow", if open { .PanDown } else { .PanEnd }, 12.0, kit.dim(l))
         }
@@ -524,7 +475,7 @@ fn warning(s: views.Model, at: views.At, n: u64, w: f32, mut v: ui.View<views.Ms
         kit.line(l, mut v, "said", x.line, kit.TEXT, kit.ink(l), w - 8.0 - kit.icon_size(l, 16.0) - 16.0 - off - 4.0)
         kit.tip(l, s.kit, mut v, x.line)
         let ink = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD) })
-        v.row("off", ui.Box { w: .Fixed(off), h: .Fixed(if l.touch { 48.0 } else { line_h(l) }), align: .Center, justify: .End }) { mut v =>
+        v.row("off", ui.Box { w: .Fixed(off), h: .Fixed(fold_h(l) + 6.0), align: .Center, justify: .End }) { mut v =>
             kit.styled(l, mut v, "said", words.code_apart.dismiss(), kit.TEXT, look.SANS_BOLD, ink)
         }
         v.on_click(msg(at, .AlertOff(n)))
@@ -535,7 +486,7 @@ fn warning(s: views.Model, at: views.At, n: u64, w: f32, mut v: ui.View<views.Ms
 // ---- the chats
 
 fn row_depth(w: f32, depth: u64) -> u64 { std.num.min<u64>(depth, (std.num.max<f32>(w - 250.0, 0.0) / 18.0).to_u64()) }
-fn inner_w(w: f32, depth: u64) -> f32 { w - 26.0 - 18.0 * row_depth(w, depth).to_f32() }
+fn inner_w(w: f32, depth: u64) -> f32 { w - 12.0 - 18.0 * row_depth(w, depth).to_f32() }
 
 fn action_w(l: look.Look, label: str) -> f32 {
     std.num.max<f32>(press_h(l), l.wide(label, kit.TEXT, look.SANS_BOLD) + 22.0)
@@ -575,11 +526,11 @@ fn chat_h(s: views.Model, c: client.ChatRow, pending: bool, inner: f32) -> f32 {
     let d = doing_h(s, c, pending)
     if d > 0.0 { h += 2.0 + d }
     h += c.runs.len().to_f32() * (l.line(kit.TEXT) + 2.0)
-    std.num.max<f32>(h + PAD_TOP * 2.0, if l.touch { 48.0 } else { ROW }) + action_h(l, c) + 1.0
+    std.num.max<f32>(h + PAD_TOP * 2.0, fold_h(l)) + action_h(l, c) + 1.0
 }
 
 /// Where the line under a row this deep is.
-fn stem(x: f32, d: u64) -> f32 { x + 24.0 + 18.0 * d.to_f32() }
+fn stem(x: f32, d: u64) -> f32 { x + 10.0 + 18.0 * d.to_f32() }
 /// Whether another at `level` comes under the same one, after row `n`.
 fn goes_on(all: [client.ChatRow], n: u64, level: u64) -> bool {
     let k = n + 1
@@ -618,12 +569,17 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
     let left = w - inner - 12.0
     let box = v.style(ui.Style { radius: l.control(), hover_bg: .Some(look.mix(l.c.frame, ui.Color.srgb(0u8, 0u8, 0u8, 1.0), 0.08)), transition: .Snap })
     let first = std.num.max<f32>(FACE, l.line(kit.TEXT))
+    let top = std.num.max<f32>(PAD_TOP, (fold_h(l) - first) / 2.0)
     put_at(mut v, "row", 0, rect(x, 1.0, w, h)) { mut v =>
-        v.col("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 2.0, style: box, pad: ui.Insets { left, top: PAD_TOP, right: 12.0, bottom: PAD_TOP } }) { mut v =>
+        v.col("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 2.0, style: box, pad: ui.Insets { left, top: if h <= fold_h(l) { top } else { PAD_TOP }, right: 12.0, bottom: PAD_TOP } }) { mut v =>
             v.row("first", ui.Box { w: .Fixed(inner), h: .Fixed(first), gap: 8.0, align: .Center }) { mut v =>
                 if c.bot != "" { kit.face(l, s.kit, mut v, "it", c.bot, FACE, bot_picture(c.item.host, c.item.id, c.picture)) }
                 let rest = title_room(inner, c.bot)
+                let model = if pending { Source {} } else { s.areas.inbox.sources[n].clone() }
+                let space: (f32, f32) = if model.shared { (0.0, 0.0) } else { model_space(l, model, rest - 8.0, title_min(l, c.title)) }
+                if space.0 > 0.0 { rest -= space.0 + 8.0 }
                 found_line(s, mut v, "title", c.title, kit.TEXT, kit.ink(l), rest, look.SANS)
+                model_name(l, model, space, mut v)
                 dot(l, mut v, c.dot)
             }
             if c.tag != "" { kit.para(l, mut v, "tag", c.tag, kit.TEXT, kit.dim(l), inner) }
@@ -639,6 +595,7 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
             }
         }
         v.on_click(msg(at, .Chat(c.item.clone())))
+        if !pending { kit.opens(s.kit, mut v, views.menu(at, .Inbox, "running", name_of(c.item)), .Pointer) }
     }
     if buttons > 0.0 {
         put_at(mut v, "acts", 0, rect(x, 1.0 + h, w, press_h(l))) { mut v =>

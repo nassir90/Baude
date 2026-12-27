@@ -1024,6 +1024,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             hovering = false;
         }
         if (action == MotionEvent.ACTION_DOWN) {
+            editor.pressed(Math.round(e.getX()), Math.round(e.getY()));
             glideVsync = 0;
             gliding = false;
             if (getDisplay() != null) scroll.refresh(getDisplay());
@@ -1126,8 +1127,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private final class Grip extends android.view.View {
         private final boolean first;
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private boolean held;
-        private float offX, offY;
+        private final SelectionGrip press = new SelectionGrip();
+        private float offX, offY, startX, startY;
 
         Grip(boolean first) {
             super(BloodView.this.getContext());
@@ -1149,7 +1150,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             float y = endY(first) + editor.tall;
             boolean in = editor.picks() && y > editor.box.top && y - editor.tall < editor.box.bottom;
             // (while it's held it stays, though the two ends meet under the finger)
-            if (!held) setVisibility(in ? VISIBLE : GONE);
+            if (!press.held()) setVisibility(in ? VISIBLE : GONE);
             if (!in) return;
             setX(endX(first) - grip() / 2f);
             setY(y);
@@ -1166,17 +1167,37 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             float x = getX() + e.getX(), y = getY() + e.getY(), half = editor.tall / 2;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    held = true;
+                    press.start(x, y);
+                    startX = x;
+                    startY = y;
                     offX = endX(first) - x;
                     offY = endY(first) + half - y;
-                    // As if the other end had been pressed and pulled to here.
-                    BloodView.this.send(DOWN, 0, dp(endX(!first)), dp(endY(!first) + half), ns, null);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (press.beginDrag(x, y, config.getScaledTouchSlop())) {
+                        // Pull from the opposite end only after crossing touch slop.
+                        BloodView.this.send(DOWN, 0, dp(endX(!first)), dp(endY(!first) + half), ns, null);
+                        BloodView.this.send(MOVE, 0, dp(startX + offX), dp(startY + offY), ns, null);
+                    }
+                    if (!press.dragging()) return true;
                     BloodView.this.send(MOVE, 0, dp(x + offX), dp(y + offY), ns, null);
                     break;
-                case MotionEvent.ACTION_MOVE: BloodView.this.send(MOVE, 0, dp(x + offX), dp(y + offY), ns, null); break;
-                default:
-                    held = false;
-                    BloodView.this.send(UP, 0, dp(x + offX), dp(y + offY), ns, null);
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    boolean drag = press.dragging();
+                    if (press.finish(e.getActionMasked() == MotionEvent.ACTION_CANCEL)) {
+                        // Hit-test the page under the handle even inside the field bounds:
+                        // the composer places Attach, Send and its microphone over the editor.
+                        MotionEvent tap = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), MotionEvent.ACTION_DOWN, startX, startY, 0);
+                        BloodView.this.onTouchEvent(tap);
+                        tap.setAction(MotionEvent.ACTION_UP);
+                        BloodView.this.onTouchEvent(tap);
+                        tap.recycle();
+                    } else if (drag) {
+                        BloodView.this.send(UP, 0, dp(x + offX), dp(y + offY), ns, null);
+                    }
+                    break;
+                default: return true;
             }
             requestFrame();
             return true;

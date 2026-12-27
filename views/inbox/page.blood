@@ -170,6 +170,20 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if w.rect_of(views.place(at, .Inbox).child("inbox")) is .Some(r) { s.seats[k].inbox.room = r }
     if w.rect_of(views.place(at, .Inbox).child("inbox").child("in")) is .Some(r) {
         s.seats[k].inbox.within = r
+        if !opened {
+            let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+            let over = !(w.eph.pointer is .Away) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+            let down = over && !w.pressed().is_none()
+            if down { s.areas.inbox.until = s.app.now + 1000 }
+            else if over && w.eph.pointer is .Hovers && (x != s.areas.inbox.pointer_x || y != s.areas.inbox.pointer_y) { s.areas.inbox.until = s.app.now + 5000 }
+            s.areas.inbox.pressed = down
+            s.areas.inbox.pointer_x = x
+            s.areas.inbox.pointer_y = y
+            if !down && s.areas.inbox.deferred {
+                if s.app.now >= s.areas.inbox.until { refresh(mut s, at); moved = true }
+                else { s.wake_at(s.areas.inbox.until) }
+            }
+        }
         let had = if opened { (s.seats[k].inbox.page.w, s.seats[k].inbox.page.h) } else { (s.seats[k].inbox.list.w, s.seats[k].inbox.list.h) }
         let new = had.0 != r.w || had.1 != r.h
         if new {
@@ -194,10 +208,11 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
         let turned = if opened { s.seats[k].inbox.page.tick(t_ns) } else { s.seats[k].inbox.list.tick(t_ns) }
         if s.kit.rolled(at.window.to_u64(), r) is .Some(a) {
             let l = s.look.clone()
+            if !opened { s.areas.inbox.until = s.app.now + 160 }
             let act = kit.page.Act.Wheel { x: a.0, y: a.1, dx: a.2, dy: a.3 }
             let _ = if opened { s.seats[k].inbox.page.on(act, l) } else { s.seats[k].inbox.list.on(act, l) }
         }
-        moved = fit(mut s, k) || new || turned
+        moved = fit(mut s, k) || new || turned || moved
     }
     if s.seats[k].inbox.looks != s.looks {
         s.seats[k].inbox.looks = s.looks
@@ -283,6 +298,7 @@ fn pointed(mut s: views.Model, at: views.At, a: kit.page.Act, mut cmds: ui.Cmds<
     s.touch(.Inbox)
     let on: Option<client.Item> = .None
     if a is .Down { x, y, clicks, right, .. } { s.seats[k].inbox.down = if clicks == 1 && !right { .Some((x, y)) } else { .None } }
+    if !opened && a is .Wheel { .. } { s.areas.inbox.until = s.app.now + 160 }
     let shift = if a is .Down { shift, right, .. } { shift && !right } else { false }
     if !opened { match a { .Down { x, y, .. } => on = ask_at(s, k, x, y), .Up { x, y, .. } => on = ask_at(s, k, x, y), _ => {} } }
     if shift && on is .Some(item) && !s.seats[k].inbox.list.selects() { s.seats[k].inbox.down = .None; return .Some(.Pick(item.clone())) }

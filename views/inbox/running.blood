@@ -1,0 +1,135 @@
+/// Running has one group per host. Its place is held while a hand is on the list.
+namespace views.inbox
+
+struct Group {
+    host: str
+    name: str
+    newest: f64
+    rank: u64
+    rows: Vec<client.ChatRow> = []
+}
+
+struct Source {
+    heading: bool = false
+    host: str = ""
+    shared: bool = false
+    model: str = ""
+    mark: look.Icon = .None
+}
+
+fn boundary(b: u8) -> bool { b == 45 || b == 46 || b == 95 || b == 32 }
+
+/// Remove only whole shared words. Keep the preceding word with a machine number.
+fn distinctive(names: Vec<str>, n: u64) -> str {
+    let name = names[n]
+    let (a, b): (u64, u64) = (0, name.len)
+    for i in 0..name.len {
+        if boundary(name.byte(i)) && names.all(|x| x.starts_with(name[0..i + 1])) { a = i + 1 }
+    }
+    for i in a..name.len {
+        if boundary(name.byte(i)) && names.all(|x| x.ends_with(name[i..name.len])) { b = i; break }
+    }
+    if a >= b { return name.clone() }
+    while a > 0 {
+        let numeric = true
+        for i in a..b { if !std.text.is_ascii_digit(name.byte(i)) && !boundary(name.byte(i)) { numeric = false; break } }
+        if !numeric { break }
+        a -= 1
+        while a > 0 && !boundary(name.byte(a - 1)) { a -= 1 }
+    }
+    if a == 0 && b < name.len && std.text.is_ascii_digit(name.byte(0)) {
+        b += 1
+        while b < name.len && !boundary(name.byte(b)) { b += 1 }
+    }
+    name[a..b].clone()
+}
+
+fn brief_model(name: str) -> str {
+    let to = std.text.find_sub_in(name, 0, name.len, " (") ?? name.len
+    let label = name[0..to].clone()
+    for word in std.text.split_whitespace(label) {
+        if std.text.ascii_lower_str(word) == "astra" { return "Astra" }
+    }
+    if label.starts_with("Claude ") { return label[7..label.len].clone() }
+    label
+}
+
+fn group_rows(move rows: Vec<client.ChatRow>, held: Vec<str>) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    let positions = Map.new<str, u64>()
+    for c in move rows {
+        let n = positions.lookup(c.item.host) ?? groups.len()
+        if n == groups.len() {
+            positions.insert(c.item.host.clone(), n)
+            let rank = held.find_index(|h| h == c.item.host) ?? (held.len() + n)
+            groups.push(Group { host: c.item.host.clone(), name: c.host_name.clone(), newest: c.activity, rank })
+        }
+        groups[n].newest = std.num.max<f64>(groups[n].newest, c.activity)
+        groups[n].rows.push(move c)
+    }
+    let fixed = held.len() > 0
+    groups.sort_by(|a, b| if fixed || a.newest == b.newest { a.rank.cmp(b.rank) } else if a.newest > b.newest { .Less } else { .Greater })
+    groups
+}
+
+fn arrange(mut s: views.Model, mut x: client.Inbox) {
+    let hold = s.areas.inbox.until > s.app.now || s.areas.inbox.pressed
+    let order = if hold { s.areas.inbox.order.clone() } else { [] }
+    let groups = group_rows(move std.mem.take(mut x.running), order)
+    let names = [g.name.clone() for g in groups]
+    let sources: Vec<Source> = []
+    let next: Vec<str> = []
+    for g in move groups {
+        let many = names.len() > 1
+        let host = if many { distinctive(names, next.len()) } else { "" }
+        next.push(g.host.clone())
+        let common = many && g.rows.all(|r| r.model == g.rows[0].model)
+        for n in 0..g.rows.len() {
+            let r = g.rows[n]
+            let model = if r.model == "" { "" } else { views.frame.models_of(s, r.item.host).name(r.model) }
+            let mark = if model == "" { look.Icon.None } else { look.Icon.named(client.model_icon(r.model, model)) }
+            sources.push(Source { heading: many && n == 0, host: host.clone(), shared: common, model: brief_model(model), mark })
+        }
+        x.running.append_move(move g.rows)
+    }
+    s.areas.inbox.order = move next
+    s.areas.inbox.sources = move sources
+    s.areas.inbox.deferred = hold && names.len() > 1
+    if s.areas.inbox.deferred && !s.areas.inbox.pressed { s.wake_at(s.areas.inbox.until) }
+}
+
+fn model_space(l: look.Look, a: Source, room: f32, minimum: f32) -> (f32, f32) {
+    let icon = if a.mark is .None { 0.0 } else { kit.icon_size(l, 14.0) }
+    let name = if a.model == "" { 0.0 } else { std.f32.ceil(l.wide(a.model, 11.0)) + 1.0 }
+    let both = icon + name + (if icon > 0.0 && name > 0.0 { 4.0 } else { 0.0 })
+    if room - both >= minimum { (both, name) } else { (icon, 0.0) }
+}
+
+fn model_name(l: look.Look, a: Source, space: (f32, f32), mut v: ui.View<views.Msg>) {
+    if space.0 <= 0.0 { return }
+    v.row("model", ui.Box { w: .Fixed(space.0), h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if !(a.mark is .None) { kit.icon(l, mut v, "mark", a.mark, 14.0, kit.dim(l)) }
+        if space.1 > 0.0 { kit.line(l, mut v, "name", a.model, 11.0, kit.dim(l), space.1) }
+    }
+}
+
+fn source(s: views.Model, at: views.At, n: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let a = s.areas.inbox.sources[n]
+    let l = s.look
+    let space: (f32, f32) = if a.shared { model_space(l, a, w - 8.0, std.num.min<f32>(kit.tag_w(l, a.host, w), w * 0.6)) } else { (0.0, 0.0) }
+    v.row("source", ui.Box { w: .Fixed(w), h: .Fixed(fold_h(l)), gap: 8.0, align: .Center }) { mut v =>
+        model_name(l, a, space, mut v)
+        kit.tag(l, mut v, "host", a.host, w - space.0 - 8.0)
+    }
+    let c = s.areas.inbox.list.running[n]
+    kit.opens(s.kit, mut v, views.menu(at, .Inbox, "running", name_of(c.item)), .Pointer)
+}
+
+fn title_min(l: look.Look, title: str) -> f32 {
+    let n: u64 = 0
+    for (i, _) in std.text.char_indices(title) {
+        if n == 16 { return l.wide(title[0..i], kit.TEXT) + l.wide("…", kit.TEXT) }
+        n += 1
+    }
+    l.wide(title, kit.TEXT) + 1.0
+}

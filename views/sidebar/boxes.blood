@@ -18,7 +18,7 @@ fn shape_of(l: look.Look, width: f32, h: f32, ground: ui.Color) -> kit.edit.Shap
     kit.edit.Shape { width: std.num.max<f32>(width, 20.0), size: kit.TEXT, pad_x: 2.0, pad_y: std.num.max<f32>(std.f32.round((h - l.line(kit.TEXT)) / 2.0), 0.0), least: h, most: h, ground: .Some(ground) }
 }
 
-fn find_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(34.0, l.line(kit.TEXT) + 8.0) } }
+pub fn find_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(34.0, l.line(kit.TEXT) + 8.0) } }
 
 /// The search's box as wide as there's room for in a bar of `w`. True where it was another.
 fn find_fits(mut s: views.Model, i: u64, w: f32) -> bool {

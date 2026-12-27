@@ -172,7 +172,14 @@ fn entry(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f
     let find = key == "search"
     let edge = if bad { l.c.error_color } else if live { l.c.accent_bg_color } else { kit.solid(l, l.c.borders) }
     let box = v.style(ui.Style { bg: .Some(if find { ink(l, 0.08) } else { kit.field_fill(l, l.field ?? l.c.frame) }), radius: l.control(), border_w: if !find && (bad || live) { 1.0 } else { 0.0 }, border: .Some(edge) })
-    v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(if find { filter_line(l) } else { ENTRY + 2.0 }), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+    if find {
+        v.stack("entry", ui.Box { w: .Fixed(w), h: .Fixed(filter_line(l)), align: .Center, justify: .Center }) { mut v =>
+            v.rect("ground", ui.Box { w: .Fixed(w), h: .Fixed(views.sidebar.find_h(l)), style: box })
+            if which is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", hint, { move e => msg(at, .Box(key.clone(), move e)) }) }
+        }
+        return
+    }
+    v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(ENTRY + 2.0), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
         if !(icon is .None) { v.spacer("in", .Fixed(8.0), .Fixed(1.0)); kit.icon(l, mut v, "icon", icon, 14.0, kit.dim(l)) }
         if which is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", hint, { move e => msg(at, .Box(key.clone(), move e)) }) }
     }

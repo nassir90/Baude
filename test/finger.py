@@ -10,6 +10,7 @@ java="""
 class Trial {
     static final int MOVE=3, DOWN=4, UP=5, SCROLL=6, BLUR=12, BEGAN=2, CHANGED=3, ENDED=5, CANCELLED=6, PRECISE=0, RIGHT=1<<16;
     static class FrameVote {}
+    java.awt.Point editorTap;
     static class Build { static class VERSION { static int SDK_INT=35; } }
     boolean reduced;
     int side;
@@ -232,7 +233,7 @@ dp = next(line for line in src.splitlines() if "private int dp(float" in line)
 methods = section("private int dragPhase", "private final FingerVelocity velocity")
 methods += section("private int dispatch(", "private int deliver(")
 methods += section("private void cancelTouch(", "private void advanceFling(")
-methods += section("private void handleTouch(", "@Override public boolean onHoverEvent")
+methods += section("private void handleTouch(", "@Override public boolean onHoverEvent").replace("android.graphics.Point", "java.awt.Point")
 java = java.replace("DP", dp).replace("METHODS", methods)
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'Trial.java'
@@ -242,5 +243,7 @@ with tempfile.TemporaryDirectory() as d:
 # The same physical speed and density as the external motion probe.
 with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["javac", "-d", folder, top/"android/java/org/bloodlang/ui/Glide.java",
-                    top/"test/motion/GlideTest.java"],check=True)
+                    top/"test/motion/GlideTest.java", top/"android/java/org/bloodlang/ui/SelectionGrip.java",
+                    top/"test/motion/SelectionGripTest.java"],check=True)
     subprocess.run(["java", "-ea", "-cp", folder, "org.bloodlang.ui.GlideTest"],check=True)
+    subprocess.run(["java", "-ea", "-cp", folder, "org.bloodlang.ui.SelectionGripTest"],check=True)

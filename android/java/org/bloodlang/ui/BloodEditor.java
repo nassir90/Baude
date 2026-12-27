@@ -39,7 +39,11 @@ final class BloodEditor extends EditText {
     float caretX, caretY, otherX, otherY, tall;
 
     boolean unseen() { return field != 0 && unseen; }
-    boolean picks() { return unseen() && getSelectionStart() != getSelectionEnd(); }
+    private boolean handles;
+    void pressed(int x, int y) {
+        if (unseen() && box.contains(x, y)) handles = true;
+    }
+    boolean picks() { return handles && unseen() && getSelectionStart() != getSelectionEnd(); }
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) { return !unseen && super.dispatchTouchEvent(e); }
 
@@ -232,8 +236,11 @@ final class BloodEditor extends EditText {
         int keyboard = data.getInt() & 15, enter = data.getInt();
         if (getCurrentTextColor() != color) setTextColor(color);
         boolean changed = field != id || keyboard != kind || action != enter;
-        boolean touched = (data.getInt(72) & 32) != 0 || tap != null && (unseen ? box.contains(tap.x, tap.y)
+        boolean requested = (data.getInt(72) & 32) != 0;
+        boolean tapped = tap != null && (unseen ? box.contains(tap.x, tap.y)
                 : x <= tap.x && tap.x < x + w && y <= tap.y && tap.y < y + h);
+        handles = SelectionGrip.handles(handles, changed, requested, tapped);
+        boolean touched = requested || tapped;
         // An echo, even one several frames old, must never reset the live Editable.
         if (!changed && revision == version) {
             if (touched && hasFocus()) ime.showSoftInput(this, 0);

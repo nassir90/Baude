@@ -614,6 +614,7 @@ pub struct ChatRow {
     pub permission: Option<wire.Ask> = .None
     /// Pending: a restart cut its turn short; Continue goes on with it.
     pub cut: bool = false
+    pub activity: f64 = 0.0
     /// Running: its model, by its value.
     pub model: str = ""
     /// Running: a Bot's task runs, each a row under it.
@@ -833,6 +834,7 @@ fn Inbox.chat(mut out: Inbox, h: Host, c: wire.Session, f: Filters, query: str, 
         out.pending.push(move row)
         return
     }
+    row.activity = last_used(c)
     row.model = c.model.clone()
     row.runs = [RunRow { name: words.inbox_reply.task(r.name), asking: r.asking } for r in c.task_runs]
     row.peeks = c.peeks.len() > 0

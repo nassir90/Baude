@@ -88,8 +88,8 @@ fn draw_crowd(s: views.Model, mut v: ui.View<views.Msg>) {
         for pending in [true, false] {
             let all = if pending { s.areas.inbox.list.pending.view_of() } else { s.areas.inbox.list.running.view_of() }
             for n in 0..all.len() {
-                if !pending && starts_source(all, n) {
-                    v.stack_at("caption", n, ui.Box { w: .Fixed(w), h: .Fixed(caption(s, n, w).h) }) { mut v => source(s, n, w, mut v) }
+                if !pending && s.areas.inbox.sources[n].heading {
+                    v.stack_at("caption", n, ui.Box { w: .Fixed(w), h: .Fixed(fold_h(s.look)) }) { mut v => source(s, at, n, w, mut v) }
                 }
                 let h = chat_h(s, all[n], pending, inner_w(w, deep(all, n)))
                 v.stack_at(if pending { "pending" } else { "running" }, n, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
@@ -131,8 +131,8 @@ test "crowded Inbox chat rows and grouped sources" {
         s.areas.inbox.i.filters.hosts.push("workshop-build-machine-0${n}.example")
     }
     for n in 0..44 {
-        let host = "workshop-build-machine-0${n / 6}.example"
-        let c = client.ChatRow { item: client.Item.of(host, "$n"), host_name: host.clone(), title: "Check workshop releases for next Sunday — $$12.50 · 24 minutes · 16 changes", model: "GPT 6.3 Astra (extended thinking)", bot: if n % 2 == 0 { "Station" } else { "" }, dot: .Working, dead: false, depth: n % 6 }
+        let host = "workshop-build-machine-0${n % 5}.example"
+        let c = client.ChatRow { item: client.Item.of(host, "$n"), host_name: host.clone(), title: "Check workshop releases for next Sunday — $$12.50 · 24 minutes · 16 changes", activity: n.to_f64(), model: if n % 5 == 0 || n % 2 == 0 { "GPT 6.3 Astra (extended thinking)" } else { "Opus 5.6" }, bot: if n % 2 == 0 { "Station" } else { "" }, dot: .Working, dead: false, depth: n % 6 }
         if n < 6 {
             c.tag = "Allow: ./build/workshop --target $host --verify package-manifest.json --archive"
             c.permission = .Some(wire.Ask {})
@@ -143,6 +143,22 @@ test "crowded Inbox chat rows and grouped sources" {
             s.areas.inbox.list.running.push(move c)
         }
     }
+    let sample = std.mem.replace(mut s.areas.inbox.list, client.Inbox {})
+    arrange(mut s, mut sample)
+    assert s.areas.inbox.order.len() == 5 && s.areas.inbox.order[0] == "workshop-build-machine-03.example"
+    assert s.areas.inbox.sources[0].host == "machine-03" && !s.areas.inbox.sources[0].shared
+    assert s.areas.inbox.sources[0].model == "Astra"
+    assert sample.running[0].item.id == "8" && sample.running[1].item.id == "13"
+    assert s.areas.inbox.sources.filter(|x| x.heading).len() == 5
+    s.areas.inbox.pressed = true
+    let last = sample.running.len() - 1
+    sample.running[last].activity = 100.0
+    arrange(mut s, mut sample)
+    assert s.areas.inbox.order[0] == "workshop-build-machine-03.example"
+    s.areas.inbox.pressed = false
+    arrange(mut s, mut sample)
+    assert s.areas.inbox.order[0] == sample.running[0].item.host && sample.running[0].item.host != "workshop-build-machine-03.example"
+    s.areas.inbox.list = move sample
     for w in [320.0f32, 360.0, 412.0, 600.0] {
         for size in [1.0f32, 1.3, 1.5] {
             s.look.text = size
@@ -157,8 +173,8 @@ test "crowded Inbox chat rows and grouped sources" {
             let picks = if split { top.child("hosts") } else if stack { top.child("rest") } else { top }
             let segments = if split { top.child("views") } else { picks.child("views") }
             let filters_: Vec<CheckBox> = []
-            for (name, key) in [("search", top.child("find").child("entry")), ("bots", picks.child("bots")), ("hosts", picks.child("hosts")), ("asks", segments.child("asks")), ("pictures", segments.child("pictures"))] {
-                if scene.rect_of(key) is .Some(r) { filters_.push(CheckBox { name: name.clone(), r, control: true }) }
+            for (name, key) in [("search", top.child("find").child("entry")), ("bots", picks.child("bots")), ("hosts", picks.child("hosts")), ("asks", segments.child("press").child("asks")), ("pictures", segments.child("press").child("pictures"))] {
+                if scene.rect_of(key) is .Some(r) { filters_.push(CheckBox { name: name.clone(), r }); if r.h < 40.0 || r.w < 40.0 { errors.push("$w $size small $name") } }
                 else { errors.push("$w $size missing $name") }
             }
             check_boxes(mut errors, "$w $size filters", filters_, width, filter_h(s, width))
@@ -167,18 +183,66 @@ test "crowded Inbox chat rows and grouped sources" {
             for n in 0..x.running.len() {
                 let c = x.running[n]
                 check_chat(scene, s.look, mut errors, "$w $size running ${c.item.id}", c, false, n)
-                assert starts_source(x.running.view_of(), n) == (n % 6 == 0)
-                if n % 6 == 0 {
-                    let cap = caption(s, n, width)
-                    let icon = if cap.mark is .None { 0.0 } else { kit.icon_size(s.look, 14.0) + 4.0 }
-                    let right = icon + cap.model_w
-                    let boxes: Vec<CheckBox> = [CheckBox { name: "model", r: rect(icon, 0.0, cap.model_w, cap.model_h) }, CheckBox { name: "host", r: rect(if cap.below { 0.0 } else { right + 8.0 }, if cap.below { cap.model_h + 4.0 } else { 0.0 }, cap.host_w, cap.host_h) }]
-                    if icon > 0.0 { boxes.push(CheckBox { name: "model icon", r: rect(0.0, 0.0, icon - 4.0, cap.model_h) }) }
-                    check_boxes(mut errors, "$w $size source $n", boxes, width, cap.h)
+                let a = s.areas.inbox.sources[n]
+                let first = ui.key("crowd").child("running").index(n).child("row").index(0).child("it").child("first")
+                let .Some(title) = scene.rect_of(first.child("title")) else { assert false; return }
+                if c.depth == 0 && title.x != face_space(c.bot) { errors.push("$w $size inset title $n") }
+                if !a.shared {
+                    if scene.rect_of(first.child("model")) is .Some(m) {
+                        if m.x < title.x + title.w || m.x + m.w > width - 12.0 { errors.push("$w $size title / model / dot $n") }
+                        if title.w < title_min(s.look, c.title) && scene.rect_of(first.child("model").child("name")) is .Some(_) { errors.push("$w $size model crowds title $n") }
+                    }
+                }
+                if a.heading {
+                    let root = ui.key("crowd").child("caption").index(n).child("source")
+                    let .Some(host) = scene.rect_of(root.child("host")) else { assert false; return }
+                    if host.right() > width || host.h > fold_h(s.look) { errors.push("$w $size clipped host $n") }
+                    if a.shared {
+                        let .Some(model) = scene.rect_of(root.child("model")) else { assert false; return }
+                        if model.right() > host.x || (model.y + model.h / 2.0 - host.y - host.h / 2.0).abs() > 1.0 { errors.push("$w $size model / host $n") }
+                    }
                 }
             }
         }
     }
     provide { std.sys.SystemStdio } { for e in errors { std.sys.Stdio.eprintln(e) } }
     assert errors.len() == 0
+}
+
+test "crowded Inbox one host has no heading" {
+    let s = views.Model.new(7, false)
+    let x = client.Inbox {}
+    x.running.push(client.ChatRow { item: client.Item.of("shop", "build"), dead: false, host_name: "workshop-build-machine-03.example", title: "Check workshop releases", dot: .Working, model: "Opus 5.6" })
+    arrange(mut s, mut x)
+    assert !s.areas.inbox.sources[0].heading && s.areas.inbox.sources[0].model == "Opus 5.6"
+    assert distinctive(["lab-east.example", "lab-west.example"], 0) == "east"
+    assert distinctive(["lab-02.example", "lab-03.example"], 1) == "lab-03"
+}
+
+test "crowded Inbox fits ten ordinary running chats above the navigation bar" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    s.look.native = true
+    let x = client.Inbox {}
+    for n in 0..50 {
+        let host = "workshop-build-machine-0${n % 5 + 1}.example"
+        x.running.push(client.ChatRow { item: client.Item.of(host, "$n"), host_name: host.clone(), title: "Check workshop releases", bot: if n % 16 == 5 { "Station" } else { "" }, activity: (50 - n).to_f64(), dot: .Working, dead: false, model: if n % 2 == 0 { "Opus 5.6" } else { "GPT 6.3 Astra (extended thinking)" } })
+    }
+    arrange(mut s, mut x)
+    s.areas.inbox.list = move x
+    s.areas.inbox.bots = ["Station"]
+    let w: f32 = 342.0
+    let want = list_of(s, w)
+    let rows = [x.1.clone() for x in want]
+    let y: f32 = 16.0
+    let seen: u64 = 0
+    for i in 0..rows.len() {
+        let r = kit.page.Row { key: want[i].0, sort: i.to_u32() }
+        lay(s, views.At { pane: 1 }, rows, mut r, w)
+        y += r.h
+        if y > 640.0 { break }
+        if rows[i] is .Chat(_, false, _) { seen += 1 }
+    }
+    assert seen >= 10
+    assert views.sidebar.find_h(s.look) == 34.0
 }

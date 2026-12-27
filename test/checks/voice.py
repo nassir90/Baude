@@ -203,7 +203,7 @@ def says_why(p):
     p.mine()
     p.press(p.box)
     p.type("typed")
-    p.speak(missing="Install local speech models in Settings \u2192 Dependencies \u2192 Voice")
+    p.speak(missing="CPU / Whisper Base")
     down(p, 0.45)
     p.see("The default voice settings use", 4)         # (by its name, with a way to install it)
     p.need("=Dependencies")
@@ -225,7 +225,7 @@ def says_why(p):
     listen(p)
     p.speak("goes on")
     box_has(p, "typed a few words more to goes on")
-    expect(not p.now.find("which isn't installed"), "it says to install what's there")
+    expect(not p.now.find("isn't installed"), "it says to install what's there")
 
 
 @check("6-27", "5-51")
@@ -385,16 +385,16 @@ def allows_aloud(p):
 def picks_models(p):
     "The microphone held down lists the models and voices; what's picked is used, and kept over a restart"
     a = p.mine()
-    p.speak(missing="Install local speech models in Settings \u2192 Dependencies \u2192 Voice")
+    p.speak(missing="CPU / Whisper Base")
     p.hold(p.need(START), 0.7)
     p.need("Input Model", 3)
-    p.need("Install local speech models", 5)
+    p.need("CPU / Whisper Base isn't installed", 5)
     p.need("Dependencies")
     p.speak(missing="")
     p.shot("voice-models.png")
     p.press(p.need("CPU / Whisper Base"))
     p.rest(0.3)
-    p.gone("Install local speech models", 3)
+    p.gone("isn't installed", 3)
     p.type("cos")
     p.press(p.need("Cosette"))
     p.gone("Input Model", 2)

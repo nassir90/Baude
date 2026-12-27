@@ -5,6 +5,8 @@ namespace kit
 /// What a person did to a widget that keeps something itself.
 pub enum Ev {
     /// A button (or a row, with the right button) that has a menu went down.
+    /// An arrow on a closed drop-down: the value after the one it has, or before.
+    MenuStep { what: str, by: i64 }
     MenuDown { what: str, at: ui.Rect, x: f32, y: f32, ns: u64, by: By, window: u64 }
     /// The pointer's over an open menu, or held since it opened it.
     MenuAt { x: f32, y: f32 }
@@ -48,6 +50,8 @@ pub struct State {
     covered: Vec<u64> = []
     /// The open menu, or none.
     open: Vec<Open> = []
+    /// The key being done picks beside what's picked.
+    adding: bool = false
     /// What had the keys before a menu or dialog took them.
     back: ui.Id = ui.NO_KEY
     /// Where `layer` was last drawn in each window, the search over its list, and what has the keys.
@@ -56,6 +60,8 @@ pub struct State {
     focused: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
     /// What has them where the keyboard brought them there: the button that has a ring.
     ringed: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// Where the ring round anything else is that Tab came to, in each window: a switch, a name in a list, a drop-down (`reached`).
+    rings: Map<u64, Ringed> = Map.new<u64, Ringed>()
     /// What the keys are on their way back to, by window, since a menu closed.
     going: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
     /// Where each open menu was last drawn.
@@ -79,6 +85,12 @@ pub struct State {
     rest_y: f32 = 0.0
     /// What had the keys last, by window.
     stops: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// Tab goes on to what's scrolled out of sight, as in a dialog; the app says so for each window before `hover`.
+    pub walks: bool = false
+    /// Where `walk` has sent them.
+    walked: ui.Id = ui.NO_KEY
+    walked_in: u64 = 0
+    walked_by: u64 = 0
     /// What the keys are still to be given, by window: `NO_KEY` for the open menu. Kept till they're there, however long that takes to draw.
     owes: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
     /// The app gave what menus are drawn in the keys itself, till something else has them: what's typed is held for a box on its way.
@@ -132,6 +144,7 @@ pub fn State.keep_keys(mut k: State) { k.going.clear(); k.owes.clear() }
 /// Which menu `on` needs the items of to do what `e` says: the app fills a `Menu` for it with what it draws there.
 pub fn State.asks(k: State, e: Ev) -> Option<str> {
     if e is .MenuDown { what, .. } { return .Some(what.clone()) }
+    if e is .MenuStep { what, .. } { return .Some(what.clone()) }
     if k.open.len() == 0 { return .None }
     match e {
         .MenuSearch { .. } | .MenuAt { .. } | .MenuPress { .. } | .MenuUp { .. } | .MenuWheel { .. } | .MenuTyped { .. } | .MenuBack | .MenuSeen { .. } => .Some(k.open[0].what.clone())
@@ -147,6 +160,7 @@ pub fn on<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move m: Menu<Msg>,
 
 priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move m: Menu<Msg>, mut cmds: ui.Cmds<Msg>) {
     match move e {
+        .MenuStep { by, .. } => (move m).step(by, mut cmds)
         .MenuDown { what, at, x, y, ns, by, window } => { if k.tip.id != ui.NO_KEY { k.quiet = k.tip.id }; k.menu_down(l, m, what, at, x, y, ns, by, window, mut cmds) }
         .MenuAt { x, y } => { let levels = k.levels(l, m); k.menu_at(levels.view_of(), x, y) }
         .MenuPress { x, y, right, window } => { let levels = k.levels(l, m); k.menu_press(l, m, levels.view_of(), x, y, right, window, mut cmds) }
@@ -155,6 +169,8 @@ priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move
         .MenuTyped { what, ev } => {
             if k.open.len() == 0 || what != "" && !k.shows(what) { return }
             let (levels, q) = (k.levels(l, m), k.typed())
+            let also = adds(ev)
+            k.adding = also
             let p = if k.open[0].search.len() > 0 { k.menu_search(l, m, levels.view_of(), move ev, mut cmds) } else {
                 match move ev.kind {
                     .Key { key, .. } => k.menu_key(l, m, levels.view_of(), key, mut cmds)
@@ -162,11 +178,12 @@ priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move
                     _ => []
                 }
             }
+            k.adding = false
             k.picked = m.named(p.view_of(), q)
-            say(move m, move p, q, false, mut cmds)
+            say(move m, move p, q, also, mut cmds)
         }
         .MenuBack => { let levels = k.levels(l, m); let _ = k.menu_key(l, m, levels.view_of(), .Escape, mut cmds) }
-        .MenuSearch { ev } => { let (levels, q) = (k.levels(l, m), k.typed()); let p = k.menu_search(l, m, levels.view_of(), move ev, mut cmds); k.picked = m.named(p.view_of(), q); say(move m, move p, q, false, mut cmds) }
+        .MenuSearch { ev } => { let (levels, q) = (k.levels(l, m), k.typed()); let also = adds(ev); k.adding = also; let p = k.menu_search(l, m, levels.view_of(), move ev, mut cmds); k.adding = false; k.picked = m.named(p.view_of(), q); say(move m, move p, q, also, mut cmds) }
         .MenuBlink => if k.open.len() > 0 && k.open[0].search.len() > 0 {
             k.open[0].search[0].tick(l, k.now)
             if k.open[0].search[0].next() is .Some(t) { cmds.after(t, Msg.hear(.MenuBlink)) }
@@ -270,6 +287,8 @@ pub fn State.turn<Msg>(mut k: State, scene: ui.Scene<Msg>, l: look.Look, scale: 
     let ring = if scene.focus_visible() { scene.focused() } else { ui.NO_KEY }
     let moved = (k.ringed.lookup(window) ?? ui.NO_KEY) != ring
     if moved { k.ringed.insert(window, ring) }
+    let round = if ring == k.menu_id(window) { Option<Ringed>.None } else { ring_round(scene, ring) }
+    if k.rings.lookup(window) != round { moved = true; if round is .Some(r) { k.rings.insert(window, r) } else { let _ = k.rings.remove(window) } }
     k.pictures.start(l, scale, window)
     for m in decl.marks {
         if m.value_len < 4 { continue }
@@ -308,6 +327,47 @@ pub fn State.turn<Msg>(mut k: State, scene: ui.Scene<Msg>, l: look.Look, scale: 
         }
     }
     k.pictures.make() || moved
+}
+
+/// A ring's place, its corners', and what it's cut to: what the thing is scrolled in.
+@derive(Copy, Eq)
+struct Ringed { at: ui.Rect, r: f32 }
+
+/// The ring round what the keyboard brought the keys to, where it can be pressed: a button of the kit's draws its own, and a box has its caret.
+priv fn ring_round<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<Ringed> {
+    if id == ui.NO_KEY || typing(scene) is .Some(_) { return .None }
+    let decl = scene.slab.v.decl
+    let n = decl.find(id)?.to_u64()
+    let style = decl.style_of(n)
+    if decl.msg[n] is .None || style.border_w == RINGED_W { return .None }
+    let at = scene.rect_of(id)?
+    // (round a small thing it stands off it; what's as wide as its card has it inside)
+    let off: f32 = if at.w > 320.0 { 0.0 } else { RINGED_W + 1.0 }
+    let out = ui.Rect.new(at.x - off, at.y - off, at.w + off * 2.0, at.h + off * 2.0)
+    let i = n
+    while i > 0 {
+        let up = decl.parent[i].to_u64()
+        if up >= i { break }
+        i = up
+        if !(decl.kind[i] is .Scroll) { continue }
+        let .Some(view) = scene.rect_of(decl.id[i]) else { break }
+        // (scrolled away it has none, and one partly there would be drawn over what's beside the list)
+        if at.y < view.y - 1.0 || at.y + at.h > view.y + view.h + 1.0 { return .None }
+        break
+    }
+    .Some(Ringed { at: out, r: std.num.min<f32>(style.radius + off, out.h / 2.0) })
+}
+const RINGED_W: f32 = 2.0
+
+/// Drawn over the page, last but the tips.
+pub fn reached<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>) {
+    let .Some(r) = k.rings.lookup(v.window) else { return }
+    let room = v.vp()
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let edge = v.style(ui.Style { border: .Some(l.c.accent_color.scale_alpha(0.7)), border_w: RINGED_W, radius: r.r })
+    v.stack("kit-ring", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over, pad: ui.Insets { left: std.num.max<f32>(r.at.x, 0.0), top: std.num.max<f32>(r.at.y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.rect("round", ui.Box { w: .Fixed(r.at.w), h: .Fixed(r.at.h), style: edge })
+    }
 }
 
 /// What a node says to `turn` through the frame itself, in the value a screen reader would get: a mark, then what it is.

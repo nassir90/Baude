@@ -105,6 +105,8 @@ pub enum Do {
     /// A Bot's browser on the phone itself, on Android alone (client/phone_browser.blood). data: {do: open, host, bot, name, words, look} | {do: serving, on, said} | {do: acting, on} | {do: call, id, call}. answer: {};
     /// what it says is heard as `phone_browser`.
     Browser
+    /// Desktop loopback for a remote Codex sign-in.
+    Relay
 }
 
 /// What the shell says unasked: `Heard` with no host. `op` and `body`:
@@ -146,6 +148,6 @@ pub fn Do.at(d: Do) -> u8 {
     match d {
         .Url => 0, .Copy => 1, .Paste => 2, .Pick => 3, .Save => 4, .Read => 5, .Keep => 6, .Kept => 7, .Notify => 8, .Unnotify => 9, .Run => 10
         .Reveal => 11, .Badge => 12, .Mic => 13, .Play => 14, .Window => 15, .Web => 16, .Look => 17
-        .Clip => 18, .Shot => 19, .Font => 20, .Notes => 21, .Speech => 22, .Quit => 23, .Saved => 24, .Update => 25, .Phone => 26, .Browser => 27, .Folders => 28, _ => 255
+        .Clip => 18, .Shot => 19, .Font => 20, .Notes => 21, .Speech => 22, .Quit => 23, .Saved => 24, .Update => 25, .Phone => 26, .Browser => 27, .Folders => 28, .Relay => 29, _ => 255
     }
 }

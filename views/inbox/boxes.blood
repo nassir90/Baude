@@ -511,7 +511,7 @@ fn look_at(mut s: views.Model, at: views.At, item: client.Item, n: u64) {
             if i == n { nth = all.len() }
             let key = "whole ${views.composer.picture_key(files[i])}"
             if !s.kit.pictures.has(key) { s.kit.pictures.put_base64(key, files[i].data) }
-            all.push(views.files.Shown { key: move key, name: files[i].name.clone() })
+            all.push(views.files.Shown { key: move key, picked: files[i].path.clone(), name: files[i].name.clone() })
         }
     }
     views.files.view_large(mut s, at, move all, nth, ui.key("inbox-large"), ui.Rect.zero())

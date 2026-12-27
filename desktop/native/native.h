@@ -9,7 +9,7 @@ enum { SAY_OPENED = 0, SAY_CLOSED = 1, SAY_LINE = 2, SAY_ANSWER = 8, SAY_ERROR =
 enum {
     DO_PORTRAIT = 111, DO_OPEN = 100, DO_CLOSE = 101, DO_SEND = 102,
     DO_URL = 0, DO_COPY, DO_PASTE, DO_PICK, DO_SAVE, DO_READ, DO_KEEP, DO_KEPT, DO_NOTIFY, DO_UNNOTIFY, DO_RUN,
-    DO_REVEAL, DO_BADGE, DO_MIC, DO_PLAY, DO_WINDOW, DO_WEB, DO_LOOK, DO_CLIP, DO_SHOT, DO_FONT, DO_NOTES, DO_SPEECH, DO_SAVED = 24, DO_UPDATE, DO_FOLDERS = 28
+    DO_REVEAL, DO_BADGE, DO_MIC, DO_PLAY, DO_WINDOW, DO_WEB, DO_LOOK, DO_CLIP, DO_SHOT, DO_FONT, DO_NOTES, DO_SPEECH, DO_SAVED = 24, DO_UPDATE, DO_FOLDERS = 28, DO_RELAY = 29
 };
 
 // No window server: pictures only (--headless-render).
@@ -147,3 +147,5 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 extern void *blood_mac_nswindow(uint64_t host);
 // An event nobody answers: only to be woken by.
 #define EV_WOKEN 0x5001
+
+void relay(uint32_t window, NSString *key, NSDictionary *d);

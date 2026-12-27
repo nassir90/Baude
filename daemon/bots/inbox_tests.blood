@@ -74,6 +74,63 @@ test "an ask's pictures are kept by what's in them, given back, and swept once n
     }
 }
 
+/// A film: its bytes in the middle, then its index at its end, as a phone writes one. 1280 by 720.
+fn clip(n: u64) -> Vec<u8> {
+    let head = Vec.filled<u8>(84, 0)
+    head[41] = 1
+    head[76] = 5; head[77] = 0
+    head[80] = 2; head[81] = 208
+    let index = boxed("moov", boxed("trak", boxed("tkhd", head)))
+    let all = boxed("ftyp", b"mp42\0\0\0\0".to_vec())
+    all.append_move(boxed("mdat", Vec.filled<u8>(n, 7)))
+    all.append_move(move index)
+    all
+}
+fn boxed(kind: str, inside: Vec<u8>) -> Vec<u8> {
+    let n = inside.len() + 8
+    let out: Vec<u8> = [(n >> 24).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8()]
+    for i in 0..4u64 { out.push(kind.byte(i)) }
+    out.push_bytes(inside.view_of())
+    out
+}
+
+test "a film of any size is raised by where it is, copied by its host, and read in parts; another host can name no file here" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = inboxed(d)
+        // (over what was the most, 20 MB)
+        let film = clip(21_000_000)
+        std.sys.Fs.write("$d/room.mp4", film)?
+        let given = ",\"pictures\":[{\"name\":\"room.mp4\",\"path\":\"$d/room.mp4\"}]"
+        let id = raised(mut h, given)
+        assert id.len == 16
+        assert told_on(mut h, 7)[0].contains("\"mime\":\"video/mp4\",\"size\":${film.len()},\"width\":1280,\"height\":720")
+        let kept = std.sys.Fs.list("$d/inbox/pictures")?
+        assert kept.len() == 1 && !kept[0].name.starts_with(".")
+        assert std.sys.Fs.read("$d/inbox/pictures/${kept[0].name}")? == film
+        let part = said_on(mut h, 5, "{\"op\":\"inbox_picture\",\"ask\":\"$id\",\"version\":1,\"name\":\"room.mp4\",\"offset\":4,\"limit\":8}")
+        assert at(part, "data") == std.enc.base64_str(film[4..12], .Standard) && part.contains("\"size\":${film.len()}")
+        let past = said_on(mut h, 5, "{\"op\":\"inbox_picture\",\"ask\":\"$id\",\"version\":1,\"name\":\"room.mp4\",\"offset\":${film.len()},\"limit\":8}")
+        assert at(past, "data") == ""
+        // (an app that asks for all of it is told to update)
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_picture\",\"ask\":\"$id\",\"version\":1,\"name\":\"room.mp4\"}"), "error") == words.inbox.update_to_see("room.mp4")
+        // Not a folder, not what isn't a picture, not one that isn't there; and nothing's left of those.
+        std.sys.Fs.write("$d/notes.txt", b"hello there".to_vec())?
+        assert raised(mut h, ",\"pictures\":[{\"name\":\"a\",\"path\":\"$d\"}]").contains(words.inbox.not_a_file("a"))
+        assert raised(mut h, ",\"pictures\":[{\"name\":\"a\",\"path\":\"$d/notes.txt\"}]").contains(words.inbox.bad_picture("a"))
+        assert raised(mut h, ",\"pictures\":[{\"name\":\"a\",\"path\":\"$d/none.png\"}]").contains("No such file")
+        assert std.sys.Fs.list("$d/inbox/pictures")?.len() == 1
+        // Come through the mesh, a request may name none of this host's files.
+        h.conns.push(daemon.Conn { id: 8, origin: .Some(daemon.Origin { member: "m", verified: true }) })
+        let far = daemon.bots.giver(h, 8)
+        assert !far.here && daemon.bots.giver(h, 6).here
+        let m = daemon.bots.keep_files("$d/other", daemon.Message { op: "inbox_revise", line: "{\"op\":\"inbox_revise\"$given}" }, far)
+        assert m.wrong == words.inbox.picture_elsewhere("room.mp4") && !daemon.is_dir("$d/other")
+    }
+}
+
 test "a press answers it, and a chat's wait is told how; one that's changed or isn't waiting isn't pressed" {
     provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let dir = std.r#test.TempDir.new()?

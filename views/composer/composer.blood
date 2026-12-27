@@ -679,6 +679,12 @@ pub fn at_last(s: views.Model, at: views.At) -> bool { s.seats[s.seat(at)].compo
 /// Its @ or / list is up: Enter picks from it.
 pub fn picking(s: views.Model, at: views.At) -> bool { if s.seats[s.seat(at)].composer.list is .Some(l) { l.rows.len() > 0 } else { false } }
 
+/// What was written in that chat's box is back in it, and the chat's one to write in.
+pub fn ready(s: views.Model, host: str, chat: str) -> bool {
+    let .Some(k) = s.areas.composer.at(host, chat) else { return false }
+    s.areas.composer.knows && s.app.there(host) && s.app.session(host, chat) is .Some(_) && s.areas.composer.held[k].draft.is_open() && !read_only(s, host, chat)
+}
+
 /// The box holds these words, heard in the dictation `run`. As it has them.
 pub fn put_said(mut s: views.Model, at: views.At, text: str, run: u64) -> str {
     let i = s.seat(at)

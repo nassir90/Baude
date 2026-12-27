@@ -4,7 +4,7 @@ namespace daemon.chats
 
 pub enum Undo {
     /// Its queue, and who wrote what's in it.
-    Queued { id: str, queue: Option<Queue>, authors: Vec<QueueWriter> },
+    Queued { id: str, queue: Option<Queue>, authors: Vec<QueueWriter>, first: Option<(Option<str>, bool)> },
     /// What was taken from its queue to be sent.
     Taken { id: str, taken: Vec<str>, sent: Vec<str> },
     /// A message its agent never had, under this id. Whoever sent it is told so and has it still, so it's nowhere here; one that
@@ -48,10 +48,15 @@ pub fn unkept(mut h: daemon.Host, n: u64) needs { daemon.Here } {
 
 fn put_as_it_was(mut h: daemon.Host, move undo: Undo) needs { daemon.Here } {
     match move undo {
-        .Queued { id, queue, authors } => {
+        .Queued { id, queue, authors, first } => {
             let .Some(i) = h.chats.at(id) else { return }
             h.chats.all[i].meta.queue = move queue
             h.chats.all[i].meta.queue_writers = move authors
+            if first is .Some(was) {
+                h.chats.all[i].meta.draft = true
+                h.chats.all[i].meta.prompt = was.0.clone()
+                h.chats.all[i].meta.bot_child_reused = was.1
+            }
             tell_queue(mut h, id, 0)
             h.changed()
         }

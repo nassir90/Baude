@@ -331,8 +331,23 @@ test "what a chat's sign-in card says for each state" {
     // On a subscription of its own, it's that one's.
     let token = login_card("needed", wire.Session { id: "s1", account: .Some(wire.Account { id: "t", name: "Token", kind: .Token }) })
     assert token.token && !token.card.again && token.card.title == words.subscriptions.replace_heading("Token")
+    let replaced = login_card("signed_in", wire.Session { id: "s1", account: .Some(wire.Account { id: "t", name: "Token", kind: .Token }) })
+    assert replaced.card.title == words.subscriptions.token_saved() && replaced.send_again
     let folder = login_card("needed", wire.Session { id: "s1", account: .Some(wire.Account { id: "w", name: "Work", kind: .Folder }) })
     assert folder.card.again && folder.card.title == words.subscriptions.sign_in_heading("Work")
+}
+
+test "a sign-in begun on one subscription is stopped, and its card gone, as the chat's moved to another" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let c = wire.Session { id: "s1", model: "opus" }
+    hosts[0].sessions = [c.clone()]
+    let s = client.AccountsState {}
+    let tag = s.login_start(hosts, it("s1"), c, true).ask[0].tag.clone()
+    assert s.logins_moved(hosts).close.is_empty() && s.login_card(hosts, it("s1"), c, .None) is .Some(_)
+    hosts[0].sessions[0].account = .Some(wire.Account { id: "w", name: "Work" })
+    let moved = hosts[0].sessions[0].clone()
+    assert s.login_card(hosts, it("s1"), moved, .None) is .None
+    assert s.logins_moved(hosts).close == [tag] && !s.login_own(it("s1")) && s.logins_moved(hosts).close.is_empty()
 }
 
 test "a chat signs in on its host: the page, the code, and Send again only after a turn that failed" {
@@ -372,4 +387,33 @@ test "OpenRouter is added with its key" {
 test "a subscription's limits are the week, the five hours, then the rest" {
     let got = client.week_first([wire.UsageLimit { key: "five_hour" }, wire.UsageLimit { key: "overage" }, wire.UsageLimit { key: "seven_day" }])
     assert got[0].key == "seven_day" && got[1].key == "five_hour" && got[2].key == "overage"
+}
+
+test "Codex's way back to this computer reaches the sign-in on another machine" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[]}")
+    let _ = s.open_form(hosts, "h", .Add, "codex", .None)
+    with_form(mut s, |f| { f.name = "Test" })
+    let tag = s.submit(hosts).ask[0].tag.clone()
+    assert s.listen() is .None
+    let _ = s.replied(hosts, answer(tag, "accounts", "{\"what\":\"sign_in\",\"login\":{\"state\":\"signing_in\",\"method\":\"browser\",\"url\":\"https://example.invalid/login?state=lamp\",\"port\":1455}}"), 1.0)
+    assert (s.listen() ?? "") == "{\"port\":\"1455\"}" && s.listen() is .None
+    s.port_taken()
+    assert card_now(s).note == words.subscriptions.relay_busy()
+    assert s.came_back(1455, "6", "/auth/callback?state=other").ask.len() == 0
+    assert s.responses()[0].contains("502")
+    let on = s.came_back(1455, "7", "/auth/callback?state=lamp&code=x")
+    assert on.ask[0].more_of == tag && on.ask[0].body.contains("\"url\":\"http://localhost:1455/auth/callback?state=lamp&code=x\"")
+    let note = card_now(s).note
+    let page = s.replied(hosts, answer(tag, "accounts", "{\"what\":\"callback\",\"cb\":1,\"page\":{\"status\":200,\"type\":\"text/html\",\"body\":\"Signed in\"}}"), 1.0)
+    let pages = s.responses()
+    assert pages.len() == 1 && pages[0].contains("\"id\":\"7\"") && pages[0].contains("\"body\":\"Signed in\"") && page.close.len() == 0
+    assert card_now(s).note == note  // none of it's the box's
+    // Its last page may come after the end: the connection's kept for it.
+    let _ = s.came_back(1455, "8", "/auth/callback?state=lamp&code=last")
+    let end = s.replied(hosts, answer(tag, "accounts", "{\"login\":{\"state\":\"signed_in\",\"method\":\"browser\"},\"accounts\":[]}"), 1.0)
+    assert end.close.len() == 0 && card_now(s).done && (s.listen() ?? "") == "{\"port\":\"0\"}"
+    let last = s.replied(hosts, answer(tag, "accounts", "{\"what\":\"callback\",\"cb\":2,\"error\":\"gone\"}"), 1.0)
+    assert last.close[0] == tag && s.responses()[0].contains("\"status\":502") && card_now(s).done
+    assert s.came_back(1455, "9", "/auth/callback?state=lamp").ask.len() == 0
+    assert s.responses()[0].contains("502")
 }

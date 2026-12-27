@@ -310,7 +310,7 @@ fn look_at(mut s: views.Model, at: views.At, n: u64, w: ui.Scene<views.Msg>) {
         // (whole: the strip has only a small one)
         let key = "whole ${picture_key(files[i])}"
         if !s.kit.pictures.has(key) { s.kit.pictures.put_base64(key, files[i].data) }
-        items.push(views.files.Shown { key: move key, name: files[i].name.clone() })
+        items.push(views.files.Shown { key: move key, picked: files[i].path.clone(), name: files[i].name.clone() })
     }
     let first: u64 = 0
     let room = card_w(s.seats[s.seat(at)].composer.room.w)

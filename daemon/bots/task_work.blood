@@ -36,11 +36,11 @@ fn run_log_line(said: str, base: str, pictures: bool) -> str needs { std.sys.Fs,
 }
 
 /// A script's pictures kept with its run: their listing (JSON), and why they weren't, "" if they were.
-fn keep_run_pictures(folder: str, m: daemon.Message) -> (str, str) needs { Files } {
-    try { (run_pictures(folder, m)?, "") } catch { e => ("", e.text.clone()) }
+fn keep_run_pictures(folder: str, m: daemon.Message, by: Giver) -> (str, str) needs { Files } {
+    try { (run_pictures(folder, m, by)?, "") } catch { e => ("", e.text.clone()) }
 }
 
-fn run_pictures(folder: str, m: daemon.Message) -> str needs { Files } fails { daemon.Said } {
+fn run_pictures(folder: str, m: daemon.Message, by: Giver) -> str needs { Files } fails { daemon.Said } {
     let have: Vec<str> = [e.name.clone() for e in try { std.sys.Fs.list(folder)? } catch { _ => Vec.new<std.sys.DirEntry>() }]
     let n: u64 = 0
     let count = daemon.list_at(m.at(), "pictures")
@@ -48,14 +48,19 @@ fn run_pictures(folder: str, m: daemon.Message) -> str needs { Files } fails { d
     if have.len() + n > RUN_PICTURES_MOST { fail wrong(words.tasks.pictures_max("${RUN_PICTURES_MOST}")) }
     let out: Vec<str> = []
     let it = daemon.list_at(m.at(), "pictures")
-    while daemon.next_of(mut it) is .Some(p) {
-        let (k, data) = picture_in(p)?
-        if !k.mime.starts_with("image/") { fail wrong(words.inbox.bad_picture(k.name)) }
+    while daemon.next_of(mut it) is .Some(cur) {
+        let p = wire.InboxPictureData.read(cur)
+        let copy = ""
+        let data: Vec<u8> = []
+        let k = if p.path is .Some(path) { let (k, at) = picture_copied(folder, p, path, by)?; copy = at; k }
+            else { let (k, bytes) = picture_in(p)?; data = bytes; k }
+        if !k.mime.starts_with("image/") { if copy != "" { drop_copy(copy) }; fail wrong(words.inbox.bad_picture(k.name)) }
         let name = k.name.clone()
-        let copy: u64 = 1
-        while have.any(|x| x == name) { copy += 1; name = "${copy}-${k.name}" }
+        let nth: u64 = 1
+        while have.any(|x| x == name) { nth += 1; name = "${nth}-${k.name}" }
         have.push(name.clone())
-        try { daemon.make_private_dir(folder)?; let _ = daemon.write_whole("${folder}/${name}", data, 0, true)? } catch { e => fail wrong(daemon.os_text(e, "")) }
+        if copy != "" { put_copy(copy, "${folder}/${name}", k.name)? }
+        else { try { daemon.make_private_dir(folder)?; let _ = daemon.write_whole("${folder}/${name}", data, 0, true)? } catch { e => fail wrong(daemon.os_text(e, "")) } }
         let f = daemon.Fields.new()
         f.text("name", name)
         f.text("mime", k.mime)

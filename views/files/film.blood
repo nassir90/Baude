@@ -46,6 +46,12 @@ pub fn movers(mut s: views.Model) {
     for b in s.kit.pictures.to_begin() {
         if s.look.still && !s.kit.pictures.is_film(b.key) { s.kit.pictures.stuck(b.slot); continue }
         let data = base64_of(s, b.key)
+        let whole = s.kit.pictures.beyond(b.key)
+        if whole > 0 {
+            // (an ask's, of which only the beginning is here: its first seconds, read as they play. Untyped: the shell's own request)
+            s.app.call(.Files, "moves ${b.slot}", .Play, "{\"id\":\"moves ${b.slot}\",\"film\":${b.slot},\"far\":\"film.mp4\",\"size\":${whole},\"first\":\"${data}\",\"loop\":true,\"mute\":true,\"pause\":${s.look.still},\"w\":${b.w},\"h\":${b.h},\"cut\":${b.cut}}")
+            continue
+        }
         // (untyped: the shell's own request)
         s.app.call(.Files, "moves ${b.slot}", .Play, "{\"id\":\"moves ${b.slot}\",\"film\":${b.slot},\"data\":${client.quoted(data)},\"loop\":true,\"mute\":true,\"pause\":${s.look.still},\"w\":${b.w},\"h\":${b.h},\"cut\":${b.cut}}")
     }
@@ -53,7 +59,8 @@ pub fn movers(mut s: views.Model) {
 
 fn moved(mut s: views.Model, said: str, r: client.Reply) {
     let slot = try { std.num.parse_i64(said)?.to_u32() } catch { _ => return }
-    if r.error != "" { s.kit.pictures.stuck(slot); s.touch(.Files); return }
+    let key = s.kit.pictures.moving_key(slot)
+    if r.error != "" { if s.kit.pictures.beyond(key) > 0 { views.inbox.film_missed(mut s, key) } else { s.kit.pictures.stuck(slot) }; s.touch(.Files); return }
     let c = std.json.Cursor.new(r.body)
     s.kit.pictures.sized(slot, client.num_at(c, "w").to_f32(), client.num_at(c, "h").to_f32())
 }
@@ -80,7 +87,7 @@ fn film_goes(mut s: views.Model, i: u64, there: bool) -> bool {
     // One thing plays at a time.
     hush_films(mut s)
     let _ = views.chat.paused(mut s, views.At { window })
-    let far = item.host != "" && item.path != ""
+    let far = item.host != "" && item.path != "" || s.kit.pictures.beyond(item.key) > 0
     let f = Film { id: "film ${s.app.token()}", slot: FILMS + window, item: at, name: item.name.clone(), far, waits: far }
     s.kit.pictures.live(f.slot, window.to_u64())
     let size = stage_of(s.windows[s.window(views.At { window })].room, s.edges)
@@ -95,6 +102,7 @@ fn film_goes(mut s: views.Model, i: u64, there: bool) -> bool {
 /// Some of another host's film asked of it.
 priv fn want_piece(mut s: views.Model, i: u64, f: Film, at: i64, most: i64) {
     let item = s.areas.files.large[i].items[f.item].clone()
+    if views.inbox.film_part(mut s, item.key, at, most, views.At { window: s.areas.files.large[i].window }.tag("reel ${at} ${f.id}")) { return }
     let ask = wire.ReadFile { path: .Some(item.path.clone()), limit: .Some(most), offset: .Some(at) }
     if item.session != "" { ask.session = .Some(item.session.clone()) }
     let _ = s.app.ask(item.host, .Files, views.At { window: s.areas.files.large[i].window }.tag("reel ${at} ${f.id}"), ask.write())
@@ -114,6 +122,13 @@ fn piece_said(mut s: views.Model, said: str, r: client.Reply) {
     let part = said.splitn(" ", 2)
     let at = try { std.num.parse_i64(part[0])? } catch { _ => return }
     if face_piece_said(mut s, part[1], at, r) { return }
+    if part[1].starts_with("moves ") {
+        let came = wire.File.read(std.json.Cursor.new(r.body))
+        let slot = part[1][6..part[1].len].clone()
+        // (untyped: the shell's own request)
+        s.app.call(.Files, "fed", .Play, "{\"id\":${client.quoted(part[1])},\"film\":${slot},\"piece\":${at},${if r.error != "" || came.data == "" { "\"failed\":true" } else { "\"data\":\"${came.data}\"" }}}")
+        return
+    }
     let .Some(i) = film_at(s, part[1]) else { return }
     let .Some(f) = s.areas.files.large[i].film.clone() else { return }
     let window = s.areas.files.large[i].window
@@ -200,6 +215,12 @@ fn film_said(mut s: views.Model, id: str, r: client.Reply) {
 fn film_heard(mut s: views.Model, h: client.Heard) {
     let c = std.json.Cursor.new(h.body)
     if h.op == "wants" && face_wants(mut s, client.text_at(c, "id"), client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64()) { return }
+    if h.op == "wants" && client.text_at(c, "id").starts_with("moves ") {
+        let id = client.text_at(c, "id")
+        let key = s.kit.pictures.moving_key(try { std.num.parse_i64(id[6..id.len])?.to_u32() } catch { _ => 0 })
+        let _ = views.inbox.film_part(mut s, key, client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64(), views.At {}.tag("reel ${client.num_at(c, "at").to_i64()} ${id}"))
+        return
+    }
     let .Some(i) = film_at(s, client.text_at(c, "id")) else { return }
     let .Some(f) = s.areas.files.large[i].film.clone() else { return }
     if h.op == "wants" { want_piece(mut s, i, f, client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64()); return }

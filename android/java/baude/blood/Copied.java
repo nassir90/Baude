@@ -16,7 +16,7 @@ import java.util.Map;
 public final class Copied extends ContentProvider {
     private static final String NAME = "picture.png";
     /** What's given to another app, by its kind. */
-    static final Map<String, String> GIVEN = Map.of("given.png", "image/png", "given.jpg", "image/jpeg", "given.gif", "image/gif", "given.webp", "image/webp", "given.mp4", "video/mp4", "given.webm", "video/webm");
+    static final Map<String, String> GIVEN = Map.of("given.heic", "image/heic", "given.avif", "image/avif", "given.png", "image/png", "given.jpg", "image/jpeg", "given.gif", "image/gif", "given.webp", "image/webp", "given.mp4", "video/mp4", "given.webm", "video/webm");
 
     static Uri at(Context in, File file) { return Uri.parse("content://" + in.getPackageName() + ".copied/" + file.lastModified() + "/" + file.getName()); }
 

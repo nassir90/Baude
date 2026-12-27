@@ -89,13 +89,14 @@ pub fn pathed(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, i
 }
 
 /// A switch, called `name`.
-pub fn switch(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, on: bool, move msg: views.Msg) {
+pub fn switch(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, on: bool, move msg: views.Msg, off: bool = false) {
     let ground = v.style(ui.Style { bg: .Some(if on { l.c.accent_bg_color } else { kit.glaze(l, l.c.window_fg_color, 0.15) }), radius: 13.0, pad: ui.Insets.all(3.0) })
     let knob = v.style(ui.Style { bg: .Some(kit.switch_knob(l, on)), radius: 10.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2 })
     v.row(key, ui.Box { w: .Fixed(48.0), h: .Fixed(26.0), justify: if on { .End } else { .Start }, style: ground }) { mut v => v.rect("knob", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: knob }) }
     v.on_click(move msg)
     // (a node has one mark that counts, so whether it's on is said with its name)
-    v.describe(if on { ui.CHECKED } else { 0u8 }, name)
+    // (off, Tab goes past it)
+    if off { kit.unlit(mut v, name) } else { v.describe(if on { ui.CHECKED } else { 0u8 }, name) }
     v.describe_switch(on)
 }
 
@@ -106,7 +107,7 @@ pub fn drop_w(l: look.Look, value: str, most: f32 = 260.0) -> f32 { std.num.min<
 const MARK: f32 = 12.0
 
 /// What's picked, opening the menu `what`; with one thing to pick, only said.
-pub fn drop(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, value: str, what: str, only: bool = false, least: f32 = 0.0, most: f32 = 260.0, dot: Option<ui.Color> = .None, mark: Option<look.Icon> = .None) {
+pub fn drop(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, value: str, what: str, only: bool = false, least: f32 = 0.0, most: f32 = 260.0, dot: Option<ui.Color> = .None, mark: Option<look.Icon> = .None, arrows: bool = false) {
     let l = s.look
     let open = s.kit.shows(what)
     let w = std.num.min<f32>(std.f32.ceil(l.wide(value, kit.TEXT)), most)
@@ -123,7 +124,8 @@ pub fn drop(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, valu
     }
     if only { return }
     v.on_click(.Kit(.Wake))
-    kit.opens(s.kit, mut v, what, .Button)
+    // (`arrows`: shut, they pick the value after or before; Enter and Space open it)
+    kit.opens(s.kit, mut v, what, .Button, false, "", arrows)
     v.describe(0, "${name}: ${value}")
 }
 

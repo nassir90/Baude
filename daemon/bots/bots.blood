@@ -28,8 +28,8 @@ pub enum Work {
     Picture { who: daemon.Who, chat: str, path: str }
     /// The Inbox's: pictures nothing has any more, a request's files kept, a picture read, an answer's files as an agent's sent them.
     Sweep { folder: str, used: Vec<str> }
-    KeepFiles { who: daemon.Who, m: daemon.Message, folder: str }
-    AskPicture { who: daemon.Who, path: str, mime: str }
+    KeepFiles { who: daemon.Who, m: daemon.Message, folder: str, by: Giver }
+    AskPicture { who: daemon.Who, asked: PictureAsked }
     Blocks { ask: str, folder: str, said: str, files: Vec<str> }
     /// The Shared notebook's: this host's own pages, its skills written out.
     SharedOwn { docs: str }
@@ -38,7 +38,7 @@ pub enum Work {
     OpenTasks { chat: str, folder: str }
     SweepScripts { folder: str, used: Vec<str> }
     RunLog { who: daemon.Who, said: str, base: str, pictures: bool }
-    RunPictures { folder: str, m: daemon.Message }
+    RunPictures { folder: str, m: daemon.Message, by: Giver }
     Look { p: Pushed, t: KeptTrigger }
     Output { who: daemon.Who, finder: Option<daemon.chats.Finder>, path: str, most: u64 }
     Python { given: str }
@@ -162,15 +162,15 @@ pub fn work(move w: Work) -> Got needs { daemon.Away } {
         .Shelf { job } => .Shelf { got: shelf_work(move job) }
         .Picture { who, chat, path } => .Line { who, line: picture_line(chat, path) }
         .Sweep { folder, used } => { sweep(folder, used); .Swept }
-        .KeepFiles { who, m, folder } => { let files = keep_files(folder, m); .Kept { who, m, files } }
-        .AskPicture { who, path, mime } => .Line { who, line: ask_picture_line(path, mime) }
+        .KeepFiles { who, m, folder, by } => { let files = keep_files(folder, m, by); .Kept { who, m, files } }
+        .AskPicture { who, asked } => .Line { who, line: ask_picture_line(asked) }
         .Blocks { ask, folder, said, files } => { let content = answer_blocks(folder, said, files); .Blocks { ask, packed: Packed { said, files, content } } }
         .SharedOwn { docs } => .SharedOwn { pages: own_pages(docs) }
         .Skills { skills, folders, manifest } => { write_skills(skills, folders, manifest); .Skills }
         .SweepScripts { folder, used } => { sweep_scripts(folder, used); .None }
         .OpenTasks { chat, folder } => .OpenTasks { chat, store: open_store(folder) }
         .RunLog { who, said, base, pictures } => .Line { who, line: .Ok(run_log_line(said, base, pictures)) }
-        .RunPictures { folder, m } => { let (pictures, why) = keep_run_pictures(folder, m); .RunPictures { pictures, why } }
+        .RunPictures { folder, m, by } => { let (pictures, why) = keep_run_pictures(folder, m, by); .RunPictures { pictures, why } }
         .Look { p, t } => .Look { p: pushed(move p, t) }
         .Output { who, finder, path, most } => .Line { who, line: .Ok(output_line(finder, path, most)) }
         .Python { given } => .Python { path: python_here(given) }

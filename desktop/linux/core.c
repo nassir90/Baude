@@ -720,6 +720,7 @@ static void act(uint32_t asked, uint32_t what, const char *key, const char *p, s
         case DO_FOLDERS: return follow_folders(window, key, d);
         case DO_NOTES: return notes(window, key, d);
         case DO_UPDATE: return update(window, key, d);
+        case DO_RELAY: relay(window, key, d); break;
         case DO_PLAY: return play(window, key, d);
         case DO_SPEECH: return speak(window, key, d);
         case DO_MIC: microphone(window, key, d); break;

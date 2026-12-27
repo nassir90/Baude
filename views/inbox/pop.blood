@@ -274,15 +274,46 @@ fn sure(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>)
 
 // ---- a picture, large
 
+/// Some of an ask's film that's played as it comes, by its picture's key: asked of its host, answered by `tag`. False where there's none such.
+pub fn film_part(mut s: views.Model, key: str, at: i64, most: i64, tag: str) -> bool {
+    let .Some((host, body)) = s.areas.inbox.i.film_part(path_of(key), at, most) else { return false }
+    let _ = s.app.ask(host, .Files, tag, body)
+    true
+}
+
+/// All of it is fetched, then saved.
+pub fn film_saved(mut s: views.Model, at: views.At, key: str) {
+    let path = path_of(key)
+    let did = s.areas.inbox.i.film_whole(path)
+    if did.ask.len() > 0 { s.toast(at, words.file_view.downloading(name_in(path))) }
+    carry(mut s, at, move did)
+}
+
+fn name_in(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
+
+fn save_film(mut s: views.Model, path: str, move data: Vec<u8>) {
+    s.app.call(.Files, views.At {}.tag("save"), .Save, "{\"name\":${client.quoted(name_in(path))},\"data\":\"${std.enc.base64_str(data.view_of(), .Standard)}\"}")  // (untyped: the shell's own request)
+}
+
+/// It couldn't be played so.
+pub fn film_missed(mut s: views.Model, key: str) {
+    s.kit.pictures.drop(key)
+    s.areas.inbox.i.film_missed(path_of(key), now(s))
+    s.touch(.Inbox)
+}
+
 fn large(mut s: views.Model, at: views.At, item: client.Item, url: str) {
     if !s.kit.pictures.has(url) { return }
     let all = others(s)
-    if !all.any(|p| p.key == url) { all = [views.files.Shown { key: url.clone(), host: item.host.clone(), film: s.kit.pictures.plays && s.kit.pictures.is_film(url), weighs: weighs(s, url) }] }
+    if !all.any(|p| p.key == url) { all = [views.files.Shown { key: url.clone(), host: item.host.clone(), film: plays(s, url), weighs: weighs(s, url) }] }
     let nth = all.find_index(|p| p.key == url) ?? 0
     views.files.view_large(mut s, at, move all, nth, ui.key("inbox-large"), ui.Rect.zero())
 }
 
-fn weighs(s: views.Model, key: str) -> u64 { if s.kit.pictures.bytes(key) is .Some(b) { b.len() } else { 0 } }
+/// Whether it's a film that plays in the large view: a page plays what it has whole.
+fn plays(s: views.Model, key: str) -> bool { (s.kit.pictures.plays || s.kit.pictures.page) && s.kit.pictures.is_film(key) }
+
+fn weighs(s: views.Model, key: str) -> u64 { if s.kit.pictures.beyond(key) > 0 { s.kit.pictures.beyond(key) } else if s.kit.pictures.bytes(key) is .Some(b) { b.len() } else { 0 } }
 
 /// Every picture there's to go on to: the gallery's, else the ask's.
 fn others(s: views.Model) -> Vec<views.files.Shown> {
@@ -299,7 +330,7 @@ fn others(s: views.Model) -> Vec<views.files.Shown> {
 fn add_shown(s: views.Model, item: client.Item, version: u64, p: client.Preview, mut out: Vec<views.files.Shown>) {
     let path = client.kept_picture(item.host, item.id, version, p.name)
     let key = client.file_url(path)
-    let (film, weighs) = (s.kit.pictures.plays && s.kit.pictures.is_film(key), weighs(s, key))
+    let (film, weighs) = (plays(s, key), weighs(s, key))
     if s.kit.pictures.has(key) { out.push(views.files.Shown { film, weighs, w: (p.width ?? 0).to_f32(), h: (p.height ?? 0).to_f32(), key: move key, name: if p.alt == "" { p.name.clone() } else { p.alt.clone() } }) }
 }
 

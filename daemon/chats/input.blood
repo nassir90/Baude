@@ -93,7 +93,9 @@ priv fn message(mut h: daemon.Host, id: str, conn: u64, m: daemon.Message, msg: 
     let sender = sent_by(h, conn, m.at())
     if sender == "" { sender = task.clone() }
     let writer = writer_of(h, conn)
-    if !start && conn != 0 && subscription_out(h, id) {
+    if (start || conn != 0) && subscription_out(h, id) {
+        // (one that isn't kept may be gone before it's back, with nobody told: refused, saying why)
+        if start && h.chats.all[i].meta.ephemeral { fail No { text: out_said(h, i) } }
         desktop_ready(mut h, id)?
         // (its subscription's out: kept behind what's queued, and sent once it's back)
         let q = h.chats.all[i].meta.queued()
@@ -180,6 +182,14 @@ priv fn give(mut h: daemon.Host, id: str, conn: u64, uuid: str, msg: str, sender
     let shown = if daemon.node_at(daemon.cursor(line), "message") is .Some(x) { daemon.raw_of(x) } else { "{}" }
     h.event_if_kept(id, claude_line(id, "{\"type\":\"_said\",\"uuid\":${daemon.quoted(uuid)},\"message\":$shown}"), true, conn)
     h.changed()
+}
+
+/// Why a chat whose subscription is out was sent nothing.
+fn out_said(h: daemon.Host, i: u64) -> str {
+    let (account, _, disabled) = daemon.accounts.account_listed(h, i)
+    let name = if account is .Some(a) { a.name.clone() } else { "" }
+    if name == "" { name = words.subscriptions.cli_default() }
+    if disabled { words.subscriptions.disabled_chat(name) } else { words.subscriptions.exhausted_chat_open(name) }
 }
 
 /// A message's words: its text, or its text blocks' with `between` them.

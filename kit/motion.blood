@@ -103,6 +103,7 @@ pub fn State.hover<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64)
     let dark = k.covered.contains(window)
     let bar = if dark { false } else { k.bar_turn(mut scene, now) }
     k.step_over(mut scene, now)
+    k.walk_on(mut scene, now)
     k.hand_over(mut scene, now)
     if dark { return if k.tip.window == window { k.untip(now) } else { false } }
     k.tip_turn(mut scene, now) || bar
@@ -136,6 +137,7 @@ priv fn State.step_over<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now:
     if at != k.menu_id(window) { k.lent = false }
     // (what menus are drawn in has them for an open one, for what's to come, or as one closes, till they're back; else Tab came by it)
     if at == ui.NO_KEY || at == k.menu_id(window) && (k.open.len() > 0 || k.lent || k.awaits() || k.owes.contains(window)) { return }
+    if k.walks && scene.focus_visible() && k.walk(mut scene, was, at, now) { return }
     let why = noted(scene, at)
     if why == 0 { return }
     if !scene.focus_visible() {
@@ -152,6 +154,88 @@ priv fn State.step_over<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now:
         let to = all[if back { (i + n - step) % n } else { (i + step) % n }]
         if noted(scene, to) == 0 { k.keys_on(mut scene, to, now); return }
     }
+}
+
+/// The engine's Tab goes round what's in sight. Where the next place, or the one before, is further down what the keys are in, or up it, that's
+/// scrolled to and has them. True when it has been sent for. What Tab came to is wholly in sight either way.
+priv fn State.walk<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, was: ui.Id, at: ui.Id, now: u64) -> bool {
+    if k.walked == at { k.walked = ui.NO_KEY; return false }
+    let seen: Vec<ui.Id> = []
+    for t in scene.routing.displayed.tabs { let id = ui.Id { bits: t.owner.key }; if scene.control(id) is .Some(_) { seen.push(id) } }
+    let n = seen.len()
+    let i = for j in 0..n { if seen[j] == was { break j } } else { let _ = in_sight(mut scene, at, now); return false }
+    let back = if seen[(i + 1) % n] == at { false } else if seen[(i + n - 1) % n] == at { true } else { return false }
+    let all = stops_with(scene, seen.view_of(), scrolled_in(scene, was), scrolled_in(scene, at))
+    let m = all.len()
+    let from = for j in 0..m { if all[j] == was { break j } } else { return false }
+    for step in 1..m {
+        let to = all[if back { (from + m - step) % m } else { (from + step) % m }]
+        if noted(scene, to) != 0 { continue }
+        if seen.contains(to) { if to == at { let _ = in_sight(mut scene, at, now) }; return false }
+        if !in_sight(mut scene, to, now) { return false }
+        k.walked = to
+        k.walked_in = scene.slab.v.window
+        k.walked_by = now + 1000000000
+        return true
+    }
+    false
+}
+
+/// What was scrolled to has the keys once a frame has it in sight: before that the engine would leave them with nobody.
+priv fn State.walk_on<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
+    if k.walked == ui.NO_KEY || k.walked_in != scene.slab.v.window { return }
+    if now > k.walked_by || scene.focused() == k.walked { k.walked = ui.NO_KEY; return }
+    let to = k.walked
+    if scene.routing.displayed.tabs.any(|t| t.owner.key == to.bits) { k.keys_on(mut scene, to, now) } else { scene.invalidate() }
+}
+
+/// What a node is scrolled in, `NO_KEY` for nothing.
+priv fn scrolled_in<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Id {
+    let decl = scene.slab.v.decl
+    let .Some(n) = decl.find(id) else { return ui.NO_KEY }
+    scroller(decl, n.to_u64())
+}
+priv fn scroller(decl: ui.engine.Decl, n: u64) -> ui.Id {
+    let at = n
+    while at > 0 {
+        let up = decl.parent[at].to_u64()
+        if up >= at { break }
+        at = up
+        if decl.kind[at] is .Scroll { return decl.id[at] }
+    }
+    ui.NO_KEY
+}
+
+/// The places Tab stops at that are in sight, and those out of it in either of two scrolled pages, in the order they're drawn.
+priv fn stops_with<Msg>(scene: ui.Scene<Msg>, seen: [ui.Id], one: ui.Id, other: ui.Id) -> Vec<ui.Id> {
+    let decl = scene.slab.v.decl
+    let takes = Set.new<u64>()
+    for m in decl.marks { if m.input_handler { takes.insert(m.node.to_u64()) } }
+    let shown = Set.new<u64>()
+    for id in seen { shown.insert(id.bits) }
+    let out: Vec<ui.Id> = []
+    for i in 0..decl.id.len() {
+        let id = decl.id[i]
+        if shown.contains(id.bits) { out.push(id); continue }
+        if decl.msg[i] is .None && !takes.contains(i) { continue }
+        let around = scroller(decl, i)
+        if around != ui.NO_KEY && (around == one || around == other) { out.push(id) }
+    }
+    out
+}
+
+/// What it's scrolled in goes as far as it takes for it to be in sight, a little clear of the edge. False where it can't be known.
+priv fn in_sight<Msg>(mut scene: ui.Scene<Msg>, id: ui.Id, now: u64) -> bool {
+    let around = scrolled_in(scene, id)
+    if around == ui.NO_KEY { return false }
+    let .Some(view) = scene.rect_of(around) else { return false }
+    let .Some(it) = scene.rect_of(id) else { return false }
+    let clear = std.num.min<f32>(12.0, std.num.max<f32>((view.h - it.h) / 2.0, 0.0))
+    let by: f32 = if it.y < view.y + clear { it.y - view.y - clear } else if it.y + it.h > view.y + view.h - clear { it.y + it.h + clear - view.y - view.h } else { 0.0 }
+    // (the first is scrolled to its page's top, over which there may be a heading)
+    let to = std.num.max<f32>(scene.scroll_of(around) + by, 0.0)
+    if by != 0.0 { let _ = scene.eph.scroll_by(around, by, std.num.max<f32>(to, scene.scroll_of(around)), now); scene.invalidate() }
+    true
 }
 
 /// The keys to what's owed them, once it's drawn.

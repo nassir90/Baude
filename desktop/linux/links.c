@@ -3,6 +3,7 @@
 // (restart.rs, `quit_emissions`): a Bot's browser takes `quit` on its profile's socket in `<run>/emission-blood` (the Rust apps' is `emission`), the person's own window on `window-PID.sock`.
 // (These folders are ours alone: the Rust apps' are `multiplex` and `emission`, which nothing here looks in. Only what answers as ours is handed anything.)
 #include "native.h"
+#include "../native/relay.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -258,3 +259,27 @@ void native_quit_listens(const uint8_t *run, size_t n) {
     away(told_to_quit, (void *)(intptr_t)s);
 }
 void own_sockets_end(void) { if (g_terms) unlink(g_terms); if (g_quits) unlink(g_quits); }
+
+// ---- A sign-in's way back to this computer (../native/relay.c)
+
+void relay_asked(uint16_t port, uint64_t id, const char *path) {
+    Text t = { 0 };
+    putf(&t, "{\"port\":%d,\"id\":\"%llu\",\"path\":", port, (unsigned long long)id);
+    quote(&t, path);
+    puts_(&t, "}");
+    tell(EVERY, "relay", t.p);
+    free(t.p);
+}
+const char *relay_silent(void) { return "it didn't answer"; }
+void relay(uint32_t window, const char *key, const J *d) {
+    if (j_at(d, "id")) {
+        const char *body = j_str(d, "body");
+        relay_page(strtoull(j_str(d, "id"), NULL, 10), (int)j_num(d, "status"), j_str(d, "type"), body, strlen(body), j_str(d, "location"));
+        return answer(window, key, NULL);
+    }
+    int port = atoi(j_str(d, "port"));
+    // (a test never takes the person's own sign-in's)
+    if (testing() && port == 1455) return answer(window, key, "{\"taken\":true}");
+    if (port <= 0 || port > 65535) { relay_shut(); return answer(window, key, NULL); }
+    answer(window, key, relay_open((uint16_t)port) ? "{\"taken\":false}" : "{\"taken\":true}");
+}

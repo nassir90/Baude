@@ -1,6 +1,7 @@
 // baude-speech: hears words in the sound it's given, with models on this computer (views/voice/README.md has its lines). It opens no
 // microphone, no file but its models, and no connection, and ends when the app that started it does: its input closes.
 #import <Foundation/Foundation.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -16,7 +17,6 @@ static NSString *const PARAKEET2 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 static NSString *const PARAKEET3 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 static NSString *const WHISPER = @"sherpa-onnx-whisper-base.en";
 static NSString *const POCKET = @"sherpa-onnx-pocket-tts-int8-2026-01-26";
-static NSString *const MISSING = @"Install local speech models in Settings \u2192 Dependencies \u2192 Voice";
 
 // ---- what's said back
 
@@ -52,15 +52,18 @@ static bool has_whisper(void) { return there(WHISPER, @[ @"base.en-encoder.int8.
 
 static NSString *transducer_of(NSString *input) { return [input isEqual:@"parakeet-v2"] ? PARAKEET2 : [input isEqual:@"parakeet-v3"] ? PARAKEET3 : nil; }
 
-// Why this one can't hear, or nil. `input` "" is made the one it hears with when nobody's chosen.
+static NSString *const DETECTOR = @"Silero VAD", *const SPEAKS = @"CPU / Pocket TTS";
+
+// What hearing with this one needs that isn't here, by its row's name in Settings → Dependencies, or nil. `input` "" is made the one it hears
+// with when nobody's chosen. Every input is looked for: one that isn't would be found out as the first phrase ends.
 static NSString *missing(NSString **input) {
     if (!(*input).length) *input = has_transducer(STREAMING) ? @"streaming" : @"whisper";
-    if (!there(@"", @[ @"silero_vad.onnx" ])) return MISSING;
-    if ([*input isEqual:@"streaming"]) return has_transducer(STREAMING) ? nil : MISSING;
-    if ([*input isEqual:@"whisper"]) return has_whisper() ? nil : MISSING;
+    if (!there(@"", @[ @"silero_vad.onnx" ])) return DETECTOR;
+    if ([*input isEqual:@"streaming"]) return has_transducer(STREAMING) ? nil : @"CPU / NeMo Streaming";
+    if ([*input isEqual:@"whisper"]) return has_whisper() ? nil : @"CPU / Whisper Base";
     NSString *t = transducer_of(*input);
-    if (t) return has_transducer(t) ? nil : MISSING;
-    return [NSString stringWithFormat:@"Nothing here hears with %@", *input];
+    if (t) return has_transducer(t) ? nil : t == PARAKEET2 ? @"CPU / Parakeet TDT v2" : @"CPU / Parakeet TDT v3";
+    return *input;
 }
 
 static bool has_pocket(NSString *voice) {
@@ -79,11 +82,16 @@ static dispatch_queue_t decoder(void) {
 static _Atomic int g_waiting;
 static const Online *g_online;
 static const OnlineStream *g_stream;
+// The other one is read beside the captions, on a queue of its own: whoever uses it, or reads it, has the lock.
 static const Offline *g_offline;
 static NSString *g_offline_is;
-static NSString *g_partial;
-static NSMutableData *g_audio;
-static size_t g_captioned;
+static pthread_mutex_t g_reading = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_queue_t reader(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("baude.read", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+    return q;
+}
 
 // Paths handed to sherpa are read as it's made: kept till then by the pool they're in.
 #define C(x) ((x).fileSystemRepresentation)
@@ -126,13 +134,13 @@ static NSString *load_offline(NSString *input) {
     return g_offline ? nil : t ? @"Could not load Parakeet TDT" : @"Could not load Whisper";
 }
 
-static NSString *text_of(const char *json, void (*done)(const char *)) {
-    if (!json) return @"";
+static NSDictionary *read_out(const char *json, void (*done)(const char *)) {
+    if (!json) return @{};
     NSDictionary *d = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:nil];
     done(json);
-    NSString *t = [d isKindOfClass:NSDictionary.class] && [d[@"text"] isKindOfClass:NSString.class] ? d[@"text"] : @"";
-    return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [d isKindOfClass:NSDictionary.class] ? d : @{};
 }
+static NSString *trimmed(id t) { return [t isKindOfClass:NSString.class] ? [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @""; }
 
 static NSString *offline(const float *p, size_t n) {
     NSMutableArray *parts = [NSMutableArray array];
@@ -150,27 +158,12 @@ static NSString *offline(const float *p, size_t n) {
         [all appendBytes:p + i length:k * sizeof(float)];
         SherpaOnnxAcceptWaveformOffline(s, RATE, all.bytes, (int32_t)(all.length / sizeof(float)));
         SherpaOnnxDecodeOfflineStream(g_offline, s);
-        [parts addObject:text_of(SherpaOnnxGetOfflineStreamResultAsJson(s), SherpaOnnxDestroyOfflineStreamResultJson)];
+        [parts addObject:trimmed(read_out(SherpaOnnxGetOfflineStreamResultAsJson(s), SherpaOnnxDestroyOfflineStreamResultJson)[@"text"])];
         SherpaOnnxDestroyOfflineStream(s);
     }
     NSString *t = [parts componentsJoinedByString:@" "];
     // ([MUSIC], [BLANK_AUDIO]: nobody said that)
     return [t hasPrefix:@"["] ? @"" : t;
-}
-
-// What the streaming one has so far; at the phrase's end, all of it.
-static NSString *stream(const float *p, size_t n, bool over) {
-    if (n) SherpaOnnxOnlineStreamAcceptWaveform(g_stream, RATE, p, (int32_t)n);
-    if (over) {
-        static const float still[8000];
-        SherpaOnnxOnlineStreamAcceptWaveform(g_stream, RATE, still, 8000);
-        SherpaOnnxOnlineStreamInputFinished(g_stream);
-    }
-    if (!over && !SherpaOnnxIsOnlineStreamReady(g_online, g_stream)) return nil;
-    while (SherpaOnnxIsOnlineStreamReady(g_online, g_stream)) SherpaOnnxDecodeOnlineStream(g_online, g_stream);
-    NSString *t = text_of(SherpaOnnxGetOnlineStreamResultAsJson(g_online, g_stream), SherpaOnnxDestroyOnlineStreamResultJson);
-    if (over) { SherpaOnnxDestroyOnlineStream(g_stream); g_stream = SherpaOnnxCreateOnlineStream(g_online); }
-    return t;
 }
 
 // ---- the voice: a queue of its own, so a long answer keeps nobody from being heard
@@ -250,35 +243,234 @@ static void speak(int64_t to, int64_t turn, NSString *text, NSString *voice) {
 
 static void fail(Listening *l, int64_t to, NSString *why) { if (!atomic_exchange(&l->over, true)) say(to, @"failed", why); }
 
-static void hear(Listening *l, NSData *sound, bool over) {
-    int64_t to = l->to;
+// ---- a phrase, piece by piece, and the messages sent in the middle of it. (All of it on the decoder's queue.)
+//
+// A message sent as somebody speaks has the words begun by then, whole; those begun after are the next one's. The sound's never cut for it: that
+// would lose the words either side.
+
+typedef enum { SOUND, END, ONWARD, ROUTE } Piece;
+
+// So much sound after a send, and every word begun before it is whole. (Mostly sooner: the next word's begun, or the phrase is over.)
+#define KNOWN (RATE * 2)
+// How long after a word's begun the recogniser says it was (0.3 to 0.45 s as measured).
+#define LATE 0.4
+// How far after a send a recording may be parted, with no captions to say where its words are.
+#define AROUND 6400
+// So much quieter than its loudest, nobody's speaking.
+#define QUIET 0.04f
+#define NONE (-1)
+
+// Some words of the streaming one's: so far, or (`final`) all up to a send or the phrase's end. Where its last word began, and the one after it.
+@interface Words : NSObject {
+@public
+    bool final;
+    long last, next;
+}
+@property(copy) NSString *text;
+@end
+@implementation Words
+@end
+static Words *words(NSString *text, bool final, long last, long next) { Words *w = [Words new]; w.text = text; w->final = final; w->last = last; w->next = next; return w; }
+
+// Whose the words are, and the sends in this phrase whose words aren't given yet: where in the recording, and who's next.
+static int64_t g_to;
+static NSMutableArray<NSNumber *> *g_sends, *g_nexts;
+// The streaming one's: how much sound of the phrase it's had, its tokens given already, where the sends were, and what it said last.
+static size_t g_heard, g_given;
+static NSMutableArray<NSNumber *> *g_cuts;
+static NSString *g_partial;
+// The other's: the phrase's recording, how much of it went with messages before, how far it's been captioned, the loudest of what's gone, and whether
+// the rest is given as captioned.
+static NSMutableData *g_audio;
+static size_t g_gone, g_captioned;
+static float g_most;
+static bool g_as_captioned;
+
+static void phrase_begins(void) {
+    g_heard = g_given = g_gone = g_captioned = 0;
+    g_most = 0;
+    g_as_captioned = false;
+    g_partial = nil;
+    g_audio = [NSMutableData data];
+    g_cuts = [NSMutableArray array];
+    g_sends = [NSMutableArray array];
+    g_nexts = [NSMutableArray array];
+}
+
+static bool begins(NSString *token) { return [token hasPrefix:@" "] || [token hasPrefix:@"\u2581"]; }
+static NSString *joined(NSArray<NSString *> *tokens, size_t from, size_t to) {
+    return trimmed([[[tokens subarrayWithRange:NSMakeRange(from, to - from)] componentsJoinedByString:@""] stringByReplacingOccurrencesOfString:@"\u2581" withString:@" "]);
+}
+static long begun_at(NSArray<NSNumber *> *times, size_t i) { return i < times.count ? (long)(MAX(0, times[i].doubleValue - LATE) * RATE) : 0; }
+
+static NSArray<Words *> *captions(const float *p, size_t n, Piece x, size_t ahead) {
+    if (x == ONWARD) { [g_cuts addObject:@(g_heard + ahead)]; return @[]; }
+    if (n) { g_heard += n; SherpaOnnxOnlineStreamAcceptWaveform(g_stream, RATE, p, (int32_t)n); }
+    bool over = x == END;
+    if (over) {
+        // (a second: with less, a last word stopped at its very end loses its own)
+        static const float still[RATE];
+        SherpaOnnxOnlineStreamAcceptWaveform(g_stream, RATE, still, RATE);
+        SherpaOnnxOnlineStreamInputFinished(g_stream);
+    }
+    if (!over && !SherpaOnnxIsOnlineStreamReady(g_online, g_stream) && !(g_cuts.count && g_heard >= g_cuts[0].unsignedLongValue + KNOWN)) return @[];
+    while (SherpaOnnxIsOnlineStreamReady(g_online, g_stream)) SherpaOnnxDecodeOnlineStream(g_online, g_stream);
+    NSDictionary *d = read_out(SherpaOnnxGetOnlineStreamResultAsJson(g_online, g_stream), SherpaOnnxDestroyOnlineStreamResultJson);
+    NSArray<NSString *> *tokens = [d[@"tokens"] isKindOfClass:NSArray.class] ? d[@"tokens"] : @[];
+    NSArray<NSNumber *> *times = [d[@"timestamps"] isKindOfClass:NSArray.class] ? d[@"timestamps"] : @[];
+    NSMutableArray<Words *> *out = [NSMutableArray array];
+    while (g_cuts.count) {
+        size_t cut = g_cuts[0].unsignedLongValue, to = g_given;
+        while (to < tokens.count && !(begins(tokens[to]) && to < times.count && times[to].doubleValue - LATE > (double)cut / RATE)) to++;
+        bool followed = to < tokens.count;
+        // (tokens only ever follow: one after the send, and all before it are in)
+        if (!followed && !over && g_heard < cut + KNOWN) break;
+        long last = NONE;
+        for (size_t i = g_given; i < to; i++) if (begins(tokens[i])) last = begun_at(times, i);
+        [out addObject:words(joined(tokens, MIN(g_given, to), to), true, last, followed ? begun_at(times, to) : NONE)];
+        g_given = to;
+        [g_cuts removeObjectAtIndex:0];
+        g_partial = nil;
+    }
+    NSString *t = g_given == 0 ? trimmed(d[@"text"]) : joined(tokens, MIN(g_given, tokens.count), tokens.count);
+    if (over) {
+        SherpaOnnxDestroyOnlineStream(g_stream);
+        g_stream = SherpaOnnxCreateOnlineStream(g_online);
+        g_heard = g_given = 0;
+        g_partial = nil;
+        [out addObject:words(t, true, NONE, NONE)];
+    } else if (t.length && ![t isEqual:g_partial]) {
+        g_partial = t;
+        [out addObject:words(t, false, NONE, NONE)];
+    }
+    return out;
+}
+
+// How loud 20 ms of it is, and the loudest there.
+#define STEP 320
+static float loud(const float *p, size_t n) { float sum = 0; for (size_t i = 0; i < n; i++) sum += p[i] * p[i]; return n ? sqrtf(sum / (float)n) : 0; }
+static float loudest(const float *p, size_t n) { float most = 0; for (size_t i = 0; i < n; i += STEP) most = MAX(most, loud(p + i, MIN((size_t)STEP, n - i))); return most; }
+
+// The middle of a silence there, of a sixth of a second or more, or NONE.
+static long silence(const float *p, size_t n, long from, long to) {
+    float most = loudest(p, n);
+    long best = 0, best_end = 0, run = 0;
+    for (long at = from / STEP; at < to / STEP && (size_t)at * STEP < n; at++) {
+        run = loud(p + at * STEP, MIN((size_t)STEP, n - (size_t)at * STEP)) < most * QUIET ? run + 1 : 0;
+        if (run > best) { best = run; best_end = at + 1; }
+    }
+    return best >= 8 ? (2 * best_end - best) / 2 * STEP : NONE;
+}
+
+// Its quietest moment there.
+static long quietest(const float *p, size_t n, size_t from, size_t to) {
+    from = MIN(from, n), to = MIN(to, n);
+    size_t best = from;
+    float least = INFINITY;
+    for (size_t at = from; at < to; at += 160) {
+        size_t a = at > 160 ? at - 160 : 0, b = MIN(at + 160, n);
+        float x = loud(p + a, b - a);
+        if (x < least) { least = x; best = at; }
+    }
+    return (long)best;
+}
+
+// What the phrase's own model hears in it, nil when it can't: then it's been said why.
+static NSString *recognise(Listening *l, const float *p, size_t n) {
+    if (!n) return @"";
+    pthread_mutex_lock(&g_reading);
+    NSString *why = load_offline(l.input), *t = why ? nil : offline(p, n);
+    pthread_mutex_unlock(&g_reading);
+    if (why) fail(l, l->to, why);
+    return t;
+}
+
+// The message sent there has this, and all that it's to have. What comes is the next one's.
+static void given(NSString *text) {
+    say(g_to, @"said", text);
+    if (!g_nexts.count) return;
+    say(g_to, @"done", nil);
+    g_to = g_nexts[0].longLongValue;
+    [g_nexts removeObjectAtIndex:0];
+    [g_sends removeObjectAtIndex:0];
+}
+
+// Its recording up to there goes with the message, as heard, or as it's written already.
+static bool part(Listening *l, size_t at, NSString *text) {
+    size_t n = g_audio.length / sizeof(float);
+    at = MIN(at, n);
+    g_most = MAX(g_most, loudest(g_audio.bytes, n));
+    if (!text) text = recognise(l, g_audio.bytes, at);
+    if (!text) return false;
+    [g_audio replaceBytesInRange:NSMakeRange(0, at * sizeof(float)) withBytes:NULL length:0];
+    g_gone += at;
+    g_captioned = 0;
+    given(text);
+    return true;
+}
+
+static size_t less(size_t a, size_t b) { return a > b ? a - b : 0; }
+
+// `ahead`: how much sound there was at a send that hasn't come here yet.
+static void decode(Listening *l, NSData *sound, Piece x, int64_t next, size_t ahead, bool last) {
+    if (x == ROUTE) { g_to = next; return; }
+    const float *p = sound.bytes;
+    size_t n = sound.length / sizeof(float);
+    bool over = x == END, streams = [l.input isEqual:@"streaming"];
+    if (x == ONWARD) { [g_sends addObject:@(g_gone + g_audio.length / sizeof(float) + ahead)]; [g_nexts addObject:@(next)]; }
+    if (!streams) [g_audio appendData:sound];
+    NSArray<Words *> *heard = g_online ? captions(p, n, x, ahead) : @[];
+    if (streams) {
+        for (Words *w in heard) if (w->final) given(w.text); else say(g_to, @"partial", w.text);
+        return;
+    }
+    if (!g_online) while (g_sends.count) {
+        // (from the recording's start as it is now: a press soon after another may be in what's gone)
+        size_t all = g_audio.length / sizeof(float), cut = less(g_sends[0].unsignedLongValue, g_gone);
+        if (!over && all < cut + AROUND) break;
+        if (!part(l, (size_t)quietest(g_audio.bytes, all, less(cut, 1600), cut + AROUND), nil)) return;
+    }
+    // (its captions say which words are whose. A recording parted in a silence is heard as ever; one that would be parted in running speech isn't, a
+    // word at such an edge being misheard: its phrase is given as captioned)
+    NSUInteger at = 0;
+    for (; g_sends.count && at < heard.count && heard[at]->final; at++) {
+        Words *w = heard[at];
+        if (!w.text.length) { given(@""); continue; }
+        size_t all = g_audio.length / sizeof(float), cut = less(g_sends[0].unsignedLongValue, g_gone);
+        long from = w->last == NONE ? 0 : (long)less((size_t)w->last, g_gone), to = w->next == NONE ? NONE : (long)less((size_t)w->next, g_gone), here;
+        if (to == NONE) { here = over ? (long)all : silence(g_audio.bytes, all, MAX((long)cut, from), (long)all); if (here == NONE) here = (long)all; }
+        else here = silence(g_audio.bytes, all, MAX((long)less(cut, 4800), from), to + 1600);
+        if (here == NONE) g_as_captioned = true;
+        if (!part(l, (size_t)(here == NONE ? to : here), g_as_captioned ? w.text : nil)) return;
+    }
+    size_t all = g_audio.length / sizeof(float);
+    if (over) {
+        NSString *t;
+        if (g_as_captioned && at < heard.count) t = heard[at].text;
+        // (nothing said since the last: a recogniser given a silence makes words up)
+        else if (loudest(g_audio.bytes, all) < g_most * QUIET) t = @"";
+        else t = recognise(l, g_audio.bytes, all);
+        if (!t) return;
+        say(g_to, @"said", t);
+        phrase_begins();
+    } else if (g_sends.count) {
+        // (its captions are of both messages till they're parted)
+    } else if (g_online) {
+        for (; at < heard.count; at++) if (!heard[at]->final) say(g_to, @"partial", heard[at].text);
+    } else if (!transducer_of(l.input) && all >= g_captioned + RATE && last) {
+        // (captions by Whisper itself, where there's nothing quicker: once a second, when it isn't behind)
+        g_captioned = all;
+        NSString *t = recognise(l, g_audio.bytes, all);
+        if (t.length) say(g_to, @"partial", t);
+    }
+}
+
+static void hear(Listening *l, NSData *sound, Piece x, int64_t next) {
+    size_t ahead = x == ONWARD ? l->pending.length / sizeof(float) : 0;
     atomic_fetch_add(&g_waiting, 1);
     dispatch_async(decoder(), ^{ @autoreleasepool {
         bool last = atomic_fetch_sub(&g_waiting, 1) == 1;
-        if (atomic_load(&l->over)) return;
-        const float *p = sound.bytes;
-        size_t n = sound.length / sizeof(float);
-        bool streams = [l.input isEqual:@"streaming"];
-        if (!streams) { if (!g_audio) g_audio = [NSMutableData data]; [g_audio appendData:sound]; }
-        NSString *t = nil;
-        if (g_online) {
-            t = stream(p, n, over);
-            if (!over) {
-                if (t.length && ![t isEqual:g_partial]) { g_partial = t; say(to, @"partial", t); }
-                return;
-            }
-        }
-        size_t all = g_audio.length / sizeof(float);
-        if (!streams) {
-            // (captions by Whisper itself, where there's nothing quicker: once a second, when it isn't behind)
-            if (!over && (transducer_of(l.input) || all < g_captioned + RATE || !last)) return;
-            g_captioned = all;
-            NSString *why = load_offline(l.input);
-            if (why) return fail(l, to, why);
-            t = offline(g_audio.bytes, all);
-        }
-        if (over) { g_partial = nil; g_captioned = 0; g_audio.length = 0; say(to, @"said", t ?: @""); }
-        else if (t.length) say(to, @"partial", t);
+        if (!atomic_load(&l->over)) decode(l, sound, x, next, ahead, last);
     } });
 }
 
@@ -298,21 +490,32 @@ static void take(Listening *l, NSData *pcm) {
         [l->before appendBytes:w length:WINDOW * sizeof(float)];
         bool ended = !SherpaOnnxVoiceActivityDetectorEmpty(l->vad);
         if (!l->speaking && (ended || SherpaOnnxVoiceActivityDetectorDetected(l->vad))) { l->speaking = true; say(l->to, @"onset", nil); }
-        if (l->speaking) { hear(l, [l->before copy], false); l->before.length = 0; }
+        if (l->speaking) { hear(l, [l->before copy], SOUND, 0); l->before.length = 0; }
         else if (l->before.length > BEFORE * sizeof(float)) [l->before replaceBytesInRange:NSMakeRange(0, WINDOW * sizeof(float)) withBytes:NULL length:0];
-        if (ended) { SherpaOnnxVoiceActivityDetectorPop(l->vad); hear(l, NSData.data, true); l->speaking = false; }
+        if (ended) { SherpaOnnxVoiceActivityDetectorPop(l->vad); hear(l, NSData.data, END, 0); l->speaking = false; }
     }
     [l->pending replaceBytesInRange:NSMakeRange(0, used * sizeof(float)) withBytes:NULL length:0];
 }
 
 // The phrase being said ends here, and none begins for this one any more.
 static void cut(Listening *l) {
-    if (l->speaking) { hear(l, [l->pending copy], false); hear(l, NSData.data, true); }
+    if (l->speaking) { hear(l, [l->pending copy], SOUND, 0); hear(l, NSData.data, END, 0); }
     l->speaking = false;
     l->pending.length = l->before.length = 0;
     int64_t to = l->to;
     say(to, @"cut", nil);
     dispatch_async(decoder(), ^{ if (!atomic_load(&l->over)) say(to, @"done", nil); });
+}
+
+// What's been said by now is a message's, and it's heard on for the next. (Nothing said: what the detector's had so far may be a word's beginning, which
+// is the next one's.)
+static void onward(Listening *l, int64_t next) {
+    int64_t to = l->to;
+    say(to, @"cut", nil);
+    l->to = next;
+    if (l->speaking) say(next, @"onset", nil);
+    hear(l, NSData.data, l->speaking ? ONWARD : ROUTE, next);
+    if (!l->speaking) dispatch_async(decoder(), ^{ if (!atomic_load(&l->over)) say(to, @"done", nil); });
 }
 
 static NSString *begin(Listening *l, bool call) {
@@ -330,7 +533,7 @@ static void asked(NSDictionary *d) {
     if ([what isEqual:@"check"]) {
         // What isn't here of what was chosen: "" for nothing.
         NSString *input = d[@"input"] ?: @"", *voice = d[@"voice"] ?: @"";
-        tell(@{ @"what": @"checked", @"text": missing(&input) ?: voice.length && !has_pocket(voice) ? MISSING : @"" });
+        tell(@{ @"what": @"checked", @"text": missing(&input) ?: voice.length && !has_pocket(voice) ? SPEAKS : @"" });
     } else if ([what isEqual:@"say"] && g_on.voice) {
         speak(g_on->to, [d[@"turn"] longLongValue], d[@"text"] ?: @"", g_on.voice);
     } else if ([what isEqual:@"hush"]) {
@@ -345,8 +548,10 @@ static void asked(NSDictionary *d) {
         NSString *why = missing(&input);
         l.input = input;
         l.voice = call ? d[@"voice"] : nil;
-        if (!why && call && !has_pocket(l.voice)) why = MISSING;
-        if (!why) why = begin(l, call);
+        if (!why && call && !has_pocket(l.voice)) why = SPEAKS;
+        // (looked for before anything's recorded. The detector's nobody's choice)
+        if (why) return tell(@{ @"to": @(l->to), @"what": @"missing", @"text": why, @"picked": @(why != DETECTOR) });
+        why = begin(l, call);
         if (why) return say(l->to, @"failed", why);
         if (call) {
             atomic_store(&g_turn, 0);
@@ -356,18 +561,29 @@ static void asked(NSDictionary *d) {
         say(l->to, @"open", nil);
         // (read while the microphone starts and the first words are said)
         dispatch_async(decoder(), ^{ @autoreleasepool {
-            g_audio.length = 0;
-            g_captioned = 0;
-            g_partial = nil;
+            phrase_begins();
+            g_to = l->to;
             NSString *bad = has_transducer(STREAMING) ? load_online() : nil;
-            if (bad && ![l.input isEqual:@"streaming"]) bad = nil;
-            if (!bad && transducer_of(l.input)) bad = load_offline(l.input);
+            if (bad && [l.input isEqual:@"streaming"]) fail(l, l->to, bad);
+        } });
+        if ([l.input isEqual:@"streaming"]) return;
+        // (beside the captions, not before them: Parakeet takes a second or more, many on a busy computer. That it can't be read is said at once, not as
+        // the first phrase ends)
+        tell(@{ @"what": @"loading", @"on": @YES });
+        dispatch_async(reader(), ^{ @autoreleasepool {
+            pthread_mutex_lock(&g_reading);
+            NSString *bad = load_offline(l.input);
+            pthread_mutex_unlock(&g_reading);
+            tell(@{ @"what": @"loading", @"on": @NO });
             if (bad) fail(l, l->to, bad);
         } });
     } else if ([what isEqual:@"route"] && g_on) {
         cut(g_on);
         SherpaOnnxVoiceActivityDetectorReset(g_on->vad);
         g_on->to = [d[@"to"] longLongValue];
+        hear(g_on, NSData.data, ROUTE, g_on->to);
+    } else if ([what isEqual:@"onward"] && g_on) {
+        onward(g_on, [d[@"to"] longLongValue]);
     } else if ([what isEqual:@"stop"] && g_on) {
         cut(g_on);
         g_on = nil;

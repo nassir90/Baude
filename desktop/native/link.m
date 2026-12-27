@@ -35,7 +35,8 @@ static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 bool link_stale(const void *from) { return from && atomic_load(&((__bridge Link *)from)->dropped); }
 
 static void logged(Link *l, const char *way, const void *p, size_t n) {
-    if (!getenv("BAUDE_WIRE_LOG")) return;
+    // Dedicated connections can carry sign-in codes and callback pages.
+    if (!getenv("BAUDE_WIRE_LOG") || [l.key containsString:@" "]) return;
     size_t most = n > 4096 ? 4096 : n;
     NSString *s = [[NSString alloc] initWithBytes:p length:most encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithBytes:p length:most encoding:NSISOLatin1StringEncoding];
     note([NSString stringWithFormat:@"%s %@ %@%@", way, l.key, s, n > most ? [NSString stringWithFormat:@"… (%zu bytes)", n] : @""]);

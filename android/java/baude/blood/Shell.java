@@ -185,12 +185,29 @@ final class Shell {
     private JSONObject hand(JSONObject what) throws Exception {
         if (what.has("apk")) return updates.fromChat(Base64.getDecoder().decode(what.getString("apk")));
         byte[] b = Base64.getDecoder().decode(what.getString("picture"));
+        File dir = new File(in.getCacheDir(), "copied");
+        dir.mkdirs();
+        File part = null;
+        if (what.has("offset")) {
+            part = new File(dir, java.util.UUID.fromString(what.getString("id")) + ".part");
+            long offset = what.getLong("offset"), size = what.getLong("size");
+            if (offset != part.length() || offset + b.length > size) throw new IOException("incomplete picture");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(part, true)) { out.write(b); }
+            if (part.length() < size) return new JSONObject();
+            b = new byte[12];
+            try (java.io.DataInputStream from = new java.io.DataInputStream(new java.io.FileInputStream(part))) { from.readFully(b); }
+        }
         String name = b.length < 12 ? "" : b[0] == (byte)0x89 && b[1] == 'P' ? "given.png" : b[0] == (byte)0xff && b[1] == (byte)0xd8 ? "given.jpg" : b[0] == 'G' && b[1] == 'I' ? "given.gif"
             : b[8] == 'W' && b[9] == 'E' ? "given.webp" : b[4] == 'f' && b[5] == 't' ? "given.mp4" : b[0] == 0x1a && b[1] == 0x45 ? "given.webm" : "";
+        if (name.equals("given.mp4")) {
+            String brand = new String(b, 8, 4, StandardCharsets.US_ASCII);
+            if (brand.matches("hei[cxs]|mif1|msf1")) name = "given.heic";
+            if (brand.equals("avif") || brand.equals("avis")) name = "given.avif";
+        }
         if (name.isEmpty()) throw new IOException("no picture");
-        File at = new File(new File(in.getCacheDir(), "copied"), name);
-        at.getParentFile().mkdirs();
-        java.nio.file.Files.write(at.toPath(), b);
+        File at = new File(dir, name);
+        if (part == null) java.nio.file.Files.write(at.toPath(), b);
+        else java.nio.file.Files.move(part.toPath(), at.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         Uri from = Copied.at(in, at);
         String kind = Copied.GIVEN.get(name);
         Intent go = what.optBoolean("share") ? new Intent(Intent.ACTION_SEND).setType(kind).putExtra(Intent.EXTRA_STREAM, from) : new Intent(Intent.ACTION_VIEW).setDataAndType(from, kind);
@@ -343,6 +360,34 @@ final class Shell {
         } catch (SecurityException e) { throw new IOException("That file can't be read any more"); }
     }
 
+    // A provider grant can end when the process dies. Keep a private, disposable source for the outbox.
+    private File staged(String path) {
+        if (!path.startsWith(HELD)) return null;
+        int split = path.indexOf('/');
+        if (split != HELD.length() + 36) return null;
+        String id = path.substring(HELD.length(), split);
+        if (!id.matches("[0-9a-f-]{36}")) return null;
+        return new File(new File(in.getCacheDir(), "outgoing"), id);
+    }
+
+    private void stage(String path, Uri at) {
+        File target = staged(path);
+        if (target == null || target.isFile()) return;
+        File dir = target.getParentFile();
+        dir.mkdirs();
+        File[] old = dir.listFiles();
+        if (old != null) for (File f : old) if (f.lastModified() < System.currentTimeMillis() - 3L * 86400000) f.delete();
+        File part = new File(dir, target.getName() + ".part");
+        try (InputStream from = in.getContentResolver().openInputStream(at)) {
+            if (from != null) {
+                java.nio.file.Files.copy(from, part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                part.renameTo(target);
+            }
+        } catch (IOException | SecurityException ignored) {
+            // The grant still works for the current send if the cache is full.
+        } finally { part.delete(); }
+    }
+
     private JSONObject read(JSONObject asked) throws Exception {
         if (asked.has("url")) {
             byte[] all = Fetch.picture(asked.getString("url"), new File(in.getExternalFilesDir(null), "test-web"));
@@ -350,16 +395,24 @@ final class Shell {
         }
         String path = asked.getString("path");
         Uri at = held.get(path);
+        File saved = staged(path);
+        if (!asked.optBoolean("attach") && saved != null && saved.isFile()) at = Uri.fromFile(saved);
         if (at == null) throw new IOException("Baude can't read that file");
         if (!asked.optBoolean("attach")) {
             byte[] all = bytes(at, asked.optInt("most", MOST), asked.optLong("at", 0));
-            return new JSONObject().put("data", Base64.getEncoder().encodeToString(all)).put("size", Math.max(sizeOf(at), all.length));
+            return new JSONObject().put("data", Base64.getEncoder().encodeToString(all)).put("size", saved != null && saved.isFile() ? saved.length() : Math.max(sizeOf(at), all.length));
         }
         String name = nameOf(at), kind = String.valueOf(in.getContentResolver().getType(at));
         JSONObject it = new JSONObject().put("name", name).put("media", "");
-        if (kind.startsWith("image/") && !kind.contains("svg")) return ready(at, it.put("size", sizeOf(at)), "data");
+        if (kind.startsWith("image/") && !kind.contains("svg")) {
+            JSONObject image = ready(at, it.put("size", sizeOf(at)), "data");
+            stage(path, at);
+            if (saved != null && saved.isFile()) image.put("size", saved.length());
+            return image;
+        }
         byte[] all = bytes(at, asked.optInt("most", MOST));
         it.put("size", all.length);
+        if (kind.equals("application/pdf") || all.length <= WORDS) stage(path, at);
         if (kind.equals("application/pdf")) return it.put("media", kind).put("data", Base64.getEncoder().encodeToString(all));
         // Text goes with what's written, as a block of code under its name.
         if (all.length <= WORDS) try {
@@ -414,6 +467,7 @@ final class Shell {
         // (one picture by itself is what a screenshot or Copy image gives)
         if (all.size() == 1 && String.valueOf(in.getContentResolver().getType(all.get(0))).startsWith("image/")) {
             JSONObject file = hold(all.get(0));
+            stage(file.getString("path"), all.get(0));
             return ready(all.get(0), got.put("original_path", file.getString("path")).put("size", file.getLong("size")), "picture");
         }
         return got.put("files", hold(all).getJSONArray("files"));

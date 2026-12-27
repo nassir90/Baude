@@ -44,6 +44,8 @@ const FADE: u64 = 200
 
 /// What the app keeps once: the page it's on.
 pub struct State {
+    /// Dependencies is opened for its Voice group.
+    to_voice: bool = false
     pub page: str = ""
     /// The themes this computer has, once its host has said; why the one picked can't be used.
     themes: Vec<wire.Theme> = []
@@ -104,6 +106,9 @@ fn now_on(s: views.Model) -> str { for p in PAGES { if p == s.areas.settings.pag
 pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
     match m {
         .Open(page) => {
+            // (at Dependencies' Voice: gone to once it's drawn)
+            s.areas.settings.to_voice = page == "dependencies voice"
+            if s.areas.settings.to_voice { page = "dependencies" }
             if page != "" { s.areas.settings.page = page }
             if !s.is_open(at, .Settings, "settings") { s.open(at, views.Over { area: .Settings, kind: .Dialog, what: "settings", w: WIDE }) }
             begin(mut s, at, mut cmds)
@@ -355,7 +360,7 @@ pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<vi
 pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
 
 /// It closed, whatever closed it.
-pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "settings" { left(mut s); s.areas.settings.slide = Slide {} } }
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "settings" { s.areas.settings.to_voice = false; left(mut s); s.areas.settings.slide = Slide {} } }
 
 pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
 pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
@@ -364,7 +369,17 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
     false
 }
 pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
-    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    if page.what != "settings" || !s.areas.settings.to_voice { return false }
+    for o in s.windows[s.window(at)].over {
+        if !(o.area is .Settings) { continue }
+        let body = views.place_over(o).child("card").child("body dependencies")
+        let (.Some(view), .Some(all)) = (w.rect_of(body), w.rect_of(body.child("page"))) else { return false }
+        let .Some(group) = w.rect_of(body.child("page").child("group ${client.HERE} deps.voice")) else { return false }
+        s.areas.settings.to_voice = false
+        let _ = w.eph.scroll_by(body, group.y - view.y - 12.0, std.num.max<f32>(all.h - view.h, 0.0), t_ns)
+        w.invalidate()
+        return true
+    }
     false
 }
 pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }

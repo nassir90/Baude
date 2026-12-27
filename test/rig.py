@@ -17,7 +17,7 @@ that ended (.tmp/rigs.log says so). Coming down it ends all that was started fro
 Each work copy has a rig of its own (.tmp/rig.json; --name for another: .tmp/rig-NAME.json). What's on the hosts: heavy.py.
 What the fake Claude does: fake_claude.py. The programs are the Rust Baude's, in .tmp/reference-bins (BAUDE_BINS_FROM names others).
 """
-import asyncio, contextlib, ctypes, fcntl, functools, hashlib, inspect, json, os, pathlib, re, secrets, shutil, signal, socket, string, subprocess, sys, tempfile, threading, time, urllib.request, uuid
+import asyncio, base64, contextlib, ctypes, fcntl, functools, hashlib, inspect, json, os, pathlib, re, secrets, shutil, signal, socket, string, subprocess, sys, tempfile, threading, time, urllib.request, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 TOP = HERE.parent
@@ -772,8 +772,9 @@ class Rig:
         self.save()
 
     def link(self, which, how="ok", words=""):
-        """ok; slow: 250 ms each way and 200 kB/s; cut; lose WORDS: the next message with them never gets there, its
-        connection gone for 3 s; taken WORDS: it gets there, its answer doesn't; late WORDS: each line from the host with
+        """ok; slow: 250 ms each way and 200 kB/s, or as many bytes a second as WORDS says; cut; lose WORDS: the next message with them never gets there, its
+        connection gone for 3 s; taken WORDS: it gets there, its answer doesn't; parts FILE: an ask's picture is that
+        film, given a part at a time as a host of today's does; late WORDS: each line from the host with
         them comes a second late, and what's after it no sooner; refuse WORDS: the next message with them is refused, 2 s on; deny OP: the next request of that kind is refused (`OP access`: for want of Host Write, as a host says it); denies OP: each of them is, till the link's told otherwise; other: something that
         isn't a Baude host answers there; ops: as if the host said it takes every op there is (the
         reference's doesn't say which it takes, and what goes by that isn't shown); unwell: its machine is short of memory and disk, and its
@@ -783,7 +784,7 @@ class Rig:
         with open(self.root / "links.lock", "w") as turn:      # (two checks on one rig: each keeps what the other set)
             fcntl.flock(turn, fcntl.LOCK_EX)
             d = json.loads(f.read_text())
-            d[which] = {**{k: d[which][k] for k in ("listen", "to")}, **{"ok": {}, "slow": {"delay": 0.25, "rate": 200_000}, "cut": {"cut": True}, "lose": {"words": words, "how": "lose"}, "taken": {"words": words, "how": "taken"}, "late": {"words": words, "how": "late"}, "refuse": {"words": words, "how": "refuse"}, "deny": {"deny": words}, "denies": {"deny": words, "ever": True}, "other": {"cut": True, "other": True},
+            d[which] = {**{k: d[which][k] for k in ("listen", "to")}, **{"ok": {}, "slow": {"delay": 0.25, "rate": int(words) if words.isdigit() else 200_000}, "cut": {"cut": True}, "lose": {"words": words, "how": "lose"}, "taken": {"words": words, "how": "taken"}, "late": {"words": words, "how": "late"}, "parts": {"words": words, "how": "parts"}, "refuse": {"words": words, "how": "refuse"}, "deny": {"deny": words}, "denies": {"deny": words, "ever": True}, "other": {"cut": True, "other": True},
                  "unwell": {"health": [{"kind": "memory", "level": "critical"}, {"kind": "disk", "free": 700_000_000}, {"kind": "oom", "at": time.time() - 600}]}, "ops": {"ops": sorted(set(re.findall(r'"(\w+)" => \.Some', (HERE.parent / "daemon/base/ops.blood").read_text())))}}[how]}
             t = f.with_suffix(".new")
             t.write_text(json.dumps(d))
@@ -1115,7 +1116,17 @@ async def links(root):
                     back.write(json.dumps({"op": "error", "req": json.loads(data)["req"], **({"error": "the shed is locked"} if " " not in d["deny"] else
                                {"error": "access denied", "code": "access_denied", "detail": "Host Write is needed on Workshop", "denied": "host_write"})}).encode() + b"\n")
                     continue
-                words = up and d.get("how") != "late" and d.get("words")
+                if up and d.get("how") == "parts" and b'"op":"inbox_picture"' in data.replace(b'": "', b'":"'):
+                    whole, at = json.loads(data), pathlib.Path(d["words"])
+                    q = whole.get("msg", whole)         # (passed on by another host, it's wrapped)
+                    with open(at, "rb") as f:
+                        f.seek(q.get("offset") or 0)
+                        part = f.read(min(q.get("limit") or 1 << 22, 1 << 22))
+                    tally[name][1] += len(part)
+                    said = {"op": "inbox_picture_data", "mime": "video/mp4", "data": base64.b64encode(part).decode(), "size": at.stat().st_size, "req": q["req"]}
+                    back.write(json.dumps({"op": "data", "r": whole["t"], "msg": said} if "msg" in whole else said).encode() + b"\n")
+                    continue
+                words = up and d.get("how") not in ("late", "parts") and d.get("words")
                 if words and words.encode() in data and any(b'"op":"%s"' % o in data.replace(b'": "', b'":"') for o in (b"input", b"queue", b"inbox_say", b"start", b"memory", b"bot_docs")):
                     if d["how"] == "refuse":
                         now[name] = {**d, "words": ""}

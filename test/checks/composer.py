@@ -1,6 +1,9 @@
 """The message box: lists, chips, files, undo, what's open closed first, the same words in two windows. The sending itself is in sending.py."""
+import hashlib
 import json
+import os
 import pathlib
+import re
 import struct
 import time
 import zlib
@@ -812,6 +815,63 @@ def file_to_far(p):
     p.shot(f"file-to-far-there-{p.name}.png")
 
 
+def huge(at, n=150):
+    """A film nobody can play, of `n` MB, no two of them alike."""
+    one = os.urandom(1 << 20)
+    with open(at, "wb") as f:
+        for k in range(n):
+            f.write(k.to_bytes(4, "big") + one[4:])
+    return at
+
+
+def far_files(p, stem):
+    """Where the hosts have what was sent of that name."""
+    return [f for f in p.rig.root.rglob(f"{stem}*") if ("attachments" in str(f) or "-files" in str(f)) and f.is_file()]
+
+
+def same(a, b):
+    def sum_of(at):
+        h = hashlib.sha256()
+        with open(at, "rb") as f:
+            while part := f.read(1 << 20):
+                h.update(part)
+        return h.digest()
+    return sum_of(a) == sum_of(b)
+
+
+@check("6-22", "8-6", "10-8", own=True, ways=(DARK,), s=240)
+def huge_to_far(p):
+    "A film of 150 MB goes to a chat on another host over a slow link: how far it's got is said, Cancel brings it and its words back, and sent again it goes on after its host was gone, whole"
+    if not os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host that takes files (BAUDE_DAEMON)")
+    film = huge(p.rig.root / "apps" / p.name / "ballroom.mkv")
+    p.go_to("Sweep the attic stairs")
+    p.settle(0.3, 4)
+    words = p.fresh("cut the start off")
+    p.press(p.box)
+    p.type(words)
+    p.verb(f"dropfiles Message <- {film}")
+    p.need("Remove ballroom.mkv", 6)
+    p.rig.link("far", "slow", "12000000")
+    p.key("cmd+enter")
+    far = lambda f: next((float(m[1]) for l in f.lines if (m := re.search(r"Sending ballroom.mkv: ([0-9.]+) MB of 157", l.text))), None)
+    p.until(lambda f: (far(f) or 0) > 8, "how far it's got", 30)
+    p.shot(f"huge-to-far-{p.name}.png")
+    p.press("=Cancel", inside=p.pane)
+    p.need("Remove ballroom.mkv", 4)
+    reads(p, words)
+    expect(far(p.now) is None, "it's still said to be going")
+    p.key("cmd+enter")
+    p.until(lambda f: (far(f) or 0) > 30, "it going again", 40)
+    p.rig.link("far", "cut")
+    p.rest(4)
+    p.rig.link("far", "slow", "40000000")
+    p.until(lambda f: f.has("Attached file:", p.pane), "its message, naming it", 90)
+    p.done(20)
+    there = far_files(p, "ballroom")
+    expect(len(there) == 1 and same(there[0], film), f"it isn't there whole and once: {there}")
+
+
 @check("5-1", "6-22", "D-1")
 def picture_stays(p):
     "A picture sent with words, or alone, stands where it will stay from the first frame, over the words"
@@ -1414,6 +1474,40 @@ def pasted_original(p):
     p.rest(1)
     expect("baude-original" not in p.now.all and str(got) not in p.now.all, "path in chat")
     p.shot("original-" + ("web" if hasattr(p,"js") else "mac") + ".png")
+    from urllib.parse import unquote, urlparse
+    on = (p.pane.right - 85, p.bubble(words).rect.y - 60)
+    if hasattr(p, "js"):
+        p.js("""(() => {
+            window.saved = ''
+            const click = HTMLAnchorElement.prototype.click
+            HTMLAnchorElement.prototype.click = function() {
+                if (!this.download) return click.call(this)
+                HTMLAnchorElement.prototype.click = click
+                const reader = new FileReader()
+                reader.onload = () => window.saved = reader.result.split(',')[1]
+                fetch(this.href).then(r => r.blob()).then(b => reader.readAsDataURL(b))
+            }
+        })()""")
+    else:
+        p.right(on)
+        p.press(p.need("Open with default app"))
+        p.until(lambda f: p.opened(), "opening the original from the menu", 8)
+    p.press(on)
+    p.see("Close (Esc)", 6)
+    if hasattr(p, "js"):
+        p.press("=Save")
+        for _ in range(50):
+            saved = p.js("window.saved")
+            if saved:
+                break
+            p.rest(.1)
+        expect(saved == data, "saved a preview")
+    else:
+        p.press("=Open")
+        p.until(lambda f: len(p.opened()) >= 2, "opening the original from the viewer", 8)
+        for url in p.opened()[-2:]:
+            expect(pathlib.Path(unquote(urlparse(url).path)).read_bytes() == photo.read_bytes(), "opened a preview")
+
 
 
 @check("6-22", "1-40", ways=(DARK,), s=110)

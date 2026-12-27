@@ -125,7 +125,7 @@ static void line(NSDictionary *d) {
         });
         return;
     }
-    if ([d[@"what"] isEqual:@"failed"] && g_on) { if (g_call) hush(); g_on = g_open = g_call = false; mic_end(nil); }
+    if (([d[@"what"] isEqual:@"failed"] || [d[@"what"] isEqual:@"missing"]) && g_on) { if (g_call) hush(); g_on = g_open = g_call = false; mic_end(nil); }
     tell(0, @"speech", d);
 }
 

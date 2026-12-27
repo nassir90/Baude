@@ -35,7 +35,7 @@ pub fn updates_tick(mut s: views.Model) {
     s.app.updates.metered = metered
     if turned { s.app.updates.now() }
     if s.app.updates.installs && !s.app.updates.on() { s.app.call(.Dialogs, "update none", .Update, client.UpdateNone {}.text()) }
-    let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0)
+    let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0) && !views.voice.holds(s)
     let follow = follows(s)
     let next = s.app.updates.tick(s.app.now, free, s.app.prefs.flag(.AutoUpdate), follow)
     updates_next(mut s, move next)

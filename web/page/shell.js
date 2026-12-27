@@ -35,7 +35,12 @@ export async function read({ path, at = 0, most = MOST, attach }, ready) {
   if (!file) throw Error("the page can't read that file")
   if (!attach) return { data: await base64(file.slice(at, at + most)), size: file.size }
   const it = { name: file.name, size: file.size, media: '', pieces: true }
-  if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { const { picture, ...rest } = await ready(file); return { ...it, ...rest, data: picture } }
+  if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
+    try {
+      const { picture, ...rest } = await ready(file)
+      return { ...it, ...rest, data: picture }
+    } catch { return it } // The browser may not have a decoder for this format.
+  }
   if (file.type === 'application/pdf' && file.size <= PDF_MOST) return { ...it, media: file.type, data: await base64(file) }
   // Text goes with what's written, as a block of code under its name.
   if (file.size <= 200000) {

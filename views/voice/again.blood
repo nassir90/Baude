@@ -1,0 +1,134 @@
+/// A dictation that's on as the app starts itself again is on again after, in the same chat's box: after ☰'s Restart, an update, or an automatic one,
+/// which waits only while somebody speaks. An app that was quit and opened again keeps nothing. And a model that isn't here, said before anything's heard.
+namespace views.voice
+
+/// Later than this it isn't meant any more.
+const SOON: u64 = 600000
+/// Nobody speaking for this long is a pause, not a breath: what's said while the app's away isn't heard.
+const STILL: u64 = 5000
+const RESUMES: str = "ears again"
+const EACH: u64 = 50
+const DETECTOR: str = "Silero VAD"
+
+/// The app's to go down: since when it's been waited for, and what goes on if it doesn't.
+struct Going { since: u64, resumes: Option<Resumes>, over: bool = false }
+
+/// What goes on after: in which place, which chat's.
+struct Resumes { at: views.At, host: str, chat: str, hands_free: bool, paused: bool, when: u64 }
+
+/// As it's kept with that place while the app's away.
+@derive(std.Json)
+struct Kept { host: str = "", chat: str = "", hands_free: bool = false, paused: bool = false, at: u64 = 0 }
+
+fn Resumes.text(r: Resumes) -> str { std.json.encode<Kept>(Kept { host: r.host.clone(), chat: r.chat.clone(), hands_free: r.hands_free, paused: r.paused, at: r.when }) }
+
+/// A restart brings that box back, with nothing over it: a microphone that comes on by itself is seen there.
+fn comes_back(s: views.Model) -> bool {
+    let v = s.areas.voice
+    v.into is .Chat && v.chat != "" && v.ears.on.len() > 0 && in_view(s, v.at, v.host, v.chat)
+}
+fn in_view(s: views.Model, at: views.At, host: str, chat: str) -> bool {
+    if !s.seated(at) || !views.composer.is_open(s, at) { return false }
+    let (h, c) = views.composer.whose(s, at)
+    let w = s.windows[s.window(at)]
+    h == host && c == chat && !w.only && w.over.len() == 0
+}
+
+/// Whether what goes on here keeps an automatic restart waiting. A dictation it comes back to does only while its person speaks, or words are still
+/// to come: a microphone can be left on all day.
+pub fn holds(s: views.Model) -> bool {
+    let v = s.areas.voice
+    if v.call.len() > 0 || v.ears.leaving.len() > 0 || v.ears.left.len() > 0 || v.replies.len() > 0 { return true }
+    v.ears.on.len() > 0 && !(comes_back(s) && v.ears.on[0].idle(s.now(), STILL))
+}
+
+/// The app's to start again. True: now. Else its last words are waited for, and `restart_app` is called once they're in.
+pub fn goes_down(mut s: views.Model) -> bool {
+    if s.areas.voice.going is .Some(g) { return g.over }
+    s.areas.voice.resumes = .None
+    if s.areas.voice.ears.on.len() == 0 || !s.areas.voice.ears.on[0].recording() || !(s.areas.voice.into is .Chat) { return true }
+    let now = s.now()
+    let v = s.areas.voice
+    let on: Option<Resumes> = if v.ears.on[0].listening() { .Some(Resumes { at: v.at, host: v.host.clone(), chat: v.chat.clone(), hands_free: v.ears.on[0].hands_free, paused: v.ears.on[0].muted, when: now }) } else { .None }
+    s.areas.voice.going = .Some(Going { since: now, resumes: on })
+    s.areas.voice.ears.on[0].release(now, mut s.areas.voice.ears.out)
+    look(mut s)
+    false
+}
+
+/// Looked at with the rest while it's waited for.
+fn goes(mut s: views.Model, now: u64) {
+    let .Some(g) = s.areas.voice.going else { return }
+    if g.over { return }
+    if s.areas.voice.ears.on.len() > 0 {
+        if !s.areas.voice.ears.on[0].ended(now - std.num.min<u64>(now, g.since)) { let at = resting(s); s.later(at, EACH, .Voice(.Look), LOOK); return }
+        let at = s.areas.voice.at
+        let text = s.areas.voice.ears.stop()
+        if text != text_in(s, at, .Chat) { let _ = put(mut s, at, text) }
+    }
+    let r = g.resumes.clone()
+    if r is .Some(x) { let y = Resumes { when: now, ..x.clone() }; let there = s.seated(x.at) && !s.windows[s.window(x.at)].only && x.chat != ""; s.areas.voice.resumes = if there { .Some(move y) } else { .None } }
+    s.areas.voice.going = .Some(Going { since: g.since, resumes: r, over: true })
+    views.dialogs.restart_app(mut s)
+}
+
+/// It didn't go: what was being dictated goes on.
+pub fn stays(mut s: views.Model) {
+    s.areas.voice.resumes = .None
+    let g = std.mem.take(mut s.areas.voice.going)
+    if g is .Some(x) { if x.resumes is .Some(r) { if in_view(s, r.at, r.host, r.chat) || s.seated(r.at) && views.composer.is_open(s, r.at) { goes_on(mut s, r.at, r.hands_free, r.paused) } } }
+}
+
+/// The app's ending, whyever: the box has every word that was heard.
+pub fn ending(mut s: views.Model) {
+    if s.areas.voice.ears.on.len() == 0 { return }
+    let (at, to) = (s.areas.voice.at, s.areas.voice.into.clone())
+    let here = there(s, at, to)
+    let text = s.areas.voice.ears.stop()
+    if here && text != text_in(s, at, to) { let _ = put(mut s, at, text) }
+}
+
+fn resumes_there(mut s: views.Model, at: views.At, text: str) {
+    let k = try { std.json.decode<Kept>(text)? } catch { _ => Kept {} }
+    let r = Resumes { at, host: k.host.clone(), chat: k.chat.clone(), hands_free: k.hands_free, paused: k.paused, when: k.at }
+    if r.chat == "" { return }
+    s.areas.voice.resumes = .Some(move r)
+    s.later(at, EACH, .Voice(.Resume), RESUMES)
+}
+
+/// Looked at till it's begun, or isn't to be.
+fn resume(mut s: views.Model) {
+    let .Some(r) = s.areas.voice.resumes.clone() else { return }
+    let now = s.now()
+    let other = if s.seated(r.at) && views.composer.is_open(s, r.at) { let (h, c) = views.composer.whose(s, r.at); h != r.host || c != r.chat } else { !s.seated(r.at) }
+    if other || now > r.when + SOON || s.areas.voice.ears.on.len() > 0 || s.areas.voice.call.len() > 0 { s.areas.voice.resumes = .None; return }
+    // (its draft in the box first, and what was chosen known)
+    let ready = s.areas.voice.here && s.areas.voice.knows && in_view(s, r.at, r.host, r.chat) && views.composer.ready(s, r.host, r.chat)
+    if !ready { s.later(r.at, EACH, .Voice(.Resume), RESUMES); return }
+    s.areas.voice.resumes = .None
+    goes_on(mut s, r.at, r.hands_free, r.paused)
+}
+
+/// Dictated on with no key held, after what's in the box.
+fn goes_on(mut s: views.Model, at: views.At, hands_free: bool, paused: bool) {
+    begin(mut s, at, .Chat, hands_free, true, paused)
+    s.focus(at.window, views.composer.box_id(at))
+    look(mut s)
+}
+
+/// What was asked for can't be: a model isn't on this computer. Nothing's been heard. It's said which, whose settings pick it, and where it's put in.
+fn lacks(mut s: views.Model, model: str, picked: bool) {
+    let calling = s.areas.voice.call.len() > 0
+    if !calling && s.areas.voice.ears.on.len() == 0 { return }
+    let (at, to) = if calling { (s.areas.voice.call_at, s.areas.voice.call_to.clone()) } else { (s.areas.voice.at, s.areas.voice.into.clone()) }
+    if calling { hang_up(mut s) } else {
+        let text = s.areas.voice.ears.stop()
+        if text != text_in(s, at, to) { let _ = put(mut s, at, text) }
+        look(mut s)
+    }
+    let whose = if only_heard(to) { "" } else { chooser(s, at, to) }
+    let own = whose != "" && s.areas.voice.choices.all.any(|c| c.0 == whose)
+    let name = if to is .Meta { words.meta_settings.title() } else { let (host, chat) = views.composer.whose(s, at); if s.app.session(host, chat) is .Some(c) { client.chat_name(c) } else { "" } }
+    let said = if !picked { words.voice.model_missing(model) } else if own { words.voice.model_missing_chat(name, model) } else { words.voice.model_missing_default(model) }
+    s.toast(at, said, words.deps.title(), .Some(.In(at, .Settings(.Open("dependencies voice")))), 10000, "voice")
+}

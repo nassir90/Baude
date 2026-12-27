@@ -90,7 +90,7 @@ test "pauses only put words in the box; a send takes them and it goes on" {
     assert ear_look(mut e, "Typed spoken words. more", 60000) == .Some(.Send(false))
     assert e.leave("m1", "Typed spoken words. more", 60000) == .Some("Typed spoken words. more")
     assert shows(e) == "" && (if e.on.len() > 0 { e.on[0].listening() } else { false })
-    assert e.out == [client.EarDo.Route(2)]
+    assert e.out == [client.EarDo.Onward(2)]
     // (nothing said since: the message goes as soon as that's known)
     e.heard(1, .Cut)
     let s = e.settle(60016)
@@ -262,4 +262,63 @@ test "it's looked at again only when there's something to see" {
     assert e.wake(100) == 116
     let _ = shown_after(mut e, "", 100)
     assert e.wake(100) == 4100
+}
+
+test "a send goes on with the sound" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("one two"))
+    assert shown_after(mut e, "", 100) == "one two"
+    // What was just said stays on the card, and the sound isn't cut; another chat opened does cut it.
+    assert e.leave("m", "one two", 200) == .Some("one two")
+    assert e.out == [client.EarDo.Onward(2)]
+    assert e.on[0].recent(300) == "one two"
+    e.out.clear()
+    assert e.retarget("other", 400) is .Some(_)
+    assert e.out == [client.EarDo.Route(3)]
+    assert e.on[0].recent(500) == ""
+}
+
+test "a message isn't late while the model is read" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("one two"))
+    let _ = shown_after(mut e, "", 100)
+    let _ = e.leave("m", "one two", 200)
+    e.heard(1, .Cut)
+    e.loading = true
+    assert !e.settle(30000).any(|x| x.over)
+    e.loading = false
+    assert !e.settle(39000).any(|x| x.over)
+    let late = e.settle(40001)
+    assert late.len() == 1 && late[0].over && late[0].text == "one two" && late[0].why != ""
+}
+
+test "a microphone left on is idle once nobody speaks" {
+    let e = spoken_into("typed")
+    assert !e.on[0].idle(4000, 5000)
+    assert e.on[0].idle(5000, 5000)
+    e.heard(1, .Onset)
+    assert !e.on[0].idle(9000, 5000)
+    let _ = ear_look(mut e, "typed", 9000)
+    assert !e.on[0].idle(30000, 5000)
+    e.heard(1, .Said("words"))
+    let _ = ear_look(mut e, "typed", 31000)
+    assert !e.on[0].idle(35999, 5000) && e.on[0].idle(36000, 5000)
+    // Stopped, its last words: waited for till they're in, for two seconds if they're captioned, for eight if not.
+    e.heard(1, .Onset)
+    let _ = ear_look(mut e, "typed words", 40000)
+    e.on[0].release(40000, mut e.out)
+    assert !e.on[0].ended(7999) && e.on[0].ended(8000)
+    e.heard(1, .Partial("more"))
+    let _ = ear_look(mut e, "typed words", 40100)
+    assert !e.on[0].ended(1999) && e.on[0].ended(2000)
+}
+
+test "one gone on with is as it was" {
+    let e = client.Ears {}
+    e.press("draft", 0, true, false, true, true)
+    assert ear_look(mut e, "draft", 0) == .None
+    assert e.out == [client.EarDo.Begin(1), .Mute(true)]
+    assert e.on[0].hands_free && e.on[0].muted && shows(e) == "draft"
 }

@@ -362,13 +362,13 @@ pub fn sweep_files(root: str, now: f64) needs { std.sys.Fs } {
 }
 
 /// What's free on a path's disk, none if it can't be told.
-fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
+pub fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     let n = daemon.OnDisk.free(daemon.c(path).view_of())
     if n < 0 { .None } else { .Some(n.to_u64()) }
 }
 
 /// A size as it's said ("1.2 GB").
-fn size_said(bytes: u64) -> str {
+pub fn size_said(bytes: u64) -> str {
     let n = bytes.to_f64()
     if bytes >= 1_000_000_000 { words.telemetry.size_gb(std.text.fmt_f64_fixed_ties_even(n / 1.0e9, 1)) } else { words.images.size_mb(std.text.fmt_f64_fixed_ties_even(n / 1.0e6, 1)) }
 }

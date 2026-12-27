@@ -20,12 +20,18 @@ fn inbox_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daem
     try {
         if files {
             may_give(h, who.conn, m)?
-            let _ = h.job("inbox", .Bots { work: .KeepFiles { who: who.clone(), m: m.clone(), folder: "${inbox_folder(h)}/pictures" } })
+            let _ = h.job("inbox", .Bots { work: .KeepFiles { who: who.clone(), m: m.clone(), folder: "${inbox_folder(h)}/pictures", by: giver(h, who.conn) } })
         } else { inbox_do(mut h, who, m, AskFiles {})? }
     } catch {
         daemon.Said { text } => h.fail(who, if text == "" { "invalid request" } else { text }),
         Lacks { level } => lacking(mut h, who, level),
     }
+}
+
+/// Whose files a request may name: this host's only by a program on it (a chat's own tools are, whoever started the chat).
+fn giver(h: daemon.Host, conn: u64) -> Giver {
+    let far = if h.conn(conn) is .Some(x) { x.origin is .Some(_) && x.acting == "" } else { true }
+    Giver { here: !far, host: h.name.clone() }
 }
 
 /// Its files are kept.
@@ -430,9 +436,11 @@ fn ask_picture(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) fails { d
     let name = daemon.text_at(c, "name")
     let v = h.bots.inbox.asks[i].versions[n.to_u64() - 1]
     let .Some(p) = v.pictures.find_index(|x| x.name == name) else { fail wrong("no picture ${name}") }
-    let path = "${inbox_folder(h)}/pictures/${v.pictures[p].sha}"
-    let mime = v.pictures[p].mime.clone()
-    let _ = h.job("inbox", .Bots { work: .AskPicture { who: who.clone(), path, mime } })
+    let asked = PictureAsked {
+        path: "${inbox_folder(h)}/pictures/${v.pictures[p].sha}", name, mime: v.pictures[p].mime.clone()
+        from: std.num.max<i64>(daemon.opt_int(c, "offset") ?? 0, 0).to_u64(), most: if daemon.opt_int(c, "limit") is .Some(n) { .Some(std.num.max<i64>(n, 1).to_u64()) } else { .None }
+    }
+    let _ = h.job("inbox", .Bots { work: .AskPicture { who: who.clone(), asked } })
 }
 
 /// What's written in its box and not sent: kept, and the same operator's other apps told.

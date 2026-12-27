@@ -396,6 +396,68 @@ test "a picture that can't be fetched is tried again after 1.5, 3 and 6 seconds,
     assert !s.picture_failed(path)
 }
 
+/// Some of a picture or a film, as its host answers.
+fn part(at: str, data: str, size: str) -> client.Reply { answer("picture:$at", "ok", "{\"mime\":\"video/mp4\",\"data\":\"$data\"$size}") }
+
+test "a film of an ask comes a part at a time, goes on from what's here after a cut, and an older host's whole one is taken" {
+    let s = client.InboxState {}
+    let one = client.AskRef { host: "h", ask: wire.InboxAsk { id: "a" }, alive: true }
+    let path = client.kept_picture("h", "a", 1, "room.mp4")
+    let first = s.need_picture(one, 1, "room.mp4", 0.0)
+    assert first.ask.len() == 1 && first.ask[0].body.contains("\"offset\":0") && first.ask[0].body.contains("\"limit\":")
+    // (asked for once, however often it's looked at)
+    assert s.need_picture(one, 1, "room.mp4", 0.0).ask.len() == 0
+    let second = s.replied([], part(path, "YWJj", ",\"size\":7"), 1.0)
+    assert second.keep.len() == 0 && second.ask.len() == 1 && second.ask[0].body.contains("\"offset\":3")
+    // Cut: what's here is kept, and it goes on from there.
+    let _ = s.replied([], answer("picture:$path", "lost"), 2.0)
+    let again = s.need_picture(one, 1, "room.mp4", 60.0)
+    assert again.ask.len() == 1 && again.ask[0].body.contains("\"offset\":3")
+    let all = s.replied([], part(path, "ZGVmZw==", ",\"size\":7"), 61.0)
+    assert all.ask.len() == 0 && all.keep.len() == 1 && all.keep[0].data.view_of() == b"abcdefg"
+    // One that has changed meanwhile isn't put together of two.
+    let other = client.kept_picture("h", "a", 1, "b.png")
+    let _ = s.need_picture(one, 1, "b.png", 0.0)
+    let _ = s.replied([], part(other, "YWJj", ",\"size\":7"), 1.0)
+    let odd = s.replied([], part(other, "ZGVm", ",\"size\":9"), 1.0)
+    assert odd.keep.len() == 0 && odd.ask.len() == 0
+    let old = client.kept_picture("h", "a", 1, "c.png")
+    let _ = s.need_picture(one, 1, "c.png", 0.0)
+    assert s.replied([], part(old, "YWJj", ""), 1.0).keep[0].data.view_of() == b"abc"
+}
+
+test "a large film of an ask is kept by its beginning where it plays as it comes, and read on from any place" {
+    let one = client.AskRef { host: "h", ask: wire.InboxAsk { id: "a" }, alive: true }
+    let path = client.kept_picture("h", "a", 1, "room.mp4")
+    let s = client.InboxState { streams: true }
+    let _ = s.need_picture(one, 1, "room.mp4", 0.0)
+    let got = s.replied([], part(path, "AAAAGGZ0eXBpc29t", ",\"size\":150000000"), 1.0)
+    assert got.ask.len() == 0 && got.keep.len() == 1 && got.keep[0].data.len() == 12
+    s.picture_here(path)
+    assert s.film_size(path) == 150000000
+    let .Some(far) = s.film_part(path, 140000000, 65536) else { assert false; return }
+    assert far.0 == "h" && far.1.contains("\"offset\":140000000") && far.1.contains("\"limit\":65536")
+    // Saved, it's fetched whole beside what plays; cut on the way it says so, and goes on from there when it's asked for again.
+    let all = s.film_whole(path)
+    assert all.ask.len() == 1 && all.ask[0].body.contains("\"offset\":0") && s.film_whole(path).ask.len() == 0
+    let more = s.replied([], part(path, "AAAAGGZ0eXBpc29t", ",\"size\":150000000"), 1.2)
+    assert more.keep.len() == 0 && more.ask.len() == 1 && more.ask[0].body.contains("\"offset\":12")
+    assert s.replied([], answer("picture:$path", "lost"), 1.4).tell.len() == 1 && s.film_size(path) == 150000000
+    let again = s.film_whole(path)
+    assert again.ask.len() == 1 && again.ask[0].body.contains("\"offset\":12")
+    // Its beginning didn't play: it's fetched again a moment later, not before.
+    s.film_missed(path, 2.0)
+    assert s.film_size(path) == 0 && s.film_part(path, 0, 1) is .None
+    assert s.need_picture(one, 1, "room.mp4", 2.1).ask.len() == 0 && s.need_picture(one, 1, "room.mp4", 60.0).ask.len() == 1
+    // A small one is fetched whole, and so is any where films don't play as they come.
+    let small = client.InboxState { streams: true }
+    let _ = small.need_picture(one, 1, "room.mp4", 0.0)
+    assert small.replied([], part(path, "AAAAGGZ0eXBpc29t", ",\"size\":5000000"), 1.0).ask.len() == 1 && small.film_size(path) == 0
+    let whole = client.InboxState {}
+    let _ = whole.need_picture(one, 1, "room.mp4", 0.0)
+    assert whole.replied([], part(path, "AAAAGGZ0eXBpc29t", ",\"size\":150000000"), 1.0).ask.len() == 1 && whole.film_size(path) == 0
+}
+
 test "a restart's tabs come back in their order once their asks are listed" {
     let hosts = three()
     let s = client.InboxState { shown_now: true }

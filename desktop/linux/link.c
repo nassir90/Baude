@@ -45,7 +45,8 @@ void link_drop(Link *l) {
 bool link_stale(Link *l) { return l && atomic_load(&l->dropped); }
 
 static void logged(Link *l, const char *way, const void *p, size_t n) {
-    if (!getenv("BAUDE_WIRE_LOG")) return;
+    // Dedicated connections can carry sign-in codes and callback pages.
+    if (!getenv("BAUDE_WIRE_LOG") || strchr(l->key, ' ')) return;
     int most = n > 4096 ? 4096 : (int)n;
     if (n > 4096) note("%s %s %.*s… (%zu bytes)", way, l->key, most, (const char *)p, n);
     else note("%s %s %.*s", way, l->key, most, (const char *)p);

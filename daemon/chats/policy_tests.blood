@@ -5,11 +5,12 @@ test "a contained Claude can't run a command outside or read the keys" {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let state = daemon.real(dir.path())
-        let said = daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), "/home/ada", ""), .Workspace, "/work/app")
+        let home = "$state/ada"
+        let said = daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), home, ""), .Workspace, "/work/app")
         for part in ["\"enabled\":true", "\"failIfUnavailable\":true", "\"allowUnsandboxedCommands\":false", "\"Read(/${state}/**)\"", "\"/work/app/.git/hooks\"",
-            "\"Edit(//work/app/.git/config.worktree)\"", "\"/home/ada/Library/Keychains\""] { assert said.contains(part) }
+            "\"Edit(//work/app/.git/config.worktree)\"", "\"$home/Library/Keychains\""] { assert said.contains(part) }
         assert !said.contains("\"Write\"")
-        assert daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), "/home/ada", ""), .ReadOnly, "/work/app").contains("\"Write\"")
+        assert daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), home, ""), .ReadOnly, "/work/app").contains("\"Write\"")
     }
 }
 

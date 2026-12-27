@@ -194,10 +194,19 @@ fn carry(mut s: views.Model, at: views.At, move d: client.Did) {
     // (Multiplex has nothing of chats: their limits aren't said there either)
     for t in move std.mem.take(mut d.tell) { if !s.multiplex { s.toast(at, t) } }
     if d.back.len() > 0 { s.touch(.Composer) }
-    for f in s.app.carry(.Inbox, move d) {
-        s.kit.pictures.put_base64(client.file_url(f.path), f.data)
-        s.areas.inbox.i.picture_here(f.path)
+    for f in move s.app.carry(.Inbox, move d) {
+        picture_come(mut s, move f)
     }
+}
+
+/// A picture of an ask's come, or a film's beginning.
+fn picture_come(mut s: views.Model, move f: client.Fetched) {
+    if f.whole { save_film(mut s, f.path, std.mem.take(mut f.data)); return }
+    let url = client.file_url(f.path)
+    let whole = s.areas.inbox.i.film_size(f.path)
+    s.areas.inbox.i.picture_here(f.path)
+    s.kit.pictures.put(url, std.mem.take(mut f.data))
+    if whole > 0 { s.kit.pictures.only_begins(url, whole) }
 }
 
 /// The page made again from what the hosts say and what's been done, and its texts laid.

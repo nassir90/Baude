@@ -545,6 +545,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
 
 /// A link opened in the person's own browser, on the Mac; else beside the chat at `at`.
 pub fn open(mut s: views.Model, at: views.At, url: str) {
+    if s.external_links { s.app.call(.Browser, at.tag("url"), .Url, url); return }
     if s.own_sign_in || s.look.touch { beside(mut s, at, url) } else { s.app.call(.Browser, at.tag("app $url"), .Web, "{\"do\":\"app\",\"url\":${client.quoted(url)}}") }
 }
 

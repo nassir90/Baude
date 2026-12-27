@@ -118,7 +118,12 @@ fn menu_did(mut s: views.Model, at: views.At, what: Pick) {
         .Internal => views.browser.open(mut s, at, if file is .Some(f) { client.file_url(f.path) } else { on.url.clone() })
         .InFiles => if file is .Some(f) { let folder = known(s, f.host, f.path).1; views.files.show_in_files(mut s, at, f.path, folder) }
         .Browser => s.app.call(.Chat, at.tag("url"), .Url, on.url)
-        .OpenPicture => views.files.open_kept(mut s, at, on.picture, false)
+        .OpenPicture => {
+            for item in all_pictures(s, host, chat) {
+                if item.key == on.picture && (item.original || item.picked != "") { views.files.original_file(mut s, at, item, .Open); return }
+            }
+            views.files.open_kept(mut s, at, on.picture, false)
+        }
         .PictureFolder => views.files.open_kept(mut s, at, on.picture, true)
         .CopyPicture => {
             let data = if s.kit.pictures.bytes(on.picture) is .Some(b) { std.enc.base64_str(b.view_of(), .Standard) } else { "" }

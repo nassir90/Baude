@@ -750,13 +750,25 @@ def attach(p):
         phone = p.sh("sha256sum /sdcard/Download/lamp-room.png").split()[0]
         if hashlib.sha256(path.read_bytes()).hexdigest() != phone:
             raise Wrong("host and phone photos differ")
-        if "baude-original" in p.now.all or paths[0] in p.now.all:
+        if "baude-original" in p.now.all or any(path in p.now.all for path in paths):
             raise Wrong("file path visible in chat")
         print("          original", path.name, phone)
         for name in ("lamp.pdf", "oil.txt"):
             file = path.parent / name
             if str(file) not in row or file.read_bytes() != (p.rig.root / name).read_bytes():
                 raise Wrong("missing or changed " + name)
+        p.adb("root")
+        p.adb("wait-for-device")
+        point = _where(p, (90, 140, 200))
+        if not point:
+            raise Wrong("missing picture in chat")
+        p.press(point)
+        p.see("Close")
+        p.shot("phone-original-large.png")
+        p.press("=Open")
+        given = f"/data/data/{p.app}/cache/copied/given.png"
+        _till(lambda: p.sh(f"sha256sum {given} 2>/dev/null").split()[:1] == [phone], "opened a preview", 15)
+        _hers(p)
 
 
 def restart_send(p):

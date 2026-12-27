@@ -51,6 +51,13 @@ pub fn keys(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     v.key(ch("]"), main, msg(at, .Key(.Forward)))
 }
 
+/// Those that work over an open menu or list too, which shuts for them.
+pub fn over_keys(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let main = s.look.main()
+    v.key(ch(","), main, msg(at, .Key(.Settings)))
+    v.key(ch("."), main, msg(at, .Key(.Feedback)))
+}
+
 priv fn ch(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
 
 /// Text in a button of the frame's own, and its line's.
@@ -450,7 +457,7 @@ priv fn over_one(s: views.Model, at: views.At, o: views.Over, room: ui.Size, mut
         if !o.going {
             v.key(.Escape, ui.Mods {}, msg(at, .Key(.Escape)))
             v.key(ch("w"), main, msg(at, .Key(.Shut)))
-            v.key(ch("."), main, msg(at, .Key(.Feedback)))
+            if o.kind is .Popover | .Menu | .Full { over_keys(s, at, mut v) } else { v.key(ch("."), main, msg(at, .Key(.Feedback))) }
             if o.area is .Palette { v.key(ch("k"), main, msg(at, .Key(.Names))) }
         }
         v.rect("beside", ui.Box { h: .Fill })

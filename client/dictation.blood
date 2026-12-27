@@ -21,6 +21,9 @@ const DRAIN: u64 = 90000
 /// How long a message waits for a recogniser that has captioned its last words and gone quiet: it's sent as captioned.
 const CAPTIONED: u64 = 10000
 const CAPTION_STAYS: u64 = 4000
+/// How long the app's own restart waits for the last words: captioned already, or not.
+const ENDS_CAPTIONED: u64 = 2000
+const ENDS_UNHEARD: u64 = 8000
 const LATE: str = "Dictation timed out waiting for the last words"
 
 @derive(Copy, Eq, Show)
@@ -57,8 +60,10 @@ pub enum HeardWord {
 @derive(Eq, Show)
 pub enum EarDo {
     Begin(u64)
-    /// What's said from here on is for that one.
+    /// Another box: what's said from here on is for that one, and the phrase being said ends.
     Route(u64)
+    /// A message sent: the words begun from here on are for that one, and the sound goes on unbroken.
+    Onward(u64)
     Stop
     Mute(bool)
 }
@@ -146,6 +151,8 @@ pub struct Dictation {
     trailing: str = ""
     cut: bool = false
     caption: Option<(u64, str)> = .None
+    /// When speech was last heard, or words of it came.
+    heard: u64 = 0
     released: Option<Tier> = .None
     prefix: str = ""
     rendered: str = ""
@@ -166,6 +173,16 @@ pub fn Dictation.recording(d: Dictation) -> bool { d.begun }
 pub fn Dictation.listening(d: Dictation) -> bool { d.begun && d.open }
 /// Stopped, its last words still to come: the box is the person's again.
 pub fn Dictation.finishing(d: Dictation) -> bool { d.begun && !d.open }
+/// Listening with nobody speaking for so long: every word heard is in the box, and no send's asked for or due.
+pub fn Dictation.idle(d: Dictation, now: u64, pause: u64) -> bool {
+    d.listening() && d.words.len() == 0 && d.phrases == 0 && !d.preview.unsent() && !d.asked && d.pressed is .None && d.due is .None && since(now, std.num.max<u64>(d.heard, d.started)) >= pause
+}
+/// Stopped `ago` as the app's to start again: nothing's to come, or it's been waited for long enough. Captioned, a slow recogniser is given less.
+pub fn Dictation.ended(d: Dictation, ago: u64) -> bool {
+    if !d.begun || !d.received { return true }
+    if d.cut && d.phrases == 0 && d.words.len() == 0 && !d.preview.unsent() { return true }
+    ago >= if d.phrases <= 1 && d.preview.unsent() { ENDS_CAPTIONED } else { ENDS_UNHEARD }
+}
 pub fn Dictation.receiving(d: Dictation) -> bool { d.open && d.received }
 pub fn Dictation.rendered(d: Dictation) -> str { d.rendered.clone() }
 /// The box has it as this: what an editor made of it isn't something typed.
@@ -250,8 +267,8 @@ fn Dictation.poll(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<Spa
     }
     for w in move std.mem.replace(mut d.words, []) {
         match move w {
-            .Onset => { d.phrases += 1; d.due = .None }
-            .Partial(s) => { d.due = .None; d.caption = .Some((now, s.clone())); d.preview.partial(s) }
+            .Onset => { d.phrases += 1; d.due = .None; d.heard = now }
+            .Partial(s) => { d.due = .None; d.heard = now; d.caption = .Some((now, s.clone())); d.preview.partial(s) }
             .Said(s) => d.said(s, now)
             .Cut => d.cut = true
             .Failed(why) => return .Some(.Failed(why))
@@ -274,6 +291,7 @@ fn Dictation.poll(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<Spa
 
 fn Dictation.said(mut d: Dictation, s: str, now: u64) {
     if d.phrases > 0 { d.phrases -= 1 }
+    d.heard = now
     d.preview = Caption {}
     d.caption = .Some((now, s.clone()))
     let text = d.compose(s.trim())
@@ -298,7 +316,7 @@ fn Dictation.held(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<Spa
             .Tap => .Some(.Draft(""))
             .Call => .Some(.Call)
             .Configure => .Some(.Configure)
-            .Dictate => { d.begun = true; d.open = true; out.push(.Begin(d.to)); .None }
+            .Dictate => { d.begun = true; d.open = true; out.push(.Begin(d.to)); if d.muted { out.push(.Mute(true)) }; .None }
         }
     }
     let at = d.level(ms)
@@ -380,15 +398,17 @@ pub struct Ears {
     pub left: Vec<LeftBox> = []
     pub out: Vec<EarDo> = []
     last: u64 = 0
+    /// The recogniser's model is still being read: no phrase can be written yet, and no message is late for it.
+    pub loading: bool = false
 }
 
 /// A message's last words, for its place in the outbox; `over` once they're all in, with why if they aren't.
 pub struct Settled { pub id: str, pub text: str, pub over: bool, pub why: str = "" }
 
 /// Space went down in a box holding `text`, or (`clicked`) its microphone was pressed.
-pub fn Ears.press(mut e: Ears, text: str, now: u64, hands_free: bool = false, input_only: bool = false, clicked: bool = false) {
+pub fn Ears.press(mut e: Ears, text: str, now: u64, hands_free: bool = false, input_only: bool = false, clicked: bool = false, muted: bool = false) {
     e.last += 1
-    e.on = [Dictation { to: e.last, input_only, hands_free, started: now, prefix: text.clone(), rendered: text.clone(), released: if clicked { .Some(.Dictate) } else { .None } }]
+    e.on = [Dictation { to: e.last, input_only, hands_free, muted, started: now, prefix: text.clone(), rendered: text.clone(), released: if clicked { .Some(.Dictate) } else { .None } }]
 }
 
 /// Space went down anew with the last one never heard to come up: that's dropped, and does nothing.
@@ -415,16 +435,19 @@ pub fn Ears.key_up(mut e: Ears, now: u64) -> bool {
     true
 }
 
-/// What's said from now on goes in another box, holding `text`. The one before, its last words still to come.
-pub fn Ears.retarget(mut e: Ears, text: str, now: u64) -> Option<Dictation> {
+/// What's said from now on goes in another box, holding `text`. The one before, its last words still to come. `onward`: it's the same box, emptied
+/// by a send.
+pub fn Ears.retarget(mut e: Ears, text: str, now: u64, onward: bool = false) -> Option<Dictation> {
     let .Some(old) = e.on.try_pop() else { return .None }
     if !old.listening() { e.on.push(move old); return .None }
     e.last += 1
     let next = Dictation {
         to: e.last, hands_free: old.hands_free, started: old.started, prefix: text.clone(), rendered: text.clone(), released: .Some(.Dictate)
         begun: true, open: true, received: old.received, muted: old.muted
+        // (what was just said stays on the card its usual while: gone at once, its ↵ would move from under a click)
+        caption: if onward { old.caption.clone() } else { .None }
     }
-    e.out.push(.Route(next.to))
+    e.out.push(if onward { .Onward(next.to) } else { .Route(next.to) })
     old.open = false
     old.asked = false
     old.drain = .Some(now)
@@ -437,7 +460,7 @@ pub fn Ears.retarget(mut e: Ears, text: str, now: u64) -> Option<Dictation> {
 pub fn Ears.leave(mut e: Ears, id: str, current: str, now: u64, end: bool = false) -> Option<str> {
     if e.on.len() == 0 || !e.on[0].begun { return .None }
     e.on[0].edits(current)
-    let words: Option<Dictation> = if end { .None } else { e.retarget("", now) }
+    let words: Option<Dictation> = if end { .None } else { e.retarget("", now, true) }
     if words is .None {
         for d in mut e.on { d.release(now, mut e.out) }
         words = e.on.try_pop()
@@ -472,6 +495,9 @@ pub fn Ears.heard(mut e: Ears, to: u64, move w: HeardWord) {
     if e.left.find_index(|l| l.words.to == to) is .Some(i) { e.left[i].words.words.push(move w) }
 }
 
+/// That one's the box spoken into (0: whichever is).
+pub fn Ears.is_on(e: Ears, to: u64) -> bool { e.on.len() > 0 && (to == 0 || e.on[0].to == to) }
+
 /// The recogniser's gone, and nothing more comes from it.
 pub fn Ears.gone(mut e: Ears, why: str) {
     for d in mut e.on { if d.begun { d.words.push(.Failed(why.clone())) } }
@@ -490,6 +516,7 @@ pub fn Ears.receives(mut e: Ears, on: bool) -> bool {
 pub fn Ears.settle(mut e: Ears, now: u64) -> Vec<Settled> {
     let out: Vec<Settled> = []
     for l in move std.mem.replace(mut e.leaving, []) {
+        if e.loading { l.since = now }
         let before = l.heard()
         if l.look(now) is .Some((text, why)) { out.push(Settled { id: l.id.clone(), text, over: true, why }); continue }
         let text = l.heard()

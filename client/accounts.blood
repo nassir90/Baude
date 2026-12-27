@@ -457,7 +457,11 @@ pub struct AccountForm {
     pub card: Option<SignInCard> = .None
     n: u64 = 0
     cb: i64 = 0
+    /// What the browser asked of its way back here (Do.Relay), passed on and not answered yet.
+    owed: Vec<Owed> = []
 }
+
+priv struct Owed { cb: i64, id: str }
 
 pub fn AccountForm.heading(f: AccountForm) -> str {
     let name = if f.account is .Some(a) { a.name.clone() } else { "" }
@@ -704,6 +708,9 @@ pub struct AccountsState {
     moved: Map<Item, str> = Map.new<Item, str>()
     logins: Vec<ChatSignIn> = []
     n: u64 = 0
+    /// The port listened at for a sign-in's way back, 0 for none.
+    relay: u64 = 0
+    pages_back: Vec<str> = []
 }
 
 fn AccountsState.at(mut s: AccountsState, hosts: Vec<Host>, key: str) -> u64 {
@@ -955,7 +962,8 @@ fn AccountsState.start_sign_in(mut s: AccountsState, hosts: Vec<Host>, device: b
 pub fn AccountsState.cancel_sign_in(mut s: AccountsState) -> Did {
     let did = Did.none()
     let .Some(f) = std.mem.take(mut s.form) else { return did }
-    if f.card is .Some(c) { if c.going { did.close.push("signin:${f.n}") } }
+    if f.card is .Some(c) { if c.going || f.owed.len() > 0 { did.close.push("signin:${f.n}") } }
+    f.owed.clear()
     f.card = .None
     s.form = .Some(move f)
     did
@@ -980,6 +988,68 @@ pub fn AccountsState.go_on(mut s: AccountsState) -> Did {
     }
     s.form = .Some(move f)
     did
+}
+
+pub fn AccountsState.responses(mut s: AccountsState) -> Vec<str> { std.mem.take(mut s.pages_back) }
+
+priv fn browser_state(url: str) -> str {
+    let parts = url.split("?")
+    if parts.len() != 2 { return "" }
+    let state = ""
+    for field in parts[1].split("&") {
+        if field.starts_with("state=") {
+            if state != "" || field.len == 6 { return "" }
+            state = field[6..field.len].clone()
+        }
+    }
+    state
+}
+
+/// What Do.Relay is to be asked, if the port to listen at isn't the one it was: a sign-in's on another machine, while it waits for the browser.
+pub fn AccountsState.listen(mut s: AccountsState) -> Option<str> {
+    let port = 0u64
+    if s.form is .Some(f) { if f.card is .Some(c) { if c.going && c.address_box && browser_state(c.url) != "" { port = c.port } } }
+    if port == s.relay { return .None }
+    s.relay = port
+    .Some("{\"port\":\"${port}\"}") // (untyped: desktop relay event, local to the shell)
+}
+
+/// The port's another program's here: the address is pasted instead.
+pub fn AccountsState.port_taken(mut s: AccountsState) {
+    let .Some(f) = std.mem.take(mut s.form) else { return }
+    if std.mem.take(mut f.card) is .Some(c) {
+        if c.address_box && !c.checking { c.note = words.subscriptions.relay_busy() }
+        f.card = .Some(move c)
+    }
+    s.form = .Some(move f)
+}
+
+/// The browser came back to the port: passed on to the sign-in, on its own connection.
+pub fn AccountsState.came_back(mut s: AccountsState, port: u64, id: str, path: str) -> Did {
+    let did = Did.none()
+    let going = false
+    if s.form is .Some(f) { if f.card is .Some(c) { going = c.going && c.address_box && c.port == port && port != 0 && path.starts_with("/auth/callback?") && browser_state(path) != "" && browser_state(path) == browser_state(c.url) && f.owed.len() < 32 } }
+    if !going { s.pages_back.push(no_page(id, 502, words.host_status.connection_dropped())); return did }
+    let .Some(f) = std.mem.take(mut s.form) else { return did }
+    f.cb += 1
+    f.owed.push(Owed { cb: f.cb, id: id.clone() })
+    let tag = "signin:${f.n}"
+    let r = wire.Accounts { what: .Callback, url: .Some("http://localhost:${port}${path}"), cb: .Some(f.cb) }
+    did.ask.push(Request { host: f.host.clone(), tag: tag.clone(), body: r.write(), more_of: move tag })
+    s.form = .Some(move f)
+    did
+}
+
+priv fn no_page(id: str, status: i64, why: str) -> str { page_json(id, status, "text/plain; charset=utf-8", why, "") }
+
+priv fn page_back(id: str, a: wire.AccountsReply) -> str {
+    if a.error != "" { return no_page(id, 502, a.error) }
+    if a.page.status == 0 && a.page.body == "" { return no_page(id, 502, words.host_status.no_answer()) }
+    page_json(id, a.page.status, a.page.r#type, a.page.body, a.page.location)
+}
+
+priv fn page_json(id: str, status: i64, kind: str, body: str, location: str) -> str {
+    "{\"id\":${quoted(id)},\"status\":${status},\"type\":${quoted(kind)},\"body\":${quoted(body)},\"location\":${quoted(location)}}" // (untyped: desktop relay event, local to the shell)
 }
 
 /// A host's answer to one of these requests.
@@ -1026,17 +1096,26 @@ fn AccountsState.signing(mut s: AccountsState, hosts: Vec<Host>, i: u64, n: str,
     if "${f.n}" != n { s.form = .Some(move f); return did }
     let .Some(c) = std.mem.take(mut f.card) else { s.form = .Some(move f); return did }
     let shut = false
-    if refusal(r) is .Some(why) { c.failed(if r.op == "lost" { words.host_status.connection_dropped() } else { why.clone() }) }
-    else {
+    if refusal(r) is .Some(why) {
+        for o in f.owed { s.pages_back.push(no_page(o.id, 502, if r.op == "lost" { words.host_status.connection_dropped() } else { why.clone() })) }
+        f.owed.clear()
+        if c.going || r.op != "lost" { c.failed(if r.op == "lost" { words.host_status.connection_dropped() } else { why.clone() }) }
+    } else {
         let at = std.json.Cursor.new(r.body)
         let a = wire.AccountsReply.read(at)
         let page = ""
-        if a.what == "callback" { c.passed(a) }
+        if a.what == "callback" {
+            if f.owed.find_index(|o| o.cb == a.cb) is .Some(k) {
+                if f.owed.try_remove(k) is .Some(o) { s.pages_back.push(page_back(o.id, a)) }
+                if !c.going && f.owed.len() == 0 { did.close.push(r.tag.clone()) }
+            } else { c.passed(a) }
+        }
         else if a.line != "" && node_at(at, "accounts") is .None { page = c.heard(a.line) }
         else if node_at(at, "login") is .Some(_) && node_at(at, "accounts") is .None { page = c.follow(a.login) }
         else {
             c.going = false
-            did.close.push(r.tag.clone())
+            // (the browser's last page may come after the end)
+            if f.owed.len() == 0 { did.close.push(r.tag.clone()) }
             s.hosts[i].took(r)
             if a.error != "" { c.failed(a.error.clone()) }
             else if c.provider != "codex" { shut = true }
@@ -1062,7 +1141,12 @@ struct ChatSignIn {
     last: str = ""
     /// It signs in to a subscription of its own, not the program's sign-in.
     account: bool = false
+    /// What the chat was on as it began (`subscription_of`): let go of once it's on another.
+    on: str = ""
 }
+
+/// The subscription a chat's on, as its host lists it: its program, and the account's id.
+fn subscription_of(c: wire.Session) -> str { "${program_of(c.model)} ${if c.account is .Some(a) { a.id.clone() } else { "" }}" }
 
 /// The card at a chat's end.
 pub struct ChatLoginCard {
@@ -1078,7 +1162,7 @@ pub struct ChatLoginCard {
 /// The card as it is now: this window's own sign-in, else what the chat's host says of it (`login`, from its attach's
 /// answer and `login_state`), the same in every app. .None: nothing to say.
 pub fn AccountsState.login_card(s: AccountsState, hosts: Vec<Host>, chat: Item, c: wire.Session, login: Option<wire.ChatLogin>) -> Option<ChatLoginCard> {
-    if s.logins.find_index(|x| x.chat == chat) is .Some(i) {
+    if s.logins.find_index(|x| x.chat == chat && x.on == subscription_of(c)) is .Some(i) {
         return .Some(ChatLoginCard { card: s.logins[i].card.clone(), send_again: s.logins[i].card.done && s.logins[i].retry })
     }
     let .Some(l) = login else { return .None }
@@ -1104,7 +1188,9 @@ pub fn AccountsState.login_card(s: AccountsState, hosts: Vec<Host>, chat: Item, 
             out.card.dim = true
         }
         .SignedIn => {
-            out.card.title = words.sign_in.signed_in()
+            // (a token isn't tried till the next message: it's said to be replaced, no more)
+            let token = if c.account is .Some(a) { a.kind is .Token } else { false }
+            out.card.title = if token { words.subscriptions.token_saved() } else { words.sign_in.signed_in() }
             out.card.before = if l.who != "" { words.sign_in.as_who(l.who) } else { "" }
             out.card.done = true
             out.send_again = true
@@ -1135,7 +1221,7 @@ pub fn AccountsState.login_start(mut s: AccountsState, hosts: Vec<Host>, chat: I
     if chat.host == "" || chat.id == "" { return Did.told(words.chat_notes.login_needs_chat()) }
     let did = s.login_cancel(chat)
     s.n += 1
-    let x = ChatSignIn { chat: chat.clone(), n: s.n, card: SignInCard.starting("claude", chat.host == HERE, false), retry: needed }
+    let x = ChatSignIn { chat: chat.clone(), n: s.n, on: subscription_of(c), card: SignInCard.starting("claude", chat.host == HERE, false), retry: needed }
     let body = wire.Login { args: args.clone(), session: .Some(chat.id.clone()) }.write()
     if c.account is .Some(a) {
         if a.kind is .Folder && a.provider is .Claude && args.len() == 0 {
@@ -1159,6 +1245,17 @@ pub fn AccountsState.login_cancel(mut s: AccountsState, chat: Item) -> Did {
 
 /// Whether this window signs in for that chat, or did.
 pub fn AccountsState.login_own(s: AccountsState, chat: Item) -> bool { s.logins.any(|x| x.chat == chat) }
+
+/// The chats this window signs in for that have moved to another subscription since: stopped if it goes on, and gone.
+pub fn AccountsState.logins_moved(mut s: AccountsState, hosts: Vec<Host>) -> Did {
+    let gone: Vec<Item> = []
+    for x in s.logins {
+        for h in hosts { if h.key == x.chat.host { for c in h.sessions { if c.id == x.chat.id && subscription_of(c) != x.on { gone.push(x.chat.clone()) } } } }
+    }
+    let did = Did.none()
+    for x in gone { did.add(s.login_cancel(x)) }
+    did
+}
 
 /// Another chat opened: a sign-in that's over is let go of; one going on goes on.
 pub fn AccountsState.login_left(mut s: AccountsState, open: Item) { s.logins.retain(|x| x.chat == open || x.card.going) }

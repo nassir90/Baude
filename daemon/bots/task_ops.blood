@@ -258,7 +258,7 @@ fn next_show(mut h: daemon.Host) needs { daemon.Here } {
         let a = h.bots.tasks.shows[0].clone()
         if store_at(mut h, a.chat) is .Some(s) {
             let folder = "${h.bots.tasks.stores[s].folder}/runs/${daemon.text_at(a.m.at(), "run")}.pictures"
-            let _ = h.job("tasks", .Bots { work: .RunPictures { folder, m: a.m } })
+            let _ = h.job("tasks", .Bots { work: .RunPictures { folder, m: a.m, by: giver(h, a.who.conn) } })
             return
         }
         h.fail(a.who, words.host_errors.no_run())

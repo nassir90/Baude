@@ -184,15 +184,27 @@ static void kept(uint32_t window, NSString *key, NSDictionary *d) {
 
 void fetch_picture(uint32_t window, NSString *key, NSString *url);
 
+// Decode one attachment at a time. Independent file pieces and the app's own writes need not wait for a batch.
+static dispatch_queue_t previews(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("baude.previews", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
 static void read_file(uint32_t window, NSString *key, NSDictionary *d) {
+    if ([d[@"attach"] boolValue]) {
+        dispatch_async(previews(), ^{ @autoreleasepool {
+            NSString *path = full(d[@"path"] ?: @"");
+            if (![NSFileManager.defaultManager isReadableFileAtPath:path]) return refuse(window, key, @"it can't be read");
+            answer(window, key, file_ready(path));
+        } });
+        return;
+    }
     AWAY({
         if ([d[@"url"] isKindOfClass:NSString.class]) return fetch_picture(window, key, d[@"url"]);
         NSString *path = full(d[@"path"] ?: @"");
         NSError *e = nil;
-        if ([d[@"attach"] boolValue]) {
-            if (![NSFileManager.defaultManager isReadableFileAtPath:path]) return refuse(window, key, @"it can't be read");
-            return answer(window, key, file_ready(path));
-        }
         if ([d[@"look"] boolValue]) {
             NSMutableDictionary *about = [about_file(path) mutableCopy];
             about[@"there"] = [NSFileManager.defaultManager fileExistsAtPath:path] ? @YES : @NO;
@@ -686,6 +698,7 @@ void native_ask(uint32_t asked, uint32_t what, const uint8_t *k, size_t kn, cons
                 case DO_FOLDERS: return follow_folders(window, key, d);
                 case DO_SPEECH: return speak(window, key, d);
                 case DO_UPDATE: return update(window, key, d);
+                case DO_RELAY: return relay(window, key, d);
                 default: return refuse(window, key, @"this shell can't do that");
             }
         };

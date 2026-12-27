@@ -99,6 +99,7 @@ pub struct Model {
     pub name: str = ""
     pub password: str = ""
     /// The page signs in by itself (the web's own form, for its password managers).
+    pub external_links: bool = false
     pub own_sign_in: bool = false
     /// Shared from another app, till a chat's opened for it (share.blood).
     pub shared: Option<Shared> = .None
@@ -162,6 +163,7 @@ fn Model.listed(s: Model) -> Page { if s.record { Page.of(.Record, "list") } els
 /// What's still to be written down, as the app's about to end: carry out what it asks for once more.
 pub fn Model.ending(mut s: Model) {
     views.record.save(mut s, true)
+    views.voice.ending(mut s)
     views.composer.ending(mut s)
     views.inbox.ending(mut s)
     views.memory.ending(mut s)

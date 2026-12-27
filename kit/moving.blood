@@ -46,6 +46,9 @@ fn Pictures.sought(mut p: Pictures, said: str, window: u64) {
     p.begin.push(Begun { slot, window, key: move key, w: std.num.max<f32>(std.f32.round(w * p.scale), 2.0).to_u64(), h: std.num.max<f32>(std.f32.round(h * p.scale), 2.0).to_u64(), cut: !whole })
 }
 
+/// Whose picture moves under that number.
+pub fn Pictures.moving_key(p: Pictures, slot: u32) -> str { if p.moving.find_index(|m| m.slot == slot) is .Some(i) { p.moving[i].key.clone() } else { "" } }
+
 /// The number a key's picture moves under in a window, if it does.
 pub fn Pictures.going_as(p: Pictures, window: u64, key: str) -> Option<u32> {
     for m in p.moving { if m.window == window && m.key == key && p.going(m.slot, window) { return .Some(m.slot) } }

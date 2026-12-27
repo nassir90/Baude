@@ -57,7 +57,7 @@ fn corner_w(s: views.Model, at: views.At) -> f32 {
 /// A copy laid out at this width, where the room has just changed: .None while the seat's own is.
 fn laid(s: views.Model, at: views.At, width: f32) -> Option<kit.Edit> {
     // (a call's words are shown where nothing's typed, as quiet as a hint)
-    let said = if s.seats[s.seat(at)].composer.edit.empty() { views.voice.caption(s, at) } else { "" }
+    let said = if s.seats[s.seat(at)].composer.edit.empty() { views.voice.caption_in(s, at, .Chat, width - SIDE * 2.0 - corner_w(s, at)) } else { "" }
     if said == "" && s.seats[s.seat(at)].composer.edit.shape == shape(s.look, width, corner_w(s, at)) { return .None }
     let e = s.seats[s.seat(at)].composer.edit.clone()
     e.shape = shape(s.look, width, corner_w(s, at))

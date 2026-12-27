@@ -6,6 +6,7 @@ import * as pointer from './pointer.js'
 import * as shell from './shell.js'
 import * as place from './place.js'
 import * as sound from './sound.js'
+import * as film from './film.js'
 import { Player } from './scene.js'
 
 const OPENED = 0, CLOSED = 1, LINE = 2, SIGNED_IN = 3, SIGNED_OUT = 4, SIGN_IN = 5, LOOK = 6, ANSWER = 8, REFUSED = 9, SAID = 10
@@ -64,7 +65,7 @@ const DOES = { 0: (h, d) => open(h, d), 1: (h, d) => close(h, d), 2: (h, d) => s
   7: (tag, text) => copy(tag, text),
   8: tag => paste(tag),
   9: async (tag, d) => answer(tag, await shell.pick(JSON.parse(d))),
-  20: async (tag, d) => answer(tag, await sound.play(JSON.parse(d))),
+  20: async (tag, d) => { const it = JSON.parse(d); answer(tag, await (it.film === undefined ? sound : film).play(it)) },
   22: (tag, d) => web(tag, JSON.parse(d)),
   10: (tag, d) => save(tag, d),
   11: async (tag, d) => answer(tag, await shell.read(JSON.parse(d), ready)),
@@ -82,6 +83,7 @@ const DOES = { 0: (h, d) => open(h, d), 1: (h, d) => close(h, d), 2: (h, d) => s
   33: tag => { tell(REFUSED, tag, "the web app isn't a phone") },
   32: tag => { tell(REFUSED, tag, "the web app isn't a phone") },
   // (Folders: a page has none of its own)
+  35: tag => answer(tag, {}),
   34: tag => { tell(REFUSED, tag, "the web app has no folders to follow") },
 }
 
@@ -200,7 +202,8 @@ async function paste(tag) {
     const got = ime.pasted() ?? await clipboard(), picture = got.files.find(f => f.type.startsWith('image/'))
     // (one picture by itself is what a screenshot or a browser's Copy Image gives; anything else is files somebody copied)
     const alone = picture && got.files.length === 1
-    answer(tag, { text: got.text, html: got.html, files: alone ? [] : got.files.map(shell.take), ...(alone ? { ...await ready(picture), original_path: shell.take(picture).path, size: picture.size } : {}) })
+    const preview = alone ? await ready(picture).catch(() => null) : null
+    answer(tag, { text: got.text, html: got.html, files: preview ? [] : got.files.map(shell.take), ...(preview ? { ...preview, original_path: shell.take(picture).path, size: picture.size } : {}) })
   } catch (err) { tell(REFUSED, tag, err.message) }
 }
 
@@ -218,7 +221,14 @@ async function clipboard() {
 }
 
 // A picture as Claude takes it (client/shell.blood's Read, `attach`): at most 1568 across, and one of 144 to show.
-async function ready(file) {
+let previews = Promise.resolve()
+function ready(file) {
+  const next = previews.then(() => preview(file))
+  previews = next.then(() => {}, () => {})
+  return next
+}
+
+async function preview(file) {
   const all = await createImageBitmap(file)
   const drawn = (most, type) => {
     const by = Math.min(1, most / Math.max(all.width, all.height)), c = document.createElement('canvas')
@@ -709,6 +719,7 @@ globalThis.bloodOpened = (opened, step) => {
   pointer.open(opened, step, place.go)
   shell.open(says)
   sound.open(says)
+  film.open(says, (n, image) => { if (image) pictures.set(FRAMES + n, { cut: false, image }); else pictures.delete(FRAMES + n); redraw() })
   keys(step)
   presses(step)
   const dark = matchMedia('(prefers-color-scheme: dark)')

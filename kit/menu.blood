@@ -104,6 +104,16 @@ pub fn Menu.take<Msg>(move m: Menu<Msg>, path: [u64], query: str, also: bool) ->
     match move it { .Some(i) => if also && i.also is .Some(_) { move i.also } else { move i.msg }, .None => .None }
 }
 
+/// Says what the item after the picked one does, or the one before: past an end nothing's said.
+fn Menu.step<Msg>(move m: Menu<Msg>, by: i64, mut cmds: ui.Cmds<Msg>) {
+    let ids = m.rows([], "")
+    let can = [i for i in 0..ids.len() if !m.items[ids[i]].line && !m.items[ids[i]].head && !m.items[ids[i]].disabled && m.items[ids[i]].msg is .Some(_)]
+    let to = match can.find_index(|i| m.items[ids[i]].checked == .Some(true)) { .Some(n) => n.to_i64() + by, .None => 0 }
+    if to < 0 || to >= can.len().to_i64() { return }
+    let path: Vec<u64> = [can[to.to_u64()]]
+    if (move m).take(path.view_of(), "", false) is .Some(x) { cmds.send(move x) }
+}
+
 /// Which item is at a path.
 fn Menu.at<Msg>(m: Menu<Msg>, path: [u64], query: str) -> Option<u64> {
     if path.len() == 0 { return .None }
@@ -632,7 +642,7 @@ fn State.menu_key<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: 
         .Enter | .Space => if lit is .Some(s) && s.live {
             if s.sub && !s.split { k.go_in(l, m, levels, d) } else {
                 let path = k.open[0].path.view_of()[0..d + 1].to_vec()
-                return k.choose(move path, s, false, mut cmds)
+                return k.choose(move path, s, k.adding, mut cmds)
             }
         }
         _ => {}
@@ -660,6 +670,7 @@ priv fn State.go_out(mut k: State, d: u64, to_first: bool = false) {
 /// Something was done in the search over a list.
 fn State.menu_search<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
     if k.open.len() == 0 || k.open[0].search.len() == 0 { return [] }
+    if k.adding { return k.menu_key(l, m, levels, .Enter, mut cmds) }
     if k.open[0].dropped && k.open[0].search[0].text == "" && ev.kind is .Key { key: .Left, .. } { return k.menu_key(l, m, levels, .Left, mut cmds) }
     let did = k.open[0].search[0].apply(l, move ev)
     match move did {
@@ -752,8 +763,8 @@ pub fn accel(l: look.Look, keys: str) -> str {
 
 /// Everything that's over the page: the open menu. Drawn last, at the root, once a window, also with none open: a menu that opens is given
 /// the keys there and then, and what's typed before it's drawn is kept for it.
-/// `menus` puts in what's in the menu it's given the name of; `own` draws a row the app draws itself.
-pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.Insets, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> ()) {
+/// `menus` puts in what's in the menu it's given the name of; `own` draws a row the app draws itself; `keys` are the window's own that work over an open menu too.
+pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.Insets, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> (), keys: |mut ui.View<Msg>| -> ()) {
     bar(l, k, mut v, true)
     if k.open.len() == 0 || k.open[0].window != v.window {
         let none = v.style(ui.Style { overlay: true, blocks_input: false })
@@ -791,6 +802,7 @@ pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.
         for i in 0..placed.len() { if placed[i].w > 0.0 { panel(l, k, mut v, i, placed[i], open, menu, own) } }
         // (over everything, the window's own Escape is asleep: this one's for when the menu hasn't got the keys)
         v.key(.Escape, ui.Mods {}, Msg.hear(.MenuBack))
+        keys(mut v)
     }
     // Only what can be pressed can be given the keys.
     v.on_click(Msg.hear(.KeysTo { id: ui.NO_KEY, window: v.window }))
@@ -814,11 +826,17 @@ pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.
 /// A key or a letter for the menu `what`, "" for the one that's open by the time it's heard.
 fn typed_at<Msg: Hears>(what: str, chords: bool, e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
-        .Key { .. } => if (e.mods.cmd || e.mods.ctrl || e.mods.opt) && !chords { .Pass } else { .Send(Msg.hear(.MenuTyped { what: what.clone(), ev: e.clone() })) }
+        .Key { key, .. } => if (e.mods.cmd || e.mods.ctrl || e.mods.opt) && (!chords || !of_text(key)) { .Pass } else { .Send(Msg.hear(.MenuTyped { what: what.clone(), ev: e.clone() })) }
         .Text { .. } => .Send(Msg.hear(.MenuTyped { what: what.clone(), ev: e.clone() }))
         _ => .Pass
     }
 }
+
+/// A chord a box with words in it has a use for: the rest are the window's (⌘, opens Settings).
+priv fn of_text(key: ui.KeyIn) -> bool { if key is .Char { ch } { ch != 44 && ch != 46 } else { true } }
+
+/// Enter with ⌘, Ctrl or Shift picks beside what's picked, as a press with it does.
+fn adds(e: ui.InputEvent) -> bool { if e.kind is .Key { key, .. } { key == .Enter && (e.mods.cmd || e.mods.ctrl || e.mods.shift) } else { false } }
 
 /// A press beside the menu's panels as they were seen.
 const BESIDE: str = "\u{2063}\u{2063}"
@@ -1038,7 +1056,7 @@ priv fn row<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, m: Menu<Msg
     let on = c.dialog_bg_color
     let shade: f32 = if sort is .Pick { 0.1 } else { 0.08 }
     let lit_bg = if !(sort is .Doing) { look.mix(on, c.window_fg_color, c.window_fg_color.a * shade) } else { look.mix(on, c.raised, c.raised.a) }
-    let ground = if it.on && it.plain { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * (if lit { 0.1 } else { 0.06 }))) } else if it.on { Option.Some(look.mix(on, c.accent_bg_color, 0.18)) } else if !l.touch && sort is .Tight && it.checked == .Some(true) && !lit { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.06)) } else if lit && !(it.split && caret) { Option.Some(lit_bg) } else { Option<ui.Color>.None }
+    let ground = if it.on && it.plain { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * (if lit { 0.1 } else { 0.06 }))) } else if it.on { Option.Some(look.mix(on, c.accent_bg_color, if lit { 0.34 } else { 0.18 })) } else if !l.touch && sort is .Tight && it.checked == .Some(true) && !lit { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.06)) } else if lit && !(it.split && caret) { Option.Some(lit_bg) } else { Option<ui.Color>.None }
     let grey = it.faint || it.disabled && !(sort is .Pick && it.checked == .Some(true))
     let box = v.style(ui.Style { bg: ground, radius: l.control(), opacity: if grey && it.own != "" { kit.faded(l, 0.5) } else { 1.0 } })
     let ink = if it.danger { c.destructive_color } else { look.mix(on, c.window_fg_color, c.window_fg_color.a) }

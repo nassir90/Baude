@@ -37,6 +37,19 @@ pub fn caption(s: views.Model, at: views.At, to: Into = .Chat) -> str {
 /// On a phone, what a call's doing while it can't hear: said in the line under the box, where nothing moves for it.
 pub fn doing(s: views.Model, at: views.At) -> str { if s.look.touch && calls(s, at) && s.areas.voice.call[0].output is .Codex { s.areas.voice.call[0].codex.says() } else { "" } }
 
+/// As much of its end as one line of a finger's box has room for: a box there keeps its place whatever's heard. A pointer's has it all.
+pub fn caption_in(s: views.Model, at: views.At, to: Into, w: f32) -> str {
+    let said = caption(s, at, to)
+    if !s.look.touch || s.look.wide(said, kit.TEXT) <= w { return said }
+    let from: u64 = 0
+    while from < said.len {
+        from += 1
+        while from < said.len && (said.byte(from) & 0xc0) == 0x80 { from += 1 }
+        if from == said.len || (said.byte(from - 1) == 32 && s.look.wide("…${said[from..said.len]}", kit.TEXT) <= w) { break }
+    }
+    "…${said[from..said.len]}"
+}
+
 /// Stop, in that box: what's being read isn't heard any further.
 pub fn stopped(mut s: views.Model, at: views.At, to: Into = .Chat) {
     if !calls(s, at, to) { return }
@@ -377,7 +390,7 @@ fn pick(mut s: views.Model, at: views.At, to: Into, move p: Picked, mut cmds: ui
             keep_choices(mut s)
             return
         }
-        .Dependencies => { cmds.send(.In(at, .Settings(.Open("dependencies")))); return }
+        .Dependencies => { cmds.send(.In(at, .Settings(.Open("dependencies voice")))); return }
         .Account(id) => { ask_voices(mut s, at, to, id); s.touch(.Frame); return }
         .Provider(key) => c.provider = key
         .Output(o) => c.output = o

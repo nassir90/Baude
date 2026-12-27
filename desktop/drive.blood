@@ -16,6 +16,7 @@
 /// Outside: dropfiles NAME <- PATH | PATH, dragfiles the same (held over it), dragaway, clipboard TEXT, shell OP JSON (as if the Mac had said it) (shell choose {"title":"…"}: that item of the menu bar), call WHAT DATA (a client.Do by its name; its answer's printed, as is all the Mac says),
 /// answered TEXT (or it was said since the last `call`).
 /// call looked {"on":false}: another app came to the front, and with true this one did.
+/// shell touch {"on":true}: as on a phone's screen, worked by fingers.
 /// page X,Y,W,H: where web page 1 (`call Web {"do":"open","id":1,…}`) is shown; nothing takes it away.
 /// opened N: that many more windows, as ⌘N makes them.
 /// Seeing: turns (how often the loop has woken so far), first (waits for the first frame), drawn (how many frames there have been), sizes (a window went through while its edge was dragged, those without a frame of their own, how long the frames took), longest (it went without looking at the keys and pointer since the last `longest`), shot PATH (a picture now), frames FOLDER (every frame drawn from now on: 0001.png…, each said with its time; `frames` alone stops), list (every

@@ -175,7 +175,7 @@ static void line(void *arg) {
             // (its models are there: only now is the microphone opened)
             if (g_on && !g_open) { g_open = true; mic_give(RATE, sound, ready, NULL, (void *)(uintptr_t)g_nth); }
         } else {
-            if (!strcmp(what, "failed") && g_on) { if (g_call) hush(); g_on = g_open = g_call = false; mic_end(); }
+            if ((!strcmp(what, "failed") || !strcmp(what, "missing")) && g_on) { if (g_call) hush(); g_on = g_open = g_call = false; mic_end(); }
             tell(0, "speech", s->text);
         }
     }

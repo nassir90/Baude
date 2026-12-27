@@ -920,26 +920,15 @@ def pages_and_films_in_a_reply(p):
     p.until(lambda f: any(u.endswith("/poster.pdf") for u in p.opened()), "it open in its own app", 4)
 
 
-@check("P719-1", "P640-1", ways=(DARK,), own=True, s=90)
-def a_film_plays_large(p):
-    "A film of this Mac's opens in the large view and plays there: its line and time go on, Space and a press on it pause it, a press on the line goes there, and it's quiet again once it's closed"
-    if sys.platform != "darwin":
-        return
+def green_then_red(at):
+    """A film of six seconds, heard too: green for three of them, then red for three, so where it is can be seen."""
     import side as sides
-    from .files import folder
-    at = folder(p, "press-reel")
-    # Green for three seconds, then red for three: where it is can be seen.
     subprocess.run([sides.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x10c030:s=640x360:d=3:r=30", "-f", "lavfi", "-i", "color=c=0xd02010:s=640x360:d=3:r=30",
-                    "-f", "lavfi", "-i", "sine=f=440:d=6", "-filter_complex", "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2", "-pix_fmt", "yuv420p", str(at / "reel.mp4")], check=True)
-    p.mine()
-    p.press(p.box)
-    p.type(f"SHELL echo 'See {at}/reel.mp4.'")
-    p.key("cmd+enter")
-    p.done(15)
-    name = lambda: p.until(lambda f: next((l.rect for l in reversed(f.lines) if l.text.startswith("reel.") and "/" not in l.text), None), "its tile", 6)
-    name()
-    p.rest(1.5)
-    p.press((name().cx, name().y - 40))
+                    "-f", "lavfi", "-i", "sine=f=440:d=6", "-filter_complex", "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2", "-pix_fmt", "yuv420p", str(at)], check=True)
+
+
+def film_goes(p, name):
+    """That film, just opened large under this name: all its bar does, and it shut again."""
     clock = lambda f: next(((l, int(m[1])) for l in f.lines if (m := re.fullmatch(r"0:0(\d) / 0:06", tidy(l.text)))), None)
     has = lambda what: lambda f: next((c.rect for c in f.controls if tidy(str(c.value)) == what), None)
     middle = (p.now.size[0] / 2, p.now.size[1] / 2)
@@ -949,13 +938,13 @@ def a_film_plays_large(p):
     p.until(lambda f: (c := clock(f)) and c[1] >= 1, "its time going on by itself", 6)
     expect(green(p.pixels()(*middle)), f"it isn't drawn: {p.pixels()(*middle)}")
     p.key(" ")
-    p.until(has("Play reel.mp4"), "Play, once Space paused it", 4)
+    p.until(has(f"Play {name}"), "Play, once Space paused it", 4)
     p.rest(0.4)
     was = clock(p.now)[1]
     p.rest(1.6)
     expect(clock(p.now)[1] == was, f"it goes on though it's paused: {was}, {clock(p.now)[1]}")
     # Three quarters along its line: the red half.
-    line, button = clock(p.now)[0].rect, has("Play reel.mp4")(p.now)
+    line, button = clock(p.now)[0].rect, has(f"Play {name}")(p.now)
     from_x, to_x = button.right + 6, line.x - 6
     p.press((from_x + (to_x - from_x) * 0.75, button.cy))
     p.until(lambda f: (c := clock(f)) and c[1] == 4, "the time it was sent to", 4)
@@ -965,11 +954,32 @@ def a_film_plays_large(p):
     p.until(has("Unmute"), "Unmute", 3)
     p.press(middle)
     p.until(has("Pause"), "Pause, once a press on it had it go on", 4)
-    p.until(has("Play reel.mp4"), "Play, once it's at its end", 8)
+    p.until(has(f"Play {name}"), "Play, once it's at its end", 8)
     expect(clock(p.now)[1] == 6, f"at its end it says {clock(p.now)[0].text}")
     p.key("esc")
     p.until(lambda f: clock(f) is None and not has("Unmute")(f), "it closed", 4)
+
+
+@check("P719-1", "P640-1", ways=(DARK,), own=True, s=90)
+def a_film_plays_large(p):
+    "A film of this Mac's opens in the large view and plays there: its line and time go on, Space and a press on it pause it, a press on the line goes there, and it's quiet again once it's closed"
+    if sys.platform != "darwin":
+        return
+    from .files import folder
+    at = folder(p, "press-reel")
+    green_then_red(at / "reel.mp4")
+    p.mine()
+    p.press(p.box)
+    p.type(f"SHELL echo 'See {at}/reel.mp4.'")
+    p.key("cmd+enter")
+    p.done(15)
+    name = lambda: p.until(lambda f: next((l.rect for l in reversed(f.lines) if l.text.startswith("reel.") and "/" not in l.text), None), "its tile", 6)
+    name()
+    p.rest(1.5)
+    p.press((name().cx, name().y - 40))
+    film_goes(p, "reel.mp4")
     p.rest(0.5)
+    green, red = (lambda c: c[1] > 130 and c[0] < 90), (lambda c: c[0] > 150 and c[1] < 90)
     spot = lambda: p.pixels()(name().x + 4, name().y - 60)    # (the system picks which of its pictures stands for it)
     p.until(lambda f: green(spot()) or red(spot()), "its picture back in its tile", 4)
 
@@ -1285,7 +1295,7 @@ def picture_of_the_web(p):
     p.shot(f"picture-of-the-web-{p.name}.png")
     seen = len(p.opened())
     p.right((at.cx, at.cy))
-    p.press(p.need("Open in browser"))
+    p.press(p.need("Open in Your Browser"))
     p.until(lambda f: len(p.opened()) > seen, "it in the browser", 4)
     expect(p.opened()[-1] == "https://example.invalid/pictures/lantern.png?big=1", f"opened {p.opened()[-1]}")
     p.press((at.cx, at.cy))

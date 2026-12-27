@@ -59,6 +59,7 @@ pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: 
     s.ask_faces()
     s.tell_front()
     s.kit.down = s.pressed_ms
+    s.kit.walks = s.windows[i].over.len() > 0 && s.windows[i].over[s.windows[i].over.len() - 1].kind is .Dialog
     // (a bar or a tip to show, move or take away: after this frame, where the shell makes ahead)
     if s.kit.hover(mut w, t_ns) { if s.aheads { s.ahead = true } else { moved = true } }
     if views.composer.other_after(mut s, window, mut w, t_ns) { w.invalidate() }

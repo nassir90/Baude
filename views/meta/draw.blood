@@ -14,21 +14,24 @@ const INSET: f32 = look.COMPOSER_INSET
 fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
 
 /// What's in the corner: a held key's chip, Send, the microphone, Stop.
-struct Corner { chip: bool, send: bool, mic: bool, stops: bool }
+struct Corner { chip: bool, send: bool, mic: bool, stops: bool, adds: bool }
 
 fn corner(s: views.Model, at: views.At) -> Corner {
     let on = views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta)
     let chip = views.voice.chip(s, at, .Meta) is .Some(_)
     let bare = s.areas.meta.edit.empty() && !(s.record && views.record.has_quote(s))
     let stops = views.voice.stops(s, at, .Meta) || !on && bare && working(s) && s.app.meta.chat != ""
-    let send = !bare && !views.voice.listens(s, at, .Meta) && !chip
-    Corner { chip, send, stops, mic: on || (!send && !stops && !chip && s.areas.voice.here) }
+    // (as a chat's: a finger sends by the button while it listens, in the +'s place)
+    let touch = s.look.touch
+    let send = !bare && (touch || !views.voice.listens(s, at, .Meta)) && !chip && !(touch && stops && on)
+    let mic = on || (!send && !stops && !chip && s.areas.voice.here)
+    Corner { chip, send, stops, mic, adds: !(touch && mic && (send || stops)) }
 }
 
 fn corner_w(s: views.Model, at: views.At) -> f32 {
     let c = corner(s, at)
     let n: f32 = (if c.chip { 1.0 } else { 0.0 }) + (if c.send { 1.0 } else { 0.0 }) + (if c.mic { 1.0 } else { 0.0 }) + if c.stops { 1.0 } else { 0.0 }
-    (std.num.max<f32>(n, 1.0) + 1.0) * (BUTTON + INSET) + INSET + if c.chip { views.voice.CHIP } else { 0.0 }
+    (std.num.max<f32>(n, 1.0) + if c.adds { 1.0 } else { 0.0 }) * (BUTTON + INSET) + INSET + if c.chip { views.voice.CHIP } else { 0.0 }
 }
 
 /// With only one line left, keep it beside the buttons even when the draft scrolls.
@@ -68,7 +71,7 @@ fn laid(s: views.Model, at: views.At, width: f32, limit: f32 = 0.0) -> kit.Edit 
     let corner = corner_w(s, at)
     let room = if beside_buttons(s.look, limit) { std.num.max<f32>(width - corner, 40.0) } else { width }
     let want = shape(s.look, room, corner, limit)
-    let said = if e.empty() { views.voice.caption(s, at, .Meta) } else { "" }
+    let said = if e.empty() { views.voice.caption_in(s, at, .Meta, room - 12.0) } else { "" }
     if said != "" { e.set(said); want.color = .Some(on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
     if said != "" || e.shape != want { e.shape = want; e.fit(s.look) }
     e
@@ -125,18 +128,22 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
                 e.draw(mut v, l, "text", first_line(words.meta.send_tip(words.meta_settings.title(), send_key(l))), |move ev: ui.InputEvent| -> views.Msg { .In(at, .Meta(.Edit(move ev))) })
             }
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
-                v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
-                    v.on_click(.In(at, .Meta(.Attach)))
-                    glyph(l, mut v, .ListAdd, on_view(l, l.c.window_fg_color))
-                }
-                kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
-                v.describe(0u8, words.attachments.attach_tip())
                 let c = corner(s, at)
+                if c.adds {
+                    v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
+                        v.on_click(.In(at, .Meta(.Attach)))
+                        glyph(l, mut v, .ListAdd, on_view(l, l.c.window_fg_color))
+                    }
+                    kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
+                    v.describe(0u8, words.attachments.attach_tip())
+                }
                 let paper = on_view(l, l.c.meta_composer)
                 if views.voice.chip(s, at, .Meta) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
                 if c.send { button(s, at, false, mut v) }
+                let early = s.look.touch && c.mic
+                if c.stops && early { button(s, at, true, mut v) }
                 if c.mic { views.voice.mic(s, at, .Meta, box_id(s, at), paper, true, if views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta) { "Turn microphone off" } else if views.voice.only_dictates(s, at, .Meta) { "Dictate" } else { "Start voice" }, mut v) }
-                if c.stops { button(s, at, true, mut v) }
+                if c.stops && !early { button(s, at, true, mut v) }
             }
         }
     }

@@ -13,7 +13,7 @@ pub enum Msg {
 }
 
 /// What the app keeps once: what hosts said, by host and chat.
-pub struct State { large: Vec<Large> = [], pics: Vec<Pic> = [], papers: Vec<Paper> = [], followed: Vec<str> = [], faces: Vec<Face> = [], lengths: Map<str, Seen> = Map.new<str, Seen>() }
+pub struct State { handing: Vec<Giving> = [], large: Vec<Large> = [], pics: Vec<Pic> = [], papers: Vec<Paper> = [], followed: Vec<str> = [], faces: Vec<Face> = [], lengths: Map<str, Seen> = Map.new<str, Seen>() }
 
 /// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
 pub struct Seat { code: Code = Code {}, tree: Tree = Tree {} }

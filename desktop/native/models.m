@@ -8,6 +8,7 @@
 
 static NSString *const RELEASE = @"https://github.com/k2-fsa/sherpa-onnx/releases/download/";
 static NSString *const VOICES = @"https://huggingface.co/kyutai/tts-voices/resolve/main/";
+static NSString *const PARAKEETS = @"https://huggingface.co/csukuangfj/";
 static NSString *const STREAMING = @"sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8";
 static NSString *const PARAKEET2 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 static NSString *const PARAKEET3 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
@@ -65,8 +66,21 @@ static NSArray<NSDictionary *> *wanted(NSString *kind) {
         return one(file, hash, [NSString stringWithFormat:@"%@%@/%@", RELEASE, of, file]);
     };
     NSDictionary *vad = one(@"silero_vad.onnx", @"9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6", [RELEASE stringByAppendingString:@"asr-models/silero_vad.onnx"]);
-    if ([kind isEqual:@"parakeet-v2"]) return @[ vad, archive(PARAKEET2, @"6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714", @"asr-models") ];
-    if ([kind isEqual:@"parakeet-v3"]) return @[ vad, archive(PARAKEET3, @"a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1", @"asr-models") ];
+    // (Parakeet's four files, each on its own: its archives hold more than is wanted, and take twice the room while they're unpacked)
+    NSArray *(^parakeet)(NSString *, NSString *, NSArray<NSString *> *) = ^(NSString *model, NSString *commit, NSArray<NSString *> *hashes) {
+        NSMutableArray *out = [NSMutableArray arrayWithObject:vad];
+        [@[ @"encoder.int8.onnx", @"decoder.int8.onnx", @"joiner.int8.onnx", @"tokens.txt" ] enumerateObjectsUsingBlock:^(NSString *file, NSUInteger i, BOOL *stop) {
+            (void)stop;
+            [out addObject:one([model stringByAppendingPathComponent:file], hashes[i], [NSString stringWithFormat:@"%@%@/resolve/%@/%@", PARAKEETS, model, commit, file])];
+        }];
+        return out;
+    };
+    if ([kind isEqual:@"parakeet-v2"]) return parakeet(PARAKEET2, @"84b478d541cdbf0c296a7ab5f1e20a6f8f998114", @[
+        @"92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b", @"4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
+        @"77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428", @"ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d" ]);
+    if ([kind isEqual:@"parakeet-v3"]) return parakeet(PARAKEET3, @"47ae16ffe8296c615b38407145d645adf5f9e8c0", @[
+        @"269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8", @"0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+        @"cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98", @"d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" ]);
     if (![kind isEqual:@"cpu"]) return nil;
     NSDictionary *(^voice)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *hash, NSString *at) { return one([name stringByAppendingString:@".wav"], hash, [VOICES stringByAppendingString:at]); };
     return @[
@@ -148,6 +162,7 @@ static NSString *hash_of(NSString *path) {
     bool came = false;
     if (![hash_of(self.to) isEqual:hash]) {
         NSURL *from = [NSURL URLWithString:f[@"url"]];
+        [NSFileManager.defaultManager createDirectoryAtPath:self.to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         if (![from.scheme isEqual:@"https"] && !getenv("BAUDE_VOICE_LIST")) return @"its address isn't a secure one";
         for (int turn = 0; turn < 3; turn++) {
             self.why = nil;
@@ -163,7 +178,12 @@ static NSString *hash_of(NSString *path) {
         if (rename(self.part.fileSystemRepresentation, self.to.fileSystemRepresentation) != 0) return @(strerror(errno));
         came = true;
     }
-    if (![self.name hasSuffix:@".tar.bz2"]) return nil;
+    if (![self.name hasSuffix:@".tar.bz2"]) {
+        // (one of a model's own files, where its archive was got before: what's left of that is only in the way)
+        NSString *model = self.name.stringByDeletingLastPathComponent;
+        if (model.length) for (NSString *end in @[ @".tar.bz2", @".tar.bz2.part" ]) [NSFileManager.defaultManager removeItemAtPath:[[folder() stringByAppendingPathComponent:model] stringByAppendingString:end] error:nil];
+        return nil;
+    }
     // (as models.sh marks what's unpacked: neither does it over)
     NSString *ready = [[self.to substringToIndex:self.to.length - 8] stringByAppendingPathComponent:@".ready"];
     if (!came && access(ready.fileSystemRepresentation, F_OK) == 0) return nil;

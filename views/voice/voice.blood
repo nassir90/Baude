@@ -10,6 +10,8 @@ pub enum Msg {
     Talk
     /// It's time to look at the card.
     Card
+    /// Whether a restart's dictation can go on yet.
+    Resume
     /// A box's microphone went down; came up, on it or elsewhere; and was held. Its picker, by a key.
     Down(Mic)
     Up(Mic, bool)
@@ -91,6 +93,11 @@ pub struct State {
     voices_req: u64 = 0
     /// Replies to asks and what's said to Meta, waiting for their last words.
     replies: Vec<Late> = []
+    /// What was chosen has been read.
+    knows: bool = false
+    /// The app's to start again, and what's to go on then (views/voice/again.blood).
+    going: Option<Going> = .None
+    resumes: Option<Resumes> = .None
 }
 
 /// What waits for its last words: from an ask's own box, `chat` being that ask; from a chat's that's replying to one; or Meta's.
@@ -106,6 +113,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Look => look(mut s)
         .Talk => talk(mut s)
         .Card => float(mut s)
+        .Resume => resume(mut s)
         .Down(m) => {
             s.areas.voice.presses += 1
             s.areas.voice.held = false
@@ -252,7 +260,7 @@ fn hold(mut s: views.Model, at: views.At, to: Into, hands_free: bool) {
     s.later(at, client.HOLD_DICTATE, .Voice(.Look), LOOK)
 }
 
-fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: bool) {
+fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: bool, muted: bool = false) {
     let text = text_in(s, at, to)
     let (host, chat) = if to is .Chat { views.composer.whose(s, at) } else { ("", "") }
     let now = s.now()
@@ -261,7 +269,7 @@ fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: 
     s.areas.voice.host = host
     s.areas.voice.chat = chat
     s.areas.voice.run += 1
-    s.areas.voice.ears.press(text, now, hands_free, only_heard(to), clicked)
+    s.areas.voice.ears.press(text, now, hands_free, only_heard(to), clicked, muted)
 }
 
 /// Its button, or Escape: the microphone's off and the words stay.
@@ -319,6 +327,7 @@ fn look(mut s: views.Model) {
     if next == 0 { s.not_later(LOOK) } else { let at = resting(s); s.later(at, next - std.num.min<u64>(now, next), .Voice(.Look), LOOK) }
     float(mut s)
     seen(mut s)
+    goes(mut s, now)
 }
 
 /// What the ears want of the shell.
@@ -327,6 +336,7 @@ fn ask(mut s: views.Model) {
         let data = match x {
             .Begin(to) => "{\"do\":\"dictate\",\"to\":${to},\"input\":\"${input_of(s).key()}\"${mic_notice(s, false)}}"
             .Route(to) => "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}"
+            .Onward(to) => if s.look.mac { "{\"do\":\"onward\",\"to\":${to}}" } else { "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}" }  // (untyped: shell speech commands)
             .Stop => "{\"do\":\"stop\"}"
             .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
         }
@@ -433,7 +443,7 @@ fn settled(mut s: views.Model, x: client.Settled) {
 // ---- what comes from the shell
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
-    if r.tag == "kept" { if r.error == "" { s.areas.voice.choices = client.voice_choices(client.text_at(std.json.Cursor.new(r.body), "text")) }; return }
+    if r.tag == "kept" { s.areas.voice.knows = true; if r.error == "" { s.areas.voice.choices = client.voice_choices(client.ShellFile.read(r.body)) }; return }
     if r.tag == "call" { if r.error != "" { call_heard(mut s, 0, .Failed(r.error.clone())) }; return }
     if r.tag == CODEX { codex_came(mut s, r); return }
     if r.tag == "voices" || r.tag == "voice" { voices_came(mut s, r); return }
@@ -456,7 +466,9 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let c = std.json.Cursor.new(h.body)
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
     let (what, to, text) = (client.text_at(c, "what"), client.size_at(c, "to"), client.text_at(c, "text"))
-    if what == "checked" { s.areas.voice.missing = text; s.touch(.Frame); return }
+    if what == "checked" { s.areas.voice.missing = if text == "" { "" } else if text.contains(" / ") || text == DETECTOR { words.speech.model_missing(text) } else { text }; s.touch(.Frame); return }
+    if what == "missing" { lacks(mut s, text, client.flag_at(c, "picked")); return }  // (untyped: the helper's lines, desktop/speech, one field wanted of each)
+    if what == "loading" { s.areas.voice.ears.loading = client.flag_at(c, "on"); return }  // (untyped: the helper's lines, desktop/speech, one field wanted of each)
     if what == "opus" { codex_hears(mut s, text); return }
     if s.areas.voice.call.len() > 0 {
         if what == "receiving" { s.areas.voice.call[0].receiving = client.flag_at(c, "on"); s.touch(.Composer); return }
@@ -465,6 +477,8 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     }
     if what == "receiving" { if s.areas.voice.ears.receives(client.flag_at(c, "on")) { seen(mut s) }; return }
     if what == "gone" { s.areas.voice.ears.gone(text); look(mut s); return }
+    // (nobody hears any more, whoever's words were still to come)
+    if what == "failed" && s.areas.voice.call.len() == 0 && s.areas.voice.ears.is_on(to) { s.areas.voice.ears.loading = false; s.areas.voice.ears.gone(text); look(mut s); return }
     let w: client.HeardWord = if what == "onset" { .Onset } else if what == "partial" { .Partial(text) } else if what == "said" { .Said(text) }
         else if what == "cut" { .Cut } else if what == "done" { .Done } else if what == "failed" { .Failed(text) } else { return }
     if s.areas.voice.call.len() > 0 { if to == 0 || to == s.areas.voice.call[0].to { call_heard(mut s, to, move w); return } }
@@ -518,5 +532,5 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
 pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
 
 /// What this place keeps over a restart, as JSON, and what it was given back.
-pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
-pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }
+pub fn keep(s: views.Model, at: views.At) -> str { if s.areas.voice.resumes is .Some(r) { if r.at == at { return r.text() } }; "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { resumes_there(mut s, at, text) }

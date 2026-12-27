@@ -142,8 +142,8 @@ pub fn menu_button<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key:
 }
 
 /// The menu `what` opens from the node just drawn: a button's on its press, a row's on its right press. `right`: a button's other menu, on
-/// its right press.
-pub fn opens<Msg: Hears>(k: State, mut v: ui.View<Msg>, what: str, by: By, rolls: bool = false, right: str = "") {
+/// its right press. `steps`: an arrow on it picks the value after or before, with nothing opened.
+pub fn opens<Msg: Hears>(k: State, mut v: ui.View<Msg>, what: str, by: By, rolls: bool = false, right: str = "", steps: bool = false) {
     let window = v.window
     v.on_input { move e: ui.InputEvent =>
         let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
@@ -155,7 +155,7 @@ pub fn opens<Msg: Hears>(k: State, mut v: ui.View<Msg>, what: str, by: By, rolls
             }
             .Move => if k.holding() { .Send(Msg.hear(.MenuAt { x, y })) } else { .Pass }
             .Up { .. } => if k.holding() { .Send(Msg.hear(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else { .Pass }
-            .Key { key, .. } => if (key == .Enter || key == .Space || key == .Down) && by is .Button {
+            .Key { key, .. } => if steps && (key == .Down || key == .Up) { .Send(Msg.hear(.MenuStep { what: what.clone(), by: if key == .Down { 1 } else { -1 } })) } else if (key == .Enter || key == .Space || key == .Down) && by is .Button {
                 .Send(Msg.hear(.MenuDown { what: what.clone(), at: e.rect, x: -1.0, y: -1.0, ns: e.time_ns, by: .Key, window }))
             } else { .Pass }
             _ => if rolls { kit.rolls(e, window) } else { .Pass }

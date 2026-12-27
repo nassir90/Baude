@@ -79,7 +79,7 @@ class Hand:
     def box(self):
         """The chat's message box: the lowest box there is right of the list."""
         def at(f):
-            boxes = [c for c in f.controls if c.role == "field" and c.rect.x >= 100 and c.rect.y > f.size[1] * 0.3]
+            boxes = [c for c in f.controls if c.role == "field" and (c.rect.x >= 100 or f.size[0] < 500) and c.rect.y > f.size[1] * 0.3]
             return max(boxes, key=lambda c: c.rect.bottom) if boxes else None
         try:
             return self.until(at, "the message box", 3)

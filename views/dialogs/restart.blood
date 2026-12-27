@@ -73,6 +73,8 @@ fn restart_host(mut s: views.Model, host: str, now: bool) { s.areas.dialogs.held
 
 /// The app alone, started again once this one's gone. The shell says which program it is (desktop/native/core.m, `run`); it's `sh`'s parent, so when it's gone is seen from there.
 pub fn restart_app(mut s: views.Model) {
+    // (what's being said is heard out first: it's asked for again then)
+    if !views.voice.goes_down(mut s) { return }
     let script = "app=$$BAUDE_PROGRAM; [ -x \"$$app\" ] || exit 1; old=$$PPID; case $$app in */Contents/MacOS/*) app=$${app%/Contents/MacOS/*};; esac; (trap '' HUP; while kill -0 $$old; do sleep 0.1; done; if [ -d \"$$app\" ]; then open \"$$app\"; else \"$$app\"; fi) >/dev/null 2>&1 </dev/null &"
     s.app.call(.Dialogs, "restart app", .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${client.quoted(script)}],\"cwd\":\"/\",\"stdin\":\"\"}")
 }
@@ -81,6 +83,7 @@ pub fn restart_app(mut s: views.Model) {
 fn app_restarts(mut s: views.Model, r: client.Reply) {
     let c = std.json.Cursor.new(r.body)
     if r.op != "err" && client.node_at(c, "code") is .Some(_) && client.num_at(c, "code") == 0.0 { s.app.out.push(client.Out { kind: .Quit }); return }
+    views.voice.stays(mut s)
     let why = if r.error != "" { r.error.clone() } else { client.text_at(c, "err").trim().clone() }
     let name = s.called()
     s.app.toasts.push(if why == "" { "Couldn't restart ${name}" } else { "Couldn't restart ${name}: ${why}" })

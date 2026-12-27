@@ -52,6 +52,8 @@ static double now_at(Film *f) {
 #define PIECE (512 * 1024)
 #define NEAR_BY (4LL * PIECE)
 #define AHEAD_S 30.0
+// An ask's film that's read as it plays goes round its first seconds.
+#define ROUND_S 20.0
 #define HELD_MOST 256
 // A look at one, for its picture, reads 24 MB at most.
 #define FACE_PIECES 48
@@ -166,12 +168,12 @@ static void far_piece(NSString *which, NSDictionary *d) {
     } });
 }
 
-// It's at so many seconds of so many: what's soon after that may be read.
-static void far_at(NSString *which, double at, double length) {
+// So many seconds of it may be read, of so many.
+static void far_upto(NSString *which, double to, double length) {
     dispatch_async(pieces(), ^{
         Far *f = g_fars[which];
         if (!f || length <= 0) return;
-        f.upto = (long long)((double)f.size * MIN(1, (at + AHEAD_S) / length));
+        f.upto = (long long)((double)f.size * MIN(1, to / length));
         [f feed];
     });
 }
@@ -193,7 +195,7 @@ static void where(Film *f) {
     if (f.far) {
         d[@"ready"] = @(ready_to(f));
         d[@"waits"] = @(f.on && f.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
-        far_at(f.which, now_at(f), f.length);
+        far_upto(f.which, now_at(f) + AHEAD_S, f.length);
     }
     tell(f.window, @"playing", d);
 }
@@ -377,6 +379,9 @@ static void begin(uint32_t window, NSString *key, NSDictionary *d, NSString *whi
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
         (id)kCVPixelBufferWidthKey: @(MAX(2, lround(w * k))), (id)kCVPixelBufferHeightKey: @(MAX(2, lround(h * k))) }];
     if (d[@"far"]) item.preferredForwardBufferDuration = AHEAD_S / 2;
+    bool round = d[@"far"] && [d[@"loop"] boolValue];
+    if (round && length > ROUND_S) item.forwardPlaybackEndTime = CMTimeMakeWithSeconds(ROUND_S, 600);
+    if (round) far_upto(which, ROUND_S, length);
     [item addOutput:out];
     on_main(^{
         Film *f = started(window, which, d, ^(Film *me) { hand_over(me); });

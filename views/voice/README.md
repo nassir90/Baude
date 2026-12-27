@@ -10,6 +10,7 @@ What `rust/voice` and the Rust app's use of it do, in the order the owner meets 
 | `client/call.blood` | Talking with a chat: when a turn's sent, what of a reply is read aloud, being spoken over, which models were chosen. |
 | `views/voice/` | The keys, the microphone button, the card, the picker; which box is dictated into. |
 | `views/voice/boxes.blood` | Which boxes can be spoken into, and what each says of itself: a box is an `Into`, and offers its events to `typed`; the microphone, the held key's chip and the corner they're in. |
+| `views/voice/again.blood` | The microphone back on after the app starts itself again, what of a dictation an automatic restart waits for, and what's said when a model isn't here. |
 | `views/voice/over_picture.blood` | The microphone over an open picture, the card it opens, and the chats under its name. |
 | `desktop/native/speech.m` | The microphone, the sound that's played, and the helper's process. |
 | `desktop/native/card.m` | The card over other apps: shows what `views/voice/card.blood` says and tells what's pressed on it. |
@@ -41,6 +42,7 @@ In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit
 |---|---|
 | `{do: "dictate", to, input}` | Hear for `to`, a number, with `input` (`streaming`, `parakeet-v3`, `parakeet-v2`, `whisper`, `parakeet-mlx`, `whisper-mlx`). |
 | `{do: "route", to}` | What's said from here on is another's. The phrase being said ends here. |
+| `{do: "onward", to}` | What it was heard for is sent: the words being said go whole with that, and what's said after them is `to`'s. The sound isn't cut. |
 | `{do: "stop"}` | No more sound: finish what was said. |
 | `{do: "call", to, input, voice}` | As `dictate`, and read aloud in `voice` what `say` gives. |
 | `{do: "say", turn, text}` | Read this aloud, unless `turn` is past: one more each time the person speaks, or stops it. |
@@ -55,7 +57,9 @@ In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit
 | `{to, what: "cut"}` | No phrase begins for `to` any more. |
 | `{to, what: "done"}` | All of `to`'s words are given. |
 | `{what: "sound", turn, rate, pcm}` | A piece of what's read aloud. `{what: "spoke", turn}`: all of it's made. Neither reaches the app. |
-| `{what: "checked", text}` | Why the chosen models can't be used, "" when they can. |
+| `{what: "checked", text}` | Which of the chosen models isn't on this computer, by its name in the picker, or why it can't be known; "" when all are. |
+| `{to, what: "missing", text, picked}` | A model that isn't on this computer, by its name, and whether it's one that's picked (Silero VAD isn't). In place of `open`: nothing's been heard. |
+| `{what: "loading", on}` | The model that has the last word is being read: a phrase's words are later than usual, and it's waited for. Captions come meanwhile. |
 | `{to, what: "failed", text}` | Why it stopped, or why it can't begin: no `open` came, and the microphone was never on. |
 
 The app gets the same lines as `speech` news, and three of the shell's own: `{what: "receiving", on}`, the microphone gives sound; `{what: "speaking", on}`, a reply's being heard; `{what: "gone", text}`, the helper ended.

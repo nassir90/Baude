@@ -408,6 +408,7 @@ fn tapped(mut s: views.Model, at: views.At, k: Tap, mut cmds: ui.Cmds<views.Msg>
     // (a browser's window, and its printing)
     if s.emission && k is .Beside { cmds.send(.In(views.At { window: at.window, pane: 1 }, .Browser(.Own(.Print)))); return }
     if s.windows[w].only && (k is .Left | .LeftFind | .Right | .Meta | .Shell | .Alone | .Beside | .New | .Names | .Transcripts | .Settings | .Feedback) { return }
+    if k is .Settings | .Feedback { if s.kit.open_now() != "" { s.kit.shut(mut cmds) }; s.shut_menus(at) }
     match k {
         .Left => s.show_left(at, !s.windows[w].left.shown)
         .LeftFind => { s.show_left(at, true); s.focus(at.window, views.search_id()) }

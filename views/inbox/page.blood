@@ -271,6 +271,7 @@ pub fn chat_pictures(mut s: views.Model, at: views.At, items: Vec<client.Item>) 
 fn fetch_pictures(mut s: views.Model, at: views.At, want: Vec<(client.Item, u64, str)>) -> bool {
     let n = now(s)
     let asked = false
+    s.areas.inbox.i.streams = s.kit.pictures.plays && s.look.mac && !s.look.touch
     for x in want {
         let path = client.kept_picture(x.0.host, x.0.id, x.1, x.2)
         if s.kit.pictures.has(client.file_url(path)) || s.areas.inbox.i.picture_failed(path) { continue }

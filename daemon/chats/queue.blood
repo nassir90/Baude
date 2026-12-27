@@ -15,13 +15,21 @@ priv fn set_queue(mut h: daemon.Host, id: str, turns: Vec<Turn>, upto: Option<st
     let .Some(i) = h.chats.at(id) else { return }
     let was = h.chats.all[i].meta.queue.clone()
     let authors = [w.clone() for w in h.chats.all[i].meta.queue_writers]
+    let m = h.chats.all[i].meta
+    let first: Option<(Option<str>, bool)> = if m.draft && turns.len() > 0 { .Some((m.prompt.clone(), m.bot_child_reused)) } else { .None }
     h.chats.all[i].meta.put_queue(turns, upto, writer)
-    must_save(mut h, id, why, .Some(.Queued { id: id.clone(), queue: was, authors }))
+    must_save(mut h, id, why, .Some(.Queued { id: id.clone(), queue: was, authors, first }))
     tell_queue(mut h, id, 0)
     h.changed()
 }
 
 pub fn Meta.put_queue(mut m: Meta, turns: Vec<Turn>, upto: Option<str>, writer: Writer) {
+    // A first message waiting for its subscription must survive the chat being closed.
+    if m.draft && turns.len() > 0 {
+        m.draft = false
+        if (m.prompt ?? "") == "" { m.prompt = .Some(turns[0].text.clone()) }
+        m.bot_child_reused = true
+    }
     let was = m.queued()
     let authors: Vec<QueueWriter> = []
     for t in turns {
@@ -190,7 +198,7 @@ pub fn send_queue(mut h: daemon.Host, id: str) needs { daemon.Here } {
     }
     h.chats.all[i].meta.put_queue(rest, .None, .Host)
     let from = h.disk.asked
-    must_save(mut h, id, not_on_disk(h), .Some(.Queued { id: id.clone(), queue: was, authors }))
+    must_save(mut h, id, not_on_disk(h), .Some(.Queued { id: id.clone(), queue: was, authors, first: .None }))
     else_undo(mut h, from, .Taken { id: id.clone(), taken, sent: [r.sent.clone() for r in runs] })
     tell_queue(mut h, id, 0)
     h.changed()

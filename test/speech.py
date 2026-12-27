@@ -37,10 +37,12 @@ def main():
     seen = AT / "seen"
     at = int(seen.read_text()) if seen.exists() else 0
     to, sound, words, since, decode, missing, quiet, spoken = 0, 0, "", 0.0, 0.05, "", False, 0.2
+    going = False   # (a phrase goes on past a send: it ends as one, with nothing more said in it too)
 
     def close():
-        nonlocal words
-        if words:
+        nonlocal words, going
+        if words or going:
+            going = False
             time.sleep(decode)
             if not quiet:
                 tell(to=to, what="said", text=words)
@@ -72,7 +74,7 @@ def main():
                     sys.stderr.write(d["die"] + "\n")
                     os._exit(1)
                 if "say" in d and to:
-                    if not words:
+                    if not words and not going:
                         tell(to=to, what="onset")
                     words, since = f"{words} {d['say']}".strip(), time.time()
                     if " " in words:
@@ -87,12 +89,23 @@ def main():
             elif x["do"] in ("dictate", "call"):
                 to = x["to"]
                 if missing:
-                    tell(to=to, what="failed", text=missing)
+                    tell(to=to, what="missing", text=missing, picked=missing != "Silero VAD")
                     to = 0
                 else:
                     tell(to=to, what="open")
                     if x["do"] == "call":
                         tell(what="spoke", turn=0)
+            elif x["do"] == "onward" and to:
+                # (the words begun are the message's, the phrase goes on for the next)
+                tell(to=to, what="cut")
+                if words:
+                    tell(to=x["to"], what="onset")
+                    time.sleep(decode)
+                    if not quiet:
+                        tell(to=to, what="said", text=words)
+                    words, going, since = "", True, time.time()
+                tell(to=to, what="done")
+                to = x["to"]
             elif x["do"] in ("route", "stop") and to:
                 tell(to=to, what="cut")
                 close()
@@ -100,7 +113,7 @@ def main():
                 to = x.get("to", 0)
         else:
             sound += x
-        if words and time.time() - since >= PAUSE:
+        if (words or going) and time.time() - since >= PAUSE:
             close()
 
 

@@ -110,16 +110,16 @@ fn drop(
     let l = s.look
     let side = (if dot is .Some(_) { 18.0 } else { 0.0 }) + (if mark is .Some(_) { 6.0 + kit.icon_size(l, 16.0) } else { 0.0 })
     views.parts.row(l, mut v, key, w, title, about, 0.0, { mut _v => {} }, views.parts.drop_w(l, value) + side, { mut v =>
-        views.parts.drop(s, mut v, "pick", title, value, views.menu(at, .Settings, key), off, 0.0, 260.0, dot, mark)
+        views.parts.drop(s, mut v, "pick", title, value, views.menu(at, .Settings, key), off, 0.0, 260.0, dot, mark, true)
     }, off)
 }
 
 fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, about: str, on: bool, f: client.Flag, off: bool = false) {
     views.parts.row(s.look, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v =>
-        views.parts.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) })
+        views.parts.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) }, off)
     }, off)
     // (all of its row turns it; the switch is what the keys and a reader stop at)
-    if !off { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } } }
+    if !off { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } }; kit.no_stop(mut v) }
 }
 
 /// Meta's rows, each by its name.
@@ -201,7 +201,7 @@ fn font_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let side = std.f32.ceil(s.look.wide(again, kit.TEXT)) + 34.0
     views.parts.row(s.look, mut v, "font", w, words.shared_settings.code_font(), words.shared_settings.code_font_next_start(font, words.mesh_versions.baude()), 0.0, { mut _v => {} }, views.parts.drop_w(s.look, font) + side, { mut v =>
         kit.button(s.look, s.kit, mut v, "again", kit.Button { label: again.clone() }, msg(at, .StartAgain))
-        views.parts.drop(s, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false)
+        views.parts.drop(s, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false, 0.0, 260.0, .None, .None, true)
     })
 }
 

@@ -79,6 +79,8 @@ pub fn carry(mut s: views.Model, at: views.At, move did: client.Did) {
     }
     for text in did.tell { s.toast(at, text) }
     for url in did.open { s.app.call(.Accounts, "url", .Url, url) }
+    for page in s.areas.accounts.known.responses() { s.app.call(.Accounts, "page", .Relay, page) }
+    if s.areas.accounts.known.listen() is .Some(data) { s.app.call(.Accounts, "relay", .Relay, data) }
     s.touch(.Accounts)
 }
 
@@ -399,6 +401,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
                 fill(mut s)
             }
         }
+        if r.error == "" && what == "relay" && client.flag_at(std.json.Cursor.new(r.body), "taken") { s.areas.accounts.known.port_taken(); s.touch(.Accounts) } // (untyped: desktop relay event, local to the shell)
         let _ = at
         return
     }
@@ -419,8 +422,16 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
 
 /// Something a host said that nobody asked for. Call `s.touch(.Accounts)` if it changes what's drawn.
 pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.op == "relay" && h.host == client.SHELL {
+        let c = std.json.Cursor.new(h.body)
+        let did = s.areas.accounts.known.came_back(client.size_at(c, "port"), client.text_at(c, "id"), client.text_at(c, "path")) // (untyped: desktop relay event, local to the shell)
+        carry(mut s, views.At {}, move did)
+        return
+    }
     if h.op != "sessions" { return }
     let now = secs(s)
+    let moved = s.areas.accounts.known.logins_moved(s.app.hosts)
+    if moved.close.len() > 0 { carry(mut s, views.At {}, move moved) }
     let did = s.areas.accounts.known.listed(s.app.hosts, h.host, now)
     if did.ask.len() + did.tell.len() > 0 { carry(mut s, views.At {}, move did) }
 }

@@ -351,7 +351,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
         match p.sort {
             .Pictures => for k in p.n..p.n + p.count {
                 let path = if client.in_chat(talk.pictures[k].original, chat) { talk.pictures[k].original.clone() } else { "" }
-                out.push(views.files.Shown { key: talk.pictures[k].key.clone(), name: views.files.name_of(path), path: move path, host: away.clone() })
+                out.push(views.files.Shown { key: talk.pictures[k].key.clone(), session: chat.clone(), original: path != "", name: views.files.name_of(path), path: move path, host: away.clone() })
             }
             .Call => {
                 let .Some(c) = talk.call_at(i) else { continue }
@@ -387,7 +387,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
     }
     for m in s.app.outgoing(host, chat, "") {
         let x = s.app.outbox.sends[m]
-        for n in 0..x.files.len() { if x.files[n].media_type.starts_with("image/") { out.push(views.files.Shown { key: sent_key(x.id, n), path: x.files[n].original.clone(), name: x.files[n].name.clone(), host: away.clone() }) } }
+        for n in 0..x.files.len() { if x.files[n].media_type.starts_with("image/") { out.push(views.files.Shown { key: sent_key(x.id, n), session: chat.clone(), original: client.in_chat(x.files[n].original, chat), picked: x.files[n].path.clone(), path: x.files[n].original.clone(), name: x.files[n].name.clone(), host: away.clone() }) } }
     }
     out
 }

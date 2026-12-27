@@ -1,8 +1,9 @@
 """What was wrong in the first builds, and what today's Baude does otherwise since #2117: chats, messages, films, Meta's box."""
-import contextlib, subprocess, sys
+import base64, contextlib, re, subprocess, sys
 from . import *
 from .accounts import with_folder
 from .files import tap
+from .inbox import inbox
 from .work import panel
 from .meta import open_meta
 from .reading import word_at
@@ -181,6 +182,51 @@ def far_films_in_files(p):
         return sum(c[1] > 120 > c[0] + 40 for c in spots), sum(c[0] > 120 > c[1] + 40 for c in spots)
     p.until(lambda f: min(colours(f)) > 3, "both first pictures", 20)
     p.shot("far-films-files.png")
+
+
+@check("10-6", own=True, ways=(DARK,), s=60)
+def ask_film_plays_as_it_comes(p):
+    "A film of 30 MB in an ask of another host's moves in its card with little of it read; opened large it plays, how long it is said, and what's come of it in grey; Save saves all of it"
+    if sys.platform != "darwin":
+        return
+    out = p.rig.root / f"{p.name}-out"
+    out.mkdir(exist_ok=True)
+    p.quit()
+    p.more["BAUDE_SAVE"] = str(out)
+    p.start()
+    at, sizes = two_films(p)
+    h = p.rig.host("attic")
+    with contextlib.closing(h):
+        with h.as_(p.rig.ids["attic/willow"]) as own:
+            own.ask("inbox_raise", session=p.rig.ids["attic/willow"], title="Is this the harbour?", body="As it was today.\n\n![Harbour](harbour.mp4)", buttons=[{"label": "Yes"}],
+                    pictures=[{"name": "harbour.mp4", "data": base64.b64encode((at / "harbour.mp4").read_bytes()[:200_000]).decode()}])
+    p.rig.link("far", "parts", str(at / "harbour.mp4"))
+    before = p.rig.went("far")[1]
+    inbox(p, "Is this the harbour")
+    def green(f):
+        """The middle of the green there is, and a few points of it."""
+        get = p.pixels()
+        there = [(x, y) for x in range(int(p.edge) + 10, int(f.size[0]) - 10, 10) for y in range(100, int(f.size[1]) - 10, 10) if (c := get(x, y))[1] > 120 > c[0] + 40]
+        return there[len(there) // 2] if len(there) > 40 else None
+    there = p.until(green, "its first picture", 15)
+    looks = lambda: [p.pixels()(there[0] + n, there[1]) for n in range(8)]
+    one = looks()
+    p.until(lambda f: looks() != one, "it moving", 5)
+    p.rest(3)
+    p.shot("ask-film-card.png")
+    read = p.rig.went("far")[1] - before
+    expect(read < sizes["harbour"] * 0.7, f"{read} of {sizes['harbour']} bytes were read for its card")
+    p.press(there)
+    p.until(lambda f: "1:02" in f.words(), "how long it is", 10)
+    p.until(lambda f: re.search(r"0:0[2-9]", f.words()), "it playing", 10)
+    p.shot("ask-film-large.png")
+    p.press("=Save")
+    p.show("Downloading harbour.mp4", 3)
+    saved = out / "harbour.mp4"
+    p.until(lambda f: saved.exists() and saved.stat().st_size >= sizes["harbour"], "it saved", 20)
+    expect(saved.read_bytes() == (at / "harbour.mp4").read_bytes(), "what's saved isn't the film")
+    p.key("esc")
+    p.until(lambda f: "1:02" not in f.words(), "it shut", 4)
 
 
 @check("10-7", web=True, s=90)

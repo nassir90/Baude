@@ -234,7 +234,7 @@ priv fn hear(mut s: State, mut buf: Vec<u8>) -> bool needs { Native, std.sys.Clo
             any = true
             continue
         }
-        if what == 10 && s.testing { s.told.push("${std.text.from_utf8_lossy(buf.view_of()[0..split])} ${std.text.from_utf8_lossy(buf.view_of()[split..len])}") }
+        if what == 10 && s.testing && std.text.from_utf8_lossy(buf.view_of()[0..split]) != "relay" { s.told.push("${std.text.from_utf8_lossy(buf.view_of()[0..split])} ${std.text.from_utf8_lossy(buf.view_of()[split..len])}") }
         if what != 10 || !own(mut s, window, buf.view_of()[0..split], buf.view_of()[split..len]) {
             if views.told(mut s.model, what, split.to_u32(), buf.view_of()[0..len]) { any = true }
         } else { any = true }
@@ -348,7 +348,7 @@ priv fn State.called(mut s: State, what: str, data: str) {
         return
     }
     for d in [
-        client.Do.Url, .Copy, .Paste, .Pick, .Save, .Read, .Keep, .Kept, .Notify, .Unnotify, .Run, .Reveal, .Badge, .Mic, .Play, .Window, .Web, .Look, .Clip, .Shot, .Font, .Notes, .Speech, .Saved, .Update
+        client.Do.Url, .Copy, .Paste, .Pick, .Save, .Read, .Keep, .Kept, .Notify, .Unnotify, .Run, .Reveal, .Badge, .Mic, .Play, .Window, .Web, .Look, .Clip, .Shot, .Font, .Notes, .Speech, .Saved, .Update, .Relay
     ] { if "${d}" == what || "${d}".ends_with(".${what}") { s.model.app.out.push(client.Out { kind: d, host: "test", data: data.clone() }) } }
 }
 
@@ -921,7 +921,7 @@ pub fn main() -> u8 {
         let picked = std.sys.Env.var("BAUDE_LOOK") ?? ""
         if picked != "" { s.follows = false; s.dark = picked != "light" }
         s.model.set_dark(s.dark)
-        if s.linux { s.model.set_mac(false); s.model.look.swaps = true }
+        if s.linux { s.model.external_links = true; s.model.set_mac(false); s.model.look.swaps = true }
         s.model.kit.pictures.background_bots = !s.linux
         s.model.kit.pictures.plays = !s.linux
         s.model.look.beats = true
@@ -998,7 +998,7 @@ pub fn main() -> u8 {
             for i in 0..s.rooms.len() { settle_room(mut s, mut r, i, mut drive, mut dump) }
             // (once there's a window to say it in: "Updated Baude to …" was gone before a slow start had drawn one)
             if !begun && s.rooms.any(|x| x.placed && !x.fresh) { begun = true; views.dialogs.updates_begin(mut s.model) }
-            for x in move std.mem.replace(mut drive.asks, []) { Native.pretend(if drive.window.to_u64() < s.rooms.len() { s.rooms[drive.window.to_u64()].n } else { 1 }, std.bytes.of_str(x.0).view_of(), std.bytes.of_str(x.1).view_of()) }
+            for x in move std.mem.replace(mut drive.asks, []) { if x.0 == "touch" { let raw = bytes(x.1); let yes = client.flag_at(std.json.Cursor.new(raw.view_of()), "on"); s.model.repaint(look.Look { touch: yes, ..s.model.look.clone() }); continue }; Native.pretend(if drive.window.to_u64() < s.rooms.len() { s.rooms[drive.window.to_u64()].n } else { 1 }, std.bytes.of_str(x.0).view_of(), std.bytes.of_str(x.1).view_of()) }
             if drive.page != s.page { s.page = drive.page; s.stale = true }
             while drive.more > 0 { drive.more -= 1; let _ = s.model.open_window(views.Page.chat(s.model.app.new_host, "")) }
             for x in move std.mem.replace(mut drive.calls, []) { if x.0 == "looked" || x.0 == "seen" || x.0 == "go" || x.0 == "opened" { let _ = own(mut s, s.rooms[drive.window.to_u64()].n, std.bytes.of_str(x.0).view_of(), std.bytes.of_str(x.1).view_of()) } else { s.called(x.0, x.1) } }

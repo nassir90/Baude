@@ -46,6 +46,8 @@ pub struct Pictures {
     moving: Vec<Moving> = []
     begin: Vec<Begun> = []
     sizes: Map<str, ui.Size> = Map.new<str, ui.Size>()
+    /// The films there's only the beginning of, and how large each is in all: the rest is read as it plays.
+    starts: Map<str, u64> = Map.new<str, u64>()
     /// When each window was last drawn.
     drew: Map<u64, u64> = Map.new<u64, u64>()
 }
@@ -69,9 +71,16 @@ struct Want { window: u64, key: str, w: f32, h: f32, whole: bool }
 pub fn Pictures.put(mut p: Pictures, key: str, move bytes: Vec<u8>) {
     if p.from.get_view_str(key) is .Some(had) && std.bytes.eq(had.view_of(), bytes.view_of()) { return }
     let _ = p.bad.remove(key.clone())
+    let _ = p.starts.remove(key.clone())
     p.forget(key)
     p.from.insert(key.clone(), move bytes)
 }
+
+/// What was put is a film's beginning, `size` in all: the rest of it is read as it plays.
+pub fn Pictures.only_begins(mut p: Pictures, key: str, size: u64) { p.starts.insert(key.clone(), size) }
+
+/// How large a film is that there's only the beginning of; 0 for any other.
+pub fn Pictures.beyond(p: Pictures, key: str) -> u64 { p.starts.lookup(key) ?? 0 }
 
 /// The same from base64, as hosts send them, with or without its "data:…," before it.
 pub fn Pictures.put_base64(mut p: Pictures, key: str, data: str) {
@@ -89,7 +98,7 @@ pub fn Pictures.has(p: Pictures, key: str) -> bool { p.from.contains_str(key) &&
 pub fn Pictures.known(p: Pictures, key: str) -> bool { p.from.contains_str(key) }
 
 /// Lets go of a key's bytes and images.
-pub fn Pictures.drop(mut p: Pictures, key: str) { let _ = p.from.remove(key.clone()); p.forget(key) }
+pub fn Pictures.drop(mut p: Pictures, key: str) { let _ = p.from.remove(key.clone()); let _ = p.starts.remove(key.clone()); p.forget(key) }
 
 priv fn Pictures.forget(mut p: Pictures, key: str) {
     let _ = p.fallback.remove(key.clone())

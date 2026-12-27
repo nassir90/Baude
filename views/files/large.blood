@@ -10,6 +10,10 @@ pub struct Shown {
     /// The file it came from, and the host that's on.
     pub path: str = ""
     pub host: str = ""
+    /// A picked file still on this device, before its host has it.
+    pub picked: str = ""
+    /// A sent attachment has an exact source independent of the displayed bitmap.
+    pub original: bool = false
     /// The chat that names it: what lets its host read it, if it's outside the chats' folders.
     pub session: str = ""
     /// The web address it came from.
@@ -296,6 +300,9 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let data = base64_of(s, finest(s.areas.files.large[i], item))
             if data == "" { s.toast(at, words.images.cannot_copy()) } else { s.app.call(.Files, at.tag("copy"), .Clip, "{\"png\":${client.quoted(data)}}") }
         }
+        .Save | .Open | .Share if item.original || item.picked != "" => original_file(mut s, at, item, what)
+        // (one that plays as it comes is only begun here: the rest first)
+        .Save if s.kit.pictures.beyond(item.key) > 0 => views.inbox.film_saved(mut s, at, item.key)
         .Save => s.app.call(.Files, at.tag("save"), .Save, "{\"name\":${client.quoted(file_name(s, item))},\"data\":${client.quoted(base64_of(s, finest(s.areas.files.large[i], item)))}}")
         .Folder => s.app.call(.Files, at.tag("folder"), .Reveal, item.path)
         .Open if s.look.native => hand(mut s, at, finest(s.areas.files.large[i], item), false)
@@ -307,14 +314,90 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
     }
 }
 
+/// Opening an original is independent of sharpening, which may be pending or skip a smaller file.
+pub fn original_file(mut s: views.Model, at: views.At, item: Shown, what: Do) {
+    if s.look.native && !(what is .Save) {
+        let id = s.app.token()
+        s.areas.files.handing.push(Giving { id, item: item.clone(), share: what is .Share })
+        give_piece(mut s, at, s.areas.files.handing.len() - 1)
+        return
+    }
+    let save = what is .Save
+    let tag = at.tag(if save { "original save ${item.name}" } else { "original open ${item.name}" })
+    if !save && !s.look.native && (item.picked != "" || item.host == "") {
+        s.app.call(.Files, at.tag("open"), .Url, client.file_url(if item.picked != "" { item.picked.clone() } else { item.path.clone() }))
+    } else if item.picked != "" {
+        s.app.call(.Files, tag, .Read, "{\"path\":${client.quoted(item.picked)},\"most\":67108864}") // (untyped: the shell's own request)
+    } else {
+        s.app.ask_file(if item.host == "" { client.HERE } else { item.host.clone() }, .Files, tag, item.path, item.session, 67108864)
+    }
+}
+
+@derive(std.Json)
+struct OriginalFile { name: str, data: str }
+
+priv fn original_came(mut s: views.Model, at: views.At, action: str, r: client.Reply) {
+    let f = wire.File.read(std.json.Cursor.new(r.body))
+    if r.error != "" || f.error != "" || f.truncated || f.data == "" || (f.data.len / 4 * 3).to_i64() < f.size {
+        s.toast(at, words.images.cannot_show())
+        return
+    }
+    if !action.starts_with("save ") {
+        s.app.call(.Files, at.tag("hand"), .Url, std.json.encode<Handed>(Handed { picture: f.data.clone(), share: action.starts_with("share ") }))
+    } else {
+        let data = std.json.encode<OriginalFile>(OriginalFile { name: action[5..action.len].clone(), data: f.data.clone() })
+        s.app.call(.Files, at.tag("save"), .Save, data)
+    }
+}
+
+/// Back pressure from the phone's cache writer keeps even a large original to one piece in memory.
+struct Giving { id: str, item: Shown, share: bool, offset: i64 = 0, size: i64 = 0 }
+
+@derive(std.Json)
+struct HandPiece { id: str, share: bool, offset: i64, size: i64, picture: str }
+
+priv fn give_piece(mut s: views.Model, at: views.At, n: u64) {
+    let g = s.areas.files.handing[n].clone()
+    let tag = at.tag("giving ${g.id}")
+    if g.item.picked != "" {
+        s.app.call(.Files, tag, .Read, "{\"path\":${client.quoted(g.item.picked)},\"at\":${g.offset},\"most\":786432}") // (untyped: shell read)
+        return
+    }
+    let ask = wire.ReadFile { path: .Some(g.item.path.clone()), offset: .Some(g.offset), session: .Some(g.item.session.clone()), limit: .Some(786432) }
+    let _ = s.app.ask(if g.item.host == "" { client.HERE } else { g.item.host.clone() }, .Files, tag, ask.write())
+}
+
+priv fn giving_came(mut s: views.Model, at: views.At, id: str, wrote: bool, r: client.Reply) {
+    let .Some(n) = s.areas.files.handing.find_index(|x| x.id == id) else { return }
+    let g = s.areas.files.handing[n].clone()
+    if r.error == "" && wrote {
+        if g.offset < g.size { give_piece(mut s, at, n) } else { let _ = s.areas.files.handing.try_remove(n) }
+        return
+    }
+    let f = wire.File.read(std.json.Cursor.new(r.body))
+    let end = g.offset + bytes_in(f.data)
+    if r.error != "" || f.error != "" || f.data == "" || end <= g.offset || end > f.size || g.offset > 0 && g.size != f.size {
+        let _ = s.areas.files.handing.try_remove(n)
+        s.toast(at, words.images.cannot_show())
+        return
+    }
+    s.areas.files.handing[n].offset = end
+    s.areas.files.handing[n].size = f.size
+    let part = HandPiece { id: id.clone(), share: g.share, offset: g.offset, size: f.size, picture: f.data.clone() }
+    s.app.call(.Files, at.tag("given $id"), .Url, std.json.encode<HandPiece>(part))
+}
+
 /// The answer to one of those; true if it was.
 fn said(mut s: views.Model, r: client.Reply) -> bool {
     let (at, what) = views.asked(r.tag)
+    if what.starts_with("giving ") { giving_came(mut s, at, what[7..what.len], false, r); return true }
+    if what.starts_with("given ") { giving_came(mut s, at, what[6..what.len], true, r); return true }
+    if what.starts_with("original ") { original_came(mut s, at, what[9..what.len], r); return true }
     if what.starts_with("moves ") { moved(mut s, what[6..what.len].clone(), r); return true }
     if what == "hand" { if r.error != "" { s.toast(at, words.images.cannot_show()) }; return true }
     if what.starts_with("reel ") { piece_said(mut s, what[5..what.len].clone(), r); return true }
     if what.starts_with("face ") { face_said(mut s, what[5..what.len].clone(), r); return true }
-    if what.starts_with("fed ") { return true }
+    if what == "fed" || what.starts_with("fed ") { return true }
     if what.starts_with("film ") { film_said(mut s, what[5..what.len].clone(), r); return true }
     if what.starts_with("pages ") { pages_said(mut s, at.window, what[6..what.len].clone(), r); return true }
     if what.starts_with("page ") { page_came(mut s, at.window); return true }
@@ -519,9 +602,9 @@ fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
                 // At its own pixels once it's zoomed, for the shells that make one image for a size.
                 let own = if zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
                 at_rect(mut v, "picture", ui.Size { w: cut.w, h: cut.h }, ui.Rect { x: rect.x - cut.x, y: rect.y - cut.y, w: rect.w, h: rect.h }) { mut v =>
-                    let live = g.film is .Some(f) && f.item == g.at && s.kit.pictures.going(f.slot, at.window.to_u64())
+                    let live = g.film is .Some(f) && f.item == g.at && (s.kit.pictures.going(f.slot, at.window.to_u64()) || s.kit.pictures.page && f.length > 0.0)
                     if live && !g.leaving { kit.lively(s.kit.pictures, mut v, "film", FILMS + at.window, rect.w, rect.h) }
-                    else if item.film && s.kit.pictures.is_film(item.key) { if s.kit.pictures.going_as(at.window.to_u64(), item.key) is .Some(n) { kit.lively(s.kit.pictures, mut v, "film", n, rect.w, rect.h) } }
+                    else if item.film && !s.kit.pictures.page && s.kit.pictures.is_film(item.key) { if s.kit.pictures.going_as(at.window.to_u64(), item.key) is .Some(n) { kit.lively(s.kit.pictures, mut v, "film", n, rect.w, rect.h) } }
                     else { kit.stretched(s.kit.pictures, mut v, "drawn", item.key, own, rect.w, rect.h, true, faint) }
                 }
                 if l.touch && g.zoom <= 1.0 && x != 0.0 { beside(s, g, room, stage, x, mut v) }

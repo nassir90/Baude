@@ -43,8 +43,7 @@ static CGImageRef on_white(CGImageRef i) {
 }
 
 // {media, data, small, w, h} of a picture; nil if it isn't one, or can't be made small enough.
-NSDictionary *picture_ready(NSData *any) {
-    CGImageSourceRef from = any.length ? CGImageSourceCreateWithData((__bridge CFDataRef)any, (__bridge CFDictionaryRef) @{ (id)kCGImageSourceShouldCache: @NO }) : NULL;
+static NSDictionary *preview(CGImageSourceRef from, NSData *any) {
     if (!from) return nil;
     NSString *kind = (__bridge NSString *)CGImageSourceGetType(from);
     NSDictionary *about = kind && CGImageSourceGetCount(from) ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(from, 0, NULL)) : nil;
@@ -53,7 +52,7 @@ NSDictionary *picture_ready(NSData *any) {
     CGImageRef little = w > 0 && h > 0 ? sized(from, MIN(SMALL, MAX(w, h))) : NULL;
     NSData *data = nil, *small = little ? written(little, CFSTR("public.png"), 1) : nil;
     if (little) CGImageRelease(little);
-    if (small && media && MAX(w, h) <= EDGE && any.length <= MOST) {
+    if (small && media && MAX(w, h) <= EDGE && any.length && any.length <= MOST) {
         data = any;
         // (its size as it's seen: one turned on its side says so beside its pixels)
         if ([about[(id)kCGImagePropertyOrientation] intValue] >= 5) { int x = w; w = h; h = x; }
@@ -78,6 +77,10 @@ NSDictionary *picture_ready(NSData *any) {
     return @{ @"media": media, @"data": base64(data), @"small": base64(small), @"w": @(w), @"h": @(h) };
 }
 
+NSDictionary *picture_ready(NSData *any) {
+    return preview(any.length ? CGImageSourceCreateWithData((__bridge CFDataRef)any, (__bridge CFDictionaryRef) @{ (id)kCGImageSourceShouldCache: @NO }) : NULL, any);
+}
+
 // What a file is as it's attached: `media` is "" for one whose path goes in the message instead.
 NSDictionary *file_ready(NSString *path) {
     NSDictionary *about = about_file(path);
@@ -94,9 +97,7 @@ NSDictionary *file_ready(NSString *path) {
     }
     // (only the start of it is read to tell what it is)
     CGImageSourceRef from = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
-    bool picture = from && CGImageSourceGetType(from) && CGImageSourceGetCount(from) > 0;
-    if (from) CFRelease(from);
-    NSDictionary *ready = picture ? picture_ready([NSData dataWithContentsOfFile:path]) : nil;
+    NSDictionary *ready = preview(from, size <= MOST ? [NSData dataWithContentsOfFile:path] : nil);
     if (ready) [out addEntriesFromDictionary:ready];
     return out;
 }

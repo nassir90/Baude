@@ -43,8 +43,8 @@ pub struct Back { pub chat: Item, pub ask: Item, pub text: str, pub files: Vec<A
 /// tags of what's to be stopped by closing its connection.
 pub struct Did { pub ask: Vec<Request> = [], pub tell: Vec<str> = [], pub back: Vec<Back> = [], pub keep: Vec<Fetched> = [], pub open: Vec<str> = [], pub close: Vec<str> = [], pub give: Vec<Giving> = [] }
 
-/// A picture come: `data` (base64) to be written at `path` under the app's cache, `InboxState.picture_here` said after.
-pub struct Fetched { pub path: str, pub data: str }
+/// A picture come: `data`, kept as `path`, `InboxState.picture_here` said after. `whole`: a film's that was asked for to be saved, not kept.
+pub struct Fetched { pub path: str, pub data: Vec<u8>, pub whole: bool = false }
 
 pub fn Did.none() -> Did { Did {} }
 
@@ -405,9 +405,18 @@ pub fn file_url(path: str) -> str {
 /// The way back: which kept picture an address of `file_url`'s is.
 pub fn kept_at(url: str) -> Option<str> { if url.starts_with("file://inbox/") { .Some(unpercented(url[7..url.len].clone())) } else { .None } }
 
-pub fn picture_get(a: AskRef, version: u64, name: str, move tag: str) -> Request {
-    let body = wire.InboxPictureGet { ask: a.ask.id.clone(), version: version.to_i64(), name: name.clone() }.write()
-    Request { host: a.host.clone(), tag: move tag, body: move body }
+/// How much of one is asked for at once.
+const PICTURE_PART: i64 = 2097152
+/// A film larger than this isn't fetched whole where it plays as it comes.
+const FILM_WHOLE: u64 = 8000000
+
+/// One of an ask's pictures or films, as far as it's come: any size, a part at a time.
+struct Coming { host: str, ask: str, version: u64, name: str, got: Vec<u8> = [], size: u64 = 0 }
+
+/// What comes after what's here of it.
+fn Coming.next(p: Coming, path: str) -> Request {
+    let body = wire.InboxPictureGet { ask: p.ask.clone(), version: p.version.to_i64(), name: p.name.clone(), offset: .Some(p.got.len().to_i64()), limit: .Some(PICTURE_PART) }.write()
+    Request { host: p.host.clone(), tag: "picture:${path}", body: move body }
 }
 
 // ---- a form: an ask's, a task run's
@@ -1328,6 +1337,13 @@ pub struct InboxState {
     fetching: Set<str> = Set.new<str>()
     /// Pictures whose fetch failed: how many times so far, and when it's tried again (.None: it's given up, or out already).
     failed: Map<str, (u64, Option<f64>)> = Map.new<str, (u64, Option<f64>)>()
+    /// What's come of those not all here yet: one cut short goes on from there.
+    coming: Map<str, Coming> = Map.new<str, Coming>()
+    /// Whether the app plays a film from its beginning on; and the films it has only that of.
+    pub streams: bool = false
+    films: Map<str, Coming> = Map.new<str, Coming>()
+    /// Those of them that are being fetched whole, to be saved.
+    saving: Set<str> = Set.new<str>()
     restoring: Option<Restoring> = .None
     touched: bool = false
     n: u64 = 0
@@ -1948,7 +1964,72 @@ pub fn InboxState.need_picture(mut s: InboxState, a: AskRef, version: u64, name:
         s.failed.insert(path.clone(), (t.0, .None))
     }
     let _ = s.fetching.insert(path.clone())
-    Did { ask: [picture_get(a, version, name, "picture:${path}")] }
+    let p = s.coming.remove(path) ?? Coming { host: a.host.clone(), ask: a.ask.id.clone(), version, name: name.clone() }
+    let ask = p.next(path)
+    s.coming.insert(path.clone(), move p)
+    Did { ask: [move ask] }
+}
+
+/// A part of it has come: the next is asked for, or it's all here.
+fn InboxState.picture_part(mut s: InboxState, path: str, r: wire.InboxPictureReply, now: f64) -> Did {
+    let .Some(p) = s.coming.remove(path) else { let _ = s.fetching.remove(path); return Did.none() }
+    let part = from_base64(r.data)
+    let n = part.len()
+    let size = std.num.max<i64>(r.size, 0).to_u64()
+    // (an older host sends all of it, whatever's asked for, and says no size)
+    if size == 0 { return Did { keep: [Fetched { path: path.clone(), data: move part }] } }
+    // (it isn't what it was, or there's no more of it: begun again)
+    let whole = s.saving.contains(path)
+    if p.size > 0 && p.size != size || n == 0 && p.got.len() < size {
+        if whole { let _ = s.saving.remove(path); return Did.told(words.emission.download_failed()) }
+        let _ = s.fetching.remove(path)
+        s.picture_missed(path, now)
+        return Did.none()
+    }
+    p.size = size
+    p.got.append_move(move part)
+    // (a large film plays from what's here, where the app can: the rest is asked for as it does)
+    let film = p.got.len() >= 12 && p.got[4] == 102 && p.got[5] == 116 && p.got[6] == 121 && p.got[7] == 112
+    if s.streams && film && size > FILM_WHOLE && !whole {
+        let start = std.mem.replace(mut p.got, [])
+        s.films.insert(path.clone(), move p)
+        return Did { keep: [Fetched { path: path.clone(), data: move start }] }
+    }
+    if p.got.len() >= size {
+        let _ = s.saving.remove(path)
+        return Did { keep: [Fetched { path: path.clone(), data: move p.got, whole }] }
+    }
+    let ask = p.next(path)
+    s.coming.insert(path.clone(), move p)
+    Did { ask: [move ask] }
+}
+
+/// How large a film is that there's only the beginning of: the rest is read as it plays (`film_part`). 0 for any other picture.
+pub fn InboxState.film_size(s: InboxState, path: str) -> u64 { if s.films.get_view(path) is .Some(p) { p.size } else { 0 } }
+
+/// Some of such a film: its host, and what to ask it.
+pub fn InboxState.film_part(s: InboxState, path: str, at: i64, most: i64) -> Option<(str, str)> {
+    let p = s.films.get_view(path)?
+    .Some((p.host.clone(), wire.InboxPictureGet { ask: p.ask.clone(), version: p.version.to_i64(), name: p.name.clone(), offset: .Some(at), limit: .Some(most) }.write()))
+}
+
+/// All of such a film is wanted, to be saved: fetched beside what plays, from where an earlier try was cut.
+pub fn InboxState.film_whole(mut s: InboxState, path: str) -> Did {
+    if s.saving.contains(path) { return Did.none() }
+    let .Some(f) = s.films.get_view(path) else { return Did.none() }
+    let begun = Coming { host: f.host.clone(), ask: f.ask.clone(), version: f.version, name: f.name.clone(), size: f.size }
+    let p = s.coming.remove(path) ?? move begun
+    let ask = p.next(path)
+    s.coming.insert(path.clone(), move p)
+    let _ = s.saving.insert(path.clone())
+    Did { ask: [move ask] }
+}
+
+/// A film couldn't be played from its beginning: it's fetched again, for a while.
+pub fn InboxState.film_missed(mut s: InboxState, path: str, now: f64) {
+    if s.films.remove(path) is .None { return }
+    let _ = s.here.remove(path)
+    s.picture_missed(path, now)
 }
 
 /// Its fetch failed.
@@ -2006,9 +2087,14 @@ pub fn InboxState.replied(mut s: InboxState, hosts: Vec<Host>, r: Reply, now: f6
         return Did.none()
     }
     if kind == "picture" {
-        if no is .Some(_) { let _ = s.fetching.remove(rest); s.picture_missed(rest, now); return Did.none() }
+        if no is .Some(why) {
+            if s.saving.remove(rest) { return Did.told(why) }
+            let _ = s.fetching.remove(rest)
+            s.picture_missed(rest, now)
+            return Did.none()
+        }
         let _ = s.failed.remove(rest)
-        return Did { keep: [Fetched { path: rest.clone(), data: text_at(std.json.Cursor.new(r.body), "data") }] }
+        return s.picture_part(rest, wire.InboxPictureReply.read(std.json.Cursor.new(r.body)), now)
     }
     if kind == "now" { let _ = s.sending_now.remove(rest) }
     if no is .Some(why) { Did.told(why.clone()) } else { Did.none() }

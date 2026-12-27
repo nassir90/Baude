@@ -24,7 +24,7 @@ enum { SAY_OPENED = 0, SAY_CLOSED = 1, SAY_LINE = 2, SAY_ANSWER = 8, SAY_ERROR =
 enum {
     DO_OPEN = 100, DO_CLOSE = 101, DO_SEND = 102,
     DO_URL = 0, DO_COPY, DO_PASTE, DO_PICK, DO_SAVE, DO_READ, DO_KEEP, DO_KEPT, DO_NOTIFY, DO_UNNOTIFY, DO_RUN,
-    DO_REVEAL, DO_BADGE, DO_MIC, DO_PLAY, DO_WINDOW, DO_WEB, DO_LOOK, DO_CLIP, DO_SHOT, DO_FONT, DO_NOTES, DO_SPEECH, DO_SAVED = 24, DO_UPDATE, DO_FOLDERS = 28
+    DO_REVEAL, DO_BADGE, DO_MIC, DO_PLAY, DO_WINDOW, DO_WEB, DO_LOOK, DO_CLIP, DO_SHOT, DO_FONT, DO_NOTES, DO_SPEECH, DO_SAVED = 24, DO_UPDATE, DO_FOLDERS = 28, DO_RELAY = 29
 };
 #define EVERY 0xFFFFFFFFu
 #define EV_WOKEN 0x5001
@@ -200,3 +200,5 @@ extern uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uin
 extern uint64_t blood_ui_toggle_fullscreen(uint64_t host);
 // fell.c: before anything that may fail
 void fell_begin(void);
+
+void relay(uint32_t window, const char *key, const J *d);

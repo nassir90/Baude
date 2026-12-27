@@ -3,7 +3,6 @@
 /// given as files are read here, as its agent would. Each is called as mcp__chat__<tool>.
 namespace daemon.tools
 
-const PICTURE_MAX: u64 = 20000000
 
 /// What an ask's tools take, read whichever tool it is.
 struct Asking {
@@ -57,7 +56,7 @@ fn mine(c: Call) -> str fails { Fail } {
     me.clone()
 }
 
-/// A picture as the host takes it: its name and its base64.
+/// A picture as the host takes it: its name, and its base64 or where its file is.
 fn picture(c: Call, p: std.json.Value, mut base: Option<str>) -> std.json.Value needs { Hands } fails { Fail } {
     let path = text(p, "path")
     let name = text(p, "name") ?? daemon.base_name(path ?? "")
@@ -72,20 +71,16 @@ fn picture(c: Call, p: std.json.Value, mut base: Option<str>) -> std.json.Value 
         if base is .None { base = .Some(folder(c) ?? c.setup.cwd) }
         full = "${base ?? ""}/$full"
     }
-    let data = try { small_file(full)? } catch {
-        Fail { text } => fail Fail { text: "$name: $text" }
-        std.sys.IoError { kind, .. } => fail Fail { text: "$name: ${(std.os.Errno { code: daemon.errno_of(kind) }).message()}" }
-    }
-    daemon.js.obj([("name", daemon.js.s(name)), ("data", daemon.js.s(std.enc.base64_str(data.view_of(), .Standard)))])
+    // (its host copies it from there, however large: it's never read here)
+    let there = try { daemon.stat_of(full)? } catch { std.sys.IoError { kind, .. } => fail Fail { text: "$name: ${(std.os.Errno { code: daemon.errno_of(kind) }).message()}" } }
+    if !(there.kind is .File) { fail Fail { text: words.inbox.not_a_file(name) } }
+    daemon.js.obj([("name", daemon.js.s(name)), ("path", daemon.js.s(full))])
 }
 
-/// A regular file's bytes, one that isn't over what a picture may be.
-fn small_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
-    if !(daemon.stat_of(path)?.kind is .File) { fail Fail { text: "not a regular file" } }
-    if daemon.stat_of(path)?.len > PICTURE_MAX { fail Fail { text: "larger than $PICTURE_MAX bytes" } }
-    let data = std.sys.Fs.read(path)?
-    if data.len() > PICTURE_MAX { fail Fail { text: "larger than $PICTURE_MAX bytes" } }
-    data
+/// How long an ask's raising is waited for, in seconds: a file its host copies takes as long as it takes.
+fn patience(shown: Option<std.json.Value>) -> f64 {
+    if shown is .Some(all) { if all is .List { items } { for i in 0..items.len() { if text(items.get(i), "path") is .Some(_) { return 3600.0 } } } }
+    60.0
 }
 
 /// A path with ~ as this person's home folder.
@@ -183,13 +178,14 @@ fn wait_ask(c: Call, ask: str, wait_s: i64) -> std.json.Value needs { Hands } fa
 fn ask_user(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
     let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(mine(c)?))]
     let shown = pictures(c, a)?
+    let long = patience(shown)
     m.push(("body", daemon.js.s(needed(a.body, "body")?)))
     let .Some(buttons) = a.buttons else { fail Fail { text: "missing field \"buttons\"" } }
     m.push(("buttons", buttons.clone()))
     maybe_text(mut m, "title", a.title)
     maybe(mut m, "form", a.form)
     maybe(mut m, "pictures", shown)
-    let got = ask_for(c, Where {}, op("inbox_raise", move m), "InboxRaised", 60.0)?
+    let got = ask_for(c, Where {}, op("inbox_raise", move m), "InboxRaised", long)?
     if a.wait_s > 0 { return wait_ask(c, daemon.js.text_in(got, "ask"), a.wait_s)? }
     daemon.js.obj([("ask", member(got, "ask")), ("version", member(got, "version")), ("status", daemon.js.s("waiting"))])
 }
@@ -206,12 +202,13 @@ fn revise_ask(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail
     let _ = mine(c)?
     let m: Vec<(str, std.json.Value)> = [("ask", daemon.js.s(needed(a.ask, "ask")?))]
     let shown = pictures(c, a)?
+    let long = patience(shown)
     maybe_text(mut m, "title", a.title)
     maybe_text(mut m, "body", a.body)
     maybe(mut m, "buttons", a.buttons)
     maybe(mut m, "form", a.form)
     maybe(mut m, "pictures", shown)
-    revised(ask_for(c, Where {}, op("inbox_revise", move m), "InboxRaised", 60.0)?, false)
+    revised(ask_for(c, Where {}, op("inbox_revise", move m), "InboxRaised", long)?, false)
 }
 
 fn reply_ask(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {

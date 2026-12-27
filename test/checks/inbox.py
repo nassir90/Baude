@@ -1,6 +1,7 @@
 """The Inbox: answering asks, their pages, what waits and what runs. D-36 to D-39, D-9, D-43."""
 import collections, contextlib, json, os, re, time
 from checks import *
+from checks import composer
 
 
 
@@ -734,6 +735,49 @@ def attached(p):
     expect(len(a["comments"][0].get("attachments") or a["comments"][0].get("files") or []) == 1, f"what went with it: {json.dumps(a['comments'][0])[:300]}")
 
 
+@check("6-201", "10-17", own=True, ways=(DARK,), s=240)
+def huge_answer(p):
+    "A film of 150 MB with the answer to an ask of another host's: how far it's got is said, Cancel brings it back to the box, and sent again it goes on after its host was gone; its asker's told where it is"
+    if not os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host that takes files (BAUDE_DAEMON)")
+    film = composer.huge(p.rig.root / "apps" / p.name / "attic.mkv")
+    inbox(p, "attic window")
+    p.press(box_of(p))
+    words = p.fresh("as in this film")
+    p.type(words)
+    at = box_of(p).rect
+    dropped(p, (at.cx, at.cy), film)
+    p.need("Remove attic.mkv", 6)
+    expect(str(film) not in (p.now.field.value if p.now.field else ""), "its path here is in the words")
+    p.rig.link("far", "slow", "12000000")
+    p.key("enter")
+    far = lambda f: next((float(m[1]) for l in f.lines if (m := re.search(r"Sending attic.mkv: ([0-9.]+) MB of 157", l.text))), None)
+    p.until(lambda f: (far(f) or 0) > 8, "how far it's got", 30)
+    p.shot(f"huge-answer-{p.name}.png")
+    p.press("=Cancel", inside=right(p))
+    p.need("Remove attic.mkv", 4)
+    expect(far(p.now) is None, "it's still said to be going")
+    p.press(box_of(p))
+    expect(words in p.now.field.value, f"its words aren't back: {p.now.field.value!r}")
+    p.key("enter")
+    p.until(lambda f: (far(f) or 0) > 30, "it going again", 40)
+    p.rig.link("far", "cut")
+    p.rest(4)
+    p.rig.link("far", "slow", "40000000")
+    end = time.time() + 90 * rigs.longer()
+    while True:
+        h = p.rig.host("attic")
+        with contextlib.closing(h):
+            asks = [json.dumps(a) for a in h.ask("inbox")["asks"] if words in json.dumps(a)]
+        if asks:
+            break
+        expect(time.time() < end, "its host never had the answer")
+        time.sleep(0.5)
+    expect(len(asks) == 1 and asks[0].count("Attached file: [attic") == 1, f"what it's told: {asks[0][:600]}")
+    there = composer.far_files(p, "attic")
+    expect(len(there) == 1 and composer.same(there[0], film), f"it isn't there whole and once: {there}")
+
+
 @check("4-73", "7-46", "6-200", "4-59", web=True)
 def both_places(p):
     "An ask's in its chat and in the Inbox: answered in one it's answered in the other at once; Reply points the chat's box at it, its cross back."
@@ -1233,7 +1277,7 @@ def reply_kept(p):
 
 @check("4-54", "6-192", "6-191", "P640-1", "P719-1", web=True, own=True, s=90)
 def clips_move(p):
-    "A film and a GIF in an ask move by themselves, on its page and large; in the Mac's app the film has its bar there, and ← and → go from one to the other"
+    "A film and a GIF in an ask move by themselves, on its page and large; the film has its bar there, and ← and → go from one to the other"
     import base64, pathlib, subprocess, tempfile
     import side as sides
     with tempfile.TemporaryDirectory() as at:
@@ -1272,8 +1316,7 @@ def clips_move(p):
     middle = (p.now.size[0] / 2, p.now.size[1] / 2)
     film = colours([middle])[0]
     expect({"red", "blue"} & film, f"large, the film isn't drawn: {film}")
-    if not isinstance(p, Web):
-        p.until(lambda f: any(re.fullmatch(r"0:0\d / 0:01", tidy(l.text)) for l in f.lines), "its time, in its bar", 4)
+    p.until(lambda f: any(re.fullmatch(r"0:0\d / 0:01", tidy(l.text)) for l in f.lines), "its time, in its bar", 4)
     p.key("right")
     p.see("2 / 2", 4)
     p.rest(0.6)
@@ -1281,6 +1324,25 @@ def clips_move(p):
     expect({"green", "yellow"} <= gif, f"large, the GIF stands still: {gif}")
     p.key("esc")
     p.gone("2 / 2")
+
+
+@check("4-54", web="only", own=True, ways=(DARK,), s=60)
+def ask_film_in_a_browser(p):
+    "An ask's film opened large in a browser plays there with its bar: its time goes on, Space and a press on it pause it, a press on the line goes there, and it can be muted"
+    import base64
+    from .reading import film_goes, green_then_red
+    reel = p.rig.root / f"{p.name}-reel.mp4"
+    green_then_red(reel)
+    title, _ask, _chat = raise_(p, body="Here it is.\n\n![Reel](reel.mp4)", pictures=[{"name": "reel.mp4", "data": base64.b64encode(reel.read_bytes()).decode()}])
+    p.settle = lambda *_: p.rest(0.4)
+    inbox(p, title)
+    p.see("Here it is.", 6)
+    of = lambda f: next((Rect(*x[:4]) for x in f.raw["pic"] if x[2] > 100 and right(p).holds(x[0] + x[2] / 2, x[1] + x[3] / 2)), None)
+    p.until(of, "it", 8)
+    p.rest(1)
+    at = of(p.now)
+    p.press((at.cx, at.cy))
+    film_goes(p, "Reel")
 
 
 @check("4-55", web=True)

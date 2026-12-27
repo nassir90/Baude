@@ -2,6 +2,7 @@
 // settings aren't touched, and nothing's read on the way. An address of this computer's (a sign-in that comes back to localhost) goes by it too: WebKit takes
 // no proxy for those, so the ports asked for are listened on here and carried over.
 #import "native.h"
+#include "relay.h"
 #import <Network/Network.h>
 #import <objc/runtime.h>
 #import <netinet/in.h>
@@ -222,4 +223,27 @@ void route(uint32_t window, NSString *key, NSDictionary *d, WKWebsiteDataStore *
     NSError *e = nil;
     if (![t launchAndReturnError:&e]) return refuse(window, key, e.localizedDescription);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ done(false); });
+}
+
+// ---- A sign-in's way back to this computer (relay.c)
+
+void relay_asked(uint16_t port, uint64_t id, const char *path) {
+    @autoreleasepool {
+        NSString *at = @(path);
+        if (!at) return relay_page(id, 404, "text/plain", "Not Found", 9, NULL);
+        tell(EVERY, @"relay", @{ @"port": @(port), @"id": [NSString stringWithFormat:@"%llu", id], @"path": at });
+    }
+}
+const char *relay_silent(void) { return "it didn't answer"; }
+void relay(uint32_t window, NSString *key, NSDictionary *d) {
+    if (d[@"id"]) {
+        NSData *body = [[d[@"body"] description] ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+        relay_page(strtoull([d[@"id"] description].UTF8String, NULL, 10), [d[@"status"] intValue], [[d[@"type"] description] UTF8String], body.bytes, body.length, [[d[@"location"] description] UTF8String]);
+        return answer(window, key, nil);
+    }
+    int port = [d[@"port"] intValue];
+    // (a test never takes the person's own sign-in's)
+    if (g_quiet && port == 1455) return answer(window, key, @{ @"taken": @YES });
+    if (port <= 0 || port > 65535) { relay_shut(); return answer(window, key, nil); }
+    answer(window, key, @{ @"taken": (relay_open((uint16_t)port) ? @NO : @YES) });
 }

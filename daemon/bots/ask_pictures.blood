@@ -4,7 +4,16 @@ namespace daemon.bots
 const ASK_PICTURES_MOST: u64 = 24
 const ASK_FILES_MOST: u64 = 10
 const ASK_FILE_MOST: u64 = 10000000
-const ASK_VIDEO_MOST: u64 = 20000000
+/// What's sent of one in an answer, at most, and of one asked for whole (by an app that doesn't ask for parts).
+const PICTURE_PART: u64 = 4194304
+const PICTURE_WHOLE: u64 = 20000000
+/// How much of a file is held at once, and of a film's index.
+const COPY_PIECE: u64 = 1048576
+const INDEX_MOST: u64 = 67108864
+const MP4_INDEX: [u8] = b"moov"
+
+/// Where a request's pictures may be copied from: none of this host's files for another's request.
+pub struct Giver { pub here: bool = false, pub host: str = "" }
 
 /// What a request gives that's kept as files, once it is. `wrong`: why it can't be, "" when it is.
 pub struct AskFiles { pub pictures: Vec<KeptPicture> = [], pub attached: Vec<str> = [], pub wrong: str = "" }
@@ -29,22 +38,116 @@ fn keep_file(folder: str, bytes: [u8]) -> str needs { Files } fails { daemon.Sai
     sha
 }
 
-fn keep_picture(folder: str, p: std.json.Cursor) -> KeptPicture needs { Files } fails { daemon.Said } {
+fn keep_picture(folder: str, cur: std.json.Cursor, by: Giver) -> KeptPicture needs { Files } fails { daemon.Said } {
+    let p = wire.InboxPictureData.read(cur)
+    if p.path is .Some(path) {
+        let (k, copy) = picture_copied(folder, p, path, by)?
+        // (over one of the same bytes: as new, it isn't swept before its ask has it)
+        put_copy(copy, "${folder}/${k.sha}", k.name)?
+        return k
+    }
     let (k, data) = picture_in(p)?
     let out = k
     out.sha = keep_file(folder, data)?
     out
 }
 
-/// A picture as it's given, checked: what's listed of it, and its bytes.
-fn picture_in(p: std.json.Cursor) -> (KeptPicture, Vec<u8>) fails { daemon.Said } {
-    let name = daemon.text_at(p, "name")
+/// A copy at `at` put where it stays; gone if it can't be.
+fn put_copy(copy: str, at: str, name: str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { daemon.Said } {
+    try { std.sys.Fs.rename(copy, at)? } catch { e => { drop_copy(copy); fail wrong("${name}: ${daemon.os_text(e, "")}") } }
+}
+fn drop_copy(copy: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(copy)? } catch { _ => {} } }
+
+/// A picture or film given as a file of this host's, whatever its size: copied into `folder` a piece at a time, never held whole.
+/// What's listed of it, and where the copy is.
+fn picture_copied(folder: str, p: wire.InboxPictureData, path: str, by: Giver) -> (KeptPicture, str) needs { Files } fails { daemon.Said } {
+    let name = p.name.clone()
     if !picture_name(name) { fail wrong(words.inbox.bad_name(name)) }
-    let data = try { std.enc.base64_decode_vec(daemon.text_at(p, "data"), .Standard)? } catch { _ => fail wrong(words.inbox.bad_picture(name)) }
+    if !by.here { fail wrong(words.inbox.picture_elsewhere(name)) }
+    let there = try { std.sys.Fs.stat(path)? } catch { e => fail wrong("${name}: ${daemon.os_text(e, "")}") }
+    if !path.starts_with("/") || !(there.kind is .File) { fail wrong(words.inbox.not_a_file(name)) }
+    try { daemon.make_private_dir(folder)? } catch { e => fail wrong(daemon.os_text(e, "")) }
+    if daemon.chats.free_at(folder) is .Some(free) {
+        if free < there.len + daemon.chats.FILES_FLOOR {
+            fail wrong(words.attachments.no_room(by.host, daemon.chats.size_said(free), name, daemon.chats.size_said(there.len), daemon.chats.size_said(daemon.chats.FILES_FLOOR)))
+        }
+    }
+    let copy = "${folder}/.in-${daemon.new_id()}"
+    let k = try { copied_whole(path, copy)? } catch { e => { drop_copy(copy); fail wrong("${name}: ${daemon.os_text(e, "")}") } }
+    if k.mime == "" { drop_copy(copy); fail wrong(words.inbox.bad_picture(name)) }
+    k.name = name
+    (k, copy)
+}
+
+/// All of a file copied to one of this user's alone, and what it is by its bytes: no mime when it's no picture that's shown.
+fn copied_whole(path: str, copy: str) -> KeptPicture needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move from)
+    let to = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(copy), .ReadWriteCreateNoFollow, 0o600)?
+    defer std.sys.Fs.close_quiet(move to)
+    let k = KeptPicture {}
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.new()
+    loop {
+        piece.clear()
+        let n = std.sys.Fs.read_at(from, k.size, COPY_PIECE, mut piece)?
+        if n == 0 { break }
+        let data = piece.view_of()
+        if k.size == 0 {
+            k.mime = daemon.machine.picture_mime(data)
+            if k.mime == "" { return k }
+            if k.mime != "video/mp4" { if daemon.machine.picture_size(data, k.mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) } }
+        }
+        let done: u64 = 0
+        while done < n { done += std.sys.Fs.write_at(to, k.size + done, data[done..n])? }
+        hash.update(data)
+        k.size += n
+    }
+    if k.mime == "video/mp4" { if film_index(to, k.size)? is .Some(index) { if daemon.machine.picture_size(index, k.mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) } } }
+    k.sha = daemon.hex(hash.finish())[0..16].clone()
+    k
+}
+
+/// A film's index, wherever in the file it is: the rest is passed over.
+fn film_index(fd: std.os.Fd, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at + 8 <= size {
+        let head = some_of(fd, at, 16)?
+        if head.len() < 8 { return .None }
+        let long: u64 = 0
+        for i in 0..4u64 { long = (long << 8) | head[i].to_u64() }
+        if long == 1 {
+            if head.len() < 16 || head[8] != 0 || head[9] != 0 { return .None }
+            long = 0
+            for i in 8..16u64 { long = (long << 8) | head[i].to_u64() }
+        } else if long == 0 { long = size - at }
+        if long < 8 { return .None }
+        if head[4..8] == MP4_INDEX { return if long > INDEX_MOST { .None } else { .Some(some_of(fd, at, long)?) } }
+        at += long
+    }
+    .None
+}
+
+/// A file's bytes from `at`, `most` of them or what there is.
+fn some_of(fd: std.os.Fd, at: u64, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u8> = []
+    let piece = std.bytes.Bytes.new()
+    while out.len() < most {
+        piece.clear()
+        let n = std.sys.Fs.read_at(fd, at + out.len(), std.num.min<u64>(most - out.len(), COPY_PIECE), mut piece)?
+        if n == 0 { break }
+        out.push_bytes(piece.view_of())
+    }
+    out
+}
+
+/// A picture as it's given, checked: what's listed of it, and its bytes.
+fn picture_in(p: wire.InboxPictureData) -> (KeptPicture, Vec<u8>) fails { daemon.Said } {
+    let name = p.name.clone()
+    if !picture_name(name) { fail wrong(words.inbox.bad_name(name)) }
+    let data = try { std.enc.base64_decode_vec(p.data ?? "", .Standard)? } catch { _ => fail wrong(words.inbox.bad_picture(name)) }
     let mime = daemon.machine.picture_mime(data)
     if mime == "" { fail wrong(words.inbox.bad_picture(name)) }
-    let most = if mime == "video/mp4" { ASK_VIDEO_MOST } else { daemon.constants.IMAGE_BYTES_MAX.to_u64() }
-    if data.len() > most { fail wrong(words.inbox.too_big(name, "${most}")) }
     let k = KeptPicture { name, mime: mime.clone(), size: data.len() }
     if daemon.machine.picture_size(data, mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) }
     (k, data)
@@ -79,7 +182,7 @@ fn has_files(m: daemon.Message) -> bool {
     false
 }
 
-fn keep_files(folder: str, m: daemon.Message) -> AskFiles needs { Files } {
+fn keep_files(folder: str, m: daemon.Message, by: Giver) -> AskFiles needs { Files } {
     let out = AskFiles {}
     let c = m.at()
     try {
@@ -89,7 +192,7 @@ fn keep_files(folder: str, m: daemon.Message) -> AskFiles needs { Files } {
         if n > ASK_PICTURES_MOST { fail wrong("an ask has ${ASK_PICTURES_MOST} pictures at most") }
         let it = daemon.list_at(c, "pictures")
         while daemon.next_of(mut it) is .Some(p) {
-            let k = keep_picture(folder, p)?
+            let k = keep_picture(folder, p, by)?
             // (one name given twice: the last one; in their names' order)
             out.pictures.retain(|x| x.name != k.name)
             out.pictures.push(k)
@@ -101,13 +204,23 @@ fn keep_files(folder: str, m: daemon.Message) -> AskFiles needs { Files } {
     out
 }
 
-/// One of an ask's pictures as an app's sent it.
-fn ask_picture_line(path: str, mime: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
-    let data = try { std.sys.Fs.read(path)? } catch { e => return .Err(daemon.os_text(e, "")) }
-    let f = daemon.Fields.op("inbox_picture_data")
-    f.text("mime", mime)
-    f.text("data", std.enc.base64_str(data, .Standard))
-    .Ok(f.finish())
+/// Which of an ask's pictures an app asks for, and the part of it: from where, and how much (none: all of it).
+pub struct PictureAsked { pub path: str, pub name: str, pub mime: str, pub from: u64 = 0, pub most: Option<u64> = .None }
+
+/// One of an ask's pictures as an app's sent it, or a part of it.
+fn ask_picture_line(a: PictureAsked) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
+    try {
+        let fd = std.sys.Fs.open(a.path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        if a.most is .None && size > PICTURE_WHOLE { return .Err(words.inbox.update_to_see(a.name)) }
+        let data = some_of(fd, a.from, if a.most is .Some(n) { std.num.clamp<u64>(n, 1, PICTURE_PART) } else { PICTURE_WHOLE })?
+        let f = daemon.Fields.op("inbox_picture_data")
+        f.text("mime", a.mime)
+        f.text("data", std.enc.base64_str(data, .Standard))
+        f.int("size", size.to_i64())
+        .Ok(f.finish())
+    } catch { e => .Err(daemon.os_text(e, "")) }
 }
 
 /// An answer's words with the files that came with it, as its chat's agent's sent them: content blocks. One whose bytes are

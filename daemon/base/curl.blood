@@ -189,7 +189,7 @@ fn curl_why(code: i32, said: str, url: http.Url, by: Option<Proxy>) -> str {
     let said = trimmed(said).to_owned()
     if place_of(said, ") ") is .Some(i) { if said.starts_with("curl: (") { said = said[i + 2..said.len].clone() } }
     if place_of(said, "\n") is .Some(i) { said = said[0..i].clone() }
-    if said.contains("CONNECT") {
+    if by is .Some(_) && (said.starts_with("CONNECT ") || said.ends_with("after CONNECT")) {
         let from = said.len
         while from > 0 && said.byte(from - 1) >= '0' && said.byte(from - 1) <= '9' { from -= 1 }
         // ("CONNECT tunnel failed, response 407", and older ones' "Received HTTP code 407 from proxy after CONNECT")

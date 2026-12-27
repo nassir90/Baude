@@ -28,8 +28,44 @@ fn suite_changed(args: Vec<str>) -> str needs { daemon.Away } {
         let done = try { daemon.run(daemon.Run { argv, seconds: 620 })? } catch { e => return daemon.refusal(daemon.os_text(e, "suite")) }
         if done.code != 0 { return daemon.refusal(done.said()) }
     }
-    let list = try { daemon.run(daemon.Run { argv: [daemon.own_exe(), "suite", "list"], seconds: 60 })? } catch { e => return daemon.refusal(daemon.os_text(e, "suite")) }
+    let list = try { daemon.run(daemon.Run { argv: [daemon.own_exe(), "suite", "list", "baude", "record", "emission", "multiplex", "host"], seconds: 60 })? } catch { e => return daemon.refusal(daemon.os_text(e, "suite")) }
     if list.code != 0 { return daemon.refusal(list.said()) }
     let automatic = try { std.sys.Fs.read_text(pref)? == "on" } catch { _ => false }
-    wire.SuiteReply { parts: list.text(), automatic }.write()
+    wire.SuiteReply { parts: offered_versions(list.text()).replace(" not installed", " absent"), automatic }.write()
+}
+
+/// Only a newer, signed release gets an Update action. Offline, the installed
+/// versions and removal actions are still useful.
+pub fn newer_version(old: str, latest: str) -> bool {
+    let a = std.text.split(old, ".")
+    let b = std.text.split(latest, ".")
+    for n in 0..std.num.max<u64>(a.len(), b.len()) {
+        let .Some(x) = daemon.parse_int(a.get(n) ?? "0") else { return false }
+        let .Some(y) = daemon.parse_int(b.get(n) ?? "0") else { return false }
+        if x != y { return y > x }
+    }
+    false
+}
+
+fn offered_versions(parts: str) -> str needs { daemon.Away } {
+    let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
+    if !client.may_fetch(feed) || (std.sys.Env.var("BAUDE_SUITE_TEST") ?? "") == "1" && feed == client.FEED { return parts.clone() }
+    let key = std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY
+    let platform = if std.os.linux() { "x86_64-unknown-linux-gnu" } else { "aarch64-apple-darwin" }
+    let got = try { daemon.run(daemon.Run { argv: ["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "5", "--", feed.clone()], seconds: 7 })? } catch { _ => return parts.clone() }
+    if got.code != 0 { return parts.clone() }
+    let body = got.text()
+    let out = ""
+    for line in std.text.split(parts, "\n") {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() == 0 { continue }
+        out.push(line)
+        if fields.len() == 2 && fields[1] != "absent" {
+            if client.newest_release(body, fields[0], platform) is .Some(r) {
+                if r.signed_by(fields[0], platform, key) && newer_version(fields[1], r.name) { out.push(" → ${r.name}") }
+            }
+        }
+        out.push("\n")
+    }
+    out
 }

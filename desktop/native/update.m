@@ -166,6 +166,21 @@ static void unpack(uint32_t window, NSString *key, NSDictionary *d) {
     answer(window, key, @{});
 }
 
+// The updater runs on a utility queue. The engine is independent of the host.
+static bool refresh_suite_engine(void) {
+    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
+    if (![home hasPrefix:@"/"] || g_headless || g_quiet) return true;
+    NSString *path = [home stringByAppendingPathComponent:@".local/share/baude-blood/suite-engine"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return true;
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:path];
+    task.arguments = @[@"suite", @"_engine"];
+    task.standardInput = task.standardOutput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![task launchAndReturnError:nil]) return false;
+    [task waitUntilExit];
+    return task.terminationStatus == 0;
+}
+
 // The two bundles change places in one step: at no moment is there none.
 static void place(uint32_t window, NSString *key, NSDictionary *d) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -174,6 +189,7 @@ static void place(uint32_t window, NSString *key, NSDictionary *d) {
     bool other = false;
     if (![here hasSuffix:@".app"]) return refuse(window, key, @"it isn't in a bundle");
     if (!app || !is_ours(app, NSBundle.mainBundle.bundleIdentifier, code.unsignedLongLongValue, &other)) return refuse(window, key, @"the new version isn't whole");
+    bool refreshed = refresh_suite_engine();
     NSString *pending = [folder() stringByAppendingPathComponent:@"pending.json"];
     [[NSJSONSerialization dataWithJSONObject:@{ @"code": code, @"to": d[@"to"] ?: @"", @"at": @(NSDate.date.timeIntervalSince1970) } options:0 error:nil] writeToFile:pending atomically:YES];
     if (renamex_np(app.fileSystemRepresentation, here.fileSystemRepresentation, RENAME_SWAP)) {
@@ -184,7 +200,7 @@ static void place(uint32_t window, NSString *key, NSDictionary *d) {
     [fm removeItemAtPath:before error:nil];
     rename(at.fileSystemRepresentation, before.fileSystemRepresentation);
     note([NSString stringWithFormat:@"! placed %@ in %@", code, here]);
-    answer(window, key, @{});
+    answer(window, key, @{ @"engine_failed": @(!refreshed) });
 }
 
 // Only the three names desktop/bundle.sh installs alongside Baude. Never follow a

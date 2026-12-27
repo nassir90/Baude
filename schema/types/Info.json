@@ -79,6 +79,10 @@
       ],
       "description": "What a session's program last said to initialize, with every model it can run in it."
     },
+    "host_release": {
+      "type": "string",
+      "description": "The installed host release name, empty for a source build."
+    },
     "commit": {
       "type": [
         "string",

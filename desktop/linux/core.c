@@ -672,6 +672,13 @@ uint32_t native_begin(void) {
     g_headless = started_headless();
     const char *quiet = getenv("BAUDE_QUIET"), *own = getenv("BAUDE_BLOOD_HOME"), *config = getenv("XDG_CONFIG_HOME");
     g_quiet = quiet && *quiet;
+    if (!g_headless && !g_quiet && !(own && *own) && on_x()) {
+        size_t n = 0;
+        char *args = (char *)read_all("/proc/self/cmdline", 1 << 16, &n);
+        bool bare = args && n && strnlen(args, n) + 1 == n;
+        free(args);
+        if (bare && activate_existing()) return 2;
+    }
     // (a test that names no folder has one of its own, gone with it: never the person's)
     g_own = !(own && *own) && (g_headless || g_quiet);
     char *in = config && *config == '/' ? strdup(config) : strf("%s/.config", home());

@@ -286,8 +286,12 @@ priv fn Kept.status(k: Kept) -> std.json.Value needs { Alone } {
     ])
 }
 
-/// A process's memory in bytes, 0 where it can't be told: what `ps` says is resident.
-priv fn memory_of(pid: i64) -> i64 needs { std.sys.Host } {
+/// A process's memory in bytes, 0 where it can't be told: query the kernel on macOS, where ps can be unavailable.
+priv fn memory_of(pid: i64) -> i64 needs { Alone } {
+    if std.os.macos() {
+        let bytes = daemon.OnDisk.resident(pid)
+        if bytes > 0 { return bytes }
+    }
     let r = try { daemon.run(daemon.Run { argv: ["ps", "-o", "rss=", "-p", "$pid"], seconds: 2 })? } catch { _ => return 0 }
     (std.text.parse_i64(r.text().trim()) ?? 0) * 1024
 }

@@ -17,7 +17,8 @@ pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Nativ
         if daemon.is_file(installed) { return installed }
         let title = if name == "multiplex-blood" { "Multiplex Blood" } else { "Emission Blood" }
         let tool = if name == "emission-blood-agent" { name.clone() } else { title.clone() }
-        for folder in ["$home/Applications", "/Applications"] {
+        let system = if (std.sys.Env.var("BAUDE_SUITE_TEST") ?? "") == "1" { "$home/System/Applications" } else { "/Applications" }
+        for folder in ["$home/Applications", system] {
             let candidate = "$folder/$title.app/Contents/MacOS/$tool"
             if daemon.is_file(candidate) { return candidate }
         }
@@ -85,4 +86,12 @@ fn last_said(log: str) -> str needs { std.sys.Fs } {
     let last = ""
     for l in std.text.split(try { std.sys.Fs.read_text(log)? } catch { _ => "" }, "\n") { let t = daemon.trimmed(l); if t != "" { last = t.to_owned() } }
     last
+}
+
+/// Called only from HostWrite operations, in their jobs. The owner opts in on this host.
+fn install_missing(part: str) -> bool needs { daemon.Away } {
+    let pref = daemon.join(daemon.home(), ".local/share/baude-blood/automatic")
+    if !(try { std.sys.Fs.read_text(pref)? == "on" } catch { _ => false }) { return false }
+    let got = try { daemon.run(daemon.Run { argv: [daemon.own_exe(), "suite", "install", part.clone()], seconds: 620 })? } catch { _ => return false }
+    got.code == 0
 }

@@ -15,6 +15,10 @@ def package(folder, host, target):
     exe = root/'bin'/('baude-daemon' if host else app)
     exe.write_bytes(b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00')
     exe.chmod(0o755)
+    if host and target == release.LINUX:
+        (root/'bin/emission-blood-agent').write_bytes(exe.read_bytes())
+        (root/'bin/emission-blood-agent').chmod(0o755)
+        (root/'bin/chromium.py').write_bytes((src/'apps/emission/native/chromium.py').read_bytes())
     if not host:
         for part in release.LINUX_APPS[1:]:
             (root/'bin'/part).symlink_to(app)
@@ -30,6 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     seed = os.urandom(32)
     (root/'key').write_bytes(seed)
+    (root/'apps/emission/native').mkdir(parents=True)
+    (root/'apps/emission/native/chromium.py').write_bytes((src/'apps/emission/native/chromium.py').read_bytes())
     (root/'client').mkdir()
     (root/'client/update.blood').write_bytes(base64.b64encode(release.signed(seed,b'')[0]))
     mac, linux = root/'mac', root/'linux'
@@ -74,6 +80,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(entries)==11 and entries[0]['versionCode']==42
         assert len({x['sig'] for x in entries[1:]})==10
         assert not any(e["app"] == "emission-blood" and e["target"] == release.LINUX for e in entries)
+        for missing in ('emission-blood-agent','chromium.py'):
+            archive = linux/'host-blood.tar.gz'
+            omitted = 'host-blood/bin/'+missing
+            with tarfile.open(archive, 'w:gz') as t:
+                t.add(linux/'host-blood','host-blood',filter=lambda m:None if m.name == omitted else m)
+            argv[-1] = str(root/missing)
+            try: release.main()
+            except SystemExit as e: assert omitted in str(e), e
+            else: raise AssertionError(f'host accepted without {missing}')
         (linux/'host-blood.tar.gz').unlink()
         argv[-1] = str(root/'partial')
         try: release.main()

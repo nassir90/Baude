@@ -60,7 +60,7 @@ pub struct BrowserAt { pub path: str = "", pub home: str = "", pub exe: str = ""
 struct Watching { who: daemon.Who, stream: u64 }
 
 /// (a job) A Bot's profile found, or made, and its socket.
-fn browser_at(bot: str, name: str, lazy: bool) -> BrowserAt needs { daemon.Away } {
+fn browser_at(bot: str, name: str, lazy: bool, install: bool) -> BrowserAt needs { daemon.Away } {
     let home = browsers.data_home()
     let run = daemon.runtime_dir()
     let id = if bot == "" { browsers.named_id(browsers.DEFAULT) } else { browsers.bot_id(bot) }
@@ -79,7 +79,9 @@ fn browser_at(bot: str, name: str, lazy: bool) -> BrowserAt needs { daemon.Away 
     }
     if bot != "" { let _ = browsers.bot_profile(bot, name) }
     // (ours, by names of their own: never the Rust app's `emission`. The one out of sight isn't the person's, whose command is `emission-blood`)
-    a.exe = companion(if bot == "" { "emission-blood" } else { "emission-blood-agent" })
+    let program = if bot == "" { "emission-blood" } else { "emission-blood-agent" }
+    a.exe = companion(program)
+    if install && a.exe == "" && install_missing("emission") { a.exe = companion(program) }
     a
 }
 
@@ -125,7 +127,7 @@ fn on_emission(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { d
 fn to_browser(mut h: daemon.Host, move b: Browse) {
     b.n = h.token()
     let lazy = if b.want is .Watch { lazy, .. } { lazy } else { false }
-    let _ = h.job("browser ${b.n}", .Tools { work: .Browser { bot: b.bot.clone(), name: b.name.clone(), lazy } })
+    let _ = h.job("browser ${b.n}", .Tools { work: .Browser { bot: b.bot.clone(), name: b.name.clone(), lazy, install: !(b.want is .Watch { .. }) } })
     h.tools.browses.push(move b)
 }
 
@@ -239,7 +241,7 @@ fn start_browser(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     call_browser(mut h, n, b.at.path, b.says, BROWSER_WAIT_MS, .Starting)
 }
 
-const NOT_INSTALLED: str = "Emission isn't installed here. Run baude install emission or ask me to install it."
+const NOT_INSTALLED: str = "Emission isn't installed here; run baude install emission or ask me to install it."
 
 /// Emission's own window started, unless one was just now: why it can't be.
 fn open_window(mut h: daemon.Host, at: BrowserAt) -> str needs { daemon.Here } {

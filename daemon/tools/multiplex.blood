@@ -67,18 +67,19 @@ fn on_multiplex(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { 
 /// Multiplex's own program.
 pub struct TermsAt { folder: str, why: str = "", paths: Vec<str> = [], exe: str = "" }
 
-fn terms_there(run: str) -> TermsAt needs { daemon.Away } {
+fn terms_there(run: str, install: bool) -> TermsAt needs { daemon.Away } {
     let at = TermsAt { folder: "${daemon.real(run)}/multiplex-blood" }
     if at.folder.len + 13 > 100 { at.folder = "/tmp/multiplex-blood-${daemon.Native.uid()}" }
     try { if at.folder.starts_with(daemon.real(run)) { daemon.own_dir(run)? }; daemon.own_dir(at.folder)? } catch { e => { at.why = daemon.os_text(e, ""); return at } }
     for e in (try { std.sys.Fs.list(at.folder)? } catch { _ => [] }) { if e.name.ends_with(".sock") { at.paths.push("${at.folder}/${e.name}") } }
     at.paths.sort_by(|a, b| a.cmp(b))
     at.exe = own_multiplex()
+    if install && at.exe == "" && at.paths.len() == 0 && install_missing("multiplex") { at.exe = own_multiplex() }
     at
 }
 
 fn find_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
-    if terms_at(h, n) is .Some(i) { h.tools.terms[i].step = .Finding; let _ = h.job("terms $n", .Tools { work: .Terms { run: daemon.runtime_dir() } }) }
+    if terms_at(h, n) is .Some(i) { h.tools.terms[i].step = .Finding; let _ = h.job("terms $n", .Tools { work: .Terms { run: daemon.runtime_dir(), install: h.tools.terms[i].op == "open" } }) }
 }
 
 fn terms_found(mut h: daemon.Host, n: u64, at: TermsAt) needs { daemon.Here } {
@@ -174,7 +175,7 @@ fn known_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
     let log = "${t.folder}/start.log"
     if t.child == 0 {
         let exe = t.exe.clone()
-        if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here. Run baude install multiplex or ask me to install it."); return }
+        if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here; run baude install multiplex or ask me to install it."); return }
         let child = launch(mut h, "terms-run $n", exe, ["--empty"], log, false)
         h.tools.terms[i].child = child
         h.tools.terms[i].end = h.mono + MULTIPLEX_START_MS

@@ -742,6 +742,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
                     s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move early }, views.draw, views.on)
                 }
             }
+            // (a list that waits for a finger in its search before it types: keys that came are for it all the same)
+            else { let _ = s.model.keys_to_open(views.FIRST, s.surface.inner.window) }
             s.surface.inner.window.invalidate()
         }
         follow_box(mut s)

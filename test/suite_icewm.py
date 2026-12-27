@@ -30,6 +30,38 @@ with tempfile.TemporaryDirectory() as d:
     app.write_text('#!/bin/sh\ntest -n "$DISPLAY" && test "$1" = --empty\n')
     app.chmod(0o755)
     subprocess.run([bins/'multiplex','--empty'],env=env,check=True)
+    # Build just the same XCB function that runs at app startup. No application
+    # state or real display is used. The first instance is an xmessage window.
+    src=Path('desktop/linux/icon.c').read_text()
+    fixture=Path('.tmp/raise').resolve()
+    fixture.mkdir(parents=True,exist_ok=True)
+    (fixture/'workspace.blood').write_text('Workspace { members: ["probe"] }')
+    probe=fixture/'probe'
+    probe.mkdir(exist_ok=True)
+    (probe/'package.blood').write_text('''Package {
+    name: "probe"
+    entry: "probe.main"
+    ffi: Ffi {
+        symbols: ["probe_activate"]
+        linux: Link { c_sources: ["raise.c"], libs: ["xcb"] }
+    }
+}''')
+    (probe/'main.blood').write_text('''namespace probe
+extern service X { fn activate() -> u32 = "probe_activate"; }
+pub fn main() -> u8 { provide { X } { if X.activate() == 1 { 0 } else { 1 } } }
+''')
+    (probe/'raise.c').write_text('''#include <xcb/xcb.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+static const char *app_id(void) { return "record-blood"; }
+''' + src[src.index('static xcb_atom_t atom'):src.index('// Our windows')] +
+        src[src.index('bool activate_existing(void)'):] +
+        '\nuint32_t probe_activate(void) { return activate_existing(); }\n')
+    subprocess.run([Path('sandboxed-blood').resolve(),'build','probe','-o',fixture/'probe-app'],cwd=fixture,check=True)
+    app = data/'record-blood/current/bin/record-blood'
+    app.unlink()
+    app.symlink_to(fixture/'probe-app')
     run = """set -eu
 icewm > "$HOME/log" 2>&1 &
 wm=$!

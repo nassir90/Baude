@@ -1,7 +1,8 @@
 {
   "description": "Auto restart on update and the version Baude and Record run: Settings' rows for them, and the toast after an update; the phone's own update words (its Settings row for metered networks, what it says when an update can't go ahead).",
   "messages": {
-    "suite": "Baude suite · {$host}",
+    "suite_linux": "Not available on Linux",
+    "suite_source": "Source",
     "suite_title": "Suite",
     "suite_install": "Install",
     "suite_update": "Update",
@@ -9,8 +10,6 @@
     "suite_confirm": "Remove host and stop chats?",
     "suite_cancel": "Cancel",
     "suite_auto": "Let tools install missing apps",
-    "suite_on": "On",
-    "suite_off": "Off",
     "suite_absent": "Not installed",
     "suite_working": "Working…",
     "suite_host": "Baude host",

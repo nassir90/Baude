@@ -26,7 +26,7 @@ pub fn asked(args: Vec<str>, state: str, run: str, given: Given) -> Asked {
         "menu-bar" => return .MenuBar { picture: if args.len() > 1 { args[1].clone() } else { "" } }
         // (a call's WebRTC peer, started by the host as a program of its own; `--answer`: the tests' other end)
         "voice-peer" => return .Peer { answers: args.len() > 1 && args[1] == "--answer" }
-        "--version" => return .Print { text: "baude-daemon 0.1.0 (a checkout's build, blood)" }
+        "--version" => return .Command { command: "--version", args: [] }
         "--help" | "-h" => return .Print { text: USAGE }
         // (one round of a feedback's fix, started by the host as a program of its own)
         "fix" => {
@@ -148,6 +148,13 @@ fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk, daemon.p
 
 /// A word for a terminal, on this machine's host unless it's told another's.
 fn done_here(command: str, args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    if command == "--version" {
+        let b = host_build(own_exe())
+        let source = if b.name != "" { b.name.clone() } else { "source build" }
+        let commit = if b.commit != "" { b.commit.clone() } else { "commit unavailable" }
+        print("baude-daemon $source ($commit, blood)")
+        return
+    }
     if command == "suite" { suite(args)?; return }
     if command == "install" { print(install(args, own_exe())?); return }
     if command == "uninstall" { if args.len() > 0 { fail CliError { why: "unrecognized argument: ${args[0]}" } }; print(uninstall()?); return }

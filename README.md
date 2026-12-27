@@ -19,7 +19,7 @@ On an Apple silicon Mac with macOS 14 or later or x86-64 Linux, run this as your
 curl -fsSL https://raw.githubusercontent.com/nassir90/Baude/main/install.sh | sh
 ```
 
-This installs the host, Baude, Record and Multiplex. A Mac also gets Emission. Linux has no Blood browser yet, so an existing Emission stays in place. On Linux without a display or a Mac over SSH without a display, the default is the host alone. To choose exactly which parts to install, use `--parts`. For example, this installs Baude and Record without a local host. The `baude` command still works, and you can add the host later with `baude install host`.
+This installs the host, Baude, Record and Multiplex. A Mac also gets Emission. On Linux the host includes the Emission agent for Bots. It uses Python 3.10 or later and an installed Chromium or Google Chrome, with its own profile per Bot. Set `BAUDE_CHROMIUM` to the browser’s absolute executable path if it is outside PATH. An existing Emission window app stays in place. On Linux without a display or a Mac over SSH without a display, the default is the host alone. To choose exactly which parts to install, use `--parts`. For example, this installs Baude and Record without a local host. The `baude` command still works, and you can add the host later with `baude install host`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nassir90/Baude/main/install.sh | sh -s -- --parts baude,record

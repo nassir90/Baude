@@ -252,6 +252,7 @@ fn own_info(h: daemon.Host) -> Vec<(str, str)> {
      ("traces", "true"), ("lists_changes", "true"), ("takes_once", "true"), ("takes_files", "true"), ("takes_originals", "true"), ("agent_pages", "true"), ("host", wire.quoted(h.host)),
      ("home", wire.quoted(h.home)), ("pid", "${h.pid}"), ("checkout", if h.checkout == "" { "null" } else { wire.quoted(h.checkout) }),
      ("init", if h.core.identity.get_view("init") is .Some(v) { v.encode() } else { "null" }),
+     ("host_release", wire.quoted(h.host_release)),
      ("commit", if h.commit == "" { "null" } else { wire.quoted(h.commit) }), ("made", if h.made == 0 { "null" } else { "${h.made}" }), ("behind", behind(h, h.commit)),
      ("heads", heads(h)), ("health", health_json(h.core.health)), ("update", update_state(h, .None)), ("restart", restart_state(h, .None))]
 }

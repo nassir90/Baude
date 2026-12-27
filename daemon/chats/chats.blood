@@ -244,11 +244,14 @@ pub fn blockers(h: daemon.Host) -> Vec<str> {
         let c = h.chats.all[i]
         // (the oldest command it runs)
         let it = daemon.cursor(c.track.commands(c.asked_tools()))
-        let .Some(first) = daemon.next_of(mut it) else { continue }
+        // An update must also wait between tool calls, while thinking or asking.
+        let what = if daemon.next_of(mut it) is .Some(first) { daemon.text_at(first, "what") } // (untyped: track.commands returns the local command log)
+            else if c.agent is .Some(_) && c.at_work() { daemon.copy.say("common.working") }
+            else { continue }
         let f = daemon.Fields.new()
         f.text("kind", "chat"); f.text("session", c.meta.id)
         f.text("name", filled(c.meta.bot_name()) ?? filled(c.meta.title) ?? "")
-        f.text("what", daemon.text_at(first, "what"))
+        f.text("what", what)
         out.push(f.finish())
     }
     out

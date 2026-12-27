@@ -9,8 +9,13 @@ import android.os.Process;
  * from touch down until the last frame of the glide, or cancellation. */
 final class FrameHints {
     private static final int PRIORITY = -10, UNKNOWN = 20;
+    /** A trial for the phone's own rows to settle (hintUs in each): every other
+     * scroll is told a frame may take a third of a refresh, the rest two thirds.
+     * False: two thirds for all. */
+    private static final boolean TRIAL = true;
     private final int main = Process.myTid();
-    private int render, oldMain, oldRender;
+    private int render, oldMain, oldRender, scrolls;
+    private boolean tight;
     private Api31 api;
     int priority, mainPriority, reports;
     long target;
@@ -30,7 +35,10 @@ final class FrameHints {
             set(tid, previous);
     }
 
+    private long aim(long period) { return tight ? period / 3 : period * 2 / 3; }
+
     void start(Context context, long period) {
+        tight = TRIAL && (scrolls++ & 1) == 1;
         render = Process.myTid();
         oldRender = priority(render);
         oldMain = priority(main);
@@ -42,10 +50,10 @@ final class FrameHints {
         target = 0;
         if (Build.VERSION.SDK_INT >= 31) {
             try {
-                Api31 candidate = new Api31(context, main, render, period * 2 / 3);
+                Api31 candidate = new Api31(context, main, render, aim(period));
                 if (candidate.available()) {
                     api = candidate;
-                    target = period * 2 / 3;
+                    target = aim(period);
                 }
             } catch (RuntimeException unsupported) { /* Hints are optional. */ }
         }
@@ -55,7 +63,7 @@ final class FrameHints {
     void refresh(long period) {
         if (api == null) return;
         try {
-            long next = period * 2 / 3;
+            long next = aim(period);
             if (next != target) api.update(next);
             target = next;
         } catch (RuntimeException unavailable) {

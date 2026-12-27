@@ -74,6 +74,9 @@ def archive(path, target, host, a, out):
     app = "host-blood" if host else "baude-blood"
     root = app if host else "baude-blood-linux-x86_64"
     exe = root + "/bin/" + ("baude-daemon" if host else app)
+    agent = root + "/bin/emission-blood-agent"
+    driver = root + "/bin/chromium.py"
+    companions = {agent, driver} if host and target == LINUX else set()
     with tarfile.open(path, "r:gz") as t:
         names = set()
         for m in t:
@@ -82,9 +85,20 @@ def archive(path, target, host, a, out):
             if (not parts or parts[0] != root or ".." in parts or m.name in names or
                     not (m.isfile() or m.isdir() or (alias and m.issym() and m.linkname == app))):
                 sys.exit(f"unexpected archive entry: {m.name}")
-            if m.name.startswith(root + "/bin/") and not (m.name == exe or alias):
+            if m.name.startswith(root + "/bin/") and not (m.name == exe or alias or m.name in companions):
                 sys.exit(f"unexpected executable: {m.name}")
             names.add(m.name)
+        for name in companions:
+            if name not in names or not t.getmember(name).isfile() or not t.getmember(name).size:
+                sys.exit(f"missing or empty Linux host companion: {name}")
+        if companions:
+            if not t.getmember(agent).mode & 0o111:
+                sys.exit(f"{agent} not executable")
+            head = t.extractfile(agent).read(20)
+            if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\x3e\x00":
+                sys.exit(f"expected x86_64 ELF for {agent}")
+            if t.extractfile(driver).read() != (HERE / "apps/emission/native/chromium.py").read_bytes():
+                sys.exit("Linux host has the wrong Chromium driver")
         info = json.load(t.extractfile(root + "/release.json"))
         if (info["app"], info["release"], info["target"], info["commit"], info["checkout"]) != (app, a.name, target, a.commit, ""):
             sys.exit(f"{path} does not match release")

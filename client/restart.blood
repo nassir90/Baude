@@ -352,7 +352,15 @@ fn App.machine(a: App, r: Restarts, at: Option<u64>, id: str, named: str, phone:
         if m.down == "" && !m.phone { m.restart = r.lines(a.hosts, h) }
     }
     if m.down != "" { return m }
-    m.rows.push(MachineRow { title: if m.phone { words.mesh_versions.android() } else { words.host_menu.daemon() }, code: code.clone(), standing: "", old: false })
+    let title = if m.phone { words.mesh_versions.android() } else { words.host_menu.daemon() }
+    let running = code.clone()
+    if at is .Some(i) && !m.phone {
+        let info = a.hosts[i].info
+        if info.host_release != "" { title = "$title ${info.host_release}" }
+        else if info.checkout != "" { title = "$title · ${words.updates.suite_source()}" }
+        if info.commit != "" { running = Code.of(info.commit, info.made, info.behind) }
+    }
+    m.rows.push(MachineRow { title, code: running, standing: "", old: false })
     if m.phone { return m }
     for h in heads {
         let title = match h.client { "baude" => words.mesh_versions.baude(), "record" => words.mesh_versions.record(), "emission" => words.mesh_versions.emission(), "baude-android" => words.mesh_versions.android(), _ => h.client.clone() }

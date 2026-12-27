@@ -21,7 +21,7 @@ test "where accounts and Claude's own folder are" {
 
 test "a new Claude account's folder shares the host's chats and has settings of its own" {
     provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir("/tmp", "folders")?
+        let dir = std.os.temp_dir(daemon.real(".tmp"), "folders")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         let p = Places.of(dir, vars([]))
         keep("${dir}/.claude/settings.json", "{\"model\":\"opus\"}")?
@@ -49,7 +49,7 @@ test "a new Claude account's folder shares the host's chats and has settings of 
 
 test "a Codex account with a key, as codex leaves one" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.Random.Live } {
-        let dir = std.os.temp_dir("/tmp", "folders")?
+        let dir = std.os.temp_dir(daemon.real(".tmp"), "folders")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         let p = Places.of(dir, vars([]))
         let home = codex_key_home(p, "sk-made-up")?
@@ -63,7 +63,7 @@ test "a Codex account with a key, as codex leaves one" {
 
 test "a chat is found under the account whose folder has it" {
     provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir("/tmp", "folders")?
+        let dir = std.os.temp_dir(daemon.real(".tmp"), "folders")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         keep("${dir}/one/projects/-x/s1.jsonl", "")?
         std.sys.Fs.make_dir_all("${dir}/two")?

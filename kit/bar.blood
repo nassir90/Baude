@@ -138,6 +138,17 @@ pub fn State.bar_slide<Msg>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
     k.bar.rode_long = long
 }
 
+/// What scrolls was moved `by` by whoever draws it, so that what's in sight stays where it was: nobody scrolled it. A bar that's
+/// there has its thumb put where it belongs now and stays no longer for that; one that isn't doesn't come. (What a hand moved
+/// it by since the last look is still seen as that.)
+pub fn State.bar_kept<Msg>(mut k: State, mut scene: ui.Scene<Msg>, id: ui.Id, by: f32, now: u64) {
+    let seen = (k.bar.seen.lookup(id.bits) ?? 0.0) + by
+    k.bar.seen.insert(id.bits, seen)
+    if k.bar.id != id || k.bar.window != scene.slab.v.window { return }
+    k.bar.at += by
+    k.bar_slide(mut scene, now)
+}
+
 /// Finds everything in that window that can scroll, for a theme with old bars. True when one has come, gone or moved.
 priv fn State.rails_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>) -> bool {
     let window = scene.slab.v.window

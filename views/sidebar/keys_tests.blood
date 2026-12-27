@@ -1,0 +1,28 @@
+namespace views.sidebar
+
+test "keys that come while a phone's list of hosts is open and waits for a finger are typed into its search, and no keyboard is asked for" {
+    let rig = synthetic_phone()
+    rig.app.model.look.touch = true
+    pop(mut rig.app.model, views.At {}, "host", ui.Rect.new(200.0, 80.0, 100.0, 34.0))
+    rig.w.invalidate()
+    let _ = rig_tick(mut rig, 10_100_000_000)
+    let _ = rig_tick(mut rig, 10_116_000_000)
+    // Open, and nothing has the keys: it waits for a finger.
+    assert rig.app.model.is_open(views.At {}, .Sidebar, "host") && kit.typing(rig.w) is .None
+    assert rig.app.model.keys_to_open(views.FIRST, rig.w)
+    rig.w.invalidate()
+    let _ = rig_tick(mut rig, 10_132_000_000)
+    let _ = rig_tick(mut rig, 10_148_000_000)
+    assert kit.typing(rig.w) is .Some(_)
+    assert rig.app.model.windows[0].keyboard_for is .None
+    rig.w.input(mut rig.app, ui.Input.Commit { text: "zzq" })
+    assert rig.app.model.seats[0].sidebar.typed == "zzq"
+    rig_drop(rig)
+}
+
+test "keys that come with nothing open over a phone's window are nobody's" {
+    let rig = synthetic_phone()
+    rig.app.model.look.touch = true
+    assert !rig.app.model.keys_to_open(views.FIRST, rig.w)
+    rig_drop(rig)
+}

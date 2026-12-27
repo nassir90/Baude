@@ -618,6 +618,22 @@ pub fn Model.focus(mut s: Model, window: u32, id: ui.Id, keyboard: bool = false)
     s.kit.keep_keys()
 }
 
+/// Letters came from keys while nothing had them, and something's open over the window: the box in it has them from now, as
+/// it has where a pointer opens it. No keyboard's asked for: there is one. True when it has such a box.
+pub fn Model.keys_to_open(mut s: Model, window: u32, w: ui.Scene<Msg>) -> bool {
+    let i = s.window(At { window })
+    if s.windows[i].over.is_empty() { return false }
+    let o = s.windows[i].over[s.windows[i].over.len() - 1].clone()
+    let decl = w.slab.v.decl
+    let .Some(root) = decl.find(ui.key("window").child("over").index(o.n)) else { return false }
+    let (from, to) = (root.to_u64(), decl.end[root.to_u64()].to_u64())
+    for id in kit.boxes(w) {
+        let .Some(n) = decl.find(id) else { continue }
+        if n.to_u64() > from && n.to_u64() < to { s.focus(window, id); return true }
+    }
+    false
+}
+
 /// Another app came to the front, or this one did, with this window.
 pub fn Model.looked_at(mut s: Model, window: u32, on: bool) {
     for w in mut s.windows { if w.id == window { w.looked = on } }

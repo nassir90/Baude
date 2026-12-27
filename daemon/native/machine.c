@@ -185,6 +185,19 @@ static void process(struct out *o, int pid) {
 }
 #endif
 
+/* The resident size of a child, even in a sandbox where setuid ps cannot run. */
+int64_t host_resident(int64_t pid) {
+#ifdef __APPLE__
+    struct proc_taskinfo info;
+    if (pid > 0 && pid <= INT32_MAX &&
+        proc_pidinfo((int)pid, PROC_PIDTASKINFO, 0, &info, sizeof info) == (int)sizeof info)
+        return (int64_t)info.pti_resident_size;
+#else
+    (void)pid;
+#endif
+    return 0;
+}
+
 /* pids: each followed by a space, a 0 after the last. */
 int32_t host_machine(const uint8_t *home, uint64_t home_len, const uint8_t *pids, uint64_t pids_len, uint8_t *into, uint64_t room) {
     (void)home_len, (void)pids_len;

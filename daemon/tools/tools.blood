@@ -28,7 +28,7 @@ pub struct State {
 }
 
 /// What its jobs are given, and what they give back.
-pub enum Work { None, Browser { bot: str, name: str, lazy: bool }, Log { path: str }, PhoneNote { bot: str, note: str }, Pdf { who: daemon.Who, path: str, result: str }, McpServers { who: daemon.Who }, McpRun { name: str, project: str }, Shell { dir: str, fresh: bool, exe: str, wanted: Vec<str>, kept: Vec<str> }, Terms { run: str } }
+pub enum Work { None, Browser { bot: str, name: str, lazy: bool, install: bool }, Log { path: str }, PhoneNote { bot: str, note: str }, Pdf { who: daemon.Who, path: str, result: str }, McpServers { who: daemon.Who }, McpRun { name: str, project: str }, Shell { dir: str, fresh: bool, exe: str, wanted: Vec<str>, kept: Vec<str> }, Terms { run: str, install: bool } }
 pub enum Got { None, Answer { who: daemon.Who, line: str, why: str }, McpRun { run: McpRun }, Browser { at: BrowserAt }, Log { last: str }, Shell { why: str }, Terms { at: TermsAt } }
 
 /// Reads its files, sets its timers.
@@ -110,10 +110,10 @@ pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
 pub fn work(move w: Work) -> Got needs { daemon.Away } {
     match w {
         .None => .None
-        .Browser { bot, name, lazy } => .Browser { at: browser_at(bot, name, lazy) }
+        .Browser { bot, name, lazy, install } => .Browser { at: browser_at(bot, name, lazy, install) }
         .Log(path) => .Log { last: last_said(path) }
         .Shell { dir, fresh, exe, wanted, kept } => .Shell { why: shell_made(dir, fresh, exe, wanted, kept) }
-        .Terms(run) => .Terms { at: terms_there(run) }
+        .Terms { run, install } => .Terms { at: terms_there(run, install) }
         .PhoneNote { bot, note } => { keep_note(bot, note); .None }
         .Pdf { who, path, result } => try { .Answer { who, line: "{\"op\":\"emission\",\"result\":${phone_pdf(path, result)?}}", why: "" } } catch { Fail { text } => .Answer { who, line: "", why: text } }
         .McpServers(who) => try { .Answer { who, line: mcp_listed()?, why: "" } } catch { Fail { text } => .Answer { who, line: "", why: text } }

@@ -1,5 +1,5 @@
 /// Emission's browser for Claude's tools: the host starts `emission --agent --bot ID` out of sight, and each request is a line on the profile's socket.
-/// The pages are the desktop shell's own (desktop/native/web.m), in a window nobody sees.
+/// The pages use WebKit on Mac and a sandboxed headless Chromium on Linux.
 Package {
     name: "emission"
     entry: "emission.main"
@@ -12,6 +12,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["emission_*", "getuid", "getpid"]
+        linux: Link { c_sources: ["native/agent.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
         macos: Link {
             c_sources: ["native/agent.m"]
             include_dirs: ["native"]

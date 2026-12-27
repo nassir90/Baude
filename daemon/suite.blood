@@ -7,7 +7,9 @@ fn suite_run(argv: Vec<str>) -> str needs { std.sys.Host, Native } fails { CliEr
     r.text()
 }
 
-fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    let resumed = (input.get(0) ?? "") == "_continue"
+    let args = if resumed { input.view_of()[1..input.len()].to_vec() } else { input.clone() }
     let op = args.get(0) ?? ""
     if op == "which" && args.len() == 2 && (args[1] == "multiplex" || args[1] == "emission") {
         print(daemon.tools.companion("${args[1]}-blood"))
@@ -17,7 +19,7 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
         if OnDisk.swap_apps(c(args[1]).view_of(), c(args[2]).view_of()) != 0 { fail CliError { why: "cannot exchange bundles" } }
         return
     }
-    if op != "list" && op != "install" && op != "update" && op != "remove" { fail CliError { why: "suite list|install|update|remove [PART ...]" } }
+    if op != "_engine" && op != "list" && op != "install" && op != "update" && op != "remove" { fail CliError { why: "suite list|install|update|remove [PART ...]" } }
     let parts: Vec<str> = []
     let confirmed = false
     for i in 1..args.len() {
@@ -35,27 +37,110 @@ fn suite(args: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliError
         "Linux x86_64" => "x86_64-unknown-linux-gnu"
         _ => fail CliError { why: "unsupported suite target" }
     }
-    let _ = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_INSPECT", "suite", bins(), op.clone(), std.text.join(parts, " ")])?
+    let _ = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_INSPECT", "suite", bins(), if op == "update" { "inspect" } else { op.clone() }, std.text.join(parts, " ")])?
     let feed = std.sys.Env.var("BAUDE_SUITE_FEED") ?? client.FEED
     let key = std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY
     let body = ""
-    if op == "install" || op == "update" {
+    if op == "install" || op == "update" || op == "_engine" {
         if !client.may_fetch(feed) { fail CliError { why: "invalid feed address" } }
         body = suite_run(["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "60", "--", feed.clone()])?
     }
-    for id in parts {
-        let r = client.Release {}
-        let url = ""
-        if op == "install" || op == "update" {
-            if client.newest_release(body, id, target) is .Some(found) { r = found }
-            else { fail CliError { why: "no release for $id on $target" } }
-            url = client.beside(feed, r.file)
-            if !r.signed_by(id, target, key) || url == "" { fail CliError { why: "invalid signed package for $id" } }
-        }
-        let out = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
-        print(trimmed(out))
+    let engine = join(home(), ".local/share/baude-blood/suite-engine")
+    let errors: Vec<str> = []
+    if op == "list" && args.len() == 1 {
+        let version = host_build(engine).name
+        print("suite-engine ${if version != "" { version.clone() } else if is_file(engine) { "unversioned" } else { "not installed" }}")
     }
+    if !resumed && (op == "install" || op == "update" || op == "_engine") {
+        let changed = try { refresh_engine(body, feed, target, key, engine)? } catch {
+            CliError { why } => { errors.push("suite-engine: $why"); false }
+        }
+        if changed && op != "_engine" {
+            let argv: Vec<str> = [engine.clone(), "suite", "_continue"]
+            for arg in args { argv.push(arg.clone()) }
+            let done = try { run(Run { argv, seconds: 3600 })? } catch { e => fail CliError { why: os_text(e, engine) } }
+            print(trimmed(done.text()))
+            if done.code != 0 || done.cut || done.late { fail CliError { why: "suite-engine: ${done.said()}" } }
+            return
+        }
+    }
+    if op != "_engine" {
+        for id in parts {
+            try { suite_part(op, id, body, feed, target, key, args.len() > 1)? }
+            catch { CliError { why } => errors.push("$id: $why") }
+        }
+    }
+    if errors.len() > 0 { fail CliError { why: std.text.join(errors, "\n") } }
 }
+
+fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, explicit: bool) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    if id == "emission-blood" && target == "x86_64-unknown-linux-gnu" {
+        if op == "install" && explicit { fail CliError { why: "not available on Linux" } }
+        print("$id not available on Linux")
+        return
+    }
+    let r = client.Release {}
+    let url = ""
+    if op == "install" || op == "update" {
+        if op == "update" {
+            let _ = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_INSPECT", "suite", bins(), op.clone(), id.clone()])?
+        }
+        if client.newest_release(body, id, target) is .Some(found) { r = found }
+        else { fail CliError { why: "no release on $target" } }
+        url = client.beside(feed, r.file)
+        if !r.signed_by(id, target, key) || url == "" { fail CliError { why: "invalid signed package" } }
+    }
+    let out = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
+    print(trimmed(out))
+}
+
+/// The CLI has its own pointer. A host and its agent can stay on the old
+/// release while a newer engine services an app-only update.
+fn refresh_engine(body: str, feed: str, target: str, key: str, engine: str) -> bool needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    let .Some(r) = client.newest_release(body, "host-blood", target) else { return false }
+    let old = host_build(engine).name
+    if old != "" && !daemon.core.newer_version(old, r.name) { return false }
+    let url = client.beside(feed, r.file)
+    if !r.signed_by("host-blood", target, key) || url == "" { fail CliError { why: "invalid signed host package" } }
+    let _ = suite_run(["/bin/sh", "-ec", ENGINE_SH, "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine)])?
+    true
+}
+
+const ENGINE_SH: str = r##"PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+engine=$1 url=$2 version=$3 size=$4 sha=$5 was=$6
+root=${engine%/*}
+mkdir -p "$root"
+mkdir "$root/.changing-engine" || { echo 'engine update already running' >&2; exit 1; }
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; rmdir "$root/.changing-engine"' EXIT
+if [ -x "$engine" ] && [ ! "$engine" -ef "$was" ]; then echo 'engine changed during update' >&2; exit 1; fi
+case $version in ''|.*|*[!0-9.]*|*..*) echo 'invalid engine release' >&2; exit 1;; esac
+tmp=$(mktemp -d "$root/.engine.XXXXXXXX")
+curl -q -gfsSL --proto '=https,http' --max-time 480 --max-filesize "$size" -o "$tmp/package" -- "$url"
+[ "$(wc -c < "$tmp/package")" -eq "$size" ] || { echo 'wrong engine package size' >&2; exit 1; }
+if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else sum=$(shasum -a 256 < "$tmp/package"); fi
+[ "${sum%% *}" = "$sha" ] || { echo 'wrong engine SHA-256' >&2; exit 1; }
+tar -xzf "$tmp/package" -C "$tmp" host-blood/bin/baude-daemon host-blood/release.json
+new=$tmp/host-blood/bin/baude-daemon
+case $("$new" --version) in "baude-daemon $version ("*) ;; *) echo 'engine failed its version check' >&2; exit 1;; esac
+dest=$root/engine-${tmp##*.}
+[ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 1
+touch "$tmp/host-blood/.suite-engine"
+mv "$tmp/host-blood" "$dest"
+ln -s "${dest##*/}/bin/baude-daemon" "$tmp/next"
+previous=$(readlink "$engine.previous" || :)
+if [ -f "$engine" ]; then
+    cp -pP "$engine" "$tmp/before"
+    mv -f "$tmp/before" "$engine.previous"
+fi
+mv -f "$tmp/next" "$engine"
+case "$previous" in
+    engine-????????/bin/baude-daemon)
+        dir=${previous%%/*}
+        if [ -f "$root/$dir/.suite-engine" ] && [ ! "$engine" -ef "$root/$previous" ] && [ ! "$engine.previous" -ef "$root/$previous" ]; then rm -rf "$root/$dir"; fi ;;
+esac
+"##
 
 /// A checkout bundle can have an empty release and the generic display version.
 /// An unknown version is replaceable only when the signature verifies.
@@ -196,7 +281,11 @@ if [ -x "$live/$binary" ] && { { [ "$mac" = yes ] && [ -n "$found" ]; } ||
     old=$(read_version "$live")
     present=yes
 fi
-if [ "$op" = update ] && [ "$present" = no ]; then exit 0; fi
+if [ "$op" = update ] && [ "$present" = no ]; then
+    # The source installer predates suite receipts. Only migrate its host launcher.
+    [ "$name" = Host ] && [ -f "$bins/baude-headless" ] && [ -x "$bins/baude-headless" ] &&
+        [ "$(sed -n '2p' "$bins/baude-headless")" = "# baude-daemon: this machine's host process, the Blood daemon." ] || exit 0
+fi
 if [ "$present" = yes ] && [ -n "$version" ] && [ "$old" != unknown ] && [ "$old" != "$version" ]; then
     if awk -v old="$old" -v nextver="$version" 'BEGIN {
         n=split(old,a,"[.]"); m=split(nextver,b,"[.]")
@@ -308,18 +397,12 @@ command_file() {
     printf '%s\n' '#!/bin/sh' "$marker" > "$script"
     if [ "$1" = baude ]; then
         cat >> "$script" <<'OPEN'
-if [ "$#" -eq 0 ]; then
-    exec "$HOME/.local/bin/baude-blood"
-fi
+case ${1-} in
+    list|install|update|remove) ;;
+    *) exec "$HOME/.local/bin/baude-blood" "$@" ;;
+esac
 OPEN
     elif [ "$mac" = no ] && [ "$name" != Host ]; then
-        printf "app='%s'\n" "$id" >> "$script"
-        cat >> "$script" <<'DESKTOP'
-if [ "$#" = 0 ] && [ -n "${DISPLAY:-}" ] && command -v icesh >/dev/null &&
-   icesh -a -c "$app" id 2>/dev/null | grep -q '0x'; then
-    icesh -a -c "$app" activate && exit 0
-fi
-DESKTOP
         if [ "$name" = Multiplex ]; then
             cat >> "$script" <<'HEADLESS'
 if [ "${1-}" = --empty ] && [ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ] && command -v xvfb-run >/dev/null; then
@@ -350,7 +433,7 @@ else
         apps=$data/applications
         entry=$apps/dev.baude.$name.desktop
         prepare "$entry"
-        if [ "$skip" = yes ]; then echo "$id ${old:-absent}"; exit 0; fi
+        if [ "$skip" = yes ]; then echo "$id ${old:-not installed}"; exit 0; fi
         if [ "$present" = yes ]; then
             mkdir -p "$apps"
             icon=$live/share/baude-blood/${id%-blood}.png
@@ -364,15 +447,14 @@ else
         if [ -d "$apps" ] && command -v update-desktop-database >/dev/null; then update-desktop-database "$apps"; fi
     fi
 fi
-if [ "$present" = yes ]; then echo "$id $old"; else echo "$id absent"; fi
+if [ "$present" = yes ]; then echo "$id $old"; else echo "$id not installed"; fi
 
 # Keep a CLI engine even on an app-only machine. Never start a host to use it.
 live=$data/baude-blood
 engine=$live/suite-engine
 if [ "$present" = yes ]; then
-    source=$daemon
-    if [ -x "$live/host-blood/current/bin/baude-daemon" ]; then source=$live/host-blood/current/bin/baude-daemon; fi
-    if [ ! -x "$engine" ] || { [ "$op" != list ] && ! cmp -s "$engine" "$source"; }; then
+    if [ ! -x "$engine" ]; then
+        source=$daemon
         copy=$(mktemp "$live/.engine.XXXXXXXX")
         cp "$source" "$copy"
         chmod 755 "$copy"
@@ -384,6 +466,13 @@ elif [ "$op" = remove ]; then
         [ ! -f "$other" ] || exit 0
     done
     command_file baude suite-engine 'suite '
-    rm -f "$engine"
+    for pointer in "$engine" "$engine.previous"; do
+        link=$(readlink "$pointer" || :)
+        case "$link" in engine-????????/bin/baude-daemon)
+            dir=${link%%/*}
+            if [ -f "$live/$dir/.suite-engine" ]; then rm -rf "$live/$dir"; fi ;;
+        esac
+        rm -f "$pointer"
+    done
 fi
 "##

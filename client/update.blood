@@ -381,7 +381,8 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
     if did == "place" && u.stage is .Placing {
         u.stage = .Idle
         if error != "" { return UpdateNext { error: words.updates.couldnt_update(error) } }
-        return UpdateNext { restart: !u.installs }
+        let failed = flag_at(c, "engine_failed") // (untyped: desktop updater place result)
+        return UpdateNext { restart: !u.installs, error: if failed { words.updates.couldnt_update("suite-engine") } else { "" } }
     }
     UpdateNext {}
 }

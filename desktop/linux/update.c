@@ -249,6 +249,17 @@ static bool carry_marker(const char *root, const char *app) {
     return ok;
 }
 
+// Only on an explicit app placement, on the update worker. Never start a host.
+static bool refresh_suite_engine(void) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/' || g_headless || g_quiet) return true;
+    char *path = strf("%s/.local/share/baude-blood/suite-engine", home);
+    char *argv[] = { path, "suite", "_engine", NULL };
+    bool ok = access(path, F_OK) ? errno == ENOENT : runs(argv) == 0;
+    free(path);
+    return ok;
+}
+
 // The two folders change places in one step: at no moment is there none.
 static const char *place(double code, const char *to) {
     char *name = strf("%.0f", code), *at = in(name), *app = app_in(at), *root = here(), *before = in("before"), *pending = in("pending.json");
@@ -307,7 +318,11 @@ static void does(void *arg) {
         if (!why) say = strf("{\"size\":%lld,\"sha256\":\"%s\"}", (long long)size, sum);
         free(name); free(to);
     } else if (!strcmp(what, "unpack")) no = unpack(code, j_str(d, "sha256"));
-    else if (!strcmp(what, "place")) no = place(code, j_str(d, "to"));
+    else if (!strcmp(what, "place")) {
+        bool refreshed = refresh_suite_engine();
+        no = place(code, j_str(d, "to"));
+        if (!no && !refreshed) say = strdup("{\"engine_failed\":true}");
+    }
     else no = "this shell can't do that";
     if (why || no) refuse(a->window, a->key, why ? why : no); else answer(a->window, a->key, say);
 end:

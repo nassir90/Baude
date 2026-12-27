@@ -26,7 +26,7 @@ test "a token goes on a pipe, and nothing else that would sign claude in" {
 
 test "a folder's account runs in its folder, with its links made again" {
     provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir("/tmp", "launch")?
+        let dir = std.os.temp_dir(daemon.real(".tmp"), "launch")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         let s = State { places: Places.of(dir, vars([])) }
         let folder = new_claude_folder(s.places, "f")?

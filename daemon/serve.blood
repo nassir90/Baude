@@ -103,14 +103,32 @@ pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { st
     hold_socket(socket)?
     for e in std.sys.Env.vars_bytes() { h.vars.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
     identify(mut h)?
-    h.checkout = checkout_here()
-    if h.checkout != "" {
-        h.commit = git_says(h.checkout, ["rev-parse", "HEAD"])
-        h.made = (parse_int(git_says(h.checkout, ["show", "-s", "--format=%ct", "HEAD"])) ?? 0)
-    }
+    let build = host_build(exe)
+    h.checkout = build.folder.clone()
+    h.commit = build.commit.clone()
+    h.made = build.made
+    h.host_release = build.name.clone()
     try { daemon.core.room_for(socket)? } catch { e => fail Unservable { why: if e.kind is .Invalid { "$socket: too long a path for a socket" } else { os_text(e, socket) } } }
     let again = try { run_host(mut h)? } catch { e => fail Unservable { why: os_text(e, "") } }
     daemon.core.leave(h)
     if h.failed { fail Unservable { why: "it couldn't listen there" } }
     again
+}
+
+/// A packaged host never inherits a source checkout's identity or git updater.
+fn host_build(exe: str) -> client.OwnBuild needs { std.sys.Host } {
+    let dir = parent(real(exe))
+    if base_name(dir) == "bin" {
+        let path = join(parent(dir), "release.json")
+        let raw = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+        if daemon.js.parse(raw) is .Some(data) {
+            if daemon.js.text_in(data, "app") == "host-blood" { // (untyped: release.json belongs to the package)
+                return client.OwnBuild { name: daemon.js.text_in(data, "release"), commit: daemon.js.text_in(data, "commit"), made: opt_int(cursor(raw), "made") ?? 0 } // (untyped: release.json belongs to the package)
+            }
+        }
+    }
+    let checkout = checkout_here()
+    if checkout == "" && is_dir(join(parent(dir), ".git")) { checkout = parent(dir) }
+    if checkout == "" { return client.OwnBuild {} }
+    client.OwnBuild { folder: checkout.clone(), commit: git_says(checkout, ["rev-parse", "HEAD"]), made: parse_int(git_says(checkout, ["show", "-s", "--format=%ct", "HEAD"])) ?? 0 }
 }

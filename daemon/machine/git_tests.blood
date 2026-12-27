@@ -23,7 +23,7 @@ fn Shop.commit(s: Shop, name: str) needs { Runs } {
 }
 
 fn folder(name: str) -> str needs { Runs } {
-    let at = "/tmp/machine-tests/${name}-${std.sys.Clock.now()}"
+    let at = "${daemon.real(".tmp")}/machine-tests/${name}-${std.sys.Clock.now()}"
     let ok = try { std.sys.Fs.make_dir_all(at)?; true } catch { _ => false }
     assert ok
     at

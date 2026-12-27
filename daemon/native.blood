@@ -58,6 +58,7 @@ pub shareable extern service OnDisk {
     fn lock(path: [u8], pid: [u8]) -> i32 = "host_lock";
     fn become(args: [u8], envs: [u8]) -> i32 = "host_become";
     /// native/machine.c: this machine, a line of "what value…" each. The home folder and the processes ("1 2 "), a 0 after each.
+    fn resident(pid: i64) -> i64 = "host_resident";
     fn machine(home: [u8], pids: [u8], mut into: [u8]) -> i32 = "host_machine";
     /// What a path takes on its disk, and its files: links not followed, no other file system entered, nothing opened but
     /// folders. 1: it stopped at so many files or seconds, and this is the part it got to.

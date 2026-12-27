@@ -9,7 +9,7 @@ try:
     r.up(small=True,owner=os.getpid())
     with contextlib.closing(r.host()) as h:
         a=h.ask('suite',action='list')
-        assert not a['automatic'] and 'record-blood absent' in a['parts'], a
+        assert 'suite-engine' not in a['parts'] and not a['automatic'] and 'record-blood absent' in a['parts'], a
         assert h.ask('suite',action='automatic',automatic=True)['automatic']
         assert not h.ask('suite',action='automatic',automatic=False)['automatic']
         for fields in [dict(action='remove',part='host-blood'),dict(action='_swap'),dict(action='remove',part='../file')]:

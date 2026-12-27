@@ -1,23 +1,16 @@
 /// Https over real sockets, to a server of the test's own on this machine whose certificate only the test trusts.
 namespace daemon
 
-/// Two servers with one certificate, till their input's closed. Each request's written down, with every command line there is
-/// on the machine as it's answered.
-const SAFE_SERVER: str = r#"import glob, http.server, json, ssl, sys, threading, time
+/// Two servers with one certificate, until their input closes. Record only the requests made here.
+const SAFE_SERVER: str = r#"import http.server, json, ssl, sys, threading, time
 folder = sys.argv[1]
-def lines():
-    out = []
-    for f in glob.glob('/proc/[0-9]*/cmdline'):
-        try: out.append(open(f, 'rb').read().replace(b'\0', b' ').decode('utf-8', 'replace'))
-        except OSError: pass
-    return out
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def do(s):
         n = int(s.headers.get('Content-Length') or 0)
         body = s.rfile.read(n).decode('utf-8', 'replace')
         with open(folder + '/asked', 'a') as f:
-            f.write(json.dumps({'port': s.server.server_port, 'line': s.requestline, 'headers': {k.lower(): v for k, v in s.headers.items()}, 'size': n, 'body': body[:200], 'running': lines()}) + '\n')
+            f.write(json.dumps({'port': s.server.server_port, 'line': s.requestline, 'headers': {k.lower(): v for k, v in s.headers.items()}, 'size': n, 'body': body[:200]}) + '\n')
         p = s.path
         if p == '/away': return s.say(302, b'', [('Location', 'https://127.0.0.1:%d/there' % other.server_port)])
         if p == '/near': return s.say(307, b'', [('Location', 'echo')])
@@ -68,19 +61,29 @@ fn safe_server(name: str) -> Safe needs { Away } fails { std.sys.IoError } {
     std.sys.write_text("$dir/asked", "")?
     std.sys.write_text("$dir/left", "")?
     std.sys.write_text("$dir/server.py", SAFE_SERVER)?
-    let made = run(Run { argv: ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-keyout", "$dir/key.pem", "-out", "$dir/cert.pem",
+    // The system curl on macOS and the Python test server both support an RSA certificate.
+    let made = run(Run { argv: ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", "$dir/key.pem", "-out", "$dir/cert.pem",
         "-subj", "/CN=stand-in", "-addext", "subjectAltName=IP:127.0.0.1"], seconds: 20 })?
     assert made.code == 0
     let env = Map.new<str, str>()
     env.insert("PATH", "/usr/bin:/bin")
+    let plain = curl_here()
+    assert plain.exe != ""
+    // Check exactly what this test passes to curl without inspecting unrelated processes.
+    let wrapper = "$dir/curl"
+    std.sys.write_text(wrapper, r#"#!/bin/sh
+printf '%s\n' "$*" > "$FIXTURE_ARGS"
+exec "$FIXTURE_CURL" "$@"
+"#)?
+    assert OnDisk.chmod(c(wrapper).view_of(), 0o700) == 0
+    let trusted = Curl { exe: wrapper, env: plain.env.clone() }
+    trusted.env.insert("FIXTURE_ARGS", "$dir/argv")
+    trusted.env.insert("FIXTURE_CURL", plain.exe.clone())
+    trusted.env.insert("CURL_CA_BUNDLE", "$dir/cert.pem")
     let t = daemon.codex.talk(["python3", "-I", "$dir/server.py", dir.clone()], dir, env, 28)?
     let port = if t.hear() is .Line { text } { text } else { "" }
     let other = if t.hear() is .Line { text } { text } else { "" }
     assert port != "" && other != ""
-    let plain = curl_here()
-    assert plain.exe != ""
-    let trusted = Curl { exe: plain.exe.clone(), env: plain.env.clone() }
-    trusted.env.insert("CURL_CA_BUNDLE", "$dir/cert.pem")
     Safe { talk: move t, dir, port, other, trusted, plain }
 }
 
@@ -106,7 +109,7 @@ test "https: refused without its certificate, taken with it, and no key on any c
         let told = daemon.codex.part(daemon.js.parse(first) ?? daemon.js.null(), "headers")
         assert daemon.js.text_in(told, "authorization") == "Bearer made-up-key" && daemon.js.text_in(told, "x-odd") == "a \"quoted\\\" one"
         assert daemon.js.text_in(told, "content-type") == ""
-        let running = first[(place_of(first, "\"running\"") ?? 0)..first.len].clone()
+        let running = std.sys.Fs.read_text("${s.dir}/argv") ?? ""
         assert running.contains("-q -K /dev/fd/3")
         assert !running.contains("made-up") && !running.contains("/echo")
 
@@ -125,8 +128,7 @@ test "https: redirects, the key not taken to another host, nor what's sent, nor 
         let away = s.ask(Request { url: s.at("/away"), headers: key.clone(), timeout_ms: 8000 }, s.trusted)
         assert away.failed == "" && away.text() == "hello"
         let there = s.heard()[1].clone()
-        let at = place_of(there, "\"running\"") ?? there.len
-        assert there.contains("\"port\": ${s.other}") && there.contains("text/plain") && !there[0..at].contains("made-up")
+        assert there.contains("\"port\": ${s.other}") && there.contains("text/plain") && !there.contains("made-up")
         let near = s.ask(Request { method: "PUT", url: s.at("/near"), headers: key.clone(), body: std.bytes.of_str("{}"), timeout_ms: 8000 }, s.trusted)
         assert near.text() == "{}" && s.heard()[3].contains("made-up-key")
         assert s.ask(Request { method: "POST", url: s.at("/carried"), body: std.bytes.of_str("{}"), timeout_ms: 8000 }, s.trusted).failed == WRONGLY
@@ -209,6 +211,7 @@ test "https by a proxy: a tunnel asked of it with its password, which the host i
 
 test "where a redirect leads, and what curl's told of a proxy" {
     let at = http.parse_url("https://a.test:8443/x/y?z=1")?
+    assert curl_why(35, "SSL routines:ST_CONNECT:handshake failure", at, .None).starts_with("it isn't safely who it says:")
     assert joined(at, "/q") == "https://a.test:8443/q" && joined(at, "q?r=1") == "https://a.test:8443/x/q?r=1" && joined(at, "//b.test/") == "https://b.test/"
     assert joined(at, "?n=2") == "https://a.test:8443/x/y?n=2" && joined(at, "https://c.test/d") == "https://c.test/d" && joined(at, "q/https://e") == "https://a.test:8443/x/q/https://e"
     let by: Option<Proxy> = .Some(Proxy { host: "p.test", port: 3128 })

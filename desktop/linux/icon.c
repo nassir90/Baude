@@ -72,3 +72,44 @@ static void sets(void *none) {
     free(points);
 }
 void window_icons(void) { if (!g_headless && on_x()) away(sets, NULL); }
+
+/// Ask an EWMH window manager to raise the topmost existing instance.
+bool activate_existing(void) {
+    int screen = 0;
+    xcb_connection_t *x = xcb_connect(NULL, &screen);
+    bool sent = false;
+    if (xcb_connection_has_error(x)) goto done;
+    xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(x));
+    while (screen-- > 0 && it.rem > 1) xcb_screen_next(&it);
+    xcb_window_t root = it.data->root;
+    xcb_atom_t active = atom(x, "_NET_ACTIVE_WINDOW");
+    xcb_atom_t stacking = atom(x, "_NET_CLIENT_LIST_STACKING");
+    xcb_get_property_reply_t *r = xcb_get_property_reply(x,
+        xcb_get_property(x, 0, root, stacking, XCB_ATOM_WINDOW, 0, 16384), NULL);
+    if (!r || r->format != 32 || !active) { free(r); goto done; }
+    const xcb_window_t *list = xcb_get_property_value(r);
+    const char *name = app_id();
+    const size_t len = strlen(name) + 1;
+    for (uint32_t i = r->value_len; i > 0; --i) {
+        xcb_window_t win = list[i-1];
+        xcb_get_property_reply_t *wm = xcb_get_property_reply(x,
+            xcb_get_property(x, 0, win, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 0, 128), NULL);
+        bool match = wm && xcb_get_property_value_length(wm) >= (int)len &&
+                     !memcmp(xcb_get_property_value(wm), name, len);
+        free(wm);
+        if (!match) continue;
+        xcb_client_message_event_t request = {
+            .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = win,
+            .type = active, .data.data32 = {2, XCB_CURRENT_TIME, 0, 0, 0}
+        };
+        xcb_generic_error_t *error = xcb_request_check(x, xcb_send_event_checked(x, 0, root,
+            XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&request));
+        sent = !error && !xcb_connection_has_error(x);
+        free(error);
+        break;
+    }
+    free(r);
+done:
+    xcb_disconnect(x);
+    return sent;
+}

@@ -2,7 +2,9 @@
 /// Auto restart on update and the version Baude and Record run: Settings' rows for them, and the toast after an update; the phone's own update words (its Settings row for metered networks, what it says when an update can't go ahead).
 namespace words.updates
 
-pub fn suite(host: str) -> str { "Baude suite · ${host}" }
+pub fn suite_linux() -> str { "Not available on Linux" }
+
+pub fn suite_source() -> str { "Source" }
 
 pub fn suite_title() -> str { "Suite" }
 
@@ -17,10 +19,6 @@ pub fn suite_confirm() -> str { "Remove host and stop chats?" }
 pub fn suite_cancel() -> str { "Cancel" }
 
 pub fn suite_auto() -> str { "Let tools install missing apps" }
-
-pub fn suite_on() -> str { "On" }
-
-pub fn suite_off() -> str { "Off" }
 
 pub fn suite_absent() -> str { "Not installed" }
 

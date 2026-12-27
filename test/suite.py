@@ -1,5 +1,5 @@
 """python3 -I test/suite.py .tmp/baude-daemon. No installed apps or real feed."""
-import base64, hashlib, http.server, json, os, pathlib, plistlib, subprocess, sys, tempfile, threading
+import shutil, base64, hashlib, http.server, json, os, pathlib, plistlib, subprocess, sys, tempfile, threading
 from functools import partial
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -136,19 +136,27 @@ with tempfile.TemporaryDirectory() as d:
     for alias in ['baude','record']:
         assert (cmd.parent/(alias+'.before-baude')).read_text()==old
     assert b'record-blood 1.1' in subprocess.check_output([cli,'list'],env=env)
+    if not mac:
+        assert b'emission-blood not available on Linux' in subprocess.check_output([cli,'list'],env=env)
+    app = cmd.parent/'baude-blood'
+    app.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    app.chmod(0o755)
+    assert subprocess.check_output([cli,'--help'],env=env)==b'--help\n'
+    assert subprocess.check_output([cli,'folder name'],env=env)==b'folder name\n'
+    app.unlink()
     assert not (cmd.parent/'baude-headless').exists()
     suite('remove','host',fail=True)
     suite('remove','record')
     assert cmd.read_text()=='keep'
     assert cli.read_text()==old and (cmd.parent/'record').read_text()==old
     if not mac: assert 'Name=Old' in desktop.read_text()
-    assert 'record-blood absent' in suite('list')
+    assert 'record-blood not installed' in suite('list')
     host = folder/'host-blood'
     program = host/'bin/baude-daemon'
     program.parent.mkdir(parents=True)
-    program.write_text('#!/bin/sh\necho "$@"\n')
+    shutil.copy2(daemon,program)
     program.chmod(0o755)
-    (host/'release.json').write_text(json.dumps(dict(release='2.0')))
+    (host/'release.json').write_text(json.dumps(dict(app='host-blood', release='2.0')))
     archive = folder/'host.tar.gz'
     subprocess.run(['tar','-czf',archive,'-C',folder,host.name],check=True)
     data = archive.read_bytes()
@@ -158,10 +166,16 @@ with tempfile.TemporaryDirectory() as d:
     row = dict(app='host-blood',target=target,versionCode=2,versionName='2.0',file=archive.name,
                size=len(data),sha256=sha,sig=encode(sig))
     (folder/'apps.json').write_text(json.dumps(dict(apps=[row])))
+    headless = cmd.parent/'baude-headless'
+    headless.write_text(old)
+    headless.chmod(0o755)
+    suite('update','host')
+    assert headless.read_text()==old
     suite('install','host')
     cli = cmd.parent/'baude'
-    assert subprocess.check_output([cli,'install','record'],env=env).strip()==b'suite install record'
+    assert b'suite-engine 2.0' in subprocess.check_output([cli,'list'],env=env)
     suite('remove','host','--stop-chats')
     assert cli.read_text()==old
+    assert headless.read_text()==old
     server.shutdown()
     print('suite passed')

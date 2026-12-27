@@ -806,7 +806,13 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     }
     to = std.num.clamp<f32>(to, 0.0, most)
     let turn = std.f32.abs(to - was) > 0.25
-    if turn { let _ = w.eph.scroll_by(list_id(), to - was, std.num.max<f32>(most, to), t_ns); w.invalidate() }
+    // (only kept where it was while rows above it changed: no hand and no key scrolled it, and no bar stays or comes for that)
+    let kept = by != 0.0 && std.f32.abs(to - std.num.clamp<f32>(was + by, 0.0, most)) < 0.01
+    if turn {
+        let _ = w.eph.scroll_by(list_id(), to - was, std.num.max<f32>(most, to), t_ns)
+        w.invalidate()
+        if kept { s.kit.bar_kept(mut w, list_id(), w.scroll_of(list_id()) - was, t_ns) }
+    }
     s.seats[i].sidebar.top = to
     // What's drawn goes some way past what's in sight: only a scroll nearly out of it draws again.
     let off = std.f32.abs(to - s.seats[i].sidebar.drawn)

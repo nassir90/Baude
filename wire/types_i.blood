@@ -1003,6 +1003,8 @@ pub struct Info {
     pub groups: Vec<str> = []
     /// What a session's program last said to initialize, with every model it can run in it.
     pub init: str = ""
+    /// The installed host release name, empty for a source build.
+    pub host_release: str = ""
     /// The git commit its code was as it started (null: not a checkout).
     pub commit: str = ""
     /// When that commit was made, in seconds (null: not a checkout).
@@ -1062,6 +1064,7 @@ pub fn Info.read(c: std.json.Cursor) -> Info {
         else if f.key_eq("checkout") { r.checkout = str_of(v) }
         else if f.key_eq("groups") { let e = v; while next_of(mut e) is .Some(x) { r.groups.push(str_of(x)) } }
         else if f.key_eq("init") { r.init = raw_of(v) }
+        else if f.key_eq("host_release") { r.host_release = str_of(v) }
         else if f.key_eq("commit") { r.commit = str_of(v) }
         else if f.key_eq("made") { r.made = if null(v) { .None } else { .Some(int_of(v)) } }
         else if f.key_eq("behind") { r.behind = if null(v) { .None } else { .Some(int_of(v)) } }

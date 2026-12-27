@@ -98,7 +98,7 @@ fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Settings(move m)) }
 const PAGES: [str; 8] = ["general", "operator", "access", "usage", "subscriptions", "dependencies", "telemetry", "suite"]
 const WIDE: f32 = 820.0
 
-fn page_icon(page: str) -> look.Icon { match page { "suite" => .PackageXGeneric, "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
+fn page_icon(page: str) -> look.Icon { match page { "suite" => .ViewGrid, "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
 fn page_title(page: str) -> str {
     match page { "suite" => words.updates.suite_title(), "subscriptions" => words.subscriptions.title(), "dependencies" => words.deps.title(), "telemetry" => words.telemetry.title(), "access" => words.access.title(), "operator" => words.operators.title(), "usage" => words.subscriptions.sort_usage(), _ => words.subscriptions.general() }
 }

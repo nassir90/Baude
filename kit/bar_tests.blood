@@ -158,3 +158,59 @@ test "a list scrolled for longer than its bar stays is made again for the bar in
     }
     assert made >= 1 && made <= 2 && thumb_at(w) < 0.0 && w.later.len() == 0
 }
+
+test "a list moved by whoever draws it, with the pointer on it, keeps no bar for that: the bar goes two seconds after the last hand, its thumb where the list is till then" {
+    let (w, app, sh) = bar_up(true)
+    app.l.still = false
+    let t: u64 = 2000
+    let went: u64 = 0
+    for n in 0..30u64 {
+        t += 100000000
+        // Every third of a second it's put somewhere else, as a list is that keeps its rows where they were.
+        if n % 3 == 0 {
+            let _ = w.eph.scroll_by(bar_list(), 40.0, 3600.0, t)
+            w.invalidate()
+            app.k.bar_kept(mut w, bar_list(), 40.0, t)
+        }
+        app.k.bar_slide(mut w, t)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+        if app.k.hover(mut w, t) {
+            w.invalidate()
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+            if went == 0 && thumb_at(w) < 0.0 { went = t }
+        }
+        if went == 0 { assert (thumb_at(w) - thumb_for(w.scroll_of(bar_list()))).abs() < 0.01 } else { assert thumb_at(w) < 0.0 }
+    }
+    assert went > BAR_STAYS && went < BAR_STAYS + 300000000
+}
+
+test "a list a hand scrolls in the moment it's also moved by whoever draws it has its bar for the hand's part, and none without" {
+    let (w, app, sh) = bar_up(true)
+    app.l.still = false
+    // Left alone till the bar has gone.
+    let t: u64 = 2000 + BAR_STAYS + 100000000
+    assert app.k.hover(mut w, t)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert thumb_at(w) < 0.0
+    // Moved by whoever draws it alone: no bar comes.
+    t += 100000000
+    let _ = w.eph.scroll_by(bar_list(), 40.0, 3600.0, t)
+    w.invalidate()
+    app.k.bar_kept(mut w, bar_list(), 40.0, t)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert !app.k.hover(mut w, t) && thumb_at(w) < 0.0
+    // The same with a wheel's turn in that moment: the bar comes for the wheel.
+    t += 100000000
+    wheel(mut w, mut app, 100.0, 60.0)
+    let _ = w.eph.scroll_by(bar_list(), 40.0, 3600.0, t)
+    w.invalidate()
+    app.k.bar_kept(mut w, bar_list(), 40.0, t)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert app.k.hover(mut w, t)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    let _ = app.k.hover(mut w, t)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert (thumb_at(w) - thumb_for(w.scroll_of(bar_list()))).abs() < 0.01
+}

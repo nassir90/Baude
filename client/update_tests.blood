@@ -54,7 +54,10 @@ test "a newer one that's signed is fetched, compared with what was signed, and o
     assert client.megabytes(r.size) == "48.3 MB"
     // (put in place only by the person, and the app starts again once it has been)
     assert did(u.go()) == "place"
+    let failed = u.clone()
     assert u.told("place", "{}", "").restart
+    let placed = failed.told("place", "{\"engine_failed\":true}", "")
+    assert placed.restart && placed.error.contains("suite-engine")
 }
 
 test "one that isn't signed by the key, or was changed since, is never fetched" {

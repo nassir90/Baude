@@ -1,7 +1,7 @@
 namespace daemon.proxied
 
 fn folder() -> str needs { std.sys.Fs, std.sys.Random } {
-    let at = "/tmp/bb-proxied-${daemon.new_id()}"
+    let at = "${daemon.real(".tmp")}/bb-proxied-${daemon.new_id()}"
     let _ = try { std.sys.Fs.make_dir_all("$at/sessions")?; true } catch { _ => false }
     at
 }

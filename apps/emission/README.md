@@ -5,7 +5,7 @@ A browser, and the one Claude drives. Two programs, one body of page code:
 - **`apps/emission`** (this package), `emission-blood-agent --agent --bot ID [--name NAME]`: the browser out of sight that a host starts for a Bot's or its
   chats' browser tools. It answers one JSON line a request on the profile's socket, in the Rust one's words; Baude's Browser panel watches the same socket through the host. Its names are
   ours alone, for the present app's browsers are never to be reached or started by ours: the sockets are in `<run>/emission-blood`, the profiles in
-  `~/.local/share/baude/emission-blood` (theirs: `emission`), and the program isn't `emission-blood` because that command is the person's app. Its pages are the desktop shell's own (`desktop/native/web.m` and `driven.m`, included by
+  `~/.local/share/baude/emission-blood` (theirs: `emission`), and the program isn't `emission-blood` because that command is the person's app. On the Mac its pages are the desktop shell's own (`desktop/native/web.m` and `driven.m`, included by
   `native/agent.m`), in one window nobody sees.
   With `--pages` its pages are another program's, the one that started it, which has them drawn: Baude's panel for a Bot of this Mac's own (Baude listens at the
   `home` socket, where a host asks first; a browser that's running is taken once it has rested 5 s, or by Restart as Native), and the person's window for a panel on
@@ -43,7 +43,22 @@ This package's files: `profiles.blood` profiles, their files and sockets; `page.
 - Take a real wheel in a window nobody sees: pages are scrolled by script, and the answer says `by: script`.
 - Cut, copy and paste by Claude's keys: they'd go through the person's clipboard, so they do nothing.
 
-## Tests
+## Linux agent
+
+Run `sh apps/emission/linux.sh`. Keep `out/emission-blood-agent` and `out/chromium.py` together. The host starts the executable with
+`--agent --bot ID`. It needs Python 3.10+ at `/usr/bin/python3` and an installed Chromium or Google Chrome on PATH.
+`BAUDE_CHROMIUM` can name an absolute executable for a nonstandard installation. The agent downloads nothing.
+
+Blood owns the socket, profile lock, request ordering, page scripts and watch protocol. The native bridge sends page requests
+to the Python driver over a private socket pair. The driver launches headless Chromium with its sandbox and inherited debugging pipes.
+The Bot's UUID selects its private directory under `$XDG_DATA_HOME/baude/emission-blood/chromium` (data defaults to `~/.local/share`).
+It has its own HOME, preferences, cookies and storage across restarts. A network change from a person's pane restarts the browser
+and reloads its tabs, so unsaved edits can be lost. There is no Linux window or borrowed-page mode.
+
+On Linux, `python3 -I test/emission.py` runs the agent, exit-node, profile isolation and missing-browser tests. They use local pages,
+temporary homes, a stand-in SSH program and no display.
+
+## Mac tests
 
 `python3 -I test/emission.py [agent|person|quick|lists|signs|exits|away]`: `out/emission` by its socket, and `desktop/baude` as a person's, worked with keys and presses in
 windows nobody sees; `./sandboxed-blood test client` and `test apps/emission` for what has no drawing. Pages come from 127.0.0.1, in stores that aren't

@@ -916,7 +916,9 @@ pub fn main() -> u8 {
         if installs() is .Some(code) { return code }
         let start = if Native.is_multiplex() != 0 { launch() } else { Launch {} }
         if Native.is_multiplex() != 0 && handed(start) { return 0 }
-        let headless = Native.begin() != 0
+        let opened = Native.begin()
+        if opened == 2 { return 0 }
+        let headless = opened != 0
         let s = State { model: views.Model.new(seed(), false), path: socket_path(), headless, linux: Native.is_linux() != 0, began: now_ms(), quiet: (std.sys.Env.var("BAUDE_QUIET") ?? "") != "" }
         let picked = std.sys.Env.var("BAUDE_LOOK") ?? ""
         if picked != "" { s.follows = false; s.dark = picked != "light" }

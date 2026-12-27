@@ -38,11 +38,20 @@ class Trial {
         h.stop(); h.stop();
         assert s.closes==1 && Process.nice[2]==-4 && Process.nice[1]==-12;
         h.start(c,10000);
+        assert c.manager.session.target==3333 && h.target==3333;
         c.manager.session.fail=true;
         h.report(432);
         h.report(432);
         h.stop();
         assert h.reports==0 && c.manager.session.closes==1 && Process.nice[2]==-4;
+        h.start(c,12000);
+        assert c.manager.session.target==8000 && h.target==8000;
+        h.stop();
+        h.start(c,12000);
+        assert c.manager.session.target==4000 && h.target==4000;
+        h.refresh(6000);
+        assert c.manager.session.target==2000 && h.target==2000 && c.manager.session.updates==1;
+        h.stop();
     }
 }
 class Context {

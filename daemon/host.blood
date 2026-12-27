@@ -367,6 +367,7 @@ pub struct Host {
     /// The commit it was built from, and when that was made (0 unknown).
     pub commit: str = ""
     pub made: i64 = 0
+    pub host_release: str = ""
     pub vars: Map<str, str> = Map.new<str, str>()
 
     /// The wall clock in seconds, and one that never goes back in ms: as this turn of the loop began.

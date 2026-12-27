@@ -10,6 +10,7 @@ import base64, concurrent.futures, contextlib, hashlib, http.server, json, os, p
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import day, rig
+AGENT = (HERE.parent / "out" / ("emission-blood-agent" if sys.platform == "linux" else "emission")).resolve()
 
 HARBOUR = """<!doctype html><title>Harbour</title><body style="margin:0;height:3200px;font:16px sans-serif">
 <button id=b style="position:absolute;left:40px;top:40px;width:120px;height:40px" onclick="document.getElementById('o').textContent = 'lit ' + event.isTrusted">Light the lamp</button>
@@ -97,17 +98,19 @@ class Pages(http.server.BaseHTTPRequestHandler):
 
 
 class Browser:
-    def __init__(self, app, root, **more):
+    def __init__(self, app, root, bot="chats", **more):
         self.root = root
         env = {"HOME": str(root / "home"), "XDG_DATA_HOME": str(root / "data"), "BAUDE_RUNTIME_DIR": str(root / "run"), "BAUDE_QUIET": "1", "BAUDE_SAVE": str(root / "saved"), "TMPDIR": "/tmp", "PATH": "/usr/bin:/bin", **more}
+        if sys.platform == "linux" and "BAUDE_CHROMIUM" in os.environ:
+            env.setdefault("BAUDE_CHROMIUM", os.environ["BAUDE_CHROMIUM"])
         for d in ("home", "data", "run", "saved"):
-            (root / d).mkdir()
+            (root / d).mkdir(exist_ok=True)
         rig.sandbox(root)
         self.log = open(root / "log", "wb")
         # (WebKit asks the system's name service even for 127.0.0.1; addresses of other computers stay refused)
-        self.p = subprocess.Popen(rig.boxed(root, [app, "--agent", "--bot", "chats", "--name", "Chats"], "dial.sb"), env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, start_new_session=True)
+        self.p = subprocess.Popen(rig.boxed(root, [app, "--agent", "--bot", bot, "--name", bot.title()], "dial.sb"), env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, start_new_session=True)
         # What the host works out for itself: the profile's id, and the socket from where its data is.
-        pid = uuid.uuid5(uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11"), "bot:chats")
+        pid = uuid.uuid5(uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11"), "bot:" + bot)
         self.at = root / "run/emission-blood" / (hashlib.sha1(f"{root}/data/baude/emission-blood\0{pid}".encode()).hexdigest()[:20] + ".sock")
         end = time.time() + 60
         while not self.at.exists():
@@ -589,7 +592,7 @@ def signs(root, site):
     csv = root / "words.csv"
     csv.write_text(f'url,username,password\n{secure}/login,otter,"lamp, oil"\nhttp://harbour.test/,otter,plain\n')
     bot = str(uuid.uuid5(uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11"), "bot:chats"))
-    run = app(root, site, BAUDE_PICK=str(csv), BAUDE_CHROME_KEY="made up", BAUDE_EMISSION_BLOOD_AGENT_BIN=str((HERE.parent / "out/emission").resolve()))
+    run = app(root, site, BAUDE_PICK=str(csv), BAUDE_CHROME_KEY="made up", BAUDE_EMISSION_BLOOD_AGENT_BIN=str(AGENT))
     at = root / "data/baude/emission-blood"
     at.mkdir(parents=True)
     (at / "profiles.json").write_text(json.dumps({"profiles": [{"id": bot, "name": "Chats", "bot": "chats"}]}))
@@ -709,11 +712,65 @@ def before(root, site):
     db.close()
 
 
+def isolated(root, site):
+    """Two Bot profiles in one data directory. No browser profile or port is shared."""
+    data = root / "data/baude/emission-blood/chromium"
+    for bot, value in (("chats", ""), ("rook", ""), ("chats", "chats")):
+        b = Browser(AGENT, root, bot=bot)
+        try:
+            b.ok("navigate", url=site + "/lamps")
+            assert b.ok("javascript", code="return localStorage.lamp || ''")["result"] == value
+            assert b.ok("javascript", code="return document.cookie")["result"] == ("lamp=chats" if value else "")
+            b.ok("javascript", code=f"localStorage.lamp='{bot}';document.cookie='lamp={bot}; Max-Age=300'")
+            ident = uuid.uuid5(uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11"), "bot:" + bot)
+            folder = data / str(ident)
+            assert folder.stat().st_mode & 0o077 == 0
+            assert (folder / "user-data/Default").is_dir()
+            assert not (folder / "user-data/DevToolsActivePort").exists()
+            assert "error" in b.ask("navigate", url=(root / "log").as_uri())
+            if bot == "rook":
+                b.ok("navigate", url=site + "/keys")
+                prompt = b.ok("prompts")["prompts"][0]
+                assert prompt["kind"] == "sign_in", prompt
+                b.ok("answer_prompt", id=prompt["id"], accept=True, user="otter", password="lamp oil")
+                assert "the keys hang here" in b.ok("get_text")["text"]
+                b.ok("navigate", url=site + "/files")
+                b.ok("click", x=50, y=50, css=True)
+                prompt = b.ok("prompts")["prompts"][0]
+                assert prompt["kind"] == "files"
+                paper = root / "paper.txt"
+                paper.write_text("paper")
+                b.ok("answer_prompt", id=prompt["id"], accept=True, files=[str(paper)])
+                assert b.ok("javascript", code="return document.querySelector('input').files[0].name")["result"] == paper.name
+                b.ok("navigate", url=site + "/log.txt")
+                downloads = b.ok("tabs")["downloads"]
+                assert downloads and pathlib.Path(downloads[-1]["path"]).read_text() == "calm all night", downloads
+            b.ask("quit")
+            b.p.wait(15)
+        finally:
+            b.end()
+    print("passed    Bot profiles stay separate and private across restarts, prompts and downloads work")
+
+
+def missing(root, site):
+    """The host gets an actionable error over the regular socket."""
+    b = Browser(AGENT, root, BAUDE_CHROMIUM="/nonexistent/chromium")
+    try:
+        for op in ("tabs", "navigate"):
+            r = b.ask(op, url=site + "/lamps")
+            assert r.get("error") == "Install Chromium or Google Chrome to use Emission on Linux.", r
+        b.ask("quit")
+        b.p.wait(15)
+        print("passed    a missing browser says what to install")
+    finally:
+        b.end()
+
+
 def agent(root, site):
     """The one for Claude's tools."""
     b = None
     try:
-        b = Browser((HERE.parent / "out/emission").resolve(), root)
+        b = Browser(AGENT, root)
         for what in checks(b, site):
             print("passed   ", what, flush=True)
     except BaseException:
@@ -734,7 +791,7 @@ def away(root, site):
         far = s.getsockname()[1]
     b = None
     try:
-        b = Browser((HERE.parent / "out/emission").resolve(), root, BAUDE_SSH=str(root / "ssh"), SEEN=str(seen), BAUDE_HOSTS_HOME=str(root), SITE=site.rsplit(":", 1)[1])
+        b = Browser(AGENT, root, BAUDE_SSH=str(root / "ssh"), SEEN=str(seen), BAUDE_HOSTS_HOME=str(root), SITE=site.rsplit(":", 1)[1])
         assert "the person's to choose" in b.ask("exit_nodes").get("error", ""), "a Bot's tool can see the Exit Nodes"
         here = b.ok("exit_nodes", from_pane=True)
         assert [x[1] for x in here["exit_nodes"]][1:] == ["Workshop"], here
@@ -762,10 +819,12 @@ def away(root, site):
 def main(argv):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    parts = [{"agent": agent, "person": person, "quick": quick, "fingers": fingers, "edits": edits, "lists": lists, "signs": signs, "exits": exits, "away": away, "before": before}[a] for a in argv] or [person, quick, fingers, edits, lists, signs, exits, away, before, agent]
+    if not argv and sys.platform == "linux":
+        argv = ["agent", "away", "isolated", "missing"]
+    parts = [{"isolated": isolated, "missing": missing, "agent": agent, "person": person, "quick": quick, "fingers": fingers, "edits": edits, "lists": lists, "signs": signs, "exits": exits, "away": away, "before": before}[a] for a in argv] or [person, quick, fingers, edits, lists, signs, exits, away, before, agent]
 
     def one(part):
-        root = pathlib.Path(tempfile.mkdtemp(prefix="bb-", dir="/private/tmp"))
+        root = pathlib.Path(tempfile.mkdtemp(prefix="bb-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp"))
         try:
             part(root, f"http://127.0.0.1:{server.server_port}")
         except (AssertionError, OSError, KeyError, IndexError, subprocess.SubprocessError):

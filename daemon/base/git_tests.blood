@@ -25,7 +25,7 @@ fn ran_in(at: str) -> str needs { std.sys.Fs } {
 test "git runs nothing a repository names" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
-        let at = "/tmp/machine-tests/git-named-${std.sys.Clock.now()}"
+        let at = "${daemon.real(".tmp")}/machine-tests/git-named-${std.sys.Clock.now()}"
         for d in ["bin", "ran", "home", "repo", "far"] { std.sys.Fs.make_dir_all("$at/$d")? }
         // (each program says it was run by a file of its name)
         for n in ["filter", "textconv", "outer", "monitor", "hook", "sshcommand", "askpass", "refs"] { script("$at/$n", "touch $at/ran/$n; cat 2>/dev/null; exit 0")? }

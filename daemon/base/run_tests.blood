@@ -29,7 +29,7 @@ test "much in and much out at once, and one that reads none of it" {
         let much = std.text.repeat("0123456789", 100000)
         let a = run(Run { argv: ["/bin/cat"], input: .Some(much.clone()) })?
         assert a.code == 0 && a.out.len() == much.len
-        let b = run(Run { argv: ["/bin/true"], input: .Some(much) })?
+        let b = run(Run { argv: ["/usr/bin/true"], input: .Some(much) })?
         assert b.code == 0
     }
 }

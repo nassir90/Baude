@@ -153,6 +153,7 @@ void saved_notes(uint32_t window, const char *key, const J *d);
 
 // ---- icon.c
 void window_icons(void);
+bool activate_existing(void);
 
 // ---- clip.c: false where it's for Blood's own clipboard to do
 bool clip_give(uint32_t window, const char *key, const J *d, const char *words);

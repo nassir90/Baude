@@ -24,8 +24,8 @@ pub fn icon<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, which: look.Icon, 
 const LINE: f32 = 1.2273
 
 /// One line of text, as wide as it is.
-pub fn text<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
-    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face) })
+pub fn text<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS, trim: bool = false) {
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_trim: if trim { .Cap } else { .None } })
     // (its size said: a web page has no measuring of its own, so Blood guesses by the letters' number: off centre and, a hair too wide, wrapped)
     if words.contains("\n") { v.text(key, words, ink) } else { v.text_box(key, words, .Fixed(std.f32.ceil(l.width(mut v, words, size, face))), .Fixed(size * l.text * LINE), ink) }
 }

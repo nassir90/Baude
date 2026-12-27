@@ -268,8 +268,8 @@ fn pill<Msg>(mut v: ui.View<Msg>, l: look.Look, paper: Paper, said: str, st: Sty
     let mid = y + line.h / 2.0
     fill(mut v, x + l.text, mid - h / 2.0, (st.atom - 2.0) * l.text, h, look.mix(paper.ground(l), st.color, if st.bg is .Some(c) { c.a } else { 0.16 }), 4.0 * l.text)
     letters_at(mut v, l, look.Icon.LinksMerge.glyph(), x + 4.0 * l.text, mid + l.ruler.drop(logo * l.text, look.ICONS), logo * l.text, logo, look.ICONS, st.color, false)
-    letters_at(mut v, l, said, x + (4.0 + logo + 3.0) * l.text, y + line.base, (st.atom - logo - 9.0) * l.text, size, look.SANS, st.color, false)
-    if st.strike { fill(mut v, x + (4.0 + logo + 3.0) * l.text, std.f32.round((y + line.base - size * l.text * 0.27) * 2.0) / 2.0, (st.atom - logo - 11.0) * l.text, 1.0, st.color) }
+    letters_at(mut v, l, said, x + (4.0 + logo + 3.0) * l.text, mid + l.ruler.drop(size * l.text, look.SANS), (st.atom - logo - 9.0) * l.text, size, look.SANS, st.color, false)
+    if st.strike { fill(mut v, x + (4.0 + logo + 3.0) * l.text, mid - 0.5, (st.atom - logo - 11.0) * l.text, 1.0, st.color) }
 }
 
 /// Whether code's first line runs under its corner: then the corner only shows while it's pointed at.

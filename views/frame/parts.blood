@@ -180,13 +180,14 @@ priv fn gap(s: views.Model, at: views.At, g: Gap, i: u64, mut v: ui.View<views.M
 /// The side panel: its switcher, and the page picked.
 pub fn side(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
     let page = s.side_page(at)
-    let edge: f32 = if p.narrow { 0.0 } else { INSET }
+    let browser = p.narrow && s.app.phone.here && page.area is .Browser
+    let edge: f32 = if browser { look.GAP_INSIDE } else if p.narrow { 0.0 } else { INSET }
     let tall: f32 = if p.narrow { 0.0 } else { switcher_h(s.look) }
     // (named as Meta's shell is where it's Meta that's here: `views.place` knows its box by that)
     views.part(mut v, if page.area is .Meta { "shell" } else { "side" }, p.right) { mut v =>
         if !p.narrow { switcher(s, at, page, p.right_w - edge * 2.0, edge, tall, mut v) }
         // (a browser's bar stands right under the switcher)
-        let top: f32 = if page.area is .Browser { 0.0 } else { edge }
+        let top: f32 = if browser { 4.0 } else if page.area is .Browser { 0.0 } else { edge }
         let room = ui.Size { w: p.right_w - edge * 2.0, h: p.right.h - tall - top - edge }
         v.col("page", ui.Box { w: .Fixed(p.right_w), h: .Fill, pad: ui.Insets { left: edge, top, right: edge, bottom: edge } }) { mut v =>
             if views.side_ground(s.look) is .Some(g) { v.rect("glass", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets.all(0.0), style: v.style(g) }) }

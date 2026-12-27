@@ -1,0 +1,79 @@
+namespace views.git
+
+fn sample_rows(s: views.Model, mut v: ui.View<views.Msg>) {
+    let at = views.At { pane: 1 }
+    let l = s.look
+    let card = client.GitCard { said: wire.GitReply {}, files: [client.GitFile { path: "Box", added: 12, removed: 3 }] }
+    v.col("git", ui.Box { w: .Fixed(360.0), h: .Fixed(700.0) }) { mut v =>
+        v.row("branch", ui.Box { h: .Fixed(36.0) }) { mut v =>
+            branch_words(l, mut v, client.GitBranchRow { label: "Box", rev: "box", mine: true, picked: true, ahead: 2, behind: 3, tip: "" }, 320.0, kit.TEXT)
+        }
+        pull_chip(s, at, wire.PullInfo { number: 42, state: "open" }, "", mut v)
+        file_line(s, at, card, .Total, 360.0, mut v)
+        file_line(s, at, card, .File(0), 360.0, mut v)
+        file_line(s, at, card, .More, 360.0, mut v)
+        let g = room_of(s, at)
+        draw_top(s, at, top_of(l, g, "Box", 2, 0.0), "https://example.invalid", .None, [wire.GitWho { name: "A" }], "Box", "abc", 360.0, mut v)
+        g.log = 200.0
+        main(s, at, g, mut v)
+    }
+}
+
+fn check_row(w: ui.Scene<views.Msg>, name: str, children: Vec<str>) -> str {
+    let root = ui.key("git")
+    for part in name.split("/") { root = if part == "@" { root.index(0) } else { root.child(part) } }
+    let .Some(row) = w.rect_of(root) else { return "missing ${name}" }
+    let faults = ""
+    for child in children {
+        let id = root
+        for part in child.split("/") { id = if part == "@" { id.index(0) } else { id.child(part) } }
+        let .Some(r) = w.rect_of(id) else { faults.push("missing ${name}/${child}"); continue }
+        let dy = (r.y + r.h / 2.0 - row.y - row.h / 2.0) * 3.15
+        if dy.abs() > 0.5 { faults.push("${child} ${dy}px ") }
+    }
+    faults
+}
+
+test "Git phone row centres" {
+    for scale in [1.0f32, 1.3] {
+        let faults = ""
+        let s = views.Model.new(7, false)
+        s.look.touch = true
+        s.look.text = scale
+        let at = views.At { pane: 1 }
+        let i = s.seat(at)
+        s.seats[i].git.w = 360.0
+        s.seats[i].git.h = 700.0
+        s.seats[i].git.view.page = .Some(wire.GitReply { top: "/box", picked: ["box", "test"], branches: [wire.Branch { name: "Box", rev: "box" }, wire.Branch { name: "Test", rev: "test" }], branch: wire.Branch { name: "Box", upstream: "origin/box", ahead: 3 } })
+        s.seats[i].git.view.rows = [client.GitRow { commit: wire.Commit { sha: "abc", author: "A", added: 5, removed: 2 }, lane: client.LaneRow {}, merge: true, marks: [.Ref("Box", .Head)], title: "Box", number: "#2" }]
+        s.seats[i].git.view.more = true
+        let g = room_of(s, at)
+        let l = s.look
+        lay_log(mut s, i, g, l)
+        let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, sample_rows)
+        faults.push(check_row(w, "head/picker", ["icon", "name/words", "more/words", "down"]))
+        faults.push(check_row(w, "branch", ["words/name/words", "words/mine", "words/ahead/words", "words/behind/words"]))
+        faults.push(check_row(w, "pull", ["in/icon", "in/number/words"]))
+        faults.push(check_row(w, "first", ["total/files/words", "total/lines/more/words", "total/lines/less/words"]))
+        faults.push(check_row(w, "file", ["name/words", "counts/more/words", "counts/less/words"]))
+        faults.push(check_row(w, "top/first", ["beside/title 0", "buttons/github", "buttons/close"]))
+        faults.push(check_row(w, "top/under", ["faces", "about", "sha/words"]))
+        faults.push(check_row(w, "rest", ["every", "every/words/words"]))
+        faults.push(check_row(w, "head", ["picker", "every", "refresh"]))
+        faults.push(check_row(w, "second", ["stands", "stands/both/@/ahead/words", "stands/both/@/of/name/words"]))
+        faults.push(check_row(w, "folder", ["words/words"]))
+        faults.push(check_row(w, "log/rows/more", ["button", "button/label"]))
+        if w.rect_of(ui.key("git").child("log").child("rows").child("more").child("button")) is .Some(b) {
+            let dx = (b.x + b.w / 2.0 - 180.0) * 3.15
+            if dx.abs() > 0.5 { faults.push("more x ${dx}px ") }
+        }
+        faults.push(check_row(w, "log/rows/@/in/line", ["title/number", "title/words/0", "end/merge/icon", "end/delta/more/words", "end/delta/less/words", "end/who", "end/when"]))
+        let row = ui.key("git").child("log").child("rows").index(0)
+        let .Some(box) = w.rect_of(row) else { assert false; return }
+        let .Some(face) = w.rect_of(row.child("in").child("line").child("end").child("who")) else { assert false; return }
+        assert (box.y + dot_y(s.seats[i].git.rows[0], g.line) - face.y - face.h / 2.0).abs() * 3.15 <= 0.5
+        assert faults == ""
+    }
+}

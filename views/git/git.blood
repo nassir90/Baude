@@ -442,14 +442,14 @@ fn main(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
     let k = s.seats[s.seat(at)].git
     header(s, at, g, mut v)
     if g.stands > 0.0 {
-        v.row("second", ui.Box { h: .Fixed(g.stands), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: END, bottom: 6.0 } }) { mut v =>
+        v.row("second", ui.Box { h: .Fixed(g.stands), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: END, bottom: 0.0 } }) { mut v =>
             let fixes: f32 = if autofix_shown(s, at) { autofix_wide(l) + 8.0 } else { 0.0 }
             v.row("stands", ui.Box { w: .Fill }) { mut v => stands(s, at, g.main - 12.0 - END - fixes, kit.SMALL, mut v) }
             autofix(s, at, mut v)
         }
     }
     let folder = k.view.where_said(home(s, at))
-    if g.folder > 0.0 { v.row("folder", ui.Box { h: .Fixed(g.folder), pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 4.0 } }) { mut v => exact(l, mut v, "words", cut_end(l, folder, kit.SMALL, g.main - 24.0), kit.SMALL, muted(l)) } }
+    if g.folder > 0.0 { v.row("folder", ui.Box { h: .Fixed(g.folder), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => exact(l, mut v, "words", cut_end(l, folder, kit.SMALL, g.main - 24.0), kit.SMALL, muted(l)) } }
     if !k.view.is_repo() {
         let why = k.view.not_a_repo()
         if k.view.target is .Some(_) { said_only(l, mut v, if why != "" { why } else { folder }, g.main, muted(l)) }

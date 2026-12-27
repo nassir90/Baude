@@ -1,0 +1,11 @@
+namespace views.memory
+
+test "a phone memory sheet has the chat column inside the card" {
+    let l = views.Model.new(7, false).look
+    l.touch = true
+    let t = Sheet {}
+    let width = 340.0f32 - 2.0 * (look.GAP_INSIDE + 1.0)
+    let _ = t.put(l, "Home", client.Tracked { kept: "Notes" }, 1, .None, true, true, ground(l), 0, |_name| false, width, 640.0)
+    let (_, x, wide) = t.top()
+    assert x == look.GAP_CHAT_H && wide == views.chat.words_wide(width, true)
+}

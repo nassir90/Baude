@@ -177,7 +177,7 @@ pub fn Sheet.put(mut t: Sheet, l: look.Look, name: str, tracked: client.Tracked,
     let only_scrolled = now == Laid { scroll: now.scroll, ..t.laid }
     t.w = w
     t.h = h
-    let shape = kit.edit.Shape { width: w, size: kit.TEXT, line: kit.TEXT * views.work.LEAD, pad_x: MARGIN + (w - column) / 2.0, pad_y: PAD_TOP + t.head, least: h, most: h, signs: if t.quiet { .Unseen } else { .OnLine }, page: true, ground: .Some(ground) }
+    let shape = kit.edit.Shape { width: w, size: kit.TEXT, line: kit.TEXT * views.work.LEAD, pad_x: (if l.touch { look.GAP_CHAT_H } else { MARGIN }) + (w - column) / 2.0, pad_y: PAD_TOP + t.head, least: h, most: h, signs: if t.quiet { .Unseen } else { .OnLine }, page: true, ground: .Some(ground) }
     if !only_scrolled {
         t.e.rules.read_only = !writes
         t.e.rules.leaves = t.head > 0.0

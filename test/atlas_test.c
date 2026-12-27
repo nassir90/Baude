@@ -1,10 +1,12 @@
 // The text atlas of the Android host under scrolling, with a made-up source of line pictures. Each frame's uploads go to
 // a copy, as a GPU would have them, and every quad it gives back must find its own line there with nothing beside it.
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "text_atlas_android.h"
+#include "ui_clips.h"
 #include "frame_marks.h"
 
 uint64_t blood_frame_marks[MARKS];
@@ -30,6 +32,11 @@ static bool draw(void *ctx, const uint8_t *text, uint64_t len, float size_pt, ui
     out->alpha = malloc((size_t)out->width * out->height);
     if (!out->alpha) return false;
     memset(out->alpha, (int)(1u + k % 255u), (size_t)out->width * out->height);
+    if (len == 1 && (*text == 'x' || *text == 'H')) {
+        int rows = (int)roundf(size_pt * scale * (*text == 'x' ? 1118.f : 1490.f) / 2048.f);
+        memset(out->alpha, 0, (size_t)out->width * out->height);
+        memset(out->alpha + (out->baseline_y - rows) * out->width, 255, rows * out->width);
+    }
     return true;
 }
 
@@ -114,6 +121,27 @@ static void done(Rig *r) { blood_android_text_atlas_destroy(r->a); free(r->gpu);
 #define CHECK(ok, ...) do { if (!(ok)) { printf(__VA_ARGS__); printf("\n"); return 1; } } while (0)
 
 int main(void) {
+    // Inter's x-height and cap height in a single-line Git label at both phone sizes.
+    SCALE = 3.15f;
+    Rig labels = rig(2048, 2048);
+    for (unsigned scale = 10; scale <= 13; scale += 3) {
+        for (const char *c = "xH"; *c; ++c) {
+            TextRun run = { .rect = { 0, 17, 360, 32 }, .align = UI_RUN_TRIM_CAP, .byte_len = 1,
+                            .size_milli = (uint16_t)roundf(14.f * 16 * scale / 10), .rgba = {255,255,255,255} };
+            BloodAndroidTextQuad q;
+            uint32_t base, over;
+            CHECK(blood_android_text_atlas_shape(labels.a, &run, 1, (const uint8_t *)c, 1, NULL, 0, &q, 1, &base, &over) && base == 1, "label missing");
+            const uint8_t *pixels = blood_android_text_atlas_pixels(labels.a, NULL);
+            int x = lroundf(q.uv[0] * labels.dim), y = lroundf(q.uv[1] * labels.height);
+            int top = 0, bottom = lroundf(q.rect[3] * SCALE);
+            while (top < bottom && !pixels[(y + top) * labels.dim + x]) ++top;
+            while (bottom > top && !pixels[(y + bottom - 1) * labels.dim + x]) --bottom;
+            float dy = (q.rect[1] - 33.f) * SCALE + (top + bottom) * .5f;
+            CHECK(top < bottom && fabsf(dy) <= .5001f, "Git %c at %u/10 offset %f px", *c, scale, dy);
+        }
+    }
+    done(&labels);
+    SCALE = 2.625f;
     // A window of 54 lines down a long chat a line a frame, then back up: no line drawn twice on the way down, never emptied.
     for (uint32_t tall = 2048; tall <= 4096; tall += 2048) {
         Rig r = rig(2048, tall);

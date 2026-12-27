@@ -27,7 +27,8 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
         if book is .Some(b) {
             // (a phone's is along the foot, its menus opening upwards)
             if listed && !l.touch { bar(s, at, b, room.w, mut v) }
-            v.row("inside", ui.Box { h: .Fill }) { mut v =>
+            let gap = if l.touch && !l.skin.flush { look.GAP_INSIDE } else { 0.0 }
+            v.row("inside", ui.Box { h: .Fill, pad: ui.Insets.xy(gap, 0.0) }) { mut v =>
                 if listed { list(s, at, b, mut v) }
                 v.col("main", ui.Box { h: .Fill, style: st, pad: ui.Insets.all(1.0) }) { mut v => main(s, at, b, mut v) }
             }

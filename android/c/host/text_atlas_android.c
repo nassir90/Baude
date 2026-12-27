@@ -46,6 +46,7 @@ typedef struct AtlasEntry {
     uint32_t key_len;
     int32_t offset_x;
     int32_t baseline_y;
+    uint32_t ink_edges; // sum of first and one-past-last ink rows, zero until measured
     float advance_dp;
     uint16_t size_milli;
     uint16_t x;
@@ -354,7 +355,7 @@ static AtlasEntry *find_slot(BloodAndroidTextAtlas *a, uint64_t h, uint8_t face,
 
 static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, uint16_t size_milli,
                                         const uint8_t *text, uint32_t byte_len, const uint8_t rgba[4],
-                                        const AtlasEntry **out_entry, BloodAndroidTextAtlas **plane) {
+                                        AtlasEntry **out_entry, BloodAndroidTextAtlas **plane) {
     uint64_t h = hash_run_key(face, size_milli, a->scale_bits, text, byte_len);
     uint32_t ink = 0xff000000u | ((uint32_t)rgba[0] << 16) | ((uint32_t)rgba[1] << 8) | rgba[2];
     AtlasEntry *empty = find_slot(a, h, face, size_milli, text, byte_len, 0);
@@ -779,7 +780,7 @@ restart:
                               clip_box, clip_radii, &fade_y, fade_clip_y)) continue;
 
         uint8_t face_slot = tr->face;
-        const AtlasEntry *entry = NULL;
+        AtlasEntry *entry = NULL;
         BloodAndroidTextAtlas *plane = a;
         LookupStatus st = atlas_get_or_insert(
             a, face_slot, size_milli, text_bytes + byte_off, byte_len, tr->rgba, &entry, &plane);
@@ -813,6 +814,31 @@ restart:
             asc_dp = (float)entry->baseline_y / density;
             desc_dp = (float)((int64_t)entry->h - (int64_t)entry->baseline_y) / density;
             cap_dp = 0.0f;
+        }
+
+        // A trimmed label can be all lowercase, numbers or capitals. Measure the
+        // actual mask once, even when an untrimmed run warmed the same entry.
+        if ((tr->align & UI_RUN_TRIM_CAP) && plane->stride == 1) {
+            if (!entry->ink_edges) {
+                const uint8_t *mask = plane->pixels + (size_t)entry->y * plane->dim + entry->x;
+                uint32_t top = 0, bottom = entry->h;
+                while (top < bottom) {
+                    const uint8_t *p = mask + (size_t)top * plane->dim;
+                    uint32_t x = 0;
+                    while (x < entry->w && !p[x]) ++x;
+                    if (x < entry->w) break;
+                    ++top;
+                }
+                while (bottom > top) {
+                    const uint8_t *p = mask + (size_t)(bottom - 1) * plane->dim;
+                    uint32_t x = 0;
+                    while (x < entry->w && !p[x]) ++x;
+                    if (x < entry->w) break;
+                    --bottom;
+                }
+                entry->ink_edges = top + bottom;
+            }
+            cap_dp = (2.0f * entry->baseline_y - entry->ink_edges) / density;
         }
 
         // Snap resting baseline/origin in device pixels before applying shift, blending the

@@ -79,7 +79,7 @@ fn draw_log(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
         v.spacer("above", .Fill, .Fixed(k.tops[from]))
         for i in from..to { if i < k.view.rows.len() { log_row(s, at, g, i, mut v) } }
         v.spacer("below", .Fill, .Fixed(k.tops[n] - k.tops[to]))
-        if k.view.more { v.row("more", ui.Box { h: .Fixed(MORE_H), justify: .Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 10.0 } }) { mut v => kit.button(l, s.kit, mut v, "button", kit.Button { label: words.git.show_more(), kind: .Flat, small: true }, msg(at, .More)) } }
+        if k.view.more { v.row("more", ui.Box { h: .Fixed(MORE_H), align: .Center, justify: .Center, pad: ui.Insets { left: CLEAR - SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.button(l, s.kit, mut v, "button", kit.Button { label: words.git.show_more(), kind: .Flat, small: true }, msg(at, .More)) } }
     }
 }
 
@@ -102,7 +102,7 @@ fn log_row(s: views.Model, at: views.At, g: Room, i: u64, mut v: ui.View<views.M
     let st = v.style(ui.Style { radius: l.control(), bg, hover_bg: over })
     let lane = lanes_wide(k.view.cols)
     v.stack_ix(i, ui.Box { w: .Fixed(g.across), h: .Fixed(q.h), style: st }) { mut v =>
-        draw_lane(l, r, lane, q.h, g.line, mut v)
+        draw_lane(l, r, lane, q.h, dot_y(q, g.line), mut v)
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: lane + 6.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             if q.over { over_marks(s, at, r, g, g.across - lane - 14.0, q.chips, mut v) }
             v.row("line", ui.Box { gap: 6.0 }) { mut v =>
@@ -155,7 +155,7 @@ fn row_end(s: views.Model, at: views.At, r: client.GitRow, beside: u64, line: f3
         let who: Vec<wire.GitWho> = [wire.GitWho { name: r.commit.author.clone(), email: r.commit.email.clone() }]
         for w in r.commit.co { who.push(w.clone()) }
         v.row("who", ui.Box { w: .Fixed(faces_wide(beside, size)), h: .Fixed(size) }) { mut v => faces(s, at, mut v, who, size, ground(l), "row ${r.commit.sha}") }
-        let ink = v.style(ui.Style { color: .Some(muted(l)), font: l.font(kit.SMALL), text_align: .Some(.Right) })
+        let ink = v.style(ui.Style { color: .Some(muted(l)), font: l.font(kit.SMALL), text_trim: .Cap, text_align: .Some(.Right) })
         v.text_box("when", client.time_short(r.commit.at.to_f64(), s.app.now.to_f64() / 1000.0), .Fixed(when_wide(l)), .Fixed(l.line(kit.SMALL)), ink)
     }
 }
@@ -177,12 +177,14 @@ fn faces(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, who: Vec<wire.
     kit.opens(s.kit, mut v, views.menu(at, .Git, "people", about), .Button)
 }
 
+fn dot_y(q: RowLaid, line: f32) -> f32 { q.chips + line / 2.0 }
+
 /// A row's slice of the graph: its lanes, a dot level with its first line for its commit, a ring for a merge; faint for a commit
 /// the branch hasn't.
-fn draw_lane(l: look.Look, r: client.GitRow, w: f32, h: f32, line: f32, mut v: ui.View<views.Msg>) {
+fn draw_lane(l: look.Look, r: client.GitRow, w: f32, h: f32, mid: f32, mut v: ui.View<views.Msg>) {
     let ring = r.commit.parents.len() > 1
     let alpha: f32 = if r.dim { 0.45 } else { 1.0 }
-    let (mid, x) = (line / 2.0, lane_x(r.lane.col))
+    let x = lane_x(r.lane.col)
     let edge: f32 = if ring { 4.0 } else { 0.0 }
     let dot = on_page(l, if r.made is .Some(_) { l.c.git_chat } else { lane_ink(l, r.lane.id) }, alpha)
     v.canvas("lane", ui.Size { w, h }) { mut c, _t =>

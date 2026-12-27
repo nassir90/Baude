@@ -83,7 +83,7 @@ fn draw_top(s: views.Model, at: views.At, t: Top, url: str, pull: Option<wire.Pu
 }
 
 fn dock_title(l: look.Look, t: Top, mut v: ui.View<views.Msg>) {
-    let st = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD) })
+    let st = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD), text_trim: .Cap })
     for i in 0..t.title.len() { v.text_box("title ${i}", t.title[i], .Fixed(t.w), .Fixed(dock_lead(l)), st) }
 }
 
@@ -259,7 +259,7 @@ fn file_line(s: views.Model, at: views.At, card: client.GitCard, x: FileLine, w:
             v.on_click(msg(at, .Tab(.File(f.path.clone()))))
             kit.tip(l, s.kit, mut v, f.named())
         }
-        .More => v.row("rest", ui.Box { h: .Fixed(link_h(l) + 4.0), align: .End }) { mut v => link(s, mut v, "every", words.git.every_file(card.files.len()), msg(at, .EveryFile)) }
+        .More => v.row("rest", ui.Box { h: .Fixed(link_h(l) + 4.0), align: .Center }) { mut v => link(s, mut v, "every", words.git.every_file(card.files.len()), msg(at, .EveryFile)) }
     }
 }
 

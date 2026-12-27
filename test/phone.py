@@ -1947,6 +1947,11 @@ def browser(p):
         p.go("Juniper")
         p.box
         _top_buttons(p, "Juniper's browser on this phone")
+        p.press("=Browser", kind="control")
+        lock = p.see("=Read-only", kind="control").rect
+        if abs(p.wide - lock.right - 6) > 1:
+            raise Wrong(f"Browser toolbar right edge at {lock.right} on a phone {p.wide} wide")
+        p.shot("phone-browser-page.png")
         p.press("Juniper's browser on this phone")
         within(listed, "its host saying its browser's on a phone")
         got = does("navigate", url=f"http://127.0.0.1:{site.server_address[1]}/")

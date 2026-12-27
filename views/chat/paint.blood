@@ -157,7 +157,9 @@ fn write(mut v: ui.View<views.Msg>, l: look.Look, b: Bit, r: ui.Rect, color: ui.
 pub fn ask_top(s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> Option<f32> {
     let c = s.seats[s.seat(at)].chat
     let rows = rows_in(c, at).child("page").child("rows")
-    for x in c.cells { if (x.ask != 0 || x.kind is .Post && c.around.posts.any(|p| p.live)) && w.rect_of(rows.index(x.key)) is .Some(r) && r.h > 0.0 { return .Some(r.y) } }
+    for k in c.ask_rows {
+        if w.rect_of(rows.index(c.cells[k].key)) is .Some(r) && r.h > 0.0 { return .Some(r.y) }
+    }
     .None
 }
 

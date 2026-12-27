@@ -369,7 +369,7 @@ pub fn Page.copied(mut p: Page, source: bool, lay: |mut Row, f32| -> ()) -> str 
     let out = ""
     for i in a.row..b.row + 1 {
         if i >= p.rows.len() { break }
-        let _ = p.ready(i, lay)
+        let _ = p.known(i, lay)
         for k in 0..p.rows[i].parts.len() {
             if i == a.row && k < a.part.to_u64() || i == b.row && k > b.part.to_u64() { continue }
             let from = if i == a.row && k == a.part.to_u64() { a.place } else { kit.text.Place {} }

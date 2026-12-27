@@ -44,3 +44,140 @@ test "a long reply laid on the reader is ready at its final width and stays corr
     let _ = level(mut s, at, ui.Rect.new(0.0, 0.0, 240.0, 640.0), 3)
     assert s.seats[i].chat.page.rows[0].parts[0].prose.src == src
 }
+
+fn one_long(mut s: views.Model, src: str, tool: bool) {
+    let at = views.At { pane: 1 }
+    let i = s.seat(at)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"size\":400000}]}")
+    s.app.see("here", "one")
+    let last = if tool {
+        "half\n{\"type\":\"assistant\",\"uuid\":\"u\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"job\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}\n{\"type\":\"user\",\"uuid\":\"v\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"job\",\"content\":${client.quoted(src)}}]}}\n"
+    } else { "half\n{\"type\":\"assistant\",\"uuid\":\"u\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${client.quoted(src)}}]}}\n" }
+    let .Some(q) = s.app.out.find_index(|o| o.data.contains("\"transcript\"")) else { assert false; return }
+    let req = client.size_at(std.json.Cursor.new(s.app.out[q].data), "req")
+    let data = std.enc.base64_str(std.bytes.of_str(last).view_of(), .Standard)
+    s.app.line("here", "{\"op\":\"transcript\",\"req\":${req},\"next\":400000,\"size\":400000,\"data\":\"${data}\"}")
+    enter(mut s, at, "here", "one")
+    if tool { let _ = s.seats[i].chat.open.insert(s.app.talks[0].talk.first | OUT) }
+}
+
+test "the end of long replies and tool results stays at the end as their missing lines fill in" {
+    let at = views.At { pane: 1 }
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    for k in 0..3 {
+        let s = views.Model.new(7, false)
+        let i = s.seat(at)
+        let body = if k == 0 { "${"A page of short paragraphs to read while the rest comes in.\n\n".repeat(900)}the_last" } else { "${"a = foo()\n".repeat(4096)}the_last" }
+        let src = if k == 1 { "```python\n${body}\n```" } else { body.clone() }
+        one_long(mut s, src, k == 2)
+        let _ = level(mut s, at, box, 1)
+        assert s.seats[i].chat.page.rows[0].more
+        let h = s.seats[i].chat.page.rows[0].h
+        s.seats[i].chat.page.select_all()
+        assert picked(mut s, at) == body
+        let _ = s.seats[i].chat.page.let_go()
+        if k != 0 { assert s.seats[i].chat.page.rows[0].parts[0].prose.copied(0) == body }
+        for j in 2..100 {
+            let _ = level(mut s, at, box, j)
+            let p = s.seats[i].chat.page
+            assert p.follows
+            if k == 0 { assert (p.tall() - p.offset() - box.h.to_f64()).abs() < 0.1 }
+            else { assert p.rows[0].h == h }
+            if !p.rows[0].more { break }
+        }
+        assert !s.seats[i].chat.page.rows[0].more
+        s.seats[i].chat.page.select_all()
+        assert picked(mut s, at) == body
+    }
+}
+
+test "find reaches an unlaid paragraph, a fenced line and a tool result before the next idle step" {
+    let at = views.At { pane: 1 }
+    let room = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    for k in 0..3 {
+        let s = views.Model.new(7, false)
+        let i = s.seat(at)
+        let body = if k == 0 { "${"A different paragraph here.\n\n".repeat(900)}the_last" } else { "${"a = foo()\n".repeat(4096)}the_last" }
+        let src = if k == 1 { "```python\n${body}\n```" } else { body.clone() }
+        one_long(mut s, src, k == 2)
+        s.seats[i].chat.page.follows = false
+        let _ = level(mut s, at, room, 1)
+        assert s.seats[i].chat.page.rows[0].more
+        s.seats[i].chat.page.find("the_last")
+        let _ = level(mut s, at, room, 2)
+        assert s.seats[i].chat.page.found_at().1 == 1
+        let _ = level(mut s, at, room, 3)
+        let q = s.seats[i].chat.page.rows[0].parts[0]
+        let end = q.prose.rect_of(s.areas.chat.look, q.prose.last())
+        let top = s.seats[i].chat.page.top_of(0) + q.y + end.y
+        assert top >= -0.5 && top < room.h
+        if k > 0 { assert q.prose.blocks[0].over_y > 0.0 }
+    }
+}
+
+test "the first line read stays at the same height while earlier paragraphs get their real heights" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    one_long(mut s, "A long reply whose lines are being wrapped.\n\n".repeat(900), false)
+    let _ = level(mut s, at, box, 1)
+    s.seats[i].chat.page.scroll(-220.0)
+    let _ = level(mut s, at, box, 2)
+    let stand = s.seats[i].chat.page.stand()
+    assert !stand.end && stand.place.block > 500 && s.seats[i].chat.page.rows[0].more
+    for j in 3..100 {
+        let _ = level(mut s, at, box, j)
+        let now = s.seats[i].chat.page.stand()
+        assert now.place == stand.place && (now.down - stand.down).abs() < 0.1
+        if !s.seats[i].chat.page.rows[0].more { break }
+    }
+    assert !s.seats[i].chat.page.rows[0].more
+}
+
+test "find and selection reach beyond the former plain output preview" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    let room = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    let src = "${"one line of output\n".repeat(12000)}entire result"
+    one_long(mut s, src, true)
+    let _ = level(mut s, at, room, 1)
+    assert s.seats[i].chat.page.rows[0].more
+    s.seats[i].chat.page.select_all()
+    assert picked(mut s, at) == src
+    assert s.seats[i].chat.page.rows[0].parts[0].prose.copied(0) == src
+    s.seats[i].chat.page.find("entire result")
+    let _ = level(mut s, at, room, 2)
+    assert s.seats[i].chat.page.found_at().1 == 1
+}
+
+test "the page and inner scroll positions of a code fence and a tool's output stay put while filling" {
+    let at = views.At { pane: 1 }
+    let room = ui.Rect.new(0.0, 0.0, 360.0, 100.0)
+    for tool in [false, true] {
+        let s = views.Model.new(7, false)
+        let i = s.seat(at)
+        let body = "a = foo()\n".repeat(4096)
+        let src = if tool { body.clone() } else { "```python\n${body}```" }
+        one_long(mut s, src, tool)
+        let _ = level(mut s, at, room, 1)
+        assert s.seats[i].chat.page.rows[0].more
+        assert s.seats[i].chat.page.rows[0].parts[0].prose.slide(0, 0.0, 120.0)
+        s.seats[i].chat.page.scroll(-20.0)
+        let _ = level(mut s, at, room, 2)
+        let stand = s.seats[i].chat.page.stand()
+        assert !stand.end && stand.part == 0
+        for j in 3..100 {
+            let _ = level(mut s, at, room, j)
+            let now = s.seats[i].chat.page.stand()
+            assert now.place == stand.place && (now.down - stand.down).abs() < 0.1
+            assert s.seats[i].chat.page.rows[0].parts[0].prose.blocks[0].over_y == 120.0
+            if !s.seats[i].chat.page.rows[0].more { break }
+        }
+        assert !s.seats[i].chat.page.rows[0].more
+    }
+}

@@ -76,6 +76,11 @@ pub struct Model {
     pub system_text: f32 = 1.0
     /// A finger's stroke sideways takes a page along (swipe.blood).
     pub stroke: bool = false
+    /// The shell makes the window again in the time after a frame when `ahead` asks (a phone's): a frame that only scrolls is
+    /// then what was made before, moved.
+    pub aheads: bool = false
+    /// What's made past what's in sight is half used: more is to be made round where things are now, once this frame is out.
+    pub ahead: bool = false
     /// The platform draws and edits the focused field itself (Android).
     pub native: bool = false
     pub entry_height: f32 = 40.0

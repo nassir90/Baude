@@ -18,8 +18,17 @@ pub fn ready(mut s: Model, window: u32, t_ns: u64) -> bool {
     let moved = false
     for x in s.sight(s.window(At { window })) {
         let at = At { window, pane: x.0 }
-        if x.1.area is .Chat { moved = views.chat.ready(mut s, at, x.1, t_ns) || moved } else if x.1.area is .Sidebar { views.sidebar.fresh(mut s, at) }
+        if x.1.area is .Chat { moved = views.chat.ready(mut s, at, x.1, t_ns) || moved } else if x.1.area is .Sidebar { moved = views.sidebar.fresh(mut s, at) || moved }
     }
+    moved
+}
+
+/// What a shell that `aheads` calls in the time after a frame, when `s.ahead` asked: what's made past sight is made round
+/// where things are now. True when the window's to be made again for it.
+pub fn ahead(mut s: Model, window: u32) -> bool {
+    if !std.mem.replace(mut s.ahead, false) { return false }
+    let moved = false
+    for x in s.sight(s.window(At { window })) { if x.1.area is .Sidebar { moved = views.sidebar.ahead(mut s, At { window, pane: x.0 }) || moved } }
     moved
 }
 

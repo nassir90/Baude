@@ -50,6 +50,8 @@ pub struct State {
 pub struct Seat {
     want: kit.Edit = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends, tab: .Leaves })
     clock: u64 = 0
+    /// Last position on the host's list. Recheck the id before reading it.
+    session_slot: u64 = 0
     card: str = ""
     reading: bool = false
     /// How many lines the reader's page had as it was last put at its end.
@@ -206,7 +208,7 @@ pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len)
 /// The page came into sight, or went from it: read what it needs, or stop following it.
 pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
     let _ = page.id.len
-    if here { let (host, chat) = chat_there(s, at); reading(mut s, host, chat) }
+    if here { let (host, chat) = chat_there(s, at); reading(mut s, host, chat, s.seat(at)) }
 }
 
 /// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
@@ -228,9 +230,9 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     let _ = page.id.len
     // (another chat's come into the pane, or a while has passed)
     let (host, chat) = chat_there(s, at)
-    reading(mut s, host, chat)
-    // (the reader's page is at its end as it opens, and as lines come)
     let i = s.seat(at)
+    reading(mut s, host, chat, i)
+    // (the reader's page is at its end as it opens, and as lines come)
     let lines = if s.seats[i].signal.reading { if reader_of(s, at) is .Some(r) { r.lines.len() } else { 0 } } else { 0 }
     if lines == s.seats[i].signal.ended { return false }
     if lines == 0 { s.seats[i].signal.ended = 0; return false }

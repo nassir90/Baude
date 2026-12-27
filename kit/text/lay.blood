@@ -121,7 +121,7 @@ pub fn lay(r: Rich, width: f32, l: look.Look, how: How = How {}) -> Laid {
 
 /// The same, keeping the lines before `keep` as they are: what's after them is all that changed. Gives back how many bytes
 /// it went over.
-pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u64) -> u64 {
+pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u64, until: u64 = 0) -> u64 {
     let text: [u8] = r.text
     let n = text.len()
     let at: u64 = 0
@@ -182,6 +182,12 @@ pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u
         if i >= n && !ends { next = n; ends = true }
         close(mut out, r, l, how, from, if ends && next > from && text[next - 1] == 10 { next - 1 } else { next }, ends)
         at = next
+        // Stop on a real wrap, so a word or styled run is never cut by a slice.
+        if until != 0 && at >= until && at < n {
+            out.of = at
+            aside(mut out, width, how)
+            return went - (n - at)
+        }
         // (it went past where the line was broken)
         if run > 0 && r.runs[run - 1].to > at { run = run_at(r.runs, at) }
     }

@@ -51,3 +51,18 @@ test "a folder waits for a reply with names and a quiet screen, and keeps its li
     reading(mut s, "here", "two")
     assert requests(s) == 1
 }
+
+test "a remembered session position follows moves and reads current folder and CLI" {
+    let s = views.Model.new(7, false)
+    s.app.hosts[0].sessions = [wire.Session { id: "two" }, wire.Session { id: "one", cwd: "/a", cli_id: "first" }]
+    assert cwd_of(mut s, 0, "here", "one") == ("/a", "first")
+    assert s.seats[0].signal.session_slot == 1
+    s.app.hosts[0].sessions[1].cwd = "/b"
+    s.app.hosts[0].sessions[1].cli_id = "next"
+    assert cwd_of(mut s, 0, "here", "one") == ("/b", "next")
+    s.app.hosts[0].sessions = [wire.Session { id: "one", cwd: "/c" }, wire.Session { id: "two", cwd: "/d" }]
+    assert cwd_of(mut s, 0, "here", "one") == ("/c", "")
+    assert s.seats[0].signal.session_slot == 0
+    s.app.hosts[0].sessions.clear()
+    assert cwd_of(mut s, 0, "here", "one") == ("", "")
+}

@@ -65,6 +65,9 @@ pub fn Butter.advance(mut b: Butter, mut s: views.Model, mut w: ui.Scene<views.M
     true
 }
 
+/// The list's moved by its own scroll, which a step paints without making anything again.
+pub fn Butter.slides(b: Butter) -> bool { b.start != 0 && b.profile.starts_with("list-") }
+
 pub fn Butter.sample(mut b: Butter, s: views.Model, w: ui.Scene<views.Msg>, now: u64, scale: f32, passes: u32, layout: u64 = 0, paint: u64 = 0, upload: u64 = 0, more: str = "") {
     if b.profile == "" || b.start == 0 || s.seats.len() == 0 { return }
     if b.first == 0 { b.first = now; b.last = now }

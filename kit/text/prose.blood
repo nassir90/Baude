@@ -179,6 +179,9 @@ pub struct Prose {
     priv through: u64 = 0
     /// Whole code body (source byte range) while only some lines are laid.
     priv body: Option<(u64, u64)> = .None
+    /// Blocks still to shape after reading all the words, and the first to try at rest.
+    priv unlaid: u64 = 0
+    priv next_block: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -228,7 +231,7 @@ pub fn Prose.fit(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Na
 }
 
 /// More source remains after a partial fit.
-pub fn Prose.unfinished(p: Prose) -> bool { p.more && p.through < p.src.len }
+pub fn Prose.unfinished(p: Prose) -> bool { p.unlaid > 0 || p.more && p.through < p.src.len }
 
 fn stamp_of(l: look.Look, paper: Paper, names: Names) -> Stamp {
     let ink = paper.on(l, paper.ink ?? l.c.view_fg_color, paper.fade)
@@ -245,7 +248,7 @@ pub fn Prose.fit_step(mut p: Prose, width: f32, l: look.Look, paper: Paper, name
     let stamp = stamp_of(l, paper, names)
     let ink = stamp.ink
     let room = room_of(width, paper)
-    if stamp == p.read_for && room == p.laid_for && !p.more { return false }
+    if stamp == p.read_for && room == p.laid_for && !p.more && p.unlaid == 0 { return false }
     let was = p.h
     let from: u64 = if stamp == p.read_for && room == p.laid_for { p.tail.block } else { 0 }
     if stamp != p.read_for {

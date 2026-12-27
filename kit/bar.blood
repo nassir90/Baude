@@ -7,6 +7,9 @@ const BAR_FADES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { d
 const BAR_LEAST: f32 = 48.0
 /// How wide an old bar is.
 const RAIL: f32 = 16.0
+/// What the thumb rides in has this much room over it and under it, in heights of its area: it's never at an end of it.
+const RIDE_ROOM: f32 = 2.0
+const RIDE: str = "kit-bar-ride"
 
 struct Bar {
     id: ui.Id = ui.NO_KEY
@@ -26,6 +29,12 @@ struct Bar {
     to: Option<f32> = .None
     /// Where each thing that scrolls was last time the pointer was over it (0 before that): the one that has moved since has the bar.
     seen: Map<u64, f32> = Map.new<u64, f32>()
+    /// What the thumb's drawn in: something that scrolls too, and is scrolled as its area is, so the thumb moves in a frame that's
+    /// only painted. Where it was put, and for which height and length of thumb.
+    ride: ui.Id = ui.NO_KEY
+    rode: f32 = 0.0
+    rode_tall: f32 = 0.0
+    rode_long: f32 = 0.0
 }
 
 /// The thumb: its top and its length.
@@ -48,20 +57,28 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
             if by != 0.0 && scene.eph.scroll_by(b.id, by, b.most, now) { scene.invalidate() }
         }
     } else if !(scene.eph.pointer is .Away) && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) {
-        let id = ui.Id { bits: r.key }
+        // (over the thumb's own ride it's over the area the bar is of)
+        let own = r.key == b.ride.bits && b.id != ui.NO_KEY
+        let id = if own { b.id } else { ui.Id { bits: r.key } }
         let at = scene.scroll_of(id)
-        let moved = at != (b.seen.lookup(r.key) ?? 0.0)
-        if moved { if b.seen.len() > 200 { b.seen.clear() }; b.seen.insert(r.key, at) }
-        if moved && r.most > 0.5 {
+        let moved = at != (b.seen.lookup(id.bits) ?? 0.0)
+        if moved { if b.seen.len() > 200 { b.seen.clear() }; b.seen.insert(id.bits, at) }
+        if moved && (own || r.most > 0.5) {
             b.id = id
             b.window = window
             b.until = now + BAR_STAYS
         }
-        if b.id == id { b.most = r.most }
+        if b.id == id && !own { b.most = r.most }
     }
     if b.window != window || b.id == ui.NO_KEY { k.bar = move b; return rails }
     let there = scene.slab.v.decl.find(b.id)
     if there is .None { k.bar = Bar { seen: move b.seen }; return was.until > 0 || rails }
+    if b.until > 0 && !k.classic && (b.ride == ui.NO_KEY || scene.slab.v.decl.find(b.ride) is .None) {
+        // (drawn since: it's the first thing in the bar)
+        b.ride = ui.NO_KEY
+        let shown = scene.slab.shown
+        for i in 1..shown.id.len() { if shown.kind[i] is .Scroll && shown.id[i] == shown.id[i - 1].child(RIDE) { b.ride = shown.id[i]; b.rode = scene.scroll_of(b.ride); b.rode_tall = 0.0; break } }
+    }
     if there is .Some(ix) {
         let shown = scene.slab.shown
         let r = shown.presented[ix.to_u64()]
@@ -76,9 +93,33 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
     b.near = scene.eph.pointer is .Hovers && b.until > 0 && x >= b.view.x + b.view.w - 16.0 && x < b.view.x + b.view.w && y >= top && y < top + long
     if b.until > 0 && (b.near || b.held) { b.until = now + BAR_STAYS } else if b.until > 0 && now >= b.until { b.until = 0 }
     if b.until > 0 && b.waking <= now { b.waking = b.until; scene.later.push(ui.engine.Later<Msg> { due_ns: b.until, msg: Msg.hear(.Wake) }) }
-    let new = (b.until > 0) != (was.until > 0) || b.until > 0 && (b.id != was.id || b.at != was.at || b.most != was.most || b.near != was.near || b.held != was.held || b.over != was.over || b.view != was.view)
+    // (where it's scrolled to moves the thumb by itself, where the shell only paints a scroll)
+    let new = (b.until > 0) != (was.until > 0) || b.until > 0 && (b.id != was.id || !k.slides && b.at != was.at || b.most != was.most || b.near != was.near || b.held != was.held || b.over != was.over || b.view != was.view)
     k.bar = move b
+    k.bar_slide(mut scene, now)
     new || rails
+}
+
+/// Puts the thumb where its area's scrolled to, without the window being made again: the next step paints it there. `bar_turn`
+/// does after each step; a shell that `slides` calls it before one too, so the thumb's never a frame behind. A wheel or a finger
+/// over the thumb's own ride was meant for the area, and is given to it.
+pub fn State.bar_slide<Msg>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
+    if k.bar.ride == ui.NO_KEY || k.bar.id == ui.NO_KEY || k.bar.window != scene.slab.v.window || k.bar.until == 0 || k.classic { return }
+    let got = scene.scroll_of(k.bar.ride)
+    let (_, long) = k.bar.thumb()
+    let same = k.bar.rode_tall == k.bar.view.h && k.bar.rode_long == long
+    if same && got != k.bar.rode && !k.bar.held { let _ = scene.eph.scroll_by(k.bar.id, got - k.bar.rode, k.bar.most, now) }
+    k.bar.at = scene.scroll_of(k.bar.id)
+    let (top, _) = k.bar.thumb()
+    let room = k.bar.view.h * RIDE_ROOM
+    let to = room - (top - k.bar.view.y)
+    if to != got {
+        let _ = scene.eph.scroll_by(k.bar.ride, to - got, room * 2.0 + long - k.bar.view.h, now)
+        scene.pending = scene.pending.join(.Paint)
+    }
+    k.bar.rode = scene.scroll_of(k.bar.ride)
+    k.bar.rode_tall = k.bar.view.h
+    k.bar.rode_long = long
 }
 
 /// Finds everything in that window that can scroll, for a theme with old bars. True when one has come, gone or moved.
@@ -147,7 +188,7 @@ pub fn bar<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, over: bool) 
     let to: f32 = if mine && b.until > 0 { 1.0 } else { 0.0 }
     let a = if l.still { to } else { v.spring("kit-bar", to, BAR_FADES) }
     if !mine || a < 0.01 || b.most < 0.5 { return }
-    let (top, long) = b.thumb()
+    let (_, long) = b.thumb()
     let bold = b.near || b.held
     let wide: f32 = if bold { 8.0 } else { 6.0 }
     let grey = if l.dark { 0x525252 } else { 0xa3a3a3 }
@@ -155,9 +196,16 @@ pub fn bar<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, over: bool) 
     let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(grey, (if bold { 1.0 } else { 0.9 }) * a)), radius: wide / 2.0 })
     let hold = v.style(ui.Style { caret_ink: shape(.Default) })
     let x = b.view.x + b.view.w - 16.0
-    v.stack("kit-bar", ui.Box { w: .Fixed(x + 16.0), h: .Fixed(top + long), style: above, pad: pads(x, top, 0.0, 0.0) }) { mut v =>
-        v.stack("hold", ui.Box { w: .Fixed(16.0), h: .Fixed(long), style: hold, pad: pads(16.0 - 4.0 - wide, 4.0, 4.0, 4.0) }) { mut v => v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(std.num.max<f32>(long - 8.0, 8.0)), style: fill }) }
-        if b.until > 0 { v.on_drag { ev => .Some(Msg.hear(.BarDrag { dy: ev.dy, how: ev.kind, of: 0 })) }; no_stop(mut v) }
+    // The thumb's in something that scrolls, as long as its area is tall: `bar_slide` scrolls it to where the thumb's to be.
+    let room = b.view.h * RIDE_ROOM
+    v.stack("kit-bar", ui.Box { w: .Fixed(x + 16.0), h: .Fixed(b.view.y + b.view.h), style: above, pad: pads(x, b.view.y, 0.0, 0.0) }) { mut v =>
+        v.scroll(RIDE, ui.Box { w: .Fixed(16.0), h: .Fixed(b.view.h) }) { mut v =>
+            v.rect("over", ui.Box { w: .Fixed(16.0), h: .Fixed(room) })
+            v.stack("hold", ui.Box { w: .Fixed(16.0), h: .Fixed(long), style: hold, pad: pads(16.0 - 4.0 - wide, 4.0, 4.0, 4.0) }) { mut v => v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(std.num.max<f32>(long - 8.0, 8.0)), style: fill }) }
+            if b.until > 0 { v.on_drag { ev => .Some(Msg.hear(.BarDrag { dy: ev.dy, how: ev.kind, of: 0 })) }; no_stop(mut v) }
+            v.rect("under", ui.Box { w: .Fixed(16.0), h: .Fixed(room) })
+        }
+        v.decorative()
     }
 }
 

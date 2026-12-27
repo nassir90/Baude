@@ -31,8 +31,6 @@ pub enum Msg {
     Seek(f32)
     /// The bookmark's dialog: saved, or let go of.
     Mark(bool)
-    /// Time for the scrollbar to go.
-    Rest
 }
 
 /// `id`: the message it sent.
@@ -101,6 +99,8 @@ pub struct Seat {
     unfolded: Set<u64> = Set.new<u64>()
     /// Goes up as a question's answers change.
     answers: u64 = 0
+    /// Rows with a question or a live Inbox request, in page order.
+    ask_rows: Vec<u64> = []
     /// The boxes under questions' Other.
     owns: Vec<Own> = []
     turn: u64 = 0
@@ -149,7 +149,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     let i = s.seat(at)
     match move m {
         .None => {}
-        .Rest => {}
         .Seek(far) => seek(mut s, at, far)
         .Mark(yes) => if yes { mark_saved(mut s, at) } else { let _ = s.shut(at) }
         .ToEnd => { to_end(mut s, at); s.touch(.Chat) }
@@ -192,7 +191,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
                 link_tip(mut s, i, on)
             }
             if s.look.touch { tapped(mut s.seats[i].chat, a, did is .Nothing | .Menu { .. }) }
-            if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), .In(at, .Chat(.Rest))) }
             let hangs = did is .Menu { .. }
             did_on(mut s, at, move did, mut cmds)
             // (opened as a finger lets words go: nothing holds that menu)

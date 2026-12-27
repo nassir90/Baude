@@ -206,3 +206,69 @@ test "a caption beyond a long closed fence remains in the first layout" {
     p.fit_box(330.0, l, kit.text.Paper { most: 400.0 }, kit.text.Names {}, false)
     assert !p.unfinished() && p.blocks.len() == 2
 }
+
+test "a height inside a block awaiting layout anchors to the start of that block" {
+    let p = kit.text.Prose.new("above\n\n```\ncode\n```\n\nbelow")
+    let _ = p.fit(330.0, page(), kit.text.Paper {}, kit.text.Names {})
+    assert p.blocks.len() == 3
+    p.blocks[0].h = 40.0
+    p.blocks[1].y = 48.0
+    p.blocks[1].h = 400.0
+    p.blocks[1].flows[0].laid.lines.clear()
+    p.blocks[2].y = 456.0
+    p.blocks[2].flows.clear()
+    for y in [48.0f32, 180.0, 447.0] {
+        let i = p.block_at(y)
+        let (place, top) = p.line_near(i, y)
+        assert i == 1 && place.block == 1 && place.at == 0 && top == 48.0
+    }
+    let (place, top) = p.line_near(p.block_at(456.0), 456.0)
+    assert place.block == 2 && place.at == 0 && top == 456.0
+}
+
+test "a long reply laid in windows matches one reading, including wrapped runs and the last paragraph" {
+    let l = page()
+    let paper = kit.text.Paper { most: 400.0 }
+    let names = kit.text.Names {}
+    let examples = ["one sentence 🌳 **and another** sentence ".repeat(1024), "one **paragraph** with words and a mark.\n\n".repeat(512), "Before\n\n```python\n${"print(2)\n".repeat(1000)}```\n\nAfter"]
+    for src in examples {
+        let p = kit.text.Prose.new(src.clone())
+        let q = kit.text.Prose.new(src.clone())
+        let _ = q.fit(330.0, l, paper, names)
+        let want = kit.text.Window { down: 960.0 }
+        p.fit_window(330.0, l, paper, names, want)
+        assert p.unfinished() && p.did.letters < q.did.letters
+        assert p.text(kit.text.Place {}, p.last()) == q.text(kit.text.Place {}, q.last())
+        let was = p.did.letters
+        p.fit_window(330.0, l, paper, names, want)
+        assert p.did.letters == was
+        p.fit_window(330.0, l, paper, names, kit.text.Window { y: 1700.0, up: 320.0, down: 960.0 })
+        for j in 0..100 {
+            if !p.unfinished() { break }
+            p.fit_window(330.0, l, paper, names, kit.text.Window {})
+        }
+        assert !p.unfinished() && unlike(p, q) == ""
+    }
+}
+
+test "reflow and replacement during a windowed reading don't reuse a line at the wrong width" {
+    let l = page()
+    let names = kit.text.Names {}
+    let paper = kit.text.Paper { most: 360.0 }
+    let long = "A paragraph with **mixed** styles and a letter 🌳 to wrap.\n\n".repeat(512)
+    let p = kit.text.Prose.new(long.clone())
+    let q = kit.text.Prose.new(long.clone())
+    let _ = q.fit(248.0, l, paper, names)
+    p.fit_window(330.0, l, paper, names, kit.text.Window { end: true, up: 900.0 })
+    assert p.unfinished()
+    let a = kit.text.Place { block: 260, at: 5 }
+    p.fit_window(248.0, l, paper, names, kit.text.Window { place: .Some(a), up: 320.0, down: 960.0 })
+    assert p.unfinished() && p.rect_of(l, a).x == q.rect_of(l, a).x
+    let _ = p.fit(248.0, l, paper, names)
+    assert !p.unfinished() && unlike(p, q) == ""
+    p.fit_window(292.0, l, paper, names, kit.text.Window { down: 800.0 })
+    assert p.unfinished()
+    p.say("new **text**")
+    p.fit_window(292.0, l, paper, names, kit.text.Window { down: 800.0 })
+    assert !p.unfinished() && p.text(kit.text.Place {}, p.last()) == "new text"
+}

@@ -131,3 +131,58 @@ test "only the closed run across a cut needs replacement" {
     s.app.changed_talk(0)
     assert !prepended(s, s.seats[i].chat, s.app.talks[0], box.h)
 }
+
+test "the question index follows moved cards, new field sizes and answered requests" {
+    let s = views.Model.new(7, false)
+    let i = s.seat(views.At { pane: 1 })
+    let l = s.look.clone()
+    s.seats[i].chat.around.asks.push(wire.Ask {})
+    s.seats[i].chat.around.posts.push(Post { call: "call", ask: "post", live: true })
+    s.seats[i].chat.cells = [Cell { key: 3, kind: .Post }, Cell { key: 4, kind: .Card, ask: 1 }]
+    index_asks(mut s.seats[i].chat)
+    own_ready(mut s, i, l)
+    assert s.seats[i].chat.ask_rows == [0u64, 1u64] && s.seats[i].chat.owns.is_empty()
+    s.seats[i].chat.cells[1].bits.push(Bit { what: .Field, text: "saved", at: ui.Rect.new(0.0, 0.0, 200.0, 34.0), act: .Other { question: 1 } })
+    own_ready(mut s, i, l)
+    assert s.seats[i].chat.owns.len() == 1 && s.seats[i].chat.owns[0].e.shape.width == 198.0
+    let _ = s.seats[i].chat.cells.try_remove(0)
+    s.seats[i].chat.around.posts[0].live = false
+    s.seats[i].chat.cells[0].bits[0].at.w = 180.0
+    s.seats[i].chat.cells[0].bits[0].text = ""
+    index_asks(mut s.seats[i].chat)
+    own_ready(mut s, i, l)
+    assert s.seats[i].chat.ask_rows == [0u64] && s.seats[i].chat.owns[0].e.shape.width == 178.0
+    assert s.seats[i].chat.owns[0].e.value() == "saved"
+    s.seats[i].chat.owns.push(Own { key: NOTED, question: 0, e: kit.Edit.new("note", kit.Rules {}) })
+    s.seats[i].chat.cells.clear()
+    s.seats[i].chat.around.asks.clear()
+    index_asks(mut s.seats[i].chat)
+    own_ready(mut s, i, l)
+    assert s.seats[i].chat.ask_rows.is_empty()
+    assert s.seats[i].chat.owns.len() == 1 && s.seats[i].chat.owns[0].key == NOTED
+}
+
+test "one scrollbar wake follows the final wheel event without queuing a draw per event" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let room = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    one_long(mut s, "A line of text\n\n".repeat(75), false)
+    let i = s.seat(at)
+    let cmds = ui.Cmds.new<views.Msg>()
+    let _ = level(mut s, at, room, 1000000000)
+    for k in 0..100 {
+        on(mut s, at, .Page(.Wheel { x: 120.0, y: 180.0, dx: 0.0, dy: -10.0 }), mut cmds)
+        s.app.tick(1010 + k * 10)
+        let _ = level(mut s, at, room, (1010 + k * 10) * 1000000)
+    }
+    assert cmds.is_empty()
+    assert s.next_wake() == 3000
+    s.app.tick(3000)
+    assert s.woken()
+    let _ = level(mut s, at, room, 3000000000)
+    assert s.next_wake() == 3990
+    s.app.tick(3990)
+    assert s.woken()
+    let _ = level(mut s, at, room, 3990000000)
+    assert s.seats[i].chat.page.wakes() == 0
+}

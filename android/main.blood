@@ -15,6 +15,14 @@ struct App {
     early_at: u64 = 0
     /// A finger or a button is down: the keyboard waits till it's lifted, or the page moves under it.
     down: bool = false
+    /// The window was to be made again, and the frame only scrolled: it showed what was made before, moved, and the making
+    /// waits for the time after it. `put_off`: for how many frames running.
+    owed: bool = false
+    put_off: u32 = 0
+    /// The library's count of scrolls as of the last step: another by the next tick, and something of its own was scrolled.
+    rolled: u64 = 0
+    /// For the bench: how long the making after the last frame took.
+    made_ns: u64 = 0
     /// Back is down, and has gone somewhere: its lifting is nobody's.
     went: bool = false
     /// One of our own boxes (kit/edit) has the keys: Android's editor is unseen, for its keyboard, and holds the text round the caret.
@@ -64,6 +72,10 @@ const RIGHT: u32 = 1u32 << 16
 const PINCHED: u32 = (1u32 << 22) | 1u32
 /// Android's own number for the Back key, sent as an Escape with it.
 const KEY_BACK: i32 = 4
+/// From Java (BloodView's Ahead) in the time left after a frame went out, when a tick asked with `REQ_AHEAD`: the window's made
+/// again there and not shown, so the next frames only move what's made.
+const EV_AHEAD: u32 = 267
+const REQ_AHEAD: u32 = 64
 
 extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
 extern service Chance { fn draw() -> u32 = "arc4random"; }
@@ -87,6 +99,8 @@ pub fn open(snapshot: [u8]) -> u64 needs { Chance } {
     // Restore waiting messages even when the phone stays on the list.
     views.composer.ask_kept(mut model)
     model.native = true
+    model.aheads = true
+    model.kit.slides = true
     model.app.meta.reads_asks = true
     model.look.touch = true
     model.look.native = true
@@ -361,6 +375,26 @@ priv fn sample_scroll(s: views.Model, scale: f32, mut travel: kit.page.Travel) n
     Scroll.sample(if win.at_home { 1 } else { 2 }, rows, (offset * scale.to_f64() * 1000.0).to_i64(), measured, s.app.older_pages, s.app.listings)
 }
 
+/// The time after a frame: what the frame put off is made now and kept for the next `show`. Nothing's presented here.
+priv fn ahead(mut s: App, handle: u64, now_ns: u64) needs { ui.WindowHost } {
+    if !s.owed && !s.model.ahead { return }
+    let since = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
+    s.owed = false
+    s.put_off = 0
+    let _ = views.ready(mut s.model, views.FIRST, now_ns)
+    let _ = views.ahead(mut s.model, views.FIRST)
+    s.surface.inner.window.invalidate()
+    s.surface.step(s.model, handle)
+    let scale = density(handle)
+    for _ in 0..3 {
+        if !views.after(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns, scale) { break }
+        s.surface.inner.window.invalidate()
+        s.surface.step(s.model, handle)
+    }
+    s.rolled = s.surface.inner.window.eph.scroll_clock
+    if since != 0 { s.made_ns += std.perf.now_ns() - since }
+}
+
 @export("blood_android_event")
 pub fn event(
     handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
@@ -388,6 +422,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     }
     let held = false
     while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
+    if kind == EV_AHEAD { ahead(mut s, handle, now_ns); return 0 }
     if kind == ui.engine.EV_DOWN { s.travel = kit.page.Travel {}; s.model.pressed_ms = s.model.step_ms; s.down = true }
     else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_SCROLL) { s.down = false; s.surface.inner.window.invalidate() }
     if kind == ui.android.EV_EXTERNAL {
@@ -488,18 +523,40 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
         let cpu = if started != 0 { let _ = Marks.clear(); Marks.cpu() } else { 0u64 }
         let upload = 0u64
-        if started != 0 && s.bench.advance(mut s.model, mut s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
-        if views.ready(mut s.model, views.FIRST, now_ns) { s.surface.inner.window.invalidate() }
+        // What asked since the last frame for the window to be made again (news from a host, a clock of ours), and whether
+        // something of the library's own was scrolled, which a step only has to paint.
+        let waiting = s.owed || s.model.ahead || (s.surface.inner.window.pending is .Rebuild { cause } && cause is .Msg)
+        let scrolled = s.surface.inner.window.scroll_moved || s.surface.inner.window.eph.scroll_clock != s.rolled
+        if started != 0 && s.bench.advance(mut s.model, mut s.surface.inner.window, now_ns) {
+            // (the list is the library's own scroll: moved, it's painted again and not made again, as under a finger)
+            if s.bench.slides() { s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint); scrolled = true } else { s.surface.inner.window.invalidate() }
+        }
+        // (a new size, something of the library's in motion: never put off)
+        let must = match s.surface.inner.window.pending { .Idle => false, .Paint => false, .Rebuild { cause } => !(cause is .Msg), _ => true }
+        if views.ready(mut s.model, views.FIRST, now_ns) { must = true }
+        s.model.kit.bar_slide(mut s.surface.inner.window, now_ns)
         let readied = if started != 0 { std.perf.now_ns() } else { 0u64 }
         faces(mut s, handle)
         if s.model.kit.pictures.pending() {
             let since = if started != 0 { std.perf.now_ns() } else { 0u64 }
-            if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
+            if s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) { must = true }
             if started != 0 { upload += std.perf.now_ns() - since }
+        }
+        // A frame that only scrolls shows what's made, moved: the making is for the time after it (`ahead`), twice running at most.
+        if !must && waiting && scrolled && s.put_off < 2 {
+            s.surface.inner.window.pending = .Paint
+            s.owed = true
+            s.put_off += 1
+        } else {
+            if waiting { let _ = views.ahead(mut s.model, views.FIRST) }
+            if must || waiting { s.surface.inner.window.invalidate() }
+            s.owed = false
+            s.put_off = 0
         }
         let recording = Scroll.mark(0)
         let passes = 1u32
         let before_step = if started != 0 { std.perf.now_ns() } else { 0u64 }
+        let made = if s.surface.inner.window.pending is .Rebuild { .. } { 1u32 } else { 0u32 }
         s.surface.step(s.model, handle)
         let stepped = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let scale = density(handle)
@@ -512,6 +569,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             if !uploaded && !moved { break }
             s.surface.inner.window.invalidate()
             passes += 1
+            made += 1
             s.surface.step(s.model, handle)
         }
         if s.early != "" {
@@ -527,6 +585,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         follow_box(mut s)
         s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
+        s.rolled = s.surface.inner.window.eph.scroll_clock
         let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let measured = if started != 0 { Marks.mark(14) } else { 0u64 }
         if recording { let _ = Scroll.mark(2) }
@@ -538,7 +597,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         if started != 0 {
             let shown = std.perf.now_ns()
-            let more = " cpu_ns=${Marks.cpu() - cpu} ready_ns=${readied - started} step_ns=${stepped - before_step} after_ns=${laid - stepped} show_ns=${shown - laid} measured_laid=${measured} nodes=${s.surface.inner.window.slab.v.decl.len()}"
+            let more = " cpu_ns=${Marks.cpu() - cpu} ready_ns=${readied - started} step_ns=${stepped - before_step} after_ns=${laid - stepped} show_ns=${shown - laid} measured_laid=${measured} made=${made} put_off=${s.put_off} ahead_ns=${std.mem.replace(mut s.made_ns, 0)} nodes=${s.surface.inner.window.slab.v.decl.len()}"
             let names = ["fence_ns", "pack_ns", "text_ns", "acquire_ns", "record_ns", "submit_ns", "present_ns", "drawn", "drawing_ns", "wiped", "rows", "quads", "runs", "text_quads", "measured", "measuring_ns"]
             for i in 0..names.len() { more.push(" ${names[i]}=${Marks.mark(i.to_u32())}") }
             s.bench.sample(s.model, s.surface.inner.window, shown, scale, passes, laid - started, shown - laid, upload, more)
@@ -547,6 +606,8 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     }
     let flags = s.surface.requests(if s.editing { 65536 } else { 0 }, false)
     if s.bench.profile != "" && s.bench.ready != 0 { flags = flags | 1 }
+    // (and a frame after it, which shows what was made if nothing else does)
+    if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | REQ_AHEAD | 1 }
     if held { flags = flags | REQ_HELD }
     if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model)) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }

@@ -88,8 +88,30 @@ fn fit(mut r: kit.page.Row, k: u64, x: f32, y: f32, w: f32, l: look.Look, names:
     r.parts[k].tall()
 }
 
+/// Which lines of this part are needed for the page's next drawing.
+fn windowed(mut r: kit.page.Row, k: u64, x: f32, y: f32, w: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    if r.parts[k].prose.src.len < 4096 { return fit(mut r, k, x, y, w, l, names) }
+    r.parts[k].x = x
+    r.parts[k].y = y
+    let want = kit.text.Window { up: r.want.up, down: r.want.down }
+    match r.want.from {
+        .Top => {}
+        .End => want.end = true
+        .At { y: down } => want.y = std.num.max<f32>(0.0, down - y)
+        .Place { part, place } => {
+            if k == part.to_u64() { want.place = .Some(place) }
+            else if k < part.to_u64() { want.end = true }
+        }
+    }
+    let paper = r.parts[k].paper
+    r.parts[k].prose.fit_window(w, l, paper, names, want)
+    r.more = r.more || r.parts[k].prose.unfinished()
+    r.parts[k].tall()
+}
+
 /// Lays a row out, making its words first when they aren't.
 fn lay(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, w: f32, t: client.Talk, x: Around, l: look.Look, said: kit.text.Names, names: kit.text.Names) {
+    r.more = false
     if c.kind is .Post {
         // (its own area's to lay and draw)
         let (left, wide) = column(w, x)
@@ -121,7 +143,7 @@ priv fn laid(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mu
         .Said | .From | .Sending | .Queued | .Held | .Answer | .Told => bubble(mut c, mut r, left, wide, l, said)
         .Reply => {
             r.parts[0].paper.reply = l.ruler.replies()
-            let _ = fit(mut r, 0, left, PY, wide, l, names)
+            let _ = windowed(mut r, 0, left, PY, wide, l, names)
             strips(s, host, chat, mut c, mut r, wide, l, names)
             r.h = PY + r.parts[0].tall() + PY
         }
@@ -443,7 +465,7 @@ fn stack(mut c: Cell, mut r: kit.page.Row, x: f32, y0: f32, wide: f32, l: look.L
         let at = x + i.x
         let room = std.num.max<f32>(wide - i.x, 40.0)
         match i.put {
-            .Prose => y += fit(mut r, i.part, at, y, room, l, names)
+            .Prose => y += windowed(mut r, i.part, at, y, room, l, names)
             .Named { key } => {
                 // Names stand at the right of their column, or at its left where the width says so.
                 let k = key.abs() * l.text

@@ -13,6 +13,8 @@ pub const RAIL: f32 = 10.0
 
 fn place(mut p: Prose, from: u64, l: look.Look, paper: Paper) {
     let em = paper.size * l.text / EM
+    let from = if p.unlaid > 0 { 0u64 } else { from }
+    p.unlaid = 0
     for i in from..p.blocks.len() {
         let y = if i == 0 { 0.0 } else { p.blocks[i - 1].y + p.blocks[i - 1].h + p.blocks[i - 1].room + p.blocks[i - 1].gap }
         p.blocks[i].y = y
@@ -38,7 +40,7 @@ fn Prose.breadth(p: Prose, i: u64) -> f32 { let b = p.blocks[i]; b.x + (if b.sor
 
 /// A flow laid, from the line on that has what's new, when that's only put on its end. Gives back the bytes it went over, as
 /// all of these do.
-fn flow(mut f: Flow, width: f32, l: look.Look, how: How, same: bool) -> u64 {
+fn flow(mut f: Flow, width: f32, l: look.Look, how: How, same: bool, until: u64 = 0) -> u64 {
     let k: u64 = 0
     if same && f.laid.lines.len() > 0 {
         k = f.laid.lines.len() - 1
@@ -46,10 +48,10 @@ fn flow(mut f: Flow, width: f32, l: look.Look, how: How, same: bool) -> u64 {
         while k > 0 && f.laid.lines[k].from.to_u64() > f.laid.of { k -= 1 }
     }
     f.laid.of = f.rich.text.len
-    relay(mut f.laid, f.rich, width, l, how, k)
+    relay(mut f.laid, f.rich, width, l, how, k, until)
 }
 
-fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: Vec<Link>, sizes: Map<str, ui.Size>, given: Option<How>) -> u64 {
+fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: Vec<Link>, sizes: Map<str, ui.Size>, given: Option<How>, until: u64 = 0) -> u64 {
     let went: u64 = 0
     let room = std.num.max<f32>(width - b.x, 24.0)
     let same = b.w == room
@@ -59,7 +61,7 @@ fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: V
         .Words | .Head => {
             if b.flows.len() == 0 { b.h = 0.0; return 0 }
             if b.sort is .Head { line = b.flows[0].rich.style_size(paper.size) * LEAD }
-            went = flow(mut b.flows[0], room, l, given ?? How { line }, same)
+            went = flow(mut b.flows[0], room, l, given ?? How { line }, same, until)
             b.h = b.flows[0].laid.h
             b.inner_w = b.flows[0].laid.w
         }
@@ -68,7 +70,7 @@ fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: V
             // (a finger's corner is always there: one line, and what's wrapped, stop short of it)
             let clear = if l.touch { corner_w(b, em, l, paper) - 14.0 * em } else { 0.0 }
             let had = b.clear
-            went = flow(mut b.flows[0], std.num.max<f32>(room - pad * 2.0 - (if paper.wrap { clear } else { 0.0 }), 24.0), l, How { line: line * CODE, whole: !paper.wrap }, same && b.whole == !paper.wrap && (!paper.wrap || had == clear))
+            went = flow(mut b.flows[0], std.num.max<f32>(room - pad * 2.0 - (if paper.wrap { clear } else { 0.0 }), 24.0), l, How { line: line * CODE, whole: !paper.wrap }, same && b.whole == !paper.wrap && (!paper.wrap || had == clear), until)
             b.clear = if paper.wrap || b.flows[0].laid.lines.len() == 1 { clear } else { 0.0 }
             b.whole = !paper.wrap
             b.flows[0].x = pad

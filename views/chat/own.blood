@@ -6,13 +6,24 @@ pub struct Own { key: u64, question: u64, e: kit.Edit, clock: u64 = 0 }
 
 fn own_at(c: Seat, key: u64, question: u64) -> Option<u64> { c.owns.find_index(|o| o.key == key && o.question == question) }
 
+/// Only matching can move a question. The fast prepend requires both lists
+/// to be empty on both sides of the cut. Only live posts get a Post row.
+fn index_asks(mut c: Seat) {
+    c.ask_rows.clear()
+    if c.around.asks.is_empty() && !c.around.posts.any(|p| p.live) { return }
+    for k in 0..c.cells.len() {
+        if c.cells[k].ask != 0 || c.cells[k].kind is .Post { c.ask_rows.push(k) }
+    }
+}
+
 /// Where one is laid.
 struct Laid { key: u64, question: u64, bit: Bit }
 
 /// The boxes the rows have, each as wide as it's laid and with what the form says. One whose row is gone goes.
 fn own_ready(mut s: views.Model, i: u64, l: look.Look) {
     let want: Vec<Laid> = []
-    for c in s.seats[i].chat.cells {
+    for k in s.seats[i].chat.ask_rows {
+        let c = s.seats[i].chat.cells[k]
         if c.ask == 0 { continue }
         for b in c.bits {
             if !(b.what is .Field) { continue }

@@ -28,6 +28,16 @@ pub fn Part.fit(mut q: Part, w: f32, l: look.Look, names: kit.text.Names) -> f32
     q.prose.h
 }
 
+/// Where in a row: its top, its end, a height down it by its heights as they stand, or the line a letter of one of its parts is in.
+@derive(Copy)
+pub enum From { Top, End, At { y: f32 }, Place { part: u32, place: kit.text.Place } }
+
+/// What of a row a `lay` has to lay in this call: all that lies from `up` above that point to `down` below it, which is what's
+/// drawn next and a margin. Both 0: nothing has to be, and one slice more of what's left is laid. A `lay` that lays all of a
+/// row at once needn't look.
+@derive(Copy)
+pub struct Want { pub from: From = .Top, pub up: f32 = 0.0, pub down: f32 = 0.0 }
+
 pub struct Row {
     /// The caller's, one of a kind and the same for as long as it's the same thing.
     pub key: u64
@@ -37,6 +47,11 @@ pub struct Row {
     pub h: f32 = 0.0
     /// The caller's.
     pub sort: u32 = 0
+    /// What this call of `lay` is for: the page's to set.
+    pub want: Want = Want {}
+    /// `lay` says so when it left part of the row for later (a reply too long for a frame): `h` is then right for what's laid
+    /// and a guess for the rest, and `lay` is called again, each step while the row's in sight and as `rest` comes to it.
+    pub more: bool = false
     /// `lay` has it right for this width and look.
     laid: u64 = 0
 }
@@ -358,45 +373,65 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
         if k.1 != p.top || k.2 != p.into || p.due != 0.0 || p.follows || p.goal is .Some(_) { p.short = .None }
         else if p.find_row(k.0.key) is .Some(i) {
             stand = k.0
-            laid = p.ready(i, lay) || laid
+            laid = p.ready(i, held(stand, h, 0.0), lay) || laid
             p.top = i
             p.into = p.down_to(i, stand, l)
         }
     }
+    let stood = false
     if p.goal is .Some(g) {
         p.goal = .None
         let i = std.num.min<u64>(g.row, p.rows.len() - 1)
-        laid = p.ready(i, lay) || laid
+        laid = p.ready(i, if g.part == 0xffffffff { Want { down: h * 1.5 } } else { Want { from: .Place { part: g.part, place: g.place }, up: h, down: h } }, lay) || laid
         p.show(At { row: i, ..g }, l)
     } else if p.follows && p.due >= 0.0 && p.room <= 0.0 {
         // From the end up.
         let i = p.rows.len()
         let left = h - p.tail
-        while i > 0 && left > 0.0 { i -= 1; laid = p.ready(i, lay) || laid; left -= p.rows[i].h }
+        while i > 0 && left > 0.0 { i -= 1; laid = p.ready(i, Want { from: .End, up: left + h / 2.0 }, lay) || laid; left -= p.rows[i].h }
         p.to_foot()
     } else {
         // The row that's read first, and the letter in it, stay.
+        stood = true
         if p.top >= p.rows.len() { p.top = p.rows.len() - 1; p.into = 0.0 }
         if p.find_row(stand.key) is .Some(i) {
-            if p.rows[i].laid != p.epoch { laid = p.ready(i, lay) || laid; p.top = i; p.into = p.down_to(i, stand, l) }
-            else if stand.key != p.rows[p.top].key { p.top = i; p.into = stand.down }
+            // (one with more of it to lay is asked for what's round the letter, and the letter stays where it is as the row grows over it)
+            if p.rows[i].laid != p.epoch || p.rows[i].more {
+                if p.ready(i, held(stand, h, p.due), lay) { laid = true; p.top = i; p.into = p.down_to(i, stand, l) }
+            } else if stand.key != p.rows[p.top].key { p.top = i; p.into = stand.down }
         }
         // Up a row at a time, each as tall as it is before it's passed.
         p.into += p.due
-        while p.into < 0.0 && p.top > 0 { p.top -= 1; laid = p.ready(p.top, lay) || laid; p.into += p.rows[p.top].h }
-        laid = p.ready(p.top, lay) || laid
-        while p.into >= p.rows[p.top].h && p.top + 1 < p.rows.len() { p.into -= p.rows[p.top].h; p.top += 1; laid = p.ready(p.top, lay) || laid }
+        while p.into < 0.0 && p.top > 0 { p.top -= 1; laid = p.ready(p.top, Want { from: .End, up: h / 2.0 - p.into }, lay) || laid; p.into += p.rows[p.top].h }
+        laid = p.ready(p.top, Want { from: .At { y: p.into }, up: h / 2.0, down: h * 1.5 }, lay) || laid
+        while p.into >= p.rows[p.top].h && p.top + 1 < p.rows.len() { p.into -= p.rows[p.top].h; p.top += 1; laid = p.ready(p.top, Want { down: p.into + h * 1.5 }, lay) || laid }
     }
     let y = -p.into
     let i = p.top
-    while i < p.rows.len() && y < h { laid = p.ready(i, lay) || laid; y += p.rows[i].h; i += 1 }
-    // Half a window past it either way waits for a step that had nothing to lay in sight, and is done a row a step.
+    while i < p.rows.len() && y < h {
+        // (the first from where the page stands in it: just above, when it's a row that was scrolled to)
+        if i > p.top { laid = p.ready(i, Want { down: h * 1.5 - y }, lay) || laid } else if !stood { laid = p.ready(i, Want { from: .At { y: p.into }, up: h / 2.0, down: h * 1.5 }, lay) || laid }
+        y += p.rows[i].h
+        i += 1
+    }
+    // Half a window past it either way waits for a step that had nothing to lay in sight, and is done a row a step; so does
+    // the rest of a row in sight that has more to lay, a slice a step.
     p.ahead = laid
     if !laid {
-        while i < p.rows.len() && y < h * 1.5 && !p.ahead { p.ahead = p.ready(i, lay); y += p.rows[i].h; i += 1 }
-        let up = p.into
         let k = p.top
-        while k > 0 && up < h / 2.0 && !p.ahead { k -= 1; p.ahead = p.ready(k, lay); up += p.rows[k].h }
+        while k < i && !p.ahead {
+            if p.rows[k].more {
+                // (what it grows by over the top edge isn't to move what's read: the letter there stays, or the page's end does)
+                let here = p.stand()
+                if p.ready(k, Want {}, lay) { if p.follows { p.to_foot() } else if k == p.top { p.into = p.down_to(k, here, l) } }
+                p.ahead = true
+            }
+            k += 1
+        }
+        while i < p.rows.len() && y < h * 1.5 && !p.ahead { p.ahead = p.ready(i, Want { down: h * 1.5 - y }, lay); y += p.rows[i].h; i += 1 }
+        let up = p.into
+        k = p.top
+        while k > 0 && up < h / 2.0 && !p.ahead { k -= 1; p.ahead = p.ready(k, Want { from: .End, up: h / 2.0 - up }, lay); up += p.rows[k].h }
     }
     let want = p.offset()
     p.keep_in()
@@ -415,7 +450,7 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
         while p.again.len() > 0 && some < 60000 {
             let k = p.again.pop() ?? 0
             if k >= p.looked || k >= p.rows.len() { continue }
-            let _ = p.ready(k, lay)
+            let _ = p.known(k, lay)
             for q in p.rows[k].parts { some += q.prose.src.len }
             some += 200
             p.look_again(k)
@@ -429,7 +464,7 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
             let k = p.looked
             for q in p.rows[k].parts { some += q.prose.src.len }
             some += 200
-            let _ = p.ready(k, lay)
+            let _ = p.known(k, lay)
             p.look_in(k)
             p.looked += 1
         }
@@ -440,28 +475,43 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
     laid || top != p.top || into != p.into || tall != p.h
 }
 
-/// Lays rows not in sight, so the scrollbar's right; `most` of them. False when there are none left.
+/// Lays rows not in sight, so the scrollbar's right; `most` of them, a slice of a row that has more to lay counting as one.
+/// False when there are none left.
 pub fn Page.rest(mut p: Page, most: u64, lay: |mut Row, f32| -> ()) -> bool {
     let n: u64 = 0
     for i in 0..p.rows.len() {
-        if p.rows[i].laid == p.epoch { continue }
+        if p.rows[i].laid == p.epoch && !p.rows[i].more { continue }
         if n == most { return true }
-        let _ = p.ready(i, lay)
+        let _ = p.ready(i, Want {}, lay)
         n += 1
     }
     false
 }
 
-fn Page.ready(mut p: Page, i: u64, lay: |mut Row, f32| -> ()) -> bool {
-    if p.rows[i].laid == p.epoch { return false }
-    let was = p.rows[i].h
+/// What's asked of the row the page stands in: what's round the letter at the top edge, a window and a margin either way, and
+/// as far as it's about to be scrolled.
+fn held(s: Stand, h: f32, due: f32) -> Want {
+    let (up, down) = (s.down + h / 2.0 + std.num.max<f32>(-due, 0.0), h * 1.5 + std.num.max<f32>(due, 0.0))
+    if s.part == 0xffffffff { Want { from: .At { y: s.down }, up: up - s.down, down } } else { Want { from: .Place { part: s.part, place: s.place }, up, down } }
+}
+
+/// Has row `i` laid for `want`, if it isn't: one never laid for this width and look, or one whose `lay` left some of it for
+/// later. True when it's another height now, or was laid for the first time: what's drawn is no longer right.
+fn Page.ready(mut p: Page, i: u64, want: Want, lay: |mut Row, f32| -> ()) -> bool {
+    let first = p.rows[i].laid != p.epoch
+    if !first && !p.rows[i].more { return false }
+    let (was, left) = (p.rows[i].h, p.rows[i].more)
     let w = p.w
-    p.measured += 1
+    if first { p.measured += 1; p.rows[i].more = false }
+    p.rows[i].want = want
     lay(mut p.rows[i], w)
     p.rows[i].laid = p.epoch
     p.set_h(i, was)
-    true
+    first || p.rows[i].h != was || p.rows[i].more != left
 }
+
+/// The same for what only needs a row's words and where they are (finding, copying): nothing of it has to be laid now.
+fn Page.known(mut p: Page, i: u64, lay: |mut Row, f32| -> ()) -> bool { if p.rows[i].laid == p.epoch { false } else { p.ready(i, Want {}, lay) } }
 
 fn Page.to_foot(mut p: Page) {
     let left = p.tall() - p.h.to_f64()

@@ -350,7 +350,10 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
         s.seats[i].chat.around = move x
         let empty = s.seats[i].chat.cells.len() == 0
         if prefix { changed = !want.is_empty(); add_before(mut s.seats[i].chat, move want, end > before) }
-        else { changed = matched(mut s.seats[i].chat.cells, mut s.seats[i].chat.page, move want) }
+        else {
+            changed = matched(mut s.seats[i].chat.cells, mut s.seats[i].chat.page, move want)
+            if changed { index_asks(mut s.seats[i].chat) }
+        }
         replies_ready(mut s.seats[i].chat)
         if empty && s.seats[i].chat.cells.len() > 0 {
             if std.mem.take(mut s.seats[i].chat.back) is .Some(b) { s.seats[i].chat.page.come_back(b) }
@@ -379,6 +382,10 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     s.seats[i].chat.around = move around
     s.seats[i].chat.names = move names
     s.seats[i].chat.more = move more
+    // The scrollbar has one deadline, however many wheel events brought it here.
+    // An earlier wake runs this again and asks for the remaining time.
+    let wake = s.seats[i].chat.page.wakes()
+    if wake > t_ns { s.wake_at(s.now() + (wake - t_ns + 999999) / 1000000) }
     own_ready(mut s, i, l)
     changed || steps
 }

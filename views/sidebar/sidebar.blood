@@ -279,17 +279,19 @@ fn dots(mut s: views.Model, i: u64) {
     s.seats[i].sidebar.dots_at = s.app.listings
 }
 
-/// The rows as they are now, made again if they have to be. What's in sight is kept where it is: `by` is how far to scroll.
-fn fresh(mut s: views.Model, at: views.At) {
+/// The rows as they are now, made again if they have to be, and whether they were. What's in sight is kept where it is: `by` is
+/// how far to scroll.
+fn fresh(mut s: views.Model, at: views.At) -> bool {
     let i = s.seat(at)
     let m = made_now(s, at)
-    if m == s.seats[i].sidebar.made {
+    let same = m == s.seats[i].sidebar.made
+    if same {
         dots(mut s, i)
         if rolling(s, s.seats[i].sidebar) {
             if s.app.placements() != m.listings { s.wake_at(s.app.now + 180) }
-            return
+            return false
         }
-        if !s.seats[i].sidebar.hand.waits || holds(s, at) { return }
+        if !s.seats[i].sidebar.hand.waits || holds(s, at) { return false }
     }
     s.seats[i].sidebar.rolling = 0
     s.seats[i].sidebar.dots_at = s.app.listings
@@ -318,7 +320,8 @@ fn fresh(mut s: views.Model, at: views.At) {
     }
     let old = std.mem.replace(mut s.seats[i].sidebar.rows, move rows)
     let old_tops = std.mem.replace(mut s.seats[i].sidebar.tops, move tops)
-    if !same_places(old, s.seats[i].sidebar.rows) || old_tops != s.seats[i].sidebar.tops { laid(mut s.seats[i].sidebar.hand, move old, move old_tops) }
+    let placed = !same_places(old, s.seats[i].sidebar.rows) || old_tops != s.seats[i].sidebar.tops
+    if placed { laid(mut s.seats[i].sidebar.hand, move old, move old_tops) }
     s.seats[i].sidebar.widths = Vec.filled<f32>(s.seats[i].sidebar.rows.len(), -1.0)
     widths(mut s, i)
     s.seats[i].sidebar.made = move m
@@ -337,6 +340,7 @@ fn fresh(mut s: views.Model, at: views.At) {
         s.seats[i].sidebar.hand.unseen = clock(s)
         s.seats[i].sidebar.hand.first = move first
     }
+    !same || placed
 }
 
 fn same_places(a: Vec<client.Row>, b: Vec<client.Row>) -> bool {
@@ -403,7 +407,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     let i = s.seat(at)
     // (a press was on the rows as they were drawn: which it was on is settled before they're made again)
     let aim = match m { .Press(key, y) => meant(s, i, key, if y < 0.0 { .None } else { .Some(y) }), .RowMenu(key, _, _, y, _, _) => meant(s, i, key, .Some(y)), _ => Option<client.Row>.None }
-    fresh(mut s, at)
+    let _ = fresh(mut s, at)
     match move m {
         .Press(_, y) => {
             if y >= 0.0 { s.seats[i].sidebar.hand.taken = clock(s) }
@@ -486,7 +490,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .ShareOff => s.shared = .None
     }
-    fresh(mut s, at)
+    let _ = fresh(mut s, at)
 }
 
 /// A chat to the front, and what was picked let go of.
@@ -711,7 +715,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     let i = s.seat(at)
     // (where the hand is now, before news moves anything: it may have come and pressed since the last look)
     if w.rect_of(list_id()) is .Some(r) { s.seats[i].sidebar.at = r; watch(mut s, at, w) }
-    fresh(mut s, at)
+    let _ = fresh(mut s, at)
     let by = std.mem.replace(mut s.seats[i].sidebar.by, 0.0)
     let again = lit_seen(mut s, at, mut w, t_ns)
     // The working dots pulse, ten times a second, while there's one in sight and somebody's looking.
@@ -756,12 +760,25 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if turn { let _ = w.eph.scroll_by(list_id(), to - was, std.num.max<f32>(most, to), t_ns); w.invalidate() }
     s.seats[i].sidebar.top = to
     // What's drawn goes some way past what's in sight: only a scroll nearly out of it draws again.
-    if !turn && std.f32.abs(to - s.seats[i].sidebar.drawn) < OVER / 2.0 { return again }
-    s.seats[i].sidebar.drawn = to
+    let off = std.f32.abs(to - s.seats[i].sidebar.drawn)
+    if !turn && off < OVER / 2.0 { return again }
+    // (half of it used, and a shell that makes ahead: after this frame, not in it, while there's enough left for the next ones)
+    if !turn && s.aheads && off < OVER * 0.8 { s.ahead = true; return again }
+    let _ = around(mut s, i)
+    true
+}
+
+/// Draws round where the list is now.
+fn around(mut s: views.Model, i: u64) -> bool {
+    if s.seats[i].sidebar.drawn == s.seats[i].sidebar.top { return false }
+    s.seats[i].sidebar.drawn = s.seats[i].sidebar.top
     if s.seats[i].sidebar.all_dots_at != s.app.listings { s.seats[i].sidebar.dots_at = 0; dots(mut s, i) }
     widths(mut s, i)
     true
 }
+
+/// `views.ahead`'s: the time after a frame is for what `after` put off.
+pub fn ahead(mut s: views.Model, at: views.At) -> bool { around(mut s, s.seat(at)) }
 
 pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title { text: words.sidebar.sessions() } }
 

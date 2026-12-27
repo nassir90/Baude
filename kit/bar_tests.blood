@@ -1,0 +1,104 @@
+namespace kit
+
+enum BarMsg { Kit(Ev) }
+impl Hears for BarMsg { fn hear(move e: Ev) -> BarMsg { .Kit(move e) } }
+struct BarApp { l: look.Look, k: State }
+
+/// Forty rows of 100 in a window of 400: 3600 to scroll, and a thumb of 48 with 352 to go.
+fn bar_draw(s: BarApp, mut v: ui.View<BarMsg>) {
+    v.stack("all", ui.Box { w: .Fixed(200.0), h: .Fixed(400.0) }) { mut v =>
+        v.scroll("list", ui.Box { w: .Fixed(200.0), h: .Fixed(400.0) }) { mut v =>
+            for i in 0..40 { v.stack_at("row", i, ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { mut v => v.rect("in", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) }) } }
+        }
+        bar(s.l, s.k, mut v, false)
+    }
+}
+
+fn bar_on(mut _s: BarApp, move _m: BarMsg, move cmds: ui.Cmds<BarMsg>) -> ui.Cmds<BarMsg> { cmds }
+
+fn bar_list() -> ui.Id { ui.key("all").child("list") }
+
+/// Where the thumb's drawn, or -1 when there's none.
+fn thumb_at(w: ui.Scene<BarMsg>) -> f32 {
+    if w.rect_of(ui.key("all").child("kit-bar").child(RIDE).child("hold")) is .Some(r) { r.y } else { -1.0 }
+}
+
+fn thumb_for(at: f32) -> f32 { at / 3600.0 * 352.0 }
+
+fn wheel(mut w: ui.Scene<BarMsg>, mut app: BarApp, x: f32, dy: f32) {
+    w.input_with(mut app, ui.Input.Wheel { x, y: 200.0, dy }, bar_draw, bar_on)
+}
+
+/// A list scrolled to 300 under the pointer, its bar drawn and its thumb put.
+fn bar_up(slides: bool) -> (ui.Scene<BarMsg>, BarApp, ui.FakeShell) {
+    let app = BarApp { l: look.Look.of(true), k: State { slides } }
+    app.l.still = true
+    let w = ui.Scene.open<BarMsg>(256, 200.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    w.input_with(mut app, ui.Input.Move { x: 100.0, y: 200.0 }, bar_draw, bar_on)
+    wheel(mut w, mut app, 100.0, 300.0)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert w.scroll_of(bar_list()) == 300.0 && thumb_at(w) < 0.0
+    // It scrolled: there's a bar to draw.
+    assert app.k.hover(mut w, 1000)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    // Drawn, its thumb's put where the list is, and that's only to paint.
+    assert !app.k.hover(mut w, 2000)
+    let kind = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert kind is .Paint
+    assert (thumb_at(w) - thumb_for(300.0)).abs() < 0.01
+    (w, app, sh)
+}
+
+test "the thumb goes with what's scrolled in frames that are only painted, where the shell slides" {
+    let (w, app, sh) = bar_up(true)
+    for n in 1u64..7 {
+        wheel(mut w, mut app, 100.0, 500.0)
+        app.k.bar_slide(mut w, 2000 + n)
+        let kind = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+        assert kind is .Paint
+        let at = w.scroll_of(bar_list())
+        assert at == 300.0 + 500.0 * n.to_f32() && (thumb_at(w) - thumb_for(at)).abs() < 0.01
+        // Nothing to make again for it.
+        assert !app.k.hover(mut w, 2000 + n)
+        assert w.pending is .Idle
+    }
+    // To its end, and back to its top.
+    wheel(mut w, mut app, 100.0, 5000.0)
+    app.k.bar_slide(mut w, 3000)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert w.scroll_of(bar_list()) == 3600.0 && (thumb_at(w) - 352.0).abs() < 0.01
+    wheel(mut w, mut app, 100.0, -5000.0)
+    app.k.bar_slide(mut w, 3001)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert w.scroll_of(bar_list()) == 0.0 && thumb_at(w).abs() < 0.01
+}
+
+test "where the shell makes each frame again, the thumb goes with what's scrolled as it did" {
+    let (w, app, sh) = bar_up(false)
+    wheel(mut w, mut app, 100.0, 500.0)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert app.k.hover(mut w, 2001)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert (thumb_at(w) - thumb_for(800.0)).abs() < 0.01
+    assert !app.k.hover(mut w, 2002)
+}
+
+test "a wheel over the bar's own strip scrolls the list" {
+    let (w, app, sh) = bar_up(true)
+    wheel(mut w, mut app, 195.0, 100.0)
+    app.k.bar_slide(mut w, 2001)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert w.scroll_of(bar_list()) == 400.0 && (thumb_at(w) - thumb_for(400.0)).abs() < 0.01
+    assert !app.k.hover(mut w, 2001)
+    // And the bar stays the list's.
+    wheel(mut w, mut app, 195.0, -250.0)
+    app.k.bar_slide(mut w, 2002)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bar_draw)
+    assert w.scroll_of(bar_list()) == 150.0 && (thumb_at(w) - thumb_for(150.0)).abs() < 0.01
+    assert app.k.bar.id == bar_list()
+}

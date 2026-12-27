@@ -75,6 +75,7 @@ pub fn Prose.place_at(p: Prose, l: look.Look, x: f32, y: f32) -> Place {
         k = std.num.min<u64>(row * b.cols.len() + c, b.flows.len() - 1)
     }
     let f = b.flows[k]
+    if f.laid.lines.is_empty() { return Place { block: i.to_u32(), at: f.start.to_u32() } }
     let at = f.laid.spot(f.rich, l, bx - f.x, by - f.y).at
     Place { block: i.to_u32(), at: (f.start + at).to_u32() }
 }
@@ -121,6 +122,7 @@ pub fn Prose.rect_of(p: Prose, l: look.Look, at: Place) -> ui.Rect {
     let b = p.blocks[i]
     if b.flows.len() == 0 { return ui.Rect.new(b.x, b.y, 0.0, b.h) }
     let (k, off) = b.flow_at(at.at.to_u64())
+    if b.flows[k].laid.lines.is_empty() { return ui.Rect.new(b.x, b.y, 0.0, b.h) }
     let r = b.flows[k].laid.caret(b.flows[k].rich, l, Spot { at: off })
     ui.Rect.new(b.x + b.flows[k].x + r.x - b.over_x, b.y + b.flows[k].y + r.y - b.over_y, 0.0, r.h)
 }

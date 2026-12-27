@@ -40,9 +40,14 @@ const LISTED_MS: u64 = 600000
 const TOGETHER_MS: u64 = 120
 const BASES_MOST: u64 = 24
 
-fn cwd_of(s: views.Model, host: str, chat: str) -> (str, str) {
+fn cwd_of(mut s: views.Model, i: u64, host: str, chat: str) -> (str, str) {
     let .Some(h) = s.app.host_at(host) else { return ("", "") }
-    let .Some(j) = s.app.hosts[h].sessions.find_index(|c| c.id == chat) else { return ("", "") }
+    let j = s.seats[i].signal.session_slot
+    if j >= s.app.hosts[h].sessions.len() || s.app.hosts[h].sessions[j].id != chat {
+        let .Some(k) = s.app.hosts[h].sessions.find_index(|c| c.id == chat) else { return ("", "") }
+        j = k
+        s.seats[i].signal.session_slot = j
+    }
     (s.app.hosts[h].sessions[j].cwd.clone(), s.app.hosts[h].sessions[j].cli_id.clone())
 }
 
@@ -88,9 +93,9 @@ fn catalogue(mut s: views.Model, k: u64, on: bool) {
 }
 
 /// A chat's shown: its folder's names are read, looked up as its switches say, and made its links. Asked as each frame's laid out.
-pub fn reading(mut s: views.Model, host: str, chat: str) {
+pub fn reading(mut s: views.Model, host: str, chat: str, i: u64 = 0) {
     if chat == "" { return }
-    let (cwd, cli) = cwd_of(s, host, chat)
+    let (cwd, cli) = cwd_of(mut s, i, host, chat)
     if cwd == "" { return }
     let k = s.areas.signal.nets.find_index(|n| n.host == host && n.cwd == cwd) ?? s.areas.signal.nets.len()
     if k == s.areas.signal.nets.len() { s.areas.signal.nets.push(Net { host: host.clone(), cwd: cwd.clone(), g: client.signal.Signal.of(host, cwd, host == client.HERE) }); s.areas.signal.nets[k].g.tooled(s.areas.signal.tools) }

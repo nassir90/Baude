@@ -450,3 +450,99 @@ test "scroll travel ignores new estimates and prepended rows" {
     step(mut p)
     assert (t.sample(p) + 750.0).abs() < 0.5
 }
+
+// ---- rows too long to lay in one frame
+
+/// A row of 32 pieces, each 100 tall as a guess and 150 once laid; `sort` says which are. It lays what it's asked for by
+/// `want`, or one piece more where nothing's asked.
+fn piece(bits: u32, k: u64) -> f32 { if bits & (1u32 << k.to_u32()) != 0 { 150.0 } else { 100.0 } }
+
+fn pieces(bits: u32) -> f32 { let h: f32 = 0.0; for k in 0..32 { h += piece(bits, k) }; h }
+
+fn in_slices(mut r: kit.page.Row, w: f32) {
+    let _ = w
+    let was = r.sort
+    let (up, down) = (r.want.up, r.want.down)
+    if up == 0.0 && down == 0.0 {
+        // (under what's laid first, then over it)
+        let k: u64 = 0
+        while k < 32 && was & (1u32 << k.to_u32()) == 0 { k += 1 }
+        while k < 32 && was & (1u32 << k.to_u32()) != 0 { k += 1 }
+        if k >= 32 { k = 0; while k < 32 && was & (1u32 << k.to_u32()) != 0 { k += 1 } }
+        if k < 32 { r.sort = was | (1u32 << k.to_u32()) }
+    } else {
+        let at: f32 = match r.want.from { .Top => 0.0, .End => pieces(was), .At { y } => y, .Place { .. } => 0.0 }
+        let y: f32 = 0.0
+        for k in 0..32 {
+            let tall = piece(was, k)
+            if y + tall > at - up && y < at + down { r.sort = r.sort | (1u32 << k.to_u32()) }
+            y += tall
+        }
+    }
+    r.h = pieces(r.sort)
+    r.more = r.sort != 0xffffffff
+}
+
+fn long_rows(n: u64) -> kit.page.Page {
+    let p = kit.page.Page {}
+    let rows: Vec<kit.page.Row> = []
+    for i in 0..n { rows.push(kit.page.Row { key: i + 1 }) }
+    p.insert(0, move rows)
+    p
+}
+
+/// Every piece that's in sight is laid.
+fn whole_in_sight(p: kit.page.Page, h: f32) -> bool {
+    for i in 0..p.rows.len() {
+        let y = p.top_of(i)
+        // (one nothing's laid of is as tall as it's guessed)
+        if p.rows[i].sort == 0 { if y + p.rows[i].h > 0.0 && y < h { return false }; continue }
+        for k in 0..32 {
+            let tall = piece(p.rows[i].sort, k)
+            if y + tall > 0.0 && y < h && p.rows[i].sort & (1u32 << k.to_u32()) == 0 { return false }
+            y += tall
+        }
+    }
+    true
+}
+
+test "a row too long for a frame is laid where it's read, the rest a slice a step, and what's in sight never waits" {
+    let look = l()
+    let p = long_rows(3)
+    p.to_top()
+    let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+    // Its first window and a margin, not all of it; the rows under it not at all.
+    assert whole_in_sight(p, 300.0) && p.rows[0].more && p.rows[0].sort != 0 && p.rows[0].sort < 0x400 && p.rows[1].sort == 0
+    // Nothing else to do: a piece more each step, and it says there's more to come.
+    let had = p.rows[0].sort
+    let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+    assert p.rows[0].sort != had && whole_in_sight(p, 300.0)
+    // Scrolled through all three, down and up again: what's in sight is always laid in the step that shows it.
+    for n in 0..120 {
+        p.scroll(if n < 80 { 170.0 } else { -230.0 })
+        let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+        assert whole_in_sight(p, 300.0)
+    }
+    // The rest, out of sight, a slice at a time.
+    let slices: u64 = 0
+    while p.rest(1, |mut r, w| in_slices(mut r, w)) { slices += 1; assert slices < 200 }
+    for i in 0..3 { assert !p.rows[i].more && p.rows[i].h == 4800.0 }
+    assert (p.tall() - 14424.0).abs() < 0.5
+    // And once it's all laid, nobody's asked again.
+    let before = p.measured
+    let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+    assert p.measured == before
+}
+
+test "a page at its end stays there while a long last row is laid above it" {
+    let look = l()
+    let p = long_rows(2)
+    let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+    // Opened at its end: the last pieces are the ones laid, the first aren't.
+    assert p.follows && whole_in_sight(p, 300.0) && p.rows[1].more && p.rows[1].sort & 1 == 0 && p.rows[1].sort & 0x80000000 != 0
+    for _ in 0..80 {
+        let _ = p.fit(400.0, 300.0, look, |mut r, w| in_slices(mut r, w))
+            assert p.follows && (p.offset() + 300.0 - p.tall()).abs() < 0.5 && whole_in_sight(p, 300.0)
+    }
+    assert !p.rows[1].more
+}

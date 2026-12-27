@@ -225,7 +225,7 @@ fn pills_after(mut s: views.Model, i: u64) {
 /// What's a link in its replies made level: its file names, and over them the names Signal knows. (None with the chat's Show links off.)
 fn names_near(mut s: views.Model, i: u64) {
     let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
-    views.signal.reading(mut s, host, chat)
+    views.signal.reading(mut s, host, chat, i)
     let (at, on) = (s.seats[i].at, s.seats[i].chat.page.on_link())
     views.signal.pointed(mut s, at, on)
     link_tip(mut s, i, on)

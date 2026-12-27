@@ -252,15 +252,15 @@ fn diff(mut c: Cell, mut r: kit.page.Row, h: client.Hunk, lang: str, l: look.Loo
 
 /// What a call gave back, as its kind reads best.
 fn gave(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
-    let text = client.output_shown(t.output.trim_end())
     match client.output_view(t.name, t.input, t.state.failed) {
-        .Markdown => add(mut c, mut r, kit.text.Prose.new(move text), x.paper(), UNDER)
+        .Markdown => add(mut c, mut r, kit.text.Prose.new(client.output_shown(t.output.trim_end())), x.paper(), UNDER)
         .Plain => {
+            // Its lines are shaped in slices. Keep the whole text for find and selection too.
             let st = kit.text.Style { size: CODE, face: look.MONO, color: c.color }
-            add(mut c, mut r, kit.text.Prose.boxed(kit.text.Rich.plain(move text, st), [], t.output.trim_end()), kit.text.Paper { nameless: true, ..x.paper() }, UNDER)
+            add(mut c, mut r, kit.text.Prose.boxed(kit.text.Rich.plain(t.output.trim_end(), st)), kit.text.Paper { nameless: true, ..x.paper() }, UNDER)
         }
         .Read { lang } => {
-            let f = client.ReadText.of(text)
+            let f = client.ReadText.of(client.output_shown(t.output.trim_end()))
             let st = kit.text.Style { size: CODE, face: look.MONO, color: ink(l) }
             let dim = kit.text.Style { color: solid(l, tint(l, 0.45)), ..st }
             let code = if lang == "" || f.code.len > 100000 { kit.text.Rich.plain(f.code.clone(), st) } else { kit.text.coloured(f.code, lang, st, l) }

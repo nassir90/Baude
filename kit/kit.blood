@@ -92,6 +92,8 @@ pub struct State {
     /// Every area's that can scroll, under a theme with old bars: always there.
     rails: Vec<Bar> = []
     classic: bool = false
+    /// The shell only paints a window where something of the library's scrolled, and calls `bar_slide` before its steps.
+    pub slides: bool = false
     /// A wheel no one's had yet, and whether every page has been asked.
     roll: Option<Rolled> = .None
     /// What a box of the kit's own wants of the clipboard: the app sees to it and empties this.

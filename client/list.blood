@@ -495,16 +495,23 @@ const FAR: f64 = 100000000000000.0
 fn first_if(a: bool, b: bool) -> std.Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
 fn newest(a: f64, b: f64) -> std.Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
 
-/// Every heading's chats, in the list's order, whether or not it's folded.
-fn sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<Section> {
+/// The first pass of grouping, keyed to the list it indexed. Status-only
+/// changes keep session positions and are read when the rows are made.
+pub struct ListOrder {
+    all: Vec<Entry>
+    open: Option<u64>
+    writing: Option<(u64, str)>
+    own_draft: Option<u64>
+    under: Vec<Vec<u64>>
+    tops: Vec<u64>
+}
+
+pub fn list_order(hosts: Vec<Host>, p: Prefs, s: ListState) -> ListOrder {
     let by = p.grouping()
     let shown = p.names(.HostsShown)
-    let picked = p.names(.GroupsShown)
-    let groups = p.chat_groups()
     let hidden = p.hidden()
     let metas = p.names(.MetaChats)
     if s.meta != "" { metas.push(s.meta.clone()) }
-    let find = s.search.lower().split_whitespace()
 
     // the chats there are, newest first
     let all: Vec<Entry> = []
@@ -574,6 +581,20 @@ fn sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<
         if u is .Some(j) { under[j].push(i) } else { tops.push(i) }
     }
 
+    ListOrder { all, open, writing, own_draft, under, tops }
+}
+
+/// Every heading's chats, in the list's order, whether or not it's folded.
+fn sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<Section> {
+    ordered_sections(hosts, p, s, now, z, list_order(hosts, p, s))
+}
+
+fn ordered_sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone, move order: ListOrder) -> Vec<Section> {
+    let by = p.grouping()
+    let picked = p.names(.GroupsShown)
+    let groups = p.chat_groups()
+    let find = s.search.lower().split_whitespace()
+    let ListOrder { all, open, writing, own_draft, under, tops } = move order
     let out: Vec<Section> = []
     let index = Map.new<str, u64>()
     let headings: Vec<Heading> = []
@@ -748,11 +769,16 @@ fn found_at(title: str, find: Vec<str>) -> Vec<Found> {
 /// The whole list. Make it again when a host lists its chats, a setting or `s` changes, and at midnight; what it
 /// says only changes with those. `now` in seconds.
 pub fn list_rows(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<Row> {
+    ordered_rows(hosts, p, s, now, z, list_order(hosts, p, s))
+}
+
+/// Complete this pass only with the same hosts and placement revision.
+pub fn ordered_rows(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone, move order: ListOrder) -> Vec<Row> {
     let find = s.search.lower().split_whitespace()
     let flipped = p.names(.Folded)
     let open = chat_key(s.host, s.chat)
     let out: Vec<Row> = []
-    for g in sections(hosts, p, s, now, z) {
+    for g in ordered_sections(hosts, p, s, now, z, move order) {
         // (searching opens every group and lists all that's found)
         let folded = find.is_empty() && g.key != "bots" && flipped.contains(g.key) != (g.key == "archived")
         if g.key != "bots" {

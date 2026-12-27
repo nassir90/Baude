@@ -94,6 +94,7 @@ pub struct Seat {
     slips: Vec<Option<Slip>> = []
     kept: Map<str, look.Card> = Map.new<str, look.Card>()
     made: Made = Made {}
+    opening: Option<Opening> = .None
     /// Goes up with every change here that the rows show.
     rev: u64 = 1
     set: client.ListState = client.ListState {}
@@ -279,6 +280,17 @@ fn dots(mut s: views.Model, i: u64) {
     s.seats[i].sidebar.dots_at = s.app.listings
 }
 
+/// Only an empty phone list can wait a frame for its first large grouping.
+/// The keys used by fresh include the placement revision and list settings.
+struct Opening { made: Made, step: u64, order: client.ListOrder }
+
+fn large_open(s: views.Model, i: u64, m: Made) -> bool {
+    if !s.app.phone.here || !s.look.touch || !s.seats[i].sidebar.rows.is_empty() || m.typed != "" || !s.seats[i].sidebar.set.search.is_empty() { return false }
+    let count = 0u64
+    for h in s.app.hosts { count += h.sessions.len() }
+    count >= 256
+}
+
 /// The rows as they are now, made again if they have to be, and whether they were. What's in sight is kept where it is: `by` is
 /// how far to scroll.
 fn fresh(mut s: views.Model, at: views.At) -> bool {
@@ -286,6 +298,7 @@ fn fresh(mut s: views.Model, at: views.At) -> bool {
     let m = made_now(s, at)
     let same = m == s.seats[i].sidebar.made
     if same {
+        s.seats[i].sidebar.opening = .None
         dots(mut s, i)
         if rolling(s, s.seats[i].sidebar) {
             if s.app.placements() != m.listings { s.wake_at(s.app.now + 180) }
@@ -299,7 +312,23 @@ fn fresh(mut s: views.Model, at: views.At) -> bool {
     m.listings = s.app.placements()
     starts_where_said(mut s)
     let own = s.app.now <= s.seats[i].sidebar.hand.loose
-    let (rows, waits) = rows_for(s, at, m)
+    let pending = s.seats[i].sidebar.opening.take()
+    let (rows, waits) = if large_open(s, i, m) {
+        let step = clock(s)
+        if pending is .Some(q) && q.made == m {
+            if step == q.step {
+                s.seats[i].sidebar.opening = .Some(move q)
+                s.wake_at(s.app.now + 1)
+                return false
+            }
+            (client.ordered_rows(s.app.hosts, s.app.prefs, set_now(s, at, m), s.app.now.to_f64() / 1000.0, s.app.zone, move q.order), false)
+        } else {
+            let order = client.list_order(s.app.hosts, s.app.prefs, set_now(s, at, m))
+            s.seats[i].sidebar.opening = .Some(Opening { made: move m, step, order })
+            s.wake_at(s.app.now + 1)
+            return false
+        }
+    } else { rows_for(s, at, m) }
     let seeking = s.seats[i].sidebar.set.search != ""
     let slips = slips_of(s.look, rows, s.seats[i].sidebar.kept, seeking)
     if !seeking { s.seats[i].sidebar.kept.clear(); for n in 0..slips.len() { if slips[n] is .Some(q) { s.seats[i].sidebar.kept.insert(rows[n].chat.clone(), q.card) } } }
@@ -664,7 +693,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
         if s.shared is .Some(_) { share(s, at, mut v) }
         top(s, at, room.w, mut v)
         let m = made_now(s, at)
-        if m == s.seats[i].sidebar.made { list(s, at, s.seats[i].sidebar.rows, s.seats[i].sidebar.tops, s.seats[i].sidebar.slips, room, mut v) }
+        if m == s.seats[i].sidebar.made || large_open(s, i, m) { list(s, at, s.seats[i].sidebar.rows, s.seats[i].sidebar.tops, s.seats[i].sidebar.slips, room, mut v) }
         else {
             let (rows, _) = rows_for(s, at, m)
             let slips = slips_of(s.look, rows, s.seats[i].sidebar.kept, s.seats[i].sidebar.set.search != "")

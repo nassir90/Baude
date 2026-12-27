@@ -890,7 +890,6 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private float fromX, fromY;
     private boolean scrolling, scrubbing, moved;
     private int flingX, flingY;
-    private boolean interruptedGlide;
 
     private void stopTouch() {
         long ns = System.nanoTime();
@@ -1109,7 +1108,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         long ns = e.getEventTime() * 1000000L;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            interruptedGlide = !fling.isFinished();
+            boolean caught = !fling.isFinished();
             cancelTouch(ns);
             x = e.getX();
             y = e.getY();
@@ -1123,7 +1122,13 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             // In a drawn box a drag scrolls, and a long press takes a word: letting go of it opens the menu.
             inBox = editor.unseen() && editor.box.contains(Math.round(x), Math.round(y));
             if (inBox) scrubbing = false;
-            if (!scrubbing) worker.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+            // The press that stops a glide belongs to the scroll, even if it
+            // never moves. An explicit capture (such as the thumb) still wins.
+            if (caught && !scrubbing) {
+                if (dragging) send(BLUR, 0, 0, 0, ns, null);
+                scrolling = true;
+                send(SCROLL, PRECISE | BEGAN << 16, 0, 0, ns, null);
+            } else if (!scrubbing) worker.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
         } else if (action != MotionEvent.ACTION_MOVE || scrolling || scrubbing) worker.removeCallbacks(longPress);
         if (action == MotionEvent.ACTION_POINTER_DOWN) cancelTouch(ns);
         if (e.getPointerCount() > 1) {
@@ -1147,8 +1152,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         } else if (action == MotionEvent.ACTION_MOVE) {
             float dx = e.getX() - x, dy = e.getY() - y;
             if (!scrolling && !scrubbing) {
-                // Catching a moving page already establishes drag intent.
-                if (Math.hypot(dx, dy) <= (interruptedGlide ? 0 : config.getScaledTouchSlop())) return;
+                if (Math.hypot(dx, dy) <= config.getScaledTouchSlop()) return;
                 scrubbing = dragging && Math.abs(dx) >= Math.abs(dy);
                 if (dragging && !scrubbing) send(BLUR, 0, 0, 0, ns, null);
             }
@@ -1157,7 +1161,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             } else {
                 // Only travel beyond the threshold belongs to the page. Absolute
                 // positions keep fractional pixels across slow moves and reversals.
-                if (!scrolling && !interruptedGlide) {
+                if (!scrolling) {
                     double fraction = config.getScaledTouchSlop() / Math.hypot(dx, dy);
                     x += dx * fraction;
                     y += dy * fraction;
@@ -1175,7 +1179,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 velocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());
                 float vx = velocity.getXVelocity(), vy = velocity.getYVelocity();
                 flick(e, (int)vx, (int)vy, ns);
-                if (Math.hypot(vx, vy) >= config.getScaledMinimumFlingVelocity()) {
+                // A gentle scroll can decay without qualifying as a sideways command.
+                if (Math.max(Math.abs(vx), Math.abs(vy)) > 1) {
                     flingX = flingY = 0;
                     // Compose computes decay at the density of the content,
                     // including the same 1.2 scale as configureWindow.

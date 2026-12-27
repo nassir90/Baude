@@ -1,0 +1,33 @@
+namespace views.sidebar
+
+test "a cold phone list takes two frames, ignores a superseded order and includes the latest dots" {
+    let s = views.Model.new(7, false)
+    let at = views.At {}
+    let i = s.seat(at)
+    s.app.phone.here = true
+    s.look.touch = true
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", r#"{"op":"hello","server":{"id":"desk"}}"#)
+    s.app.line("here", r#"{"op":"sessions","sessions":[]}"#)
+    for k in 0..730 {
+        s.app.hosts[0].sessions.push(wire.Session { id: "c$k", title: "title $k", cwd: "/folder", updated: .Some(k.to_f64()) })
+    }
+    assert !fresh(mut s, at)
+    assert s.seats[i].sidebar.opening is .Some(_)
+    assert !fresh(mut s, at) && s.seats[i].sidebar.rows.is_empty()
+    s.app.tick(1010)
+    s.app.line("here", r#"{"op":"sessions","gone":["c4","c729"]}"#)
+    assert !fresh(mut s, at)
+    assert s.seats[i].sidebar.rows.is_empty() && s.seats[i].sidebar.opening is .Some(_)
+    s.app.tick(1020)
+    s.app.line("here", r#"{"op":"sessions","changed":[{"id":"c100","title":"title 100","cwd":"/folder","updated":100,"state":"working"}]}"#)
+    assert fresh(mut s, at)
+    assert s.seats[i].sidebar.opening is .None
+    let expected = rows_now(s, at, made_now(s, at))
+    let rows = s.seats[i].sidebar.rows
+    assert rows.len() == expected.len() && rows.len() >= 728
+    for j in 0..rows.len() { assert rows[j].key == expected[j].key && rows[j].dot == expected[j].dot }
+    assert rows.any(|r| r.chat == "c100" && r.dot is .Working)
+    assert !rows.any(|r| r.chat == "c4" || r.chat == "c729")
+}

@@ -186,3 +186,47 @@ test "one scrollbar wake follows the final wheel event without queuing a draw pe
     let _ = level(mut s, at, room, 3990000000)
     assert s.seats[i].chat.page.wakes() == 0
 }
+
+test "only a continuing phone scroll over a tall chat goes straight to the page" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    s.app.phone.here = true
+    s.look.touch = true
+    s.travelling = true
+    s.native = true
+    s.look.native = true
+    s.windows[0].room = ui.Size { w: 360.0, h: 700.0 }
+    s.app.signed = .In
+    s.show(views.At {}, views.Page.chat("here", "one"))
+    one_long(mut s, "A line of text\n\n".repeat(75), false)
+    s.refit()
+    let w = ui.Scene.open<views.Msg>(4096, 360.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for j in 0..5 {
+        let ns = 1000000000 + j * 16666667
+        let _ = views.ready(mut s, views.FIRST, ns)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, views.draw)
+        if views.after(mut s, views.FIRST, mut w, ns) { w.invalidate() }
+    }
+    let i = s.seat(at)
+    let before = s.seats[i].chat.page.offset()
+    assert before > 50.0
+    let r = s.seats[i].chat.room
+    w.eph.pointer_x = r.x + 120.0
+    w.eph.pointer_y = r.y + r.h / 2.0
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.pack_wheel_mods(ui.Mods {}, .Began, .None, true), a: 0, b: 320, t_ns: 1110000000 }
+    assert !s.strokes(ev, mut w)
+    ev.mods = ui.engine.pack_wheel_mods(ui.Mods {}, .Changed, .None, true)
+    assert s.strokes(ev, mut w)
+    let _ = views.ready(mut s, views.FIRST, ev.t_ns)
+    assert s.seats[i].chat.page.offset() == before - 20.0
+    ev.mods = ui.engine.pack_wheel_mods(ui.Mods {}, .None, .Changed, true)
+    ev.a = 11
+    assert s.strokes(ev, mut w)
+    let _ = views.ready(mut s, views.FIRST, ev.t_ns)
+    assert s.seats[i].chat.page.offset() == before - 40.0
+    w.eph.pointer_y = r.y + r.h + 12.0
+    assert !s.strokes(ev, mut w)
+    assert s.seats[i].chat.page.offset() == before - 40.0
+}

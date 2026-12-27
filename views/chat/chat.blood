@@ -957,3 +957,29 @@ priv fn a_number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text)
 pub fn holds_thumb(s: views.Model) -> bool {
     s.kit.holds_thumb() || s.seats.any(|x| x.chat.on && x.chat.page.holds_thumb())
 }
+
+/// Only a continuing phone stroke on the chat itself. The usual input
+/// driver draws to ask the control and again after its reply. A tall page
+/// always sends Wheel, which has no command effects on touch. Use that
+/// same message here and leave the one draw to the coming frame.
+pub fn wheel(mut s: views.Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<views.Msg>) -> bool {
+    if !s.app.phone.here || !s.look.touch || s.record || ev.a.to_f32().abs() >= ev.b.to_f32().abs() || ev.mods & 15 != 0 { return false }
+    let w = s.windows[0]
+    if !w.narrow() || w.at_home || w.at_side() || w.over.len() != 0 || s.kit.open_now() != "" || scene.needs_routes_step() { return false }
+    let at = views.At { pane: w.now() }
+    if !s.seated(at) { return false }
+    let page = s.here(at)
+    let c = s.seats[s.seat(at)].chat
+    if !(page.area is .Chat) || !c.on || c.host != page.host || c.chat != page.id || c.page.tall() <= c.page.h.to_f64() + 1.0 { return false }
+    let .Some(.Wheel { x, y, dx, dy, .. }) = ev.input(scene.eph.pointer_x, scene.eph.pointer_y) else { return false }
+    let .Some(hit) = scene.pick(.Control, x, y) else { return false }
+    // Page.draw binds on_input to its rows list. Another control above it wins.
+    let id = rows_in(c, at).child("page").child("rows")
+    if hit.target.owner.key != id.bits { return false }
+    let .Some(r) = scene.rect_of(id) else { return false }
+    if r != c.room { return false }
+    let msg = views.Msg.In(at, .Chat(.Page(.Wheel { x: x - r.x, y: y - r.y, dx, dy })))
+    let _ = views.on(mut s, move msg, ui.Cmds.new<views.Msg>())
+    scene.invalidate()
+    true
+}

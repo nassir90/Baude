@@ -10,7 +10,10 @@ pub fn Model.strokes(mut s: Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<
         let n = w.over.len()
         s.stroke = s.look.touch && w.narrow() && s.kit.open_now() == "" && ev.a.abs() > ev.b.abs() && n > 0 && !w.over[n - 1].going && w.over[n - 1].area is .Settings && w.over[n - 1].what == "settings" && views.settings.strokes(w.room, s.edges, scene.eph.pointer_y)
     }
-    if !s.stroke { return false }
+    if !s.stroke {
+        if (phase is .Changed || glide is .Changed) && ui.engine.wheel_precise(ev.mods) { return views.chat.wheel(mut s, ev, mut scene) }
+        return false
+    }
     if glide is .None {
         let over = phase is .Ended | .Cancelled
         scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, .Settings(.Slide(if over { 0.0 } else { ev.a.to_f32() / 16.0 }, over, ev.t_ns / 1000000))) })

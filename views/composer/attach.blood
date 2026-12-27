@@ -46,7 +46,14 @@ fn read_came(mut s: views.Model, r: client.Reply) {
         if !x.done || later.any(|y| y.host == x.host && y.chat == x.chat) { later.push(move x); continue }
         let Reading { host, chat, path, ready, size, folder, .. } = move x
         match move ready {
-            .Some(a) => pin(mut s, host, chat, move a)
+            .Some(a) => {
+                if size > 0 && a.file.media_type.starts_with("image/") {
+                    a.file.id = s.app.token()
+                    a.file.path = path.clone()
+                    a.file.size = size
+                }
+                pin(mut s, host, chat, move a)
+            }
             // Neither a picture nor a PDF: the file goes to the chat's host with the message. A folder never does: its path
             // is in what's written, for an agent on this computer alone (and a file's too, its host too old to take one).
             .None => {
@@ -156,6 +163,13 @@ fn pasted(mut s: views.Model, at: views.At, host: str, chat: str, r: client.Repl
     let picture = client.text_at(c, "picture")
     if picture != "" && (text.trim() == "" || is_address(text)) {
         if client.ready_of("{\"data\":${client.quoted(picture)},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}", words.attachments.pasted()) is .Some(a) {
+            let path = client.text_at(c, "original_path")  // (untyped: shell clipboard reply)
+            if path != "" {
+                a.file.id = s.app.token()
+                a.file.path = path.clone()
+                a.file.size = client.size_at(c, "size")
+                a.file.name = client.leaf_of(path)
+            }
             pin(mut s, host, chat, move a)
             return
         }

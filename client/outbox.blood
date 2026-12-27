@@ -178,7 +178,7 @@ pub fn files_in(content: str, own: bool = false) -> Vec<Attachment> {
         let data = text_at(s, "data")
         if data == "" { continue }
         let name = text_at(x, "title")
-        out.push(Attachment { name: if name == "" { kind.clone() } else { move name }, media_type: text_at(s, "media_type"), data: move data })
+        out.push(Attachment { original: text_at(x, "original"), path: if own { text_at(x, "path") } else { "" }, id: if own { text_at(x, "id") } else { "" }, size: size_at(x, "size"), name: if name == "" { kind.clone() } else { move name }, media_type: text_at(s, "media_type"), data: move data })  // (untyped: image content block)
     }
     out
 }
@@ -299,7 +299,7 @@ fn Outgoing.unheard(m: Outgoing, now: u64) -> bool { m.hearing && m.text == "" &
 /// What's drawn of it: dots while nothing's been heard yet.
 pub fn Outgoing.shown(m: Outgoing) -> str {
     // (nothing but files, and they're on their way)
-    if m.text == "" && m.files.any(|f| f.given()) { return std.text.join([f.name.clone() for f in m.files if f.given()], "\n") }
+    if m.text == "" && m.files.any(|f| f.given() && f.data == "") { return std.text.join([f.name.clone() for f in m.files if f.given()], "\n") }
     if m.hearing && m.text == "" && m.files.len() == 0 { "\u{2026}" } else { m.text.clone() }
 }
 
@@ -423,6 +423,7 @@ fn App.give(mut a: App, i: u64) {
     // (it was only waiting for its host)
     if !a.outbox.sends[i].again { a.outbox.sends[i].unsure = false }
     let m = a.outbox.sends[i].clone()
+    for_destination(a.hosts, m.host, m.chat, mut m.text, mut m.files)
     let body = if m.queued {
         wire.QueueOp { session: m.chat.clone(), add: [m.as_queued(a.now)] }.write()
     } else {

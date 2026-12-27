@@ -231,6 +231,7 @@ pub fn strip_reminders(text: str) -> str {
 
 /// Claude Code's note of how a picture was made smaller, on lines of its own.
 pub fn is_image_scale_note(text: str) -> bool {
+    if text.starts_with("<baude-original>") && text.ends_with("</baude-original>") { return true }
     let any = false
     for l in std.text.lines(text) {
         let line = l.trim()

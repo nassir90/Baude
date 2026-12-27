@@ -216,7 +216,13 @@ pub fn Piece.take(p: Piece, move going: Option<Going>) -> Took needs { std.sys.F
     if g.have != p.size || p.sha256 == "" { return Took { have: g.have, going: .Some(move g) } }
     if daemon.hex(g.hash.finish()) != p.sha256.lower() { let_go(part); return Took { why: p.changed() } }
     let took = try {
-        let path = name_it(folder, part, p.name)?
+        let digest = p.sha256.lower()
+        let old = whole_file(folder, digest)
+        let path = if old is .Some(w) && w.0 == p.size && same_file(w.1, p.size, digest) { w.1.clone() } else {
+            let placed = name_it(folder, part, p.name)?
+            try { let _ = daemon.write_whole("$folder/.$digest.done", "${p.size} ${daemon.base_name(placed)}", 0o600, true)? } catch { _ => {} }
+            placed
+        }
         let _ = daemon.write_whole("${folder}/.${p.id}.done", "${p.size} ${daemon.base_name(path)}", 0o600, true)?
         Took { have: p.size, path }
     } catch { e => Took { why: p.unkept(e) } }
@@ -252,6 +258,24 @@ fn whole_file(folder: str, id: str) -> Option<(u64, str)> needs { std.sys.Fs } {
     let path = "${folder}/${safe_name(kept[at + 1..kept.len])}"
     if size < 0 || file_len(path) is .None { return .None }
     .Some((size.to_u64(), path))
+}
+
+/// An agent may have edited a finished file. Verify it before reusing its path.
+fn same_file(path: str, size: u64, digest: str) -> bool needs { std.sys.Fs } {
+    if file_len(path) != .Some(size) { return false }
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return false }
+    let hash = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let piece = std.bytes.Bytes.new()
+    while at < size {
+        piece.clear()
+        let n = try { std.sys.Fs.read_at(fd, at, 1_048_576, mut piece)? } catch { _ => 0 }
+        if n == 0 { break }
+        hash.update(piece.view_of())
+        at += n
+    }
+    try { std.sys.Fs.close(move fd)? } catch { _ => return false }
+    at == size && daemon.hex(hash.finish()) == digest
 }
 
 /// How long a file is; none for anything that isn't one, a link too.
@@ -351,23 +375,73 @@ fn size_said(bytes: u64) -> str {
 
 /// A message to an agent that takes no PDF as such (Codex, Antigravity, pi, Apple's): each kept as a file, its place said in
 /// its stead.
-fn documents_as_files(root: str, host: str, chat: str, msg: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { No } {
+fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = true) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { No } {
     let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
-    if content == "" || !content.contains("\"document\"") || daemon.kind_of(daemon.cursor(content)) != .Array { return msg.clone() }
+    if content == "" || !content.contains("\"document\"") && !content.contains("\"image\"") || daemon.kind_of(daemon.cursor(content)) != .Array { return msg.clone() }
     let out: Vec<str> = []
     let it = daemon.cursor(content)
     while daemon.next_of(mut it) is .Some(b) {
-        let data = if daemon.text_at(b, "type") == "document" { if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "data") } else { "" } } else { "" }
+        let image = daemon.text_at(b, "type") == "image"  // (untyped: agent content block)
+        if image {
+            let path = daemon.text_at(b, "original")  // (untyped: agent content block)
+            if picture_here(root, chat, path) && own_folder(root) && own_folder("$root/$chat") && file_len(path) is .Some(_) {
+                out.push(daemon.raw_of(b))
+                continue
+            }
+        }
+        let data = if image || pdf && daemon.text_at(b, "type") == "document" { if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "data") } else { "" } } else { "" }  // (untyped: agent content block)
         let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { _ => [] }
         if bytes.len() == 0 { out.push(daemon.raw_of(b)); continue }
         let title = daemon.text_at(b, "title")
         let hash = std.crypto.Sha256.new()
         hash.update(bytes.view_of())
-        let p = Piece { root: root.clone(), host: host.clone(), chat: chat.clone(), id: daemon.new_id(), name: safe_name(if title == "" { "document.pdf" } else { title }), size: bytes.len(), data, sha256: daemon.hex(hash.finish()) }
+        let p = Piece { root: root.clone(), host: host.clone(), chat: chat.clone(), id: daemon.new_id(), name: safe_name(if image { inline_name(b) } else if title == "" { "document.pdf" } else { title }), size: bytes.len(), data, sha256: daemon.hex(hash.finish()) }
         let took = p.take(.None)
+        if image {
+            out.push(daemon.set_field(daemon.set_field(daemon.raw_of(b), "original", daemon.quoted(took.path)), "inline_copy", "true"))  // (untyped: agent content block)
+            continue
+        }
         if took.why != "" { fail No { text: took.why.clone() } }
         let text = "Attached file: [${daemon.base_name(took.path)}](<${took.path}>) (${size_said(p.size)})"
         out.push("{\"type\":\"text\",\"text\":${daemon.quoted(text)}}")
+    }
+    daemon.set_path(msg, ["message", "content"], "[${std.text.join(out, ",")}]")
+}
+
+fn inline_name(b: std.json.Cursor) -> str {
+    let mime = if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "media_type") } else { "" }  // (untyped: agent content block)
+    match mime {
+        "image/png" => "inline.png"
+        "image/jpeg" => "inline.jpg"
+        "image/webp" => "inline.webp"
+        "image/gif" => "inline.gif"
+        _ => "inline.img"
+    }
+}
+
+fn picture_here(root: str, chat: str, path: str) -> bool {
+    let name = daemon.base_name(path)
+    path != "" && safe_name(name) == name && path == "$root/$chat/$name"
+}
+
+/// Only the agent's copy has the path in prose. Strip app metadata before passing blocks to providers.
+fn paths_for_agent(msg: str, root: str, chat: str) -> str {
+    if !msg.contains("\"original\"") { return msg.clone() }
+    let .Some(m) = daemon.node_at(daemon.cursor(msg), "message") else { return msg.clone() }  // (untyped: agent content block)
+    let .Some(content) = daemon.node_at(m, "content") else { return msg.clone() }  // (untyped: agent content block)
+    if daemon.kind_of(content) != .Array { return msg.clone() }
+    let out: Vec<str> = []
+    let it = content
+    while daemon.next_of(mut it) is .Some(b) {
+        let path = daemon.text_at(b, "original")  // (untyped: agent content block)
+        if daemon.text_at(b, "type") != "image" || path == "" { out.push(daemon.raw_of(b)); continue }  // (untyped: agent content block)
+        let .Some(source) = daemon.node_at(b, "source") else { out.push(daemon.raw_of(b)); continue }  // (untyped: agent content block)
+        out.push("{\"type\":\"image\",\"source\":${daemon.raw_of(source)}}")  // (untyped: agent content block)
+        if picture_here(root, chat, path) {
+            let what = if daemon.flag_at(b, "inline_copy") { "A copy of the inline picture above" } else { "The original file of the picture above" }  // (untyped: agent content block)
+            let text = "<baude-original>$what is at <path>$path</path>.</baude-original>"
+            out.push("{\"type\":\"text\",\"text\":${daemon.quoted(text)}}")  // (untyped: agent content block)
+        }
     }
     daemon.set_path(msg, ["message", "content"], "[${std.text.join(out, ",")}]")
 }

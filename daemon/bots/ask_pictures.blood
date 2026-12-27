@@ -65,6 +65,7 @@ fn keep_attached(folder: str, b: std.json.Cursor) -> str needs { Files } fails {
     if bytes.len() > ASK_FILE_MOST { fail wrong(big) }
     let f = daemon.Fields.new()
     f.text("kind", kind)
+    if daemon.text_at(b, "original") != "" { f.text("original", daemon.text_at(b, "original")) }  // (untyped: agent content block)
     f.text("media_type", mime)
     f.text("name", title)
     f.text("sha", keep_file(folder, bytes)?)
@@ -124,6 +125,7 @@ fn answer_blocks(folder: str, said: str, files: Vec<str>) -> str needs { std.sys
         let f = daemon.Fields.new()
         f.text("type", kind)
         f.raw("source", s.finish())
+        if daemon.text_at(c, "original") != "" { f.text("original", daemon.text_at(c, "original")) }  // (untyped: agent content block)
         let name = daemon.text_at(c, "name")
         if kind == "document" && name != "" { f.text("title", name) }
         out.push(f.finish())

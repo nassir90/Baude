@@ -375,7 +375,16 @@ fn took_files(mut s: views.Model, at: views.At, name: str, r: client.Reply, from
     if text != "" { put_in(mut s, at, "reply ${name}", text); return }
     if client.text_at(c, "picture") == "" { return }
     let body = "{\"data\":${client.quoted(client.text_at(c, "picture"))},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}"
-    if client.ready_of(body, words.attachments.pasted()) is .Some(a) { attach(mut s, at, named(name), move a) }
+    if client.ready_of(body, words.attachments.pasted()) is .Some(a) {
+            let path = client.text_at(c, "original_path")  // (untyped: shell clipboard reply)
+            if path != "" {
+                a.file.id = s.app.token()
+                a.file.path = path.clone()
+                a.file.size = client.size_at(c, "size")
+                a.file.name = client.leaf_of(path)
+            }
+            attach(mut s, at, named(name), move a)
+    }
 }
 
 /// Each of a list of files: with bytes of its own it's in at once, else it's read. False for none.
@@ -420,7 +429,14 @@ fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
         if !x.done || later.any(|y| y.name == x.name) { later.push(move x); continue }
         let Reading { name, path, ready, size, folder, words: said, pieces, .. } = move x
         match move ready {
-            .Some(a) => attach(mut s, at, named(name), move a)
+            .Some(a) => {
+                if size > 0 && a.file.media_type.starts_with("image/") {
+                    a.file.id = s.app.token()
+                    a.file.path = path.clone()
+                    a.file.size = size
+                }
+                attach(mut s, at, named(name), move a)
+            }
             // (a page is never told where a file is: what it says goes in what's written, or it can't go at all)
             .None => if said != "" { put_in(mut s, at, "reply ${name}", said) } else if !pieces { s.toast(at, "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can") } else { given(mut s, at, name, path, size, folder) }
         }

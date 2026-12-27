@@ -1366,3 +1366,95 @@ def chat_and_bot_names(p):
     reads(p, message + " ")
     p.key("cmd+enter")
     p.until(lambda f: p.host_has(message) == 1, "both names in the same message", 12)
+
+
+@check("6-22", "2-3", web=True, s=90)
+def pasted_original(p):
+    "A 4000 by 3000 clipboard picture reaches the scripted agent both inline and at a readable path"
+    import base64, hashlib, os, re
+    if not os.getenv("BAUDE_DAEMON"):
+        raise NotBuilt("needs the Blood host")
+    p.mine()
+    photo = picture("original.png", 4000, 3000)
+    p.press(p.box)
+    if hasattr(p, "js"):
+        data = base64.b64encode(photo.read_bytes()).decode()
+        p.js("""(() => {const t = new DataTransfer()
+            t.items.add(new File([Uint8Array.from(atob('%s'), c => c.charCodeAt(0))], 'original.png', {type:'image/png'}))
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:t,bubbles:true,cancelable:true}))})()""" % data)
+    else:
+        p.verb("call Clip " + json.dumps(dict(png=str(photo))))
+        p.rest(0.3)
+        p.key("cmd+v")
+    p.need("Remove ", 8)
+    words = p.fresh("inspect the lamp")
+    p.type(words)
+    p.key("cmd+enter")
+    p.until(lambda f: p.host_has(words) == 1, "the agent's input", 20)
+    blocks = next(r["message"]["content"] for r in p.rig.said(p.key_of_chat) if r["type"] == "user" and words in str(r["message"]))
+    old = os.getenv("BAUDE_OLD_TEST", "")
+    if old:
+        line = next(line for line in (p.rig.root / "fake-claude.log").read_text().splitlines() if words in line)
+        (TMP / f"{old}-stdin.json").write_text(line)
+        for block in json.loads(line)["message"]["content"]:
+            if block["type"] == "image":
+                expect(set(block) == {"type", "source"}, "unknown image fields")
+        if old == "rust":
+            expect("Attached file:" not in line, "promised a missing file")
+            return
+        paths = re.findall(r"Attached file: .*?\(<([^>]+)>\)", str(blocks))
+    else:
+        paths = re.findall(r"<path>([^<]+)</path>", str(blocks))
+    expect(len(paths) == 1 and sum(b["type"] == "image" for b in blocks) == 1, str(blocks)[-220:])
+    got = pathlib.Path(paths[0])
+    expect(p.rig.root.resolve() in got.resolve().parents and got.read_bytes() == photo.read_bytes(), "changed original")
+    print("original", hashlib.sha256(got.read_bytes()).hexdigest())
+    if old:
+        return
+    p.rest(1)
+    expect("baude-original" not in p.now.all and str(got) not in p.now.all, "path in chat")
+    p.shot("original-" + ("web" if hasattr(p,"js") else "mac") + ".png")
+
+
+@check("6-22", "1-40", ways=(DARK,), s=110)
+def original_roundtrip(p):
+    "The agent's photo note stays out of the queue, editing, copy, reopened chat and global search"
+    from checks.palette import searching
+    title = p.mine()
+    words = p.fresh("phototest")
+    p.say("WORK 35")
+    p.until(p.is_working, "working", 6)
+    p.press(p.box)
+    p.type(words)
+    p.verb(f"dropfiles Message <- {picture('harbour.png')}")
+    p.need("Remove harbour.png", 6)
+    p.key("cmd+enter")
+    def check_screen(name):
+        p.rest(.5)
+        p.shot(f"original-{name}.png")
+        expect(not any(s in p.now.all for s in ("baude-original", "/attachments/", "original file of the picture")), name)
+    p.until(lambda f:p.bubble(words, f), "queued", 10)
+    q, buttons = queued_over(p, words, ("Edit:",))
+    check_screen("queued")
+    p.press(buttons[0])
+    p.until(lambda f:p.box.value == words, "edited", 6)
+    check_screen("edited")
+    p.key("cmd+enter")
+    p.until(lambda f:p.bubble(words, f), "queued again", 8)
+    p.press(p.box)
+    p.key("esc")
+    p.until(lambda f:p.host_has(words) == 1, "delivered", 42)
+    p.done()
+    check_screen("sent")
+    p.go_to("Repaint the hands")
+    p.go_to(title)
+    p.until(lambda f:p.bubble(words, f), "reopened", 8)
+    check_screen("reopened")
+    b = p.bubble(words)
+    p.drag((b.rect.x + 1, b.rect.cy), (b.rect.right - 1, b.rect.cy))
+    p.key("cmd+c")
+    copied = p.copied()
+    expect(words in copied and "baude-original" not in copied and "/attachments/" not in copied, copied)
+    p.key("esc")
+    searching(p, words)
+    check_screen("search")

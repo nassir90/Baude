@@ -18,7 +18,7 @@ pub const SENDING: str = "sending"
 
 /// A file of a reply to an ask, to go to the chat that asked; and what became of it: what the reply says of it, or why it can't.
 pub struct Giving { pub msg: str, pub host: str, pub chat: str, pub file: Attachment }
-pub struct Handed { pub msg: str, pub file: str, pub line: str = "", pub why: str = "" }
+pub struct Handed { pub path: str = "", pub msg: str, pub file: str, pub line: str = "", pub why: str = "" }
 
 /// A file of a message, on its way.
 struct Upload {
@@ -87,6 +87,14 @@ fn Upload.had(u: Upload) -> u64 {
     if u.out.len() == 0 { u.to } else { std.num.max<u64>(u.out[0].0 - std.num.min<u64>(u.out[0].0, FILE_PIECE), u.from) }
 }
 
+/// The preview stays in its original position, even when its upload failed.
+fn finish_picture(mut files: Vec<Attachment>, id: str, path: str) -> bool {
+    let .Some(n) = files.find_index(|f| f.id == id && f.data != "" && f.given()) else { return false }
+    files[n].path = ""
+    files[n].original = path.clone()
+    true
+}
+
 /// Whether the message's files are all with its host, its words naming them then. Else the next of them is on its way, or the
 /// message is back in its box, with why.
 fn App.files_there(mut a: App, i: u64) -> bool {
@@ -94,6 +102,7 @@ fn App.files_there(mut a: App, i: u64) -> bool {
     let (msg, host, chat) = (a.outbox.sends[i].id.clone(), a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone())
     if a.outbox.uploads.any(|u| u.msg == msg) { return false }
     let f = a.outbox.sends[i].files[n].clone()
+    if !a.takes_files(host) && finish_picture(mut a.outbox.sends[i].files, f.id, "") { return a.files_there(i) }
     if !a.takes_files(host) {
         let name = if a.host_at(host) is .Some(k) { a.hosts[k].called() } else { host.clone() }
         a.give_back(i, words.attachments.host_old(name, f.name))
@@ -240,9 +249,11 @@ fn App.file_is(mut a: App, k: u64, path: str) {
     // (on this computer it's said where the one it's a copy of is)
     let from = if a.elsewhere(u.host) || u.path.starts_with("dropped:") { "" } else { ", copied from `${u.path}`" }
     let line = "Attached file: [${leaf_of(path)}](<$path>) (${file_size(u.size)}$from)"
-    let .Some(i) = a.outbox.sends.find_index(|m| m.id == u.msg) else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), line: move line }); return }
-    a.outbox.sends[i].text = with_file(a.outbox.sends[i].text, line)
-    a.outbox.sends[i].files.retain(|f| f.id != u.id || f.id == "")
+    let .Some(i) = a.outbox.sends.find_index(|m| m.id == u.msg) else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), path: path.clone(), line: move line }); return }
+    if !finish_picture(mut a.outbox.sends[i].files, u.id, path) {
+        a.outbox.sends[i].text = with_file(a.outbox.sends[i].text, line)
+        a.outbox.sends[i].files.retain(|f| f.id != u.id || f.id == "")
+    }
     a.outbox.kept += 1
     a.outbox_news()
     a.pump(u.host, u.chat)
@@ -251,7 +262,7 @@ fn App.file_is(mut a: App, k: u64, path: str) {
 /// It can't be sent: its message is back in its box, with why.
 fn App.file_wont(mut a: App, k: u64, why: str) {
     let .Some(u) = a.outbox.uploads.try_remove(k) else { return }
-    if a.outbox.sends.find_index(|m| m.id == u.msg) is .Some(i) { a.give_back(i, why) } else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), why: why.clone() }); return }
+    if a.outbox.sends.find_index(|m| m.id == u.msg) is .Some(i) { if !finish_picture(mut a.outbox.sends[i].files, u.id, "") { a.give_back(i, why) } else { a.outbox.kept += 1; a.outbox_news() } } else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), why: why.clone() }); return }
     a.pump(u.host, u.chat)
 }
 
@@ -259,4 +270,26 @@ fn App.file_wont(mut a: App, k: u64, why: str) {
 pub fn App.file_unwanted(mut a: App, host: str, chat: str, f: Attachment) {
     if !f.given() || chat == "" || !a.there(host) || !a.takes_files(host) { return }
     a.tell(host, wire.AttachFile { session: chat.clone(), id: f.id.clone(), name: f.name.clone(), size: f.size.to_i64(), r#drop: .Some(true) }.write())
+}
+
+/// Choose at transmission time, using the destination's own hello. The kept message can outlive that connection.
+fn for_destination(hosts: Vec<Host>, host: str, chat: str, mut text: str, mut files: Vec<Attachment>) {
+    let knows = hosts.any(|h| h.key == host && h.takes_originals)
+    for f in mut files {
+        if f.original != "" && !in_chat(f.original, chat) { f.original = "" }
+        if knows { continue }
+        if f.original != "" {
+            let path = f.original.clone()
+            text = with_file(text, "Attached file: [${leaf_of(path)}](<$path>)")
+            f.original = ""
+        }
+        if f.media_type.starts_with("image/") { f.name = "" }
+    }
+}
+
+/// A copied or forwarded message cannot grant access to a file outside the receiving chat.
+pub fn in_chat(path: str, chat: str) -> bool {
+    if chat == "" || !path.starts_with("/") || path.contains("/../") || path.contains("/./") { return false }
+    let leaf = leaf_of(path)
+    leaf != "" && !leaf.starts_with(".") && (path.ends_with("/attachments/$chat/$leaf") || path.ends_with("-files/$chat/$leaf"))
 }

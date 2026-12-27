@@ -324,7 +324,17 @@ static void paste(uint32_t window, NSString *key) {
             NSMutableDictionary *ready = nil;
             for (NSPasteboardType t in @[NSPasteboardTypePNG, @"public.jpeg", @"public.heic", @"com.compuserve.gif", NSPasteboardTypeTIFF]) {
                 NSData *raw = [b dataForType:t];
-                if (raw && (ready = [picture_ready(raw) mutableCopy])) break;
+                if (raw && (ready = [picture_ready(raw) mutableCopy])) {
+                    NSString *ext = [UTType typeWithIdentifier:t].preferredFilenameExtension;
+                    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+                    NSString *path = [dir stringByAppendingPathComponent:[@"paste" stringByAppendingPathExtension:ext ?: @"png"]];
+                    if ([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:nil] &&
+                        [raw writeToFile:path options:NSDataWritingWithoutOverwriting error:nil]) {
+                        ready[@"original_path"] = path;
+                        ready[@"size"] = @(raw.length);
+                    }
+                    break;
+                }
             }
             if (ready) {
                 ready[@"picture"] = ready[@"data"];

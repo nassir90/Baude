@@ -8,11 +8,15 @@ const base64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()
 // ---- Files. A page is never told a file's path, so its bytes go with it, and it's kept here under a name of its own for `Read`.
 
 const held = new Map()
-let taken = 0
 const MOST = 50_000_000
 // A larger paper goes to its chat's host as any file does (desktop/native/picture.m has the same).
 const PDF_MOST = 10 << 20
-export const take = file => { const path = `dropped:${++taken}/${file.name}`; held.set(path, file); return { path, name: file.name, size: file.size, folder: false } }
+export function take(file) {
+  const name = file.name || 'paste.' + file.type.split('/').pop()
+  const path = `dropped:${crypto.getRandomValues(new Uint32Array(4)).join('-')}/${name}`
+  held.set(path, file)
+  return { path, name, size: file.size, folder: false }
+}
 
 export function pick({ many, types = [] }) {
   return new Promise(done => {

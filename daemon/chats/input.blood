@@ -87,7 +87,7 @@ priv fn message(mut h: daemon.Host, id: str, conn: u64, m: daemon.Message, msg: 
     let given = daemon.text_at(daemon.cursor(msg), "uuid")
     let uuid = if daemon.is_id(given) { given } else { daemon.new_id() }
     if h.chats.all[i].meta.knows(uuid) { return }
-    let msg = if program(h.chats.all[i].meta.model) == "claude" { msg } else { as_files(h, i, msg)? }
+    let msg = as_files(h, i, msg)?
     let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
     if content == "" { content = "\"\"" }
     let sender = sent_by(h, conn, m.at())
@@ -171,7 +171,7 @@ priv fn give(mut h: daemon.Host, id: str, conn: u64, uuid: str, msg: str, sender
     let undo: Undo = .Turn { id: id.clone(), turning: h.chats.all[i].meta.turning, busy: h.chats.all[i].busy }
     h.chats.all[i].meta.turning = .Some(h.now)
     must_save(mut h, id, not_kept(h).text, .Some(move undo))
-    to_agent(mut h, id, line)
+    to_agent(mut h, id, paths_for_agent(line, files_root(h.dir, contained(h, id)), id))
     keep_sent(mut h, id, daemon.raw_at(daemon.cursor(line), "message"), uuid, at_turn)
     if at_turn && !h.chats.all[i].keeps_transcript() { h.chats.all[i].sent_at_turn = true }
     h.chats.all[i].turn_began = .Some(h.now)

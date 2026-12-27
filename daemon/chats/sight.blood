@@ -13,7 +13,7 @@ pub struct ToSee {
     /// Whether its agent has said anything matters (a Codex thread's id kept by an older Baude).
     answers: bool = false
     /// A message whose documents that program takes as files only, and where they go.
-    msg: str = "", root: str = "", host: str = "", chat: str = ""
+    pdf: bool = true, msg: str = "", root: str = "", host: str = "", chat: str = ""
     /// Files its agent's told of: read whole; and those only asked whether they're there, and where they really are.
     texts: Vec<str> = [], paths: Vec<str> = []
     /// Where programs are looked for.
@@ -105,7 +105,7 @@ fn see(t: ToSee) -> Sight needs { daemon.Starting } {
     s.agy = daemon.codex.agy_exe(t.vars, t.home)
     s.apple = daemon.codex.apple_exe(t.vars, t.home)
     s.pi = executable(t.pi, "") is .Some(_)
-    if t.msg != "" { try { s.msg = documents_as_files(t.root, t.host, t.chat, t.msg)? } catch { No { text, .. } => { s.unkept = text } } }
+    if t.msg != "" { try { s.msg = documents_as_files(t.root, t.host, t.chat, t.msg, t.pdf)? } catch { No { text, .. } => { s.unkept = text } } }
     s.claude = find_claude(t.was, t.named, t.path, t.home, t.mac)
     if s.claude.path == "" { s.no_claude = daemon.deps.absent("claude") }
     s
@@ -113,7 +113,7 @@ fn see(t: ToSee) -> Sight needs { daemon.Starting } {
 
 /// The message in what's asked of a chat, if it has documents its program only takes as files: "" if not.
 fn with_documents(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) -> str {
-    if m.op != "input" || !m.line.contains("\"document\"") || program(h.chats.all[i].meta.model) == "claude" { return "" }
+    if m.op != "input" || !m.line.contains("\"image\"") && (!m.line.contains("\"document\"") || program(h.chats.all[i].meta.model) == "claude") { return "" }
     let msg = daemon.raw_at(m.at(), "msg") // (untyped: Claude's own)
     if h.chats.all[i].meta.knows(daemon.text_at(daemon.cursor(msg), "uuid")) || writer_of(h, who.conn).lacks(h, h.chats.all[i].meta.id, false) != .None { return "" } // (untyped: Claude's own)
     msg
@@ -158,7 +158,7 @@ priv fn look_at(mut h: daemon.Host, move l: Looking) {
     let to = to_see(h, i)
     if l.waiting.len() > 0 {
         let msg = with_documents(h, i, l.waiting[0].0, l.waiting[0].1)
-        if msg != "" { to.msg = msg; to.root = files_root(h.dir, contained(h, l.chat)); to.host = h.name.clone(); to.chat = l.chat.clone() }
+        if msg != "" { to.pdf = program(h.chats.all[i].meta.model) != "claude"; to.msg = msg; to.root = files_root(h.dir, contained(h, l.chat)); to.host = h.name.clone(); to.chat = l.chat.clone() }
     }
     let _ = h.job("see", .Chats { work: .See { id: l.chat.clone(), to } })
     h.chats.sighting.push(move l)

@@ -562,7 +562,7 @@ pub fn AskRef.proposed(a: AskRef) -> Option<Proposed> {
 
 /// An image or a PDF, its bytes base64.
 /// With a `path`, it's a file of this computer's for the chat's host (filesend.blood), known there by its `id`: no `data` then.
-pub struct Attachment { pub name: str, pub media_type: str, pub data: str, pub id: str = "", pub path: str = "", pub size: u64 = 0 }
+pub struct Attachment { pub original: str = "", pub name: str, pub media_type: str, pub data: str, pub id: str = "", pub path: str = "", pub size: u64 = 0 }
 
 /// At most this many go with one message, each at most this many bytes.
 pub const ATTACHED_MOST: u64 = 10
@@ -576,11 +576,14 @@ pub fn Attachment.taken(media_type: str) -> bool {
 /// As a message's content block.
 pub fn Attachment.block(x: Attachment) -> str {
     // (as it's kept here: a host is never given one)
-    if x.given() { return "{\"type\":\"file\",\"id\":${quoted(x.id)},\"path\":${quoted(x.path)},\"title\":${quoted(x.name)},\"size\":${x.size}}" }  // (untyped: our own keeping)
+    if x.given() && x.data == "" { return "{\"type\":\"file\",\"id\":${quoted(x.id)},\"path\":${quoted(x.path)},\"title\":${quoted(x.name)},\"size\":${x.size}}" }  // (untyped: our own keeping)
     let kind = if x.media_type == "application/pdf" { "document" } else { "image" }
     let o = std.text.Builder.with_capacity(x.data.len + 128)
     o.push_str("{\"type\":\"${kind}\",\"source\":{\"type\":\"base64\",\"media_type\":${quoted(x.media_type)},\"data\":")
     o.push_str(quoted(x.data))
+    if x.name == "" && x.original == "" && !x.given() { o.push_str("}}"); return o.finish() }
+    if x.given() { o.push_str("},\"id\":${quoted(x.id)},\"path\":${quoted(x.path)},\"size\":${x.size},\"title\":${quoted(x.name)}}"); return o.finish() }
+    if x.original != "" { o.push_str("},\"original\":${quoted(x.original)},\"title\":${quoted(x.name)}}"); return o.finish() }
     o.push_str("},\"title\":${quoted(x.name)}}")
     o.finish()
 }
@@ -1802,7 +1805,11 @@ fn InboxState.pump(mut s: InboxState, hosts: Vec<Host>, ask: Item, now: f64) -> 
         return Did { give: [Giving { msg: m.id.clone(), host: ask.host.clone(), chat, file: m.files[k].clone() }] }
     }
     let id: Option<str> = if once(hosts, ask.host) { .Some(m.id.clone()) } else { .None }
-    let body = wire.InboxSay { ask: ask.id.clone(), text: m.text.clone(), id: move id, attachments: [x.block() for x in m.files] }.write()
+    let text = m.text.clone()
+    let files = m.files.clone()
+    let chat = if any_ask(hosts, ask) is .Some(a) { a.ask.session.clone() } else { "" }
+    for_destination(hosts, ask.host, chat, mut text, mut files)
+    let body = wire.InboxSay { ask: ask.id.clone(), text, id: move id, attachments: [x.block() for x in files] }.write()
     Did.one(ask.host, "say:${m.id}", move body)
 }
 
@@ -1811,7 +1818,8 @@ pub fn InboxState.handed(mut s: InboxState, hosts: Vec<Host>, h: Handed, now: f6
     let .Some(i) = s.said.find_index(|m| m.id == h.msg) else { return Did.none() }
     let ask = s.said[i].ask.clone()
     let did = Did.none()
-    if h.why != "" { did.add(s.unsaid(hosts, i, now)); did.tell.push(h.why.clone()) }
+    if finish_picture(mut s.said[i].files, h.file, h.path) { s.said[i].stage = .Ready }
+    else if h.why != "" { did.add(s.unsaid(hosts, i, now)); did.tell.push(h.why.clone()) }
     else {
         s.said[i].text = with_file(s.said[i].text, h.line)
         s.said[i].files.retain(|f| !f.given() || f.id != h.file)

@@ -708,6 +708,7 @@ test "killed before started: one start key, both messages and the picture surviv
     let start = last(c)
     assert key != "" && client.text_at(std.json.Cursor.new(start), "start_key") == key && start.contains("/home/sam")
     assert c.outbox.starts.len() == 1 && c.outgoing("here", "", "box").len() == 2
+    c.hosts[0].takes_originals = true
     c.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"n1\"}}")
     assert last(c).contains(one) && last(c).contains("lamp.png") && last(c).contains("QQ==")
     assert !c.unsent().contains("start_key")
@@ -769,4 +770,25 @@ test "cancel after losing a queue answer survives quitting and another cut durin
     assert drop.contains("\"drop\":[\"${id}\"]")
     c.line("here", "{\"op\":\"queue\",\"req\":${req_of(drop)},\"session\":\"s2\",\"queue\":{\"turns\":[],\"rev\":2}}")
     assert !c.unsent().contains(id)
+}
+
+test "a picture stays inline after upload, and when its host cannot take files" {
+    let pic = client.Attachment { name: "room.heic", media_type: "image/jpeg", data: "QUJD", id: "f1", path: "dropped:123/room.heic", size: 9 }
+    let kept = client.content_of("", [pic.clone()])
+    assert client.files_in(kept, true)[0].data == "QUJD"
+    assert client.files_in(kept)[0].path == ""
+    let a = joined()
+    a.hosts[0].info.takes_files = true
+    a.hosts[0].takes_originals = true
+    let _ = a.send_to("here", "s1", "See", [pic.clone()])
+    let first = pieces(mut a)
+    assert first.len() == 1
+    a.hosts[0].takes_originals = false
+    have(mut a, first[0], 9, "/h/attachments/s1/room.heic")
+    assert last(a).contains("Attached file: [room.heic]") && !last(a).contains("\"title\"") && !last(a).contains("\"original\"")
+    assert last(a).contains("QUJD") && last(a).contains("/h/attachments/s1/room.heic") && !last(a).contains("dropped:")
+    let old = joined()
+    old.hosts[0].info.takes_files = false
+    let _ = old.send_to("here", "s1", "See", [pic])
+    assert last(old).contains("QUJD") && !last(old).contains("dropped:")
 }

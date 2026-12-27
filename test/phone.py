@@ -725,7 +725,7 @@ def _where(p, colour):
 
 def attach(p):
     "A picture and a file are attached with Android's picker, seen on the box, and sent"
-    _push(p, lamp_room__png=rigs.png(640, 420, (90, 140, 200)), oil__txt=b"The oil is in the cellar.\n")
+    _push(p, lamp_room__png=rigs.png(4000, 3000, (90, 140, 200)), oil__txt=b"The oil is in the cellar.\n")
     p.go("Repaint the hands")
     p.press(p.box)
     p.type("look at these")                     # (first: a file of words is put in at the caret)
@@ -739,6 +739,20 @@ def attach(p):
     if lacks:
         raise Wrong(f"its host has it without {lacks}: {row[:300]}")
     p.shot("phone-attached-sent.png")
+    if os.getenv("BAUDE_DAEMON"):
+        blocks = json.loads(row)["message"]["content"]
+        paths = re.findall(r"<path>([^<]+)</path>", row)
+        if len(paths) != 1 or sum(b["type"] == "image" for b in blocks) != 1:
+            raise Wrong("expected one inline image and one file in the agent's input")
+        path = pathlib.Path(paths[0])
+        if p.rig.root.resolve() not in path.resolve().parents or path.name != "lamp-room.png":
+            raise Wrong("wrong original path")
+        phone = p.sh("sha256sum /sdcard/Download/lamp-room.png").split()[0]
+        if hashlib.sha256(path.read_bytes()).hexdigest() != phone:
+            raise Wrong("host and phone photos differ")
+        if "baude-original" in p.now.all or paths[0] in p.now.all:
+            raise Wrong("file path visible in chat")
+        print("          original", path.name, phone)
 
 
 def restart_send(p):
@@ -834,7 +848,7 @@ def restart_send(p):
 
 def halfway(p):
     "A file on a chat's box, and what's written for a new session, are there once Android has closed the app"
-    _push(p, lamp_room__png=rigs.png(640, 420, (90, 140, 200)))
+    _push(p, lamp_room__png=rigs.png(4000, 3000, (90, 140, 200)))
     p.go("Repaint the hands")
     p.press(p.box)
     p.type("half a thought")
@@ -1581,7 +1595,7 @@ def kotlin(p):
         p.see("=Allow", 40)
         p.press("=Allow")
         p.see("Done, one file.", 40)
-        _push(p, lamp_room__png=rigs.png(640, 420, (90, 140, 200)))
+        _push(p, lamp_room__png=rigs.png(4000, 3000, (90, 140, 200)))
         _attach(p, "lamp-room.png")
         p.press(p.box)
         p.type("lamp on the shelf")
@@ -1779,8 +1793,9 @@ def ssh_shortcuts(p):
             time.sleep(1)
             p.shot("phone-bot-note.png")
             p.sh("cmd statusbar collapse")
-            p.sh(f"am start -W -n {p.app}/.MainActivity")
             host.ask("bot", session=sid, bot={"name":"Maple"})
+            time.sleep(2)
+            p.sh(f"am start -W -n {p.app}/.MainActivity")
             p.see("Maple", 25)
             _till(lambda: "shortLabel=Maple" in dump(), "name change not published")
             host.ask("archive", session=sid)

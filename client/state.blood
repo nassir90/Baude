@@ -19,6 +19,7 @@ pub struct Host {
     pub why: str = ""
     /// What it says of itself: its machine, models, mesh, health, updates.
     pub info: wire.Info = wire.Info {}
+    pub takes_originals: bool = false
     /// The models it has, in its own words: "init", "models" and "providers" of what it says of itself.
     offers: str = ""
     /// Every session it lists, archived, drafts and all, in its order.

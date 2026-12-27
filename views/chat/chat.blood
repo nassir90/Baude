@@ -312,7 +312,7 @@ fn last_said(t: client.Talk) -> (str, Vec<client.Attachment>) {
         let said = if p.sort is .User { p.text.clone() } else { "" }
         let from = if p.sort is .User && i > 0 && t.piece(i - 1).sort is .Pictures { i - 1 } else { i }
         let q = t.piece(from)
-        if q.sort is .Pictures { for k in q.n..q.n + q.count { files.push(client.Attachment { name: "picture ${k - q.n + 1}", media_type: t.pictures[k].media.clone(), data: t.pictures[k].data.clone() }) } }
+        if q.sort is .Pictures { for k in q.n..q.n + q.count { files.push(client.Attachment { original: t.pictures[k].original.clone(), name: "picture ${k - q.n + 1}", media_type: t.pictures[k].media.clone(), data: t.pictures[k].data.clone() }) } }
         return (move said, move files)
     }
     ("", move files)

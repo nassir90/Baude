@@ -63,13 +63,21 @@ final class Shell {
     final Speech speech;
     private final Sounds sounds;
     final Films films;
-    private int taken;
+
     private String picking, saving;
     private byte[] toSave;
 
     Shell(Activity in, Wire wire) { this.in = in; this.wire = wire; kept = new Kept(new File(in.getFilesDir(), "kept")); told = new Told(in); speech = new Speech(in, wire); sounds = new Sounds(wire); films = new Films(wire, in.getCacheDir()); phone = new Phone(in, wire); updates = new Updates(in, wire); browser = new PhoneBrowser(in, wire); }
 
-    void front(boolean on) { phone.front(on); told.front(on); }
+    void front(boolean on) {
+        phone.front(on);
+        told.front(on);
+        foreground = on;
+        if (main.hasCallbacks(publishBots) || (on && retryBots)) {
+            main.removeCallbacks(publishBots);
+            publish();
+        }
+    }
 
     /** Signed in: from now on there may be something to tell. */
     void signedIn() { main.post(told::signedIn); }
@@ -210,7 +218,7 @@ final class Shell {
     }
 
     private JSONObject hold(Uri at) throws JSONException {
-        String name = nameOf(at), path = HELD + ++taken + "/" + name;
+        String name = nameOf(at), path = HELD + java.util.UUID.randomUUID() + "/" + name;
         held.put(path, at);
         return new JSONObject().put("path", path).put("name", name).put("size", sizeOf(at)).put("folder", false);
     }
@@ -233,19 +241,22 @@ final class Shell {
 
     private final Bots contacts = new Bots();
     private volatile String sheet;
+    private volatile boolean foreground, retryBots;
     private final Runnable publishBots = this::publish;
 
     void bots(String all) {
         sheet = all;
-        if (!main.hasCallbacks(publishBots)) main.postDelayed(publishBots, 1500);
+        // A background sync may be the last work Android lets us do before freezing.
+        if (!foreground) publish();
+        else if (!main.hasCallbacks(publishBots)) main.postDelayed(publishBots, 1500);
     }
 
     private void publish() {
         if (work.isShutdown()) return;
         work.execute(() -> {
             try {
-                if (!contacts.publish(in, new JSONObject(sheet))) main.postDelayed(publishBots, 60000);
-            } catch (JSONException | RuntimeException e) { android.util.Log.w("baude", "shortcuts", e); }
+                retryBots = !contacts.publish(in, new JSONObject(sheet));
+            } catch (JSONException | RuntimeException e) { retryBots = true; android.util.Log.w("baude", "shortcuts", e); }
         });
     }
 
@@ -312,9 +323,19 @@ final class Shell {
 
     private static String ending(String name) { int dot = name.lastIndexOf('.'); return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT); }
 
-    private byte[] bytes(Uri at, int most) throws IOException {
+    private byte[] bytes(Uri at, int most) throws IOException { return bytes(at, most, 0); }
+
+    private byte[] bytes(Uri at, int most, long offset) throws IOException {
         try (InputStream from = in.getContentResolver().openInputStream(at)) {
             if (from == null) throw new IOException("That file can't be read");
+            while (offset > 0) {
+                long n = from.skip(offset);
+                if (n == 0) {
+                    if (from.read() < 0) throw new IOException("That file can't be read");
+                    n = 1;
+                }
+                offset -= n;
+            }
             ByteArrayOutputStream all = new ByteArrayOutputStream();
             byte[] some = new byte[65536];
             for (int n; all.size() < most && (n = from.read(some, 0, Math.min(some.length, most - all.size()))) > 0; ) all.write(some, 0, n);
@@ -331,7 +352,7 @@ final class Shell {
         Uri at = held.get(path);
         if (at == null) throw new IOException("Baude can't read that file");
         if (!asked.optBoolean("attach")) {
-            byte[] all = bytes(at, asked.optInt("most", MOST));
+            byte[] all = bytes(at, asked.optInt("most", MOST), asked.optLong("at", 0));
             return new JSONObject().put("data", Base64.getEncoder().encodeToString(all)).put("size", Math.max(sizeOf(at), all.length));
         }
         String name = nameOf(at), kind = String.valueOf(in.getContentResolver().getType(at));
@@ -391,7 +412,10 @@ final class Shell {
             return got;
         }
         // (one picture by itself is what a screenshot or Copy image gives)
-        if (all.size() == 1 && String.valueOf(in.getContentResolver().getType(all.get(0))).startsWith("image/")) return ready(all.get(0), got, "picture");
+        if (all.size() == 1 && String.valueOf(in.getContentResolver().getType(all.get(0))).startsWith("image/")) {
+            JSONObject file = hold(all.get(0));
+            return ready(all.get(0), got.put("original_path", file.getString("path")).put("size", file.getLong("size")), "picture");
+        }
         return got.put("files", hold(all).getJSONArray("files"));
     }
 

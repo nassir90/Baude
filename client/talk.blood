@@ -45,7 +45,7 @@ pub struct Piece {
 }
 
 /// Bytes as they were sent, in base64.
-pub struct Picture { pub media: str, pub data: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub key: str = "" }
+pub struct Picture { pub original: str = "", pub media: str, pub data: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub key: str = "" }
 
 pub struct Call {
     pub id: str
@@ -525,7 +525,7 @@ pub fn Talk.whose(t: Talk, p: Piece) -> str {
 /// What was typed, without what a client or Claude Code put round it. Empty when nobody typed it.
 priv fn typed(text: str) -> str {
     let start = text.trim_start()
-    if start == "" || stops(start) || scale_notes(start) { return "" }
+    if start == "" || stops(start) || scale_notes(start) || start.starts_with("<baude-original>") && start.ends_with("</baude-original>") { return "" }
     for p in ["<system-reminder", "<local-command", "Caveat:"] { if start.starts_with(p) { return "" } }
     let body = text.clone()
     if start.starts_with("<command-name>") && start.contains("</command-name>") {
@@ -563,6 +563,7 @@ priv fn content_said(c: std.json.Cursor) -> str {
     let items = c
     while next_of(mut items) is .Some(part) {
         if !(node_at(part, "text") is .Some(_)) { continue }
+        if text_at(part, "text").starts_with("<baude-original>") { continue }  // (untyped: agent content block)
         if any { out.push("\n") }
         out.push(text_at(part, "text"))
         any = true
@@ -748,10 +749,11 @@ fn Talk.unanswered(t: Talk) -> bool {
     t.open.any(|key| { let i = t.at(key); i is .Some(x) && !t.calls[t.pieces[x].n].state.came })
 }
 
-fn Talk.picture(mut t: Talk, source: std.json.Cursor, uuid: str) {
+fn Talk.picture(mut t: Talk, source: std.json.Cursor, uuid: str, original: str) {
     let .Some(p) = sent_picture(source) else { return }
     let last = t.pieces.len()
     let got = p.clone()
+    got.original = original.clone()
     // (its message's own, so it's the same one sent from here and once it's read back)
     let nth: u64 = 0
     for x in t.pictures { if uuid != "" && x.key.starts_with(uuid) { nth += 1 } }
@@ -767,13 +769,21 @@ fn Talk.part(mut t: Talk, part: std.json.Cursor, user: bool, uuid: str) {
     if kind == "text" {
         let text = text_at(part, "text")
         if text == "" { return }
+        if user && text.starts_with("<baude-original>") && text.ends_with("</baude-original>") {
+            let path = told_tag(text, "path")
+            if t.pictures_open && t.pictures.len() > 0 && path.starts_with("/") && !path.contains("/../") && (path.contains("/attachments/") || path.contains("-files/")) {
+                let last = t.pictures.len() - 1
+                t.pictures[last].original = path
+            }
+            return
+        }
         if user { let _ = t.message(text) } else { t.linked(text); t.add(Piece { sort: .Reply, text }) }
     } else if kind == "thinking" && !user {
         let text = text_at(part, "thinking")
         if text != "" { t.add(Piece { sort: .Thinking, text }) }
     } else if kind == "tool_use" && !user { t.start_call(part) }
     else if kind == "tool_result" && user { t.finish_call(part) }
-    else if kind == "image" && user { if node_at(part, "source") is .Some(s) { t.picture(s, uuid) } }
+    else if kind == "image" && user { if node_at(part, "source") is .Some(s) { t.picture(s, uuid, text_at(part, "original")) } }  // (untyped: image content block)
 }
 
 fn Talk.linked(mut t: Talk, text: str) { if text.contains("claude.ai/") { t.artifacts.linked(text) } }
@@ -945,7 +955,7 @@ pub fn Talk.sent_with(t: Talk, uuid: str) -> Vec<Attachment> {
     for i in from..t.pieces.len() {
         let p = t.pieces[i]
         if !(p.sort is .Pictures) { break }
-        for n in p.n..p.n + p.count { if n < t.pictures.len() { out.push(Attachment { name: words.attachments.pasted(), media_type: t.pictures[n].media.clone(), data: t.pictures[n].data.clone() }) } }
+        for n in p.n..p.n + p.count { if n < t.pictures.len() { out.push(Attachment { original: t.pictures[n].original.clone(), name: words.attachments.pasted(), media_type: t.pictures[n].media.clone(), data: t.pictures[n].data.clone() }) } }
     }
     out
 }

@@ -28,11 +28,11 @@ struct ReadFields {
     server: Option<ReadServer> = .None
 }
 
-struct ReadServer { info: wire.Info, offers: str }
+struct ReadServer { originals: bool, info: wire.Info, offers: str }
 
 fn read_server(c: std.json.Cursor) -> Option<ReadServer> {
     let .Some(s) = node_at(c, "server") else { return .None } // (untyped: host offers include fields outside wire.Info)
-    .Some(ReadServer { info: wire.Info.read(s), offers: offers_of(s) })
+    .Some(ReadServer { originals: flag_at(s, "takes_originals"), info: wire.Info.read(s), offers: offers_of(s) })  // (untyped: optional host capability outside wire.Info)
 }
 
 fn ReadFields.take_server(mut f: ReadFields, c: std.json.Cursor) -> Option<ReadServer> {

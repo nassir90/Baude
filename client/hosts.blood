@@ -725,6 +725,7 @@ fn App.link_down(a: App, i: u64) -> bool {
 
 /// What a host said of itself.
 fn App.info(mut a: App, i: u64, move s: ReadServer) {
+    a.hosts[i].takes_originals = s.originals
     a.hosts[i].info = move s.info
     a.hosts[i].offers = move s.offers
     if a.hosts[i].info.id != "" { a.hosts[i].id = a.hosts[i].info.id.clone() }

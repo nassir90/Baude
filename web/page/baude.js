@@ -200,7 +200,7 @@ async function paste(tag) {
     const got = ime.pasted() ?? await clipboard(), picture = got.files.find(f => f.type.startsWith('image/'))
     // (one picture by itself is what a screenshot or a browser's Copy Image gives; anything else is files somebody copied)
     const alone = picture && got.files.length === 1
-    answer(tag, { text: got.text, html: got.html, files: alone ? [] : got.files.map(shell.take), ...(alone ? await ready(picture) : {}) })
+    answer(tag, { text: got.text, html: got.html, files: alone ? [] : got.files.map(shell.take), ...(alone ? { ...await ready(picture), original_path: shell.take(picture).path, size: picture.size } : {}) })
   } catch (err) { tell(REFUSED, tag, err.message) }
 }
 
@@ -228,7 +228,9 @@ async function ready(file) {
   }
   let big = drawn(1568, 'image/png'), media = 'image/png'
   if (big.data.length > 5000000) { big = drawn(1568, 'image/jpeg'); media = 'image/jpeg' }
-  return { picture: big.data, media, small: drawn(144, 'image/png').data, w: big.w, h: big.h }
+  const small = drawn(144, 'image/png').data
+  all.close()
+  return { picture: big.data, media, small, w: big.w, h: big.h }
 }
 
 // Only addresses that lead out of the page: never one that would run in it.

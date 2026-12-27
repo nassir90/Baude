@@ -57,7 +57,7 @@ test "a file comes in pieces, and is whole only at the end" {
             assert last.have == 21 && last.path == "$dir/attachments/tea/room.mp4" && last.going is .None
         }
         assert std.sys.Fs.read_text("$dir/attachments/tea/room.mp4")? == all
-        assert files_in(dir) == [".$FILE.done", "room.mp4"]
+        assert files_in(dir).len() == 3 && files_in(dir).contains("room.mp4")
         assert (std.sys.Fs.stat("$dir/attachments/tea/room.mp4")?.mode & 0o777) == 0o600
         assert (std.sys.Fs.stat("$dir/attachments/tea")?.mode & 0o777) == 0o700
         // (an empty one's a file too; a name there already is never written over)
@@ -81,7 +81,7 @@ test "no link leads out of a chat's folder" {
         std.sys.Fs.symlink("$out/target", "$its/room.mp4")?
         std.sys.Fs.symlink("$out/made", "$its/new.mp4")?
         assert sent(dir, FILE, "room.mp4", "new").path == "$its/room-2.mp4"
-        assert sent(dir, OTHER, "new.mp4", "new").path == "$its/new-2.mp4"
+        assert sent(dir, OTHER, "new.mp4", "other").path == "$its/new-2.mp4"
         std.sys.Fs.symlink("$out/target", "$its/${part(THIRD)}")?
         assert sent(dir, THIRD, "c.mp4", "new").why != ""
         // (the chat's folder itself one, or the folder of them all)
@@ -152,5 +152,18 @@ test "one id is one file, and what's named is what's in it" {
         std.sys.Fs.rename(at, "$dir/elsewhere")?
         std.sys.Fs.symlink("$dir/elsewhere", at)?
         assert !reads(dir, "Read", "$at/room.mp4")
+    }
+}
+
+test "identical originals share a file, kept past the sweep and checked before reuse" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let path = sent(dir, FILE, "a.heic", "abc").path
+        daemon.chats.sweep_files("$dir/attachments", daemon.now() + 400000.0)
+        assert sent(dir, OTHER, "b.heic", "abc").path == path
+        daemon.keep(path, "xyz")
+        assert sent(dir, THIRD, "a.heic", "abc").path != path
     }
 }

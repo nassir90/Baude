@@ -540,6 +540,181 @@ test "scroll travel ignores new estimates and prepended rows" {
     assert (t.sample(p) + 750.0).abs() < 0.5
 }
 
+// ---- a page that rides
+
+enum RideMsg { Page(kit.page.Act) }
+struct RideApp { l: look.Look, p: kit.page.Page }
+
+fn ride_draw(s: RideApp, mut v: ui.View<RideMsg>) {
+    v.stack("all", ui.Box { w: .Fixed(400.0), h: .Fixed(500.0) }) { mut v =>
+        s.p.draw(mut v, "page", s.l, |a| -> RideMsg { .Page(a) }, |mut v, i| { for k in 0..s.p.rows[i].parts.len() { s.p.part(mut v, s.l, i, k) } })
+    }
+}
+
+fn ride_on(mut s: RideApp, move m: RideMsg, move cmds: ui.Cmds<RideMsg>) -> ui.Cmds<RideMsg> {
+    match m { .Page(a) => { let _ = s.p.on(a, s.l) } }
+    cmds
+}
+
+fn ride_page() -> ui.Id { ui.key("all").child("page") }
+
+/// The time after a frame, as a shell that makes ahead spends it.
+fn caught_up(mut p: kit.page.Page) -> bool {
+    let look = l()
+    look.touch = true
+    let names = kit.text.Names {}
+    p.catch_up(look, |mut r, w| {
+        let y: f32 = 0.0
+        for k in 0..r.parts.len() { r.parts[k].y = y; y += r.parts[k].fit(w, look, names) }
+        r.h = (if r.parts.len() == 0 { 80.0 } else { y }) + 10.0
+    })
+}
+
+fn fitted(mut p: kit.page.Page) -> bool {
+    let look = l()
+    look.touch = true
+    let names = kit.text.Names {}
+    p.fit(400.0, 500.0, look, |mut r, w| {
+        let y: f32 = 0.0
+        for k in 0..r.parts.len() { r.parts[k].y = y; y += r.parts[k].fit(w, look, names) }
+        r.h = (if r.parts.len() == 0 { 80.0 } else { y }) + 10.0
+    })
+}
+
+/// Every row that's in sight is drawn where the page has it; how many were looked at.
+fn rides_right(app: RideApp, w: ui.Scene<RideMsg>) -> u64 {
+    let n: u64 = 0
+    for i in 0..app.p.rows.len() {
+        let y = app.p.top_of(i)
+        if y + app.p.rows[i].h <= 0.0 || y >= 500.0 { continue }
+        let .Some(r) = w.rect_of(app.p.row_id(ride_page(), app.p.rows[i].key)) else { return 0 }
+        if (r.y - y).abs() > 0.01 || (r.h - app.p.rows[i].h).abs() > 0.01 { return 0 }
+        n += 1
+    }
+    n
+}
+
+/// A page of 120 rows that rides, at its end, everything near laid and drawn.
+fn ride_up() -> (ui.Scene<RideMsg>, RideApp, ui.FakeShell) { ride_at(120) }
+
+/// The same of `rows` rows.
+fn ride_at(rows: u64) -> (ui.Scene<RideMsg>, RideApp, ui.FakeShell) {
+    let app = RideApp { l: l(), p: filled(rows) }
+    app.l.touch = true
+    app.p.rides = true
+    let w = ui.Scene.open<RideMsg>(4096, 400.0, 500.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for n in 0..60u64 {
+        let _ = fitted(mut app.p)
+        if app.p.late() { let _ = caught_up(mut app.p) }
+        w.invalidate()
+        let _ = app.p.slide(mut w, ride_page(), n)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+        if !app.p.late() && !fitted(mut app.p) { break }
+    }
+    assert !app.p.late() && app.p.follows && rides_right(app, w) > 2
+    (w, app, sh)
+}
+
+test "a page that rides is moved in frames that are only painted, and made again in the time after one before it runs out" {
+    let (w, app, sh) = ride_up()
+    let (painted, made, thumbs): (u64, u64, u64) = (0, 0, 0)
+    // Up through it by 37 a frame, then down again: what's near was laid already, so nothing's made in a frame's own time.
+    for n in 0..120u64 {
+        let _ = app.p.tick(1000000000 + n * 8000000)
+        app.p.scroll(if n < 60 { -37.0 } else { 37.0 })
+        assert !fitted(mut app.p)
+        assert app.p.slide(mut w, ride_page(), 100 + n)
+        let kind = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+        assert kind is .Paint
+        assert rides_right(app, w) > 2
+        painted += 1
+        // Its thumb goes with it.
+        if w.rect_of(ride_page().child("bar").child("ride").child("thumb")) is .Some(r) {
+            let part = (app.p.offset() / (app.p.tall() - 500.0)).to_f32()
+            assert (r.y - 3.0 - part * (500.0 - r.h - 6.0)).abs() < 0.5 && r.x > 380.0
+            thumbs += 1
+        }
+        // The time after it: what's drawn is made round where the page is now, and shown at the same place.
+        if app.p.late() {
+            assert caught_up(mut app.p)
+            w.invalidate()
+            let _ = app.p.slide(mut w, ride_page(), 100 + n)
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+            assert rides_right(app, w) > 2
+            made += 1
+        }
+    }
+    assert painted == 120 && made > 4 && made < 60 && thumbs > 100
+}
+
+test "a wheel over a page that rides is the page's to hear, and a press on it too" {
+    let (w, app, sh) = ride_up()
+    let was = app.p.offset()
+    w.input_with(mut app, ui.Input.Move { x: 200.0, y: 250.0 }, ride_draw, ride_on)
+    w.input_with(mut app, ui.Input.Wheel { x: 200.0, y: 250.0, dy: -50.0 }, ride_draw, ride_on)
+    let _ = fitted(mut app.p)
+    assert (was - app.p.offset() - 50.0).abs() < 0.01
+    let _ = app.p.slide(mut w, ride_page(), 500)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+    assert rides_right(app, w) > 2
+    // Nothing else moved what the rows ride in: it's where the page put it.
+    w.input_with(mut app, ui.Input.Wheel { x: 200.0, y: 250.0, dy: -30.0 }, ride_draw, ride_on)
+    let _ = fitted(mut app.p)
+    assert (was - app.p.offset() - 80.0).abs() < 0.01
+    let _ = app.p.slide(mut w, ride_page(), 501)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+    assert rides_right(app, w) > 2
+}
+
+test "a page that rides and gets no time after its frames is made again as it comes to the edge of what's drawn" {
+    let (w, app, sh) = ride_up()
+    let (painted, made): (u64, u64) = (0, 0)
+    for n in 0..80u64 {
+        app.p.scroll(if n < 40 { -61.0 } else { 61.0 })
+        let must = fitted(mut app.p)
+        if must { w.invalidate(); made += 1 } else { painted += 1 }
+        let _ = app.p.slide(mut w, ride_page(), 100 + n)
+        let kind = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+        assert must || kind is .Paint
+        assert rides_right(app, w) > 2
+    }
+    assert made > 8 && painted > made
+}
+
+/// Every row in sight has been laid: its words have their lines.
+fn made_in_sight(p: kit.page.Page) -> bool {
+    for i in 0..p.rows.len() {
+        let y = p.top_of(i)
+        if y + p.rows[i].h <= 0.0 || y >= 500.0 { continue }
+        if p.rows[i].parts.len() == 0 || p.rows[i].parts[0].prose.h <= 0.0 { return false }
+    }
+    true
+}
+
+test "a page that rides, flung further in a frame than what's drawn of it reaches and given no time after its frames, shows no row unmade or out of place" {
+    let (w, app, sh) = ride_at(900)
+    let (painted, made): (u64, u64) = (0, 0)
+    let end = app.p.offset()
+    let speeds: Vec<f32> = [-180.0, -420.0, -900.0, -1500.0, 700.0, -260.0]
+    for k in 0..speeds.len() {
+        for n in 0..12u64 {
+            app.p.scroll(speeds[k])
+            let must = fitted(mut app.p)
+            if must { w.invalidate(); made += 1 } else { painted += 1 }
+            let _ = app.p.slide(mut w, ride_page(), 1000 + k * 100 + n)
+            let kind = w.step_with(app, mut sh, ui.OutlineText {}, ride_draw)
+            assert must || kind is .Paint
+            assert made_in_sight(app.p)
+            assert rides_right(app, w) > 2
+        }
+    }
+    // (far up where nothing had been laid, and what was to be made was made in the frames themselves)
+    assert end - app.p.offset() > 20000.0 && app.p.offset() > 1000.0
+    assert made > painted
+}
+
 // ---- rows too long to lay in one frame
 
 /// A row of 32 pieces, each 100 tall as a guess and 150 once laid; `sort` says which are. It lays what it's asked for by

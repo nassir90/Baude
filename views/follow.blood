@@ -25,12 +25,26 @@ pub fn ready(mut s: Model, window: u32, t_ns: u64) -> bool {
 
 /// What a shell that `aheads` calls in the time after a frame, when `s.ahead` asked: what's made past sight is made round
 /// where things are now. True when the window's to be made again for it.
-pub fn ahead(mut s: Model, window: u32) -> bool {
+pub fn ahead(mut s: Model, window: u32, t_ns: u64) -> bool {
     if !std.mem.replace(mut s.ahead, false) { return false }
     let moved = false
-    for x in s.sight(s.window(At { window })) { if x.1.area is .Sidebar { moved = views.sidebar.ahead(mut s, At { window, pane: x.0 }) || moved } }
+    for x in s.sight(s.window(At { window })) {
+        let at = At { window, pane: x.0 }
+        if x.1.area is .Sidebar { moved = views.sidebar.ahead(mut s, at) || moved } else if x.1.area is .Chat { moved = views.chat.ahead(mut s, at, x.1, t_ns) || moved }
+    }
     moved
 }
+
+/// What the same shell calls before each step of a window: what's drawn of a page that only moved is moved there, and the
+/// thumb of what scrolls with it. True when something of a page moved, which the step only has to paint.
+pub fn slide(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    let moved = views.chat.slide(mut s, window, mut w, t_ns)
+    s.kit.bar_slide(mut w, t_ns)
+    moved
+}
+
+/// A reader's scroll forward or back of what has that id, when it's a page's that moves itself: true when it was.
+pub fn paged(mut s: Model, window: u32, id: ui.Id, forward: bool) -> bool { views.chat.paged(mut s, window, id, forward) }
 
 /// What a shell calls after each step of a window: areas see where things came to be. True when something moved, so the
 /// frame's drawn again. `scale`: device pixels a point. Then it's `s.kit.pictures.upload` and `s.kit.pointer`, both the shell's.

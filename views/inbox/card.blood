@@ -66,7 +66,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect { x, y, w, h } }
 
 /// One line of the page's text, and of a button's words with the room round them.
 fn line_h(l: look.Look, size: f32 = kit.TEXT) -> f32 { std.f32.round(size * l.text * 1.618) }
-fn press_h(l: look.Look) -> f32 { std.num.max<f32>(line_h(l) + 12.0, kit.TALL) }
+fn press_h(l: look.Look) -> f32 { std.num.max<f32>(line_h(l) + 12.0, if l.touch { 48.0 } else { kit.TALL }) }
+
+fn option_h(l: look.Look, label: str, w: f32, badge: bool) -> f32 {
+    std.num.max<f32>(press_h(l), kit.para_h(l, label, kit.TEXT, w - 24.0 - (if badge { 28.0 } else { 0.0 }), look.SANS_BOLD) + 10.0)
+}
 
 fn card_of(s: views.Model, item: client.Item, mode: Mode, w: f32) -> Option<Card> {
     let i = s.areas.inbox.i
@@ -300,7 +304,7 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
         for i in 0..c.v.buttons.len() {
             if c.tasting || c.v.buttons[i].picture is .None { continue }
             if col == per { y += deep + UNIT_GAP; col = 0; deep = 0.0 }
-            let h = unit_pic(c.v, c.v.buttons[i].picture ?? "", uw) + 6.0 + press_h(l)
+            let h = unit_pic(c.v, c.v.buttons[i].picture ?? "", uw) + 6.0 + option_h(l, c.v.buttons[i].label, uw, false)
             pieces.push(Piece { bit: .Unit(i), at: rect(x + col.to_f32() * (uw + UNIT_GAP), y, uw, h) })
             deep = std.num.max<f32>(deep, h)
             col += 1
@@ -309,21 +313,22 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
     }
     // The rest wrap.
     let ph = press_h(l)
-    let row = Wrap { x0: x, w: inner, h: ph, x, y }
+    let row = Wrap { x0: x, w: inner, h: ph, x, y, tall: ph }
     if c.a.stopped() { row.put(mut pieces, .Remove, l.wide(words.common.remove(), kit.TEXT, look.SANS_BOLD) + 28.0) }
     else {
         for i in 0..c.v.buttons.len() {
             let b = c.v.buttons[i]
             if b.picture is .Some(_) && !c.tasting { continue }
-            row.put(mut pieces, .Button(i), l.wide(b.label, kit.TEXT, look.SANS_BOLD) + 28.0 + (if b.picture is .Some(_) { 28.0 } else { 0.0 }))
+            let width = std.num.max<f32>(ph, l.wide(b.label, kit.TEXT, look.SANS_BOLD) + 28.0 + (if b.picture is .Some(_) { 28.0 } else { 0.0 }))
+            row.put(mut pieces, .Button(i), width, 0.0, option_h(l, b.label, std.num.min<f32>(inner, width), b.picture is .Some(_)))
         }
         let dismiss = l.wide(words.code_apart.dismiss(), kit.TEXT, look.SANS_BOLD) + 28.0
         // (its other way, beside it, goes on to the next line with it)
-        row.put(mut pieces, .Dismiss, dismiss, dismiss + 6.0 + 36.0)
-        row.put(mut pieces, .Quietly, 36.0)
+        row.put(mut pieces, .Dismiss, dismiss, dismiss + 6.0 + ph)
+        row.put(mut pieces, .Quietly, ph)
         row.put(mut pieces, .Forward, l.wide(words.inbox.forward_menu(), kit.TEXT, look.SANS_BOLD) + 28.0 + 4.0 + kit.icon_size(l, 14.0))
     }
-    y = row.y + ph + GAP
+    y = row.y + row.tall + GAP
     if !(c.mode is .Page) && c.a.writes_to() {
         let h = reply_h(s, at, c.a.item(), inner)
         pieces.push(Piece { bit: .Reply, at: rect(x, y, inner, h) })
@@ -333,10 +338,11 @@ fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f3
 }
 
 /// Buttons one after another, going on under each other.
-struct Wrap { x0: f32, w: f32, h: f32, x: f32, y: f32 }
-fn Wrap.put(mut r: Wrap, mut pieces: Vec<Piece>, bit: Bit, w: f32, whole: f32 = 0.0) {
-    if r.x > r.x0 && r.x + std.num.max<f32>(w, whole) > r.x0 + r.w + 0.5 { r.x = r.x0; r.y += r.h + 6.0 }
-    pieces.push(Piece { bit, at: rect(r.x, r.y, std.num.min<f32>(w, r.w), r.h) })
+struct Wrap { x0: f32, w: f32, h: f32, x: f32, y: f32, tall: f32 }
+fn Wrap.put(mut r: Wrap, mut pieces: Vec<Piece>, bit: Bit, w: f32, whole: f32 = 0.0, height: f32 = 0.0) {
+    if r.x > r.x0 && r.x + std.num.max<f32>(w, whole) > r.x0 + r.w + 0.5 { r.x = r.x0; r.y += r.tall + 6.0; r.tall = r.h }
+    r.tall = std.num.max<f32>(height, r.tall)
+    pieces.push(Piece { bit, at: rect(r.x, r.y, std.num.min<f32>(w, r.w), r.tall) })
     r.x += w + 6.0
 }
 
@@ -500,7 +506,7 @@ fn piece(s: views.Model, at: views.At, c: Card, p: Piece, k: u64, mut v: ui.View
         .Units => {}
         .Button(n) => put_at(mut v, "button", n, r) { mut v => press(s, at, c, n, r.w, r.h, mut v) }
         .Dismiss => put_at(mut v, "dismiss", 0, r) { mut v => quiet(l, s.kit, mut v, "it", words.code_apart.dismiss(), r.w, r.h, 8.0, words.inbox.dismiss_tip(), msg(at, .Dismiss(item.clone(), false))) }
-        .Quietly => put_at(mut v, "quietly", 0, r) { mut v => kit.menu_button(l, s.kit, mut v, "it", kit.Button { icon: .PanDown, kind: .Flat, w: 36.0, rolls: true }, views.menu(at, .Inbox, "ask-quietly", name_of(item))) }
+        .Quietly => put_at(mut v, "quietly", 0, r) { mut v => kit.menu_button(l, s.kit, mut v, "it", kit.Button { icon: .PanDown, kind: .Flat, w: r.w, h: r.h, rolls: true }, views.menu(at, .Inbox, "ask-quietly", name_of(item))) }
         .Forward => put_at(mut v, "forward", 0, r) { mut v => forward_button(s, at, c.paper, item, r.w, r.h, mut v) }
         .Remove => put_at(mut v, "remove", 0, r) { mut v => quiet(l, s.kit, mut v, "it", words.common.remove(), r.w, r.h, 8.0, "", msg(at, .Remove(item.clone()))) }
         .Reply => put_at(mut v, "reply", 0, r) { mut v => reply(s, at, c.a, r.w, mut v) }
@@ -712,8 +718,8 @@ fn press(s: views.Model, at: views.At, c: Card, n: u64, w: f32, h: f32, mut v: u
     })
     v.row("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         if c.tasting && b.picture is .Some(p) { badge(l, mut v, client.number_of_picture(c.v, p)) }
-        let said = kit.cut(l, mut v, b.label, kit.TEXT, w - 24.0, look.SANS_BOLD)
-        kit.text(l, mut v, "said", said, kit.TEXT, words, look.SANS_BOLD)
+        let room = w - 24.0 - (if c.tasting && b.picture is .Some(_) { 28.0 } else { 0.0 })
+        kit.para(l, mut v, "said", b.label, kit.TEXT, words, room, look.SANS_BOLD, true)
     }
     v.on_click(msg(at, .Press(c.a.item(), n)))
     if !live { kit.unlit(mut v, b.label) }
@@ -724,7 +730,7 @@ fn unit(s: views.Model, at: views.At, c: Card, n: u64, w: f32, h: f32, mut v: ui
     let l = s.on_card(c.paper)
     let name = c.v.buttons[n].picture ?? ""
     let url = client.file_url(client.kept_picture(c.a.host, c.a.ask.id, c.n, name))
-    let ph = press_h(l)
+    let ph = option_h(l, c.v.buttons[n].label, w, false)
     v.col("unit", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0 }) { mut v =>
         let edge = v.style(ui.Style { radius: l.card(10.0), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), clip_children: true })
         v.stack("picture", ui.Box { w: .Fixed(w), h: .Fixed(h - 6.0 - ph), style: edge }) { mut v => picture(s, at, mut v, "it", url, w, h - 6.0 - ph, 10.0, false, c.v.buttons[n].label) }

@@ -138,6 +138,8 @@ pub struct Seat {
     /// Where a finger came down, and the message it tapped, whose buttons show: its row's key.
     tap: Option<(f32, f32)> = .None
     tapped: u64 = 0
+    /// What was drawn beside its rows by where the page stood (`beside`).
+    beside: u64 = 0
     /// The last press was in the transcript, not its box: ⌘A means it.
     pressed: bool = false
     /// How far the spinner that says so has come up, 0 to 1.
@@ -980,8 +982,47 @@ pub fn wheel(mut s: views.Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<vi
     if r != c.room { return false }
     let msg = views.Msg.In(at, .Chat(.Page(.Wheel { x: x - r.x, y: y - r.y, dx, dy })))
     let _ = views.on(mut s, move msg, ui.Cmds.new<views.Msg>())
-    scene.invalidate()
+    // (a frame for it: where the shell moves what's drawn of the page, `ready` says whether more than that is wanted)
+    if s.aheads { scene.pending = scene.pending.join(.Paint) } else { scene.invalidate() }
     true
+}
+
+/// For a shell that makes ahead, before each step of a window: what's drawn of the chats in it is moved to where their pages
+/// stand. True when something moved, which the step only has to paint.
+pub fn slide(mut s: views.Model, window: u32, mut scene: ui.Scene<views.Msg>, now: u64) -> bool {
+    let moved = false
+    for i in 0..s.seats.len() {
+        if s.seats[i].at.window != window || !s.seats[i].chat.on || !s.seats[i].chat.page.rides { continue }
+        let id = rows_in(s.seats[i].chat, s.seats[i].at)
+        if scene.rect_of(id) is .None { continue }
+        let page = id.child("page")
+        let (rows, thumb) = kit.page.rides_of(page)
+        s.kit.owned(rows)
+        s.kit.owned(thumb)
+        moved = s.seats[i].chat.page.slide(mut scene, page, now) || moved
+    }
+    moved
+}
+
+/// A reader's scroll of what a chat that rides is drawn in: the page goes a window's height, and what's drawn follows it.
+pub fn paged(mut s: views.Model, window: u32, id: ui.Id, forward: bool) -> bool {
+    for i in 0..s.seats.len() {
+        if s.seats[i].at.window != window || !s.seats[i].chat.on || !s.seats[i].chat.page.rides { continue }
+        let (rows, _) = kit.page.rides_of(rows_in(s.seats[i].chat, s.seats[i].at).child("page"))
+        if rows.bits != id.bits { continue }
+        let h = s.seats[i].chat.page.h
+        s.seats[i].chat.page.scroll(if forward { h } else { -h })
+        return true
+    }
+    false
+}
+
+/// `views.ahead`'s, in the time after a frame: see `kit.page.Page.catch_up`.
+pub fn ahead(mut s: views.Model, at: views.At, page: views.Page, t_ns: u64) -> bool {
+    let c = s.seats[s.seat(at)].chat
+    if !(c.on && c.chat == page.id && c.host == page.host && c.room.w > 0.0) { return false }
+    let room = c.room
+    level(mut s, at, room, t_ns, true)
 }
 
 /// A display-only limit. Never add elastic travel to the page's reading position.

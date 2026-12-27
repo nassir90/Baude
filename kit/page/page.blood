@@ -126,6 +126,16 @@ pub struct Page {
     under: f64 = 0.0
     // Rows near what's in sight are still to be laid, or may be.
     ahead: bool = false
+    /// Its rows are drawn in something of the library's that scrolls, more of them than are in sight, so that a shell can show
+    /// it scrolled without making its window again: whoever draws it calls `slide` before each step of the window, and
+    /// `catch_up` in the time after a frame while it's `late`.
+    pub rides: bool = false
+    // Where it stood when what's drawn of it was chosen: the row at the top edge and how far down that. `draw` goes by it, and
+    // `slide` moves what was drawn to where the page stands now. `barred_then`: its bar was there.
+    drew: (u64, f32) = origin()
+    barred_then: bool = false
+    // Rows came or went since: what's drawn is another thing now, wherever it stands.
+    turned: bool = false
     // How far it's to be scrolled at the next `fit`, which lays what it passes.
     due: f32 = 0.0
     goal: Option<At> = .None
@@ -194,6 +204,11 @@ fn nowhere() -> (At, At) { (At {}, At {}) }
 fn on_nothing() -> (u64, u32, kit.text.Hit) { (0, 0, .Nothing) }
 
 fn corner() -> (f32, f32) { (0.0, 0.0) }
+
+fn origin() -> (u64, f32) { (0, 0.0) }
+
+/// How much of its window's height a page that rides is drawn past each edge.
+const PAST: f32 = 0.5
 
 /// One prose on its own, in a place that isn't scrolled by itself: selecting, copying, links and code boxes as in a page.
 /// `fit` it with `h` as `tall()` gives it, or more.
@@ -268,7 +283,7 @@ pub fn Page.find_row(p: Page, key: u64) -> Option<u64> {
 }
 
 /// Rows after the last.
-pub fn Page.push(mut p: Page, move row: Row) { p.rows.push(move row); p.sum_up_from(p.rows.len() - 1) }
+pub fn Page.push(mut p: Page, move row: Row) { p.rows.push(move row); p.sum_up_from(p.rows.len() - 1); p.turned = true }
 
 fn Page.sum_up_from(mut p: Page, i: u64) {
     if p.sums.len() != i + 1 { p.sum_up(); return }
@@ -296,8 +311,10 @@ pub fn Page.insert(mut p: Page, i: u64, move rows: Vec<Row>) {
     for r in move after { all.push(move r) }
     p.rows = move all
     p.sum_up()
+    p.turned = true
     if had == 0 { return }
     if p.top >= at { p.top += n }
+    if p.drew.0 >= at { p.drew.0 += n }
     p.shift(at, n, 0)
 }
 
@@ -314,6 +331,8 @@ pub fn Page.remove(mut p: Page, i: u64, n: u64 = 1) {
     }
     p.sum_up()
     if p.top >= i + gone { p.top -= gone } else if p.top >= i { p.top = i; p.into = 0.0 }
+    if p.drew.0 >= i + gone { p.drew.0 -= gone } else if p.drew.0 >= i { p.drew = (i, 0.0) }
+    p.turned = true
     p.shift(i, 0, gone)
 }
 
@@ -351,7 +370,51 @@ pub fn Page.stale(mut p: Page) { p.epoch += 1 }
 /// Call once a step, before drawing, with the page's room. `lay` is given a row and the width: it fits the row's parts
 /// (`prose.fit`), sets where they stand and sets `h`. It's called for what's in sight, near it in the steps after, and never twice for the same.
 /// True when what's drawn is no longer right.
-pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -> ()) -> bool {
+pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -> ()) -> bool { p.fit_at(w, h, l, false, lay) }
+
+/// For a page that `rides`, in the time after a frame: a row near what's in sight is laid, and what's drawn is chosen round
+/// where the page stands now. True when its window's to be made again for that.
+pub fn Page.catch_up(mut p: Page, l: look.Look, lay: |mut Row, f32| -> ()) -> bool {
+    if !p.riding() || p.w <= 0.0 || p.h <= 0.0 { return false }
+    let late = p.late()
+    let (w, h) = (p.w, p.h)
+    p.fit_at(w, h, l, true, lay) || late
+}
+
+/// What it wants is for the time after a frame, not for one: rows near what's in sight to lay, what's drawn to be chosen
+/// again before the page comes to its edge, its bar to come.
+pub fn Page.late(p: Page) -> bool {
+    if !p.riding() || p.rows.len() == 0 { return false }
+    p.ahead || p.barred() != p.barred_then || std.f64.abs(p.offset() - p.drawn_at()) > (p.past() / 2.0).to_f64()
+}
+
+/// It rides now: an old scrollbar is drawn where the page stands, so under a theme that has those it doesn't.
+fn Page.riding(p: Page) -> bool { p.rides && !p.classic }
+
+/// How far past each edge of its window it's drawn.
+fn Page.past(p: Page) -> f32 { if p.riding() { p.h * PAST } else { 0.0 } }
+
+/// How far down the page the top edge was when what's drawn was chosen.
+fn Page.drawn_at(p: Page) -> f64 { if p.riding() && p.drew.0 < p.rows.len() { p.y_of(p.drew.0) + p.drew.1.to_f64() } else { p.offset() } }
+
+/// The rows that are drawn: the first of them, and the one after the last.
+fn Page.band(p: Page) -> (u64, u64) {
+    let n = p.rows.len()
+    if n == 0 { return (0, 0) }
+    let riding = p.riding() && p.drew.0 < n
+    let (at, into) = if riding { p.drew } else { (std.num.min<u64>(p.top, n - 1), p.into) }
+    let past = p.past()
+    let first = at
+    let y = -into
+    while first > 0 && y > -past { first -= 1; y -= p.rows[first].h }
+    let end = at
+    y = -into
+    while end < n && y < p.h + past { y += p.rows[end].h; end += 1 }
+    (first, end)
+}
+
+/// The same, where `idle` says this is the time after a frame.
+fn Page.fit_at(mut p: Page, w: f32, h: f32, l: look.Look, idle: bool, lay: |mut Row, f32| -> ()) -> bool {
     if w <= 0.0 || h <= 0.0 { return false }
     if p.sums.len() != p.rows.len() + 1 { p.sum_up() }
     let seen = Seen { dark: l.dark, text: l.text, accent: l.c.accent_color }
@@ -421,7 +484,16 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
     // Half a window past it either way waits for a step that had nothing to lay in sight, and is done a row a step; so does
     // the rest of a row in sight that has more to lay, a slice a step.
     p.ahead = laid
-    if !laid {
+    if !laid && p.riding() && !idle {
+        // (a page that rides lays them in the time after a frame, where `catch_up` is called: here it only says there are some)
+        let (past, k) = (p.past(), p.top)
+        while k < i && !p.ahead { p.ahead = p.rows[k].more; k += 1 }
+        while i < p.rows.len() && y < h * 1.5 + past && !p.ahead { p.ahead = p.rows[i].laid != p.epoch; y += p.rows[i].h; i += 1 }
+        let up = p.into
+        k = p.top
+        while k > 0 && up < h / 2.0 + past && !p.ahead { k -= 1; p.ahead = p.rows[k].laid != p.epoch; up += p.rows[k].h }
+    } else if !laid {
+        let past = p.past()
         let k = p.top
         while k < i && !p.ahead {
             if p.rows[k].more {
@@ -432,10 +504,10 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
             }
             k += 1
         }
-        while i < p.rows.len() && y < h * 1.5 && !p.ahead { p.ahead = p.ready(i, Want { down: h * 1.5 - y }, lay); y += p.rows[i].h; i += 1 }
+        while i < p.rows.len() && y < h * 1.5 + past && !p.ahead { p.ahead = p.ready(i, Want { down: h * 1.5 + past - y }, lay); y += p.rows[i].h; i += 1 }
         let up = p.into
         k = p.top
-        while k > 0 && up < h / 2.0 && !p.ahead { k -= 1; p.ahead = p.ready(k, Want { from: .End, up: h / 2.0 - up }, lay); up += p.rows[k].h }
+        while k > 0 && up < h / 2.0 + past && !p.ahead { k -= 1; p.ahead = p.ready(k, Want { from: .End, up: h / 2.0 + past - up }, lay); up += p.rows[k].h }
     }
     let want = p.offset()
     p.keep_in()
@@ -476,7 +548,17 @@ pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -
         if p.looked == p.rows.len() && p.sought && p.found.len() > 0 { p.come_to(0) }
         laid = true
     }
-    laid || top != p.top || into != p.into || tall != p.h
+    let turned = std.mem.replace(mut p.turned, false)
+    if !p.riding() { return laid || top != p.top || into != p.into || tall != p.h }
+    let made = laid || tall != p.h || turned
+    // What's drawn reaches `past` beyond what was in sight when it was chosen: a page that has only moved, and is still within
+    // that, is shown by moving what was drawn (`slide`), and nothing is made again for it.
+    let within = p.drew.0 < p.rows.len() && std.f64.abs(p.offset() - p.drawn_at()) <= (p.past() - 1.0).to_f64()
+    if !made && !idle && within { return false }
+    let moved = p.drew.0 != p.top || p.drew.1 != p.into
+    p.drew = (p.top, p.into)
+    p.barred_then = p.barred()
+    made || moved || idle && p.ahead
 }
 
 /// Lays rows not in sight, so the scrollbar's right; `most` of them, a slice of a row that has more to lay counting as one.

@@ -312,7 +312,7 @@ fn extended(s: views.Model, seat: Seat, t: client.Chatting, h: f32) -> bool {
 }
 
 /// Its rows made level with what's known now, and laid for the room there is. True when what's drawn isn't right any more.
-fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
+fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64, idle: bool = false) -> bool {
     let i = s.seat(at)
     if !s.seats[i].chat.on || room.w <= 0.0 || room.h <= 0.0 { return false }
     look_now(mut s)
@@ -375,13 +375,19 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
     let l = s.areas.chat.look
     let lead = if talk is .Some(t) { if s.app.talks[t].talk.start > 0 { LEAD_READS } else { LEAD } } else { LEAD }
     if page.lead != lead { page.lead = lead; changed = true }
+    // (where the shell makes ahead it also moves what's drawn of a page, with `views.slide`)
+    page.rides = s.aheads
     changed = page.tick(t_ns) || changed
-    changed = (if talk is .Some(t) { fit_rows(s, at, host, chat, mut page, mut cells, room, s.app.talks[t].talk, around, l, names, more) } else { fit_rows(s, at, host, chat, mut page, mut cells, room, none, around, l, names, more) }) || changed
+    changed = (if talk is .Some(t) { fit_rows(s, at, host, chat, mut page, mut cells, room, s.app.talks[t].talk, around, l, names, more, idle) } else { fit_rows(s, at, host, chat, mut page, mut cells, room, none, around, l, names, more, idle) }) || changed
     s.seats[i].chat.cells = move cells
     s.seats[i].chat.page = move page
     s.seats[i].chat.around = move around
     s.seats[i].chat.names = move names
     s.seats[i].chat.more = move more
+    if s.seats[i].chat.page.late() { s.ahead = true }
+    // What's drawn beside its rows by where the page stands: made again as that changes, where moving the page makes nothing again.
+    let beside = beside(s, s.seats[i].chat, room)
+    if beside != s.seats[i].chat.beside { s.seats[i].chat.beside = beside; changed = true }
     // The scrollbar has one deadline, however many wheel events brought it here.
     // An earlier wake runs this again and asks for the remaining time.
     let wake = s.seats[i].chat.page.wakes()
@@ -424,6 +430,18 @@ fn text_of(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.pag
     page.copied(false, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
 }
 
-fn fit_rows(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, room: ui.Rect, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names) -> bool {
+fn fit_rows(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, room: ui.Rect, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names, idle: bool) -> bool {
+    // (the time after a frame: what's near is laid, and what's drawn chosen round where the page is)
+    if idle { return page.catch_up(l, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) }) }
     page.fit(room.w, room.h, l, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
+}
+
+/// What `transcript` draws by where the page stands, as one number: the heading held at its top, the way back to its end, the
+/// spinner over its first row.
+fn beside(s: views.Model, c: Seat, room: ui.Rect) -> u64 {
+    let below = std.num.max<f64>(c.page.tall() - c.page.offset() - c.page.h.to_f64(), 0.0)
+    let strip = s.look.touch && !c.page.follows && below > room.h.to_f64() / 2.0
+    let left = c.page.lead - c.page.offset().to_f32()
+    let over: u64 = if c.cells.len() > 0 && left > 0.0 && reads_back(s, c) { (left * 64.0).to_u64() + 1 } else { 0 }
+    mixed(mixed(held_key(c), bit(strip)), over)
 }

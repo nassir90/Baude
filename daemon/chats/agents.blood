@@ -151,7 +151,6 @@ pub fn Chat.quiet(mut c: Chat) {
     c.writes.clear()
     c.acting = false
     c.acting_by.clear()
-    c.doing.clear()
     c.peeks.clear()
 }
 

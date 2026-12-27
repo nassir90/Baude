@@ -189,8 +189,8 @@ fn main(s: views.Model, at: views.At, b: client.Notebook, mut v: ui.View<views.M
 
 const BUTTON: f32 = 26.0
 
-/// What waits on the page: which of how many, the one before and after, and Accept and Reject. Pressed they decide the one
-/// highlighted, held all of the page's.
+/// What waits on the page: which of how many, the one before and after, and Accept and Reject. Pressed they decide the current
+/// change, held all of the page's.
 fn review(s: views.Model, at: views.At, r: client.ReviewBar, no: str, w: f32, narrow: bool, mut v: ui.View<views.Msg>) {
     let l = s.look
     let bg = look.mix(ground(l), l.c.window_fg_color, 0.14)

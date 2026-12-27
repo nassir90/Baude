@@ -1,26 +1,16 @@
 namespace daemon.chats
 
-fn call(name: str, input: str) -> str { doing_said(name, daemon.cursor(input)) }
-
-test "a call in plain words" {
-    assert call("Bash", "{\"command\":\"\\n  ls -l\\nrm x\"}") == "Bash ls -l"
-    assert call("Bash", "{\"command\":\"ls\",\"description\":\" List  the\\nfiles \"}") == "List the files"
-    assert call("Read", "{\"file_path\":\"/w/src/main.rs\"}") == "Read main.rs" && call("NotebookEdit", "{\"notebook_path\":\"/w/a.ipynb/\"}") == "NotebookEdit a.ipynb"
-    assert call("WebSearch", "{\"query\":\"clocks\"}") == "WebSearch clocks" && call("TodoWrite", "{}") == "TodoWrite"
-    assert call("mcp__mesh__chats", "{\"host\":\"Attic\",\"all\":true,\"of\":[\"a\",2],\"none\":null,\"gone\":[]}") == "Mesh / Chats Attic · True · a, 2"
-}
-
 fn chat() -> Chat { Chat { busy: true, turn_began: .Some(10.0) } }
 fn uses(name: str, input: str) -> str { "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":${daemon.quoted(name)},\"input\":$input}]}}" }
 
-test "its turn's two latest calls, and what they look at" {
+test "only tools with previews change the list" {
     let c = chat()
-    assert c.note_doing(said(uses("Read", "{\"file_path\":\"/a\"}")), 11.0) && c.note_doing(said(uses("mcp__emission__click", "{}")), 12.0)
-    assert c.note_doing(said(uses("mcp__multiplex__read_terminal", "{\"terminal\":\"w1\"}")), 13.0) && !c.note_doing(said("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}"), 14.0)
-    assert c.doing.len() == 2 && c.doing[0].at == 12.0 && c.peeked("browser") is .Some(_) && c.peeks.len() == 2
+    assert !c.note_peeks(said(uses("Read", "{\"file_path\":\"/a\"}")), 11.0) && c.note_peeks(said(uses("mcp__emission__click", "{}")), 12.0)
+    assert c.note_peeks(said(uses("mcp__multiplex__read_terminal", "{\"terminal\":\"w1\"}")), 13.0) && !c.note_peeks(said("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}"), 14.0)
+    assert c.peeked("browser") is .Some(_) && c.peeks.len() == 2
     if c.peeked("terminal") is .Some(p) { assert p.id == .Some("w1") } else { assert false }
     c.turn_began = .Some(20.0)
-    assert c.note_doing(said(uses("Glob", "{\"pattern\":\"*.rs\"}")), 21.0) && c.doing.len() == 1 && c.peeks.len() == 0
+    assert c.peeked("terminal") is .None && c.peeked("browser") is .None
 }
 
 fn begun(block: str, by: str) -> str { "{\"type\":\"stream_event\",\"parent_tool_use_id\":$by,\"event\":{\"type\":\"content_block_start\",\"content_block\":$block}}" }

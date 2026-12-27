@@ -986,3 +986,24 @@ def why_not_read(p):
     expect(not p.now.has("the shed is locked"), "the host's words are on the page")
     p.hover((line.rect.cx, line.rect.cy))
     p.until(lambda f: f.has("the shed is locked"), "why, in its tip", 3)
+
+
+@check("5-74", "D-50", ways=(DARK, LIGHT), own=True, s=90, web=True)
+def change_paper(p):
+    "Moving the current change leaves the page behind the words alone, including headings, lists, tables and code"
+    panel = memory(p)
+    seen = "Old line\n\nStill here\n\n## Old heading\n\n- One\n- Old item\n\n| A | B |\n|---|---|\n| Old cell | Two |\n\n```\nOld code\n```\n"
+    given(p, "Home.md", seen, seen.replace("Old", "New"))
+    p.until(lambda f: f.has("New code", panel) and f.has("New line", panel), "all five changes", 12)
+    p.settle(0.3, 5)
+    def paper():
+        get = p.pixels()
+        return [get(panel.right - 60, p.need("New " + word, kind="text", inside=panel).rect.cy)
+                for word in ("line", "heading", "item", "cell", "code")]
+    first = paper()
+    for _ in range(4):
+        p.press(p.need("Next change", inside=panel))
+        p.rest(0.4)
+        p.settle(0.3, 4)
+        now = paper()
+        expect(now == first, f"page changed colour behind the words {first} to {now}")

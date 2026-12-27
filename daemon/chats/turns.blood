@@ -109,7 +109,7 @@ priv fn told(mut h: daemon.Host, id: str, s: Said, line: str) needs { daemon.Her
     if stream && s.parent() is .None { h.chats.all[i].streamed = true }
     h.chats.all[i].note_writing(s)
     if (stream || s.kind == "assistant") && h.chats.all[i].note_acting(s) { h.changed() }
-    if s.kind == "assistant" && s.top() && h.chats.all[i].note_doing(s, h.now) { h.changed() }
+    if s.kind == "assistant" && s.top() && h.chats.all[i].note_peeks(s, h.now) { h.changed() }
     if h.chats.all[i].track.follow(s, h.now) { h.changed() }
     if result { out = turn_ended(mut h, id, s, line) }
     // (a stream's event writes nothing in its transcript)

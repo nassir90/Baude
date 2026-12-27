@@ -390,7 +390,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
 }
 
 /// The node a row's picture is drawn in, by its key and its place among what the row draws.
-fn picture_id(s: views.Model, at: views.At, key: u64, k: u64) -> ui.Id { rows_in(s.seats[s.seat(at)].chat, at).child("page").child("rows").index(key).child("bit").index(k).child("picture") }
+fn picture_id(s: views.Model, at: views.At, key: u64, k: u64) -> ui.Id { let c = s.seats[s.seat(at)].chat; c.page.row_id(rows_in(c, at).child("page"), key).child("bit").index(k).child("picture") }
 
 /// One of a row's own pressed.
 fn see_large(mut s: views.Model, at: views.At, row: u64, nth: u64, by: ui.Id, from: ui.Rect) {

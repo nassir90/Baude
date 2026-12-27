@@ -136,6 +136,7 @@ class Wire:
         need = set(s.get('required', []))
         fields = []
         for key, sub in s.get('properties', {}).items():
+            if (name, key) == ("Session", "doing"): continue  # Ignore legacy call summaries.
             sh = self.shape(sub, name, key)
             if (name, key) in TOLD_APART: sh = ('opt', f'Option<{sh[1]}>', sh)
             fields.append(dict(key=key, shape=sh, need=key in need, doc=sub.get('description', '') if isinstance(sub, dict) else '',

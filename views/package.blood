@@ -2,6 +2,7 @@
 Package {
     name: "views"
     caps: []
+    test_caps: [.Stdio]
     deps: [
         Dep { name: "client", source: .Path { path: "../client" } },
         Dep { name: "record", source: .Path { path: "../apps/record" } },

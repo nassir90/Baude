@@ -39,7 +39,7 @@ pub enum SheetDid {
     Escape
     /// ↑ from its first row, where there's something over it: at the caret's x.
     Up(f32)
-    /// A change pressed: the one highlighted now.
+    /// A change pressed: the current one.
     Pick(u64)
     /// A key for the list its owner has open over it (`e.rules.list`).
     List(ui.KeyIn)
@@ -81,7 +81,7 @@ pub struct Sheet {
     passages: Vec<Passage> = []
     /// The change each of its box's `puts` is.
     inline: Vec<u64> = []
-    /// The passage of the change highlighted: its first line and its last.
+    /// The passage of the current change: its first line and its last.
     marked: Option<(u64, u64)> = .None
     laid: Laid = Laid {}
     w: f32 = 0.0
@@ -455,7 +455,7 @@ fn Sheet.barred(t: Sheet) -> bool { t.e.laid.over() > 1.0 && (t.near || t.grip i
 pub fn Sheet.wakes(t: Sheet, ns: u64) -> u64 { if t.rolled > 0 && t.near == false && ns < t.rolled + LINGER { (t.rolled + LINGER - ns) / 1000000 + 1 } else { 0 } }
 pub fn Sheet.at(mut t: Sheet, ns: u64) { t.now = std.num.max<u64>(t.now, ns); if t.rolled > 0 && t.now >= t.rolled + LINGER { t.rolled = 0 } }
 
-/// Brings a line of a change into sight: the one highlighted, stepped to.
+/// Brings a line of a change into sight: the one stepped to.
 pub fn Sheet.show_change(mut t: Sheet, l: look.Look, i: u64) {
     let y: Option<(f32, f32)> = .None
     for g in t.greens { if g.of == i { let at = t.e.line_spot(g.top.to_u64()); y = .Some((at.0, at.1 + g.h)) } }
@@ -545,22 +545,13 @@ fn send(to: client.Area, at: views.At, move e: SheetEv) -> views.Msg {
 /// Draws it, `t.w` by `t.h`. Its box is `key`'s "text": `place.child(key).child("text")` is what `s.focus` takes.
 pub fn Sheet.draw(t: Sheet, mut v: ui.View<views.Msg>, l: look.Look, key: str, hint: str, ground: ui.Color, to: client.Area, at: views.At) {
     let clip = v.style(ui.Style { clip_children: true })
-    let tint = look.mix(ground, l.c.accent_bg_color, 0.1)
-    let (x, wide) = (t.e.shape.pad_x, t.w - t.e.shape.pad_x * 2.0)
     v.stack(key, ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h }, style: clip }) { mut v =>
-        if t.marked is .Some(m) && !t.tables.any(|g| m.0 >= g.from && m.0 <= g.to) {
-            v.stack("marked", ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h } }) { mut v =>
-                let y = t.e.line_spot(m.0).0
-                kit.text.fill(mut v, x, y, wide, t.e.line_spot(m.1).1 - y, tint)
-            }
-        }
         t.e.draw(mut v, l, "text", hint, |move ev| send(to, at, .In(move ev)))
-        for i in 0..t.tables.len() { t.table_out(i, mut v, l, ground, tint, to, at) }
+        for i in 0..t.tables.len() { t.table_out(i, mut v, l, ground, to, at) }
         for i in 0..t.greens.len() {
             let g = t.greens[i]
             if g.e.laid.shown <= 0.0 || g.y >= t.h { continue }
             v.stack_at("change", i, ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: g.y + g.e.laid.shown }, pad: ui.Insets { left: 0.0, top: g.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                if t.laid.current == g.of { let st = v.style(ui.Style { bg: .Some(tint) }); v.row("now", ui.Box { h: .Fixed { pt: g.e.laid.shown }, pad: ui.Insets { left: x, top: 0.0, right: x, bottom: 0.0, specified: true } }) { mut v => v.rect("tint", ui.Box { h: .Fill, style: st }) } }
                 g.e.draw(mut v, l, "text", "", |move ev| send(to, at, green_ev(i, move ev)))
             }
         }

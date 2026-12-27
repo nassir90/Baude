@@ -493,7 +493,7 @@ def dismissed(p):
 
 @check("D-39", web=True)
 def one_column(p):
-    "The dots and letters of every row stand in one column"
+    "The dots and Bot letters align"
     page = whole(p)
     f = p.now
     dots = [Rect(*x[:4]) for x in f.raw["fill"] if 5 <= x[2] <= 14 and abs(x[2] - x[3]) < 0.6 and x[0] < p.edge]
@@ -1231,23 +1231,6 @@ def reply_kept(p):
     p.see("not sent yet", 4, inside=right(p))
 
 
-@check("P859-1", own=True, s=60)
-def running_says(p):
-    "What a working chat is doing stands on its row in the Inbox: its latest calls in plain words"
-    tell(p, "Order bulbs for spring", "STEPS 200 0.5")
-    inbox(p)
-    row = reach(p, "Order bulbs", kind="text")
-
-    def said(f):
-        """The numbers of the two calls under its row, in order."""
-        near = [t for t in f.texts if right(p).holds(t.rect.x, t.rect.y) and 0 < t.rect.y - row.rect.y < 60]
-        found = [int(m[1]) for t in sorted(near, key=lambda t: t.rect.y) if (m := re.fullmatch(r"Build part (\d+)", t.text))]
-        return found if len(found) == 2 and found[1] == found[0] + 1 else None
-
-    first = p.until(said, "its latest two calls in words", 8)
-    p.until(lambda f: (n := said(f)) and n[0] > first[0], "newer ones in their place", 8)
-
-
 @check("4-54", "6-192", "6-191", "P640-1", "P719-1", web=True, own=True, s=90)
 def clips_move(p):
     "A film and a GIF in an ask move by themselves, on its page and large; in the Mac's app the film has its bar there, and ← and → go from one to the other"
@@ -1326,7 +1309,7 @@ def picture_opens_large(p):
 
 @check("7-49", "7-50", own=True, s=90)
 def running_columns(p):
-    "Running rows, with a picture, an initial, neither, or lines under them, have their dots in one column and their titles in another, each a step in for each level; a row and its lines light as one and open the chat"
+    "Running rows, with a picture, an initial, neither, or lines under them, have their dots in one column and only Bot titles inset, each a step in for each level; a row and its lines light as one and open the chat"
     chats = ("Juniper", "Fern", "Moss", "Order bulbs for spring", "Sorrel")
     for c in chats:
         tell(p, c, "STEPS 200 0.5")
@@ -1345,10 +1328,11 @@ def running_columns(p):
     dots = {n: dot(n) for n in rows}
     expect(all(dots.values()) and max(dots.values()) - min(dots.values()) < 0.6, f"their dots are at {dots}")
     steps = {n: round(titles[n].x - min(r.x for r in titles.values()), 1) for n in rows}
-    expect(all(abs(s / 18 - round(s / 18)) < 0.06 for s in steps.values()), f"their titles are {steps} in")
-    # A row with lines under its title.
+    expect(any(x == 28 for x in steps.values()) and all(any(abs((x - face) / 18 - round((x - face) / 18)) < 0.06 for face in (0, 28)) for x in steps.values()), f"their titles are {steps} in")
+    headings = [t.rect.x for t in f.lines if t.rect.meets(page) and t.text in ("Dismissed", "Pending", "Running")]
+    expect(not headings or max(headings) - min(headings) < 1, f"heading starts {headings}")
     name, row = max(rows.items(), key=lambda x: x[1].h)
-    expect(row.h > 40, f"none has lines under it: { {n: r.h for n, r in rows.items()} }")
+    p.lack("Build part ", 0.5, inside=page)
     ground = lambda f, y: f.fill(row.x + 3, y)
     p.move((titles[name].cx, titles[name].cy))
     p.rest(0.4)
@@ -1407,27 +1391,6 @@ def asks_on_cards(p):
     p.see("=New session", 10)
     now = looks()
     expect(now == was, f"after a restart they're on {now}, before on {was}")
-
-
-@check("P859-1", own=True, s=60)
-def running_does(p):
-    "What runs says the two calls it made last, as its host has them, and goes on saying the newest."
-    tell(p, "Order bulbs for spring", "STEPS 60 1")
-    inbox(p)
-    reach(p, "Order bulbs", kind="text")
-    h = p.rig.host("workshop")
-    with contextlib.closing(h):
-        doing = lambda: next((c["doing"] for c in h.chats().values() if (c.get("title") or "").startswith("Order bulbs") and c.get("doing")), [])
-        words = lambda d: tidy(d if isinstance(d, str) else " ".join(str(v) for v in d.values()))
-
-        def both(f):
-            d = [words(x) for x in doing()]
-            said = [tidy(l.text) for l in f.lines if tidy(l.text) and l.rect.meets(right(p))]
-            return d if len(d) == 2 and all(any(x in l or l in x for l in said) for x in d) else None
-
-        first = p.until(both, "its last two calls", 12)
-        p.rest(2.5)
-        p.until(lambda f: both(f) and both(f) != first, "the calls after them", 12)
 
 
 @check("P849-1", "4-76", own=True, s=60)

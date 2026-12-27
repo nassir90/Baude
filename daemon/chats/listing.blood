@@ -52,7 +52,7 @@ pub fn Chat.entry(c: Chat, x: Beside, now: f64) -> str {
     f.opt_num("cut", m.cut)
     f.raw("bot", c.bot_listing()); f.opt_num("rotated", if bot { m.rotated } else { .None })
     f.raw("autofix", x.autofix)
-    f.raw("peeks", c.peeks_listing(working)); f.raw("doing", c.doing_listing(working)); f.flag("acting", c.acting && working)
+    f.raw("peeks", c.peeks_listing(working)); f.flag("acting", c.acting && working)
     f.raw("context", context_listing(m.context)); f.flag("on_phone", x.on_phone); f.opt_text("fork_from", m.fork_from)
     f.raw("browser", x.browser); f.raw("bot_of", x.bot_of); f.opt_text("spawned_by", m.spawned_by)
     f.opt_num("bot_child_archive_at", m.bot_child_archive_at)
@@ -93,13 +93,6 @@ priv fn Chat.bot_listing(c: Chat) -> str {
 priv fn Chat.peeks_listing(c: Chat, working: bool) -> str {
     let out: Vec<str> = []
     if working { for kind in ["browser", "terminal"] { if c.peeked(kind) is .Some(_) { out.push(daemon.quoted(kind)) } } }
-    listed(out)
-}
-
-priv fn Chat.doing_listing(c: Chat, working: bool) -> str {
-    let out: Vec<str> = []
-    let began = c.turn_began ?? 0.0
-    if working { for d in c.doing { if d.at >= began { out.push("{\"text\":${daemon.quoted(d.text)},\"at\":${daemon.num(d.at)}}") } } }
     listed(out)
 }
 

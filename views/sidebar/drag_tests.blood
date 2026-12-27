@@ -157,14 +157,14 @@ fn rig_tick(mut rig: DragRig, now_ns: u64) -> u64 {
     let scrolled = rig.w.scroll_moved || rig.w.eph.scroll_clock != rig.rolled
     let must = match rig.w.pending { .Idle => false, .Paint => false, .Rebuild { cause } => !(cause is .Msg), _ => true }
     if views.ready(mut rig.app.model, views.FIRST, now_ns) { must = true }
-    rig.app.model.kit.bar_slide(mut rig.w, now_ns)
+    if views.slide(mut rig.app.model, views.FIRST, mut rig.w, now_ns) { scrolled = true }
     if !must && !rig.w.staged && waiting && scrolled && (rig.owed_at == 0 || now_ns < rig.owed_at + RIG_PUT_OFF) {
         rig.w.pending = .Paint
         rig.owed = true
         if rig.owed_at == 0 { rig.owed_at = now_ns }
     } else {
-        if waiting { let _ = views.ahead(mut rig.app.model, views.FIRST) }
-        if must || waiting { rig.w.invalidate() }
+        if waiting { let _ = views.ahead(mut rig.app.model, views.FIRST, now_ns) }
+        if must || waiting { rig.w.invalidate(); let _ = views.slide(mut rig.app.model, views.FIRST, mut rig.w, now_ns) }
         rig.owed = false
         rig.owed_at = 0
     }

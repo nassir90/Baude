@@ -467,8 +467,6 @@ pub struct Session {
     pub autofix: Option<AutofixPull> = .None
     /// While it works: what its turn's tools have looked at (its browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492); none otherwise.
     pub peeks: Vec<SessionPeeksItem> = []
-    /// While it works: its turn's latest tool calls in plain words, the newest last (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise.
-    pub doing: Vec<SessionDoingItem> = []
     /// Whether its turn is at its browser's tools (Emission's), its own or a subagent's: from the start of a call of Emission's till another tool's call or text starts after it (in each agent's own messages; on while any agent is at one), the turn ends or its agent goes; only while it's working, not asking.
     pub acting: bool = false
     /// How much of its context window its agent last said it's used, kept while its agent's stopped; null till it's said.
@@ -574,7 +572,6 @@ pub fn Session.read(c: std.json.Cursor) -> Session {
         else if f.key_eq("rotated") { r.rotated = if null(v) { .None } else { .Some(num_of(v)) } }
         else if f.key_eq("autofix") { r.autofix = if null(v) { .None } else { .Some(AutofixPull.read(v)) } }
         else if f.key_eq("peeks") { let e = v; while next_of(mut e) is .Some(x) { r.peeks.push(SessionPeeksItem.of(str_of(x))) } }
-        else if f.key_eq("doing") { let e = v; while next_of(mut e) is .Some(x) { r.doing.push(SessionDoingItem.read(x)) } }
         else if f.key_eq("acting") { r.acting = flag_of(v) }
         else if f.key_eq("context") { r.context = if null(v) { .None } else { .Some(ContextUsage.read(v)) } }
         else if f.key_eq("on_phone") { r.on_phone = flag_of(v) }
@@ -609,24 +606,6 @@ pub fn Session.read(c: std.json.Cursor) -> Session {
         else if f.key_eq("profile") { r.profile = str_of(v) }
         else if f.key_eq("policy") { r.policy = AgentPolicy.read(v) }
         else if f.key_eq("sandbox") { r.sandbox = SandboxState.read(v) }
-    }
-    r
-}
-
-pub struct SessionDoingItem {
-    /// The call, said: its description, or its tool and what it was for.
-    pub text: str = ""
-    /// When it was called.
-    pub at: f64 = 0.0
-}
-
-pub fn SessionDoingItem.read(c: std.json.Cursor) -> SessionDoingItem {
-    let r = SessionDoingItem {}
-    let it = c
-    while next_field(mut it) is .Some(f) {
-        let v = f.value
-        if f.key_eq("text") { r.text = str_of(v) }
-        else if f.key_eq("at") { r.at = num_of(v) }
     }
     r
 }

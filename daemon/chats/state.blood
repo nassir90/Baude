@@ -26,9 +26,6 @@ pub struct Route { pub id: str, pub who: daemon.Who }
 /// A rename its agent was asked to make, done without it at `by`.
 pub struct Rename { pub route: str, pub who: daemon.Who, pub title: str, pub by: f64 }
 
-/// A tool call of a turn's in plain words, and when it began.
-pub struct Doing { pub text: str, pub at: f64 }
-
 /// What a turn's tool looked at (its browser, a terminal: its id), and when.
 pub struct Peek { pub kind: str, pub at: f64, pub id: Option<str> = .None }
 
@@ -109,7 +106,6 @@ pub struct Chat {
     pub writes: Vec<Written> = []
     pub scanning: bool = false
     pub scan_again: bool = false
-    pub doing: Vec<Doing> = []
     pub peeks: Vec<Peek> = []
     pub scan: Transcript = Transcript {}
     /// The host's own get_context_usage, unanswered.

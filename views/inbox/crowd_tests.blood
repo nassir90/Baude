@@ -1,0 +1,72 @@
+namespace views.inbox
+
+struct CheckBox { name: str, r: ui.Rect, control: bool = false }
+
+fn check_boxes(mut errors: Vec<str>, where_: str, boxes: Vec<CheckBox>, w: f32, h: f32) {
+    for i in 0..boxes.len() {
+        let a = boxes[i].r
+        let name = boxes[i].name
+        if a.x < -0.1 || a.y < -0.1 || a.x + a.w > w + 0.1 || a.y + a.h > h + 0.1 { errors.push("$where_ clipped $name") }
+        if boxes[i].control && (a.w < 48.0 || a.h < 48.0) { errors.push("$where_ small $name") }
+        for j in 0..i {
+            let b = boxes[j].r
+            if a.x < b.x + b.w - 0.1 && b.x < a.x + a.w - 0.1 && a.y < b.y + b.h - 0.1 && b.y < a.y + a.h - 0.1 {
+                errors.push("$where_ overlap $name / ${boxes[j].name}")
+            }
+        }
+    }
+}
+
+fn check_ask(s: views.Model, mut errors: Vec<str>, where_: str, n: u64, w: f32) {
+    let v = wire.InboxVersion { n: 1, title: "Check workshop releases before Monday morning", body: if n % 2 == 0 { "Allow Bash?\n\n`./build/workshop --target workshop-build-machine-03.example --verify package-manifest.json --archive`" } else { "Plan\n\n1. Check the release archive.\n2. Compare the package signatures and report any differences." } }
+    for i in 0..2 + n % 4 { v.buttons.push(wire.InboxButton { label: "Check package $i against the signed workshop archive before publishing" }) }
+    let a = client.AskRef { host: "shop", host_name: "workshop-build-machine-03.example", asker: "Schedule the workshop release", ask: wire.InboxAsk { id: "$n", session: "build", at: 120.0, status: if n == 7 { .Answered } else { .Waiting }, versions: [v.clone()] } }
+    let c = Card { a, mode: .List, n: 1, key: "$n", cutting: true, whole: false, previews: [], tasting: false, wants: [Want { role: .Body, src: v.body.clone(), w: w - 28.0 }], v }
+    let r = kit.page.Row { key: n }
+    let at = views.At { pane: 1 }
+    lay_card(s, at, c, mut r, 0.0, w)
+    let (pieces, h, _) = plan(s, at, c, r.parts, 0.0, w)
+    let boxes: Vec<CheckBox> = []
+    for p in pieces {
+        let name = match p.bit {
+            .Head => "title", .From => "source", .Body => "description", .Button(i) => "option $i", .Dismiss => "dismiss", .Quietly => "quietly", .Forward => "forward", .Reply => "reply", .More => "more", _ => "part ${boxes.len()}"
+        }
+        boxes.push(CheckBox { name, r: p.at, control: is_act(p.bit) })
+        if p.bit is .Button(i) {
+            if kit.para_h(s.look, c.v.buttons[i].label, kit.TEXT, p.at.w - 24.0, look.SANS_BOLD) > p.at.h { errors.push("$where_ clipped label $i") }
+        }
+    }
+    check_boxes(mut errors, where_, boxes, w, h)
+}
+
+test "crowded Inbox asks" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    let errors: Vec<str> = []
+    for w in [320.0f32, 360.0, 412.0, 600.0] {
+        for size in [1.0f32, 1.3, 1.5] {
+            s.look.text = size
+            for n in 0..8 { check_ask(s, mut errors, "$w $size ask $n", n, column(s, w, 24.0).1) }
+        }
+    }
+    provide { std.sys.SystemStdio } { for e in errors { std.sys.Stdio.eprintln(e) } }
+    assert errors.len() == 0
+}
+
+test "crowded Inbox permission buttons follow the full description" {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    let c = client.ChatRow { item: client.Item.of("shop", "build"), dead: false, host_name: "workshop-build-machine-03.example", title: "Check workshop releases", dot: .Waiting, tag: "Allow: Build the release archive and check the package signatures in workshop-build-machine-03.example/archives/releases/timetable?", permission: .Some(wire.Ask {}) }
+    for w in [320.0f32, 360.0, 412.0, 600.0] {
+        for size in [1.0f32, 1.3, 1.5] {
+            s.look.text = size
+            let l = s.look
+            let room = column(s, w, 24.0).1
+            let inner = inner_w(room, 0)
+            let bottom = 1.0 + PAD_TOP + std.num.max<f32>(FACE, l.line(kit.TEXT)) + 2.0 + kit.para_h(l, c.tag, kit.TEXT, inner)
+            assert chat_h(s, c, true, inner) - action_h(l, c) >= bottom
+            assert l.wide(words.common.allow(), kit.TEXT, look.SANS_BOLD) + l.wide(words.common.deny(), kit.TEXT, look.SANS_BOLD) + 46.0 <= room
+            assert press_h(l) >= 48.0
+        }
+    }
+}

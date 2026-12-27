@@ -94,6 +94,8 @@ pub struct State {
     classic: bool = false
     /// The shell only paints a window where something of the library's scrolled, and calls `bar_slide` before its steps.
     pub slides: bool = false
+    /// Things of the library's that scroll and are somebody's own to move, a bar and all (a page that rides): they get no bar here.
+    own: Vec<u64> = []
     /// A wheel no one's had yet, and whether every page has been asked.
     roll: Option<Rolled> = .None
     /// What a box of the kit's own wants of the clipboard: the app sees to it and empties this.

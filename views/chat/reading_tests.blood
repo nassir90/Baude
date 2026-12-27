@@ -242,3 +242,67 @@ test "a glide through a long reply that's still being laid moves its lines by wh
     }
     assert checked > 200 && unfinished > 20
 }
+
+fn riding_chat(at: views.At, box: ui.Rect) -> views.Model {
+    let s = views.Model.new(7, false)
+    s.look.touch = true
+    s.aheads = true
+    one_long(mut s, "A line of text in a paragraph.\n\n".repeat(200), false)
+    let _ = level(mut s, at, box, 1)
+    s
+}
+
+test "a reader's scroll of a chat that rides is its page scrolled a window's height, either way, and its thumb is nobody's to scroll" {
+    let at = views.At { pane: 1 }
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    // (two alike: one is scrolled by a reader, the other as a hand would)
+    let s = riding_chat(at, box)
+    let t = riding_chat(at, box)
+    let i = s.seat(at)
+    assert s.seats[i].chat.page.rides
+    let (end, h) = (s.seats[i].chat.page.offset(), s.seats[i].chat.page.h)
+    assert end > h.to_f64() * 2.0 && end == t.seats[i].chat.page.offset()
+    let (rows, thumb) = kit.page.rides_of(rows_in(s.seats[i].chat, s.seats[i].at).child("page"))
+    let window = s.seats[i].at.window
+    assert paged(mut s, window, rows, false)
+    t.seats[i].chat.page.scroll(-h)
+    let _ = level(mut s, at, box, 2)
+    let _ = level(mut t, at, box, 2)
+    assert s.seats[i].chat.page.offset() == t.seats[i].chat.page.offset() && s.seats[i].chat.page.offset() < end - h.to_f64() / 2.0
+    assert !s.seats[i].chat.page.follows
+    assert paged(mut s, window, rows, true)
+    t.seats[i].chat.page.scroll(h)
+    let _ = level(mut s, at, box, 3)
+    let _ = level(mut t, at, box, 3)
+    let there = s.seats[i].chat.page.offset()
+    assert there == t.seats[i].chat.page.offset()
+    assert !paged(mut s, window, thumb, true)
+    assert !paged(mut s, window + 1, rows, true)
+    let _ = level(mut s, at, box, 4)
+    assert s.seats[i].chat.page.offset() == there
+}
+
+test "a chat that rides isn't made again for being scrolled a little, and is once it's past what was drawn of it" {
+    let at = views.At { pane: 1 }
+    let box = ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+    let s = riding_chat(at, box)
+    let i = s.seat(at)
+    // (till all that's near is laid and what's drawn is round where it stands, as the time after its frames would have it)
+    let calm = false
+    for j in 2..400u64 {
+        let a = level(mut s, at, box, j)
+        let b = level(mut s, at, box, j, true)
+        if !a && !b && !s.seats[i].chat.page.late() { calm = true; break }
+    }
+    assert calm
+    let (was, made): (f64, u64) = (s.seats[i].chat.page.offset(), 0)
+    for j in 0..6u64 {
+        s.seats[i].chat.page.scroll(if j < 3 { -30.0 } else { 30.0 })
+        if level(mut s, at, box, 1000 + j) { made += 1 }
+        if j == 2 { assert (was - s.seats[i].chat.page.offset() - 90.0).abs() < 0.01 }
+    }
+    assert made == 0
+    assert (was - s.seats[i].chat.page.offset()).abs() < 0.01
+    s.seats[i].chat.page.scroll(-420.0)
+    assert level(mut s, at, box, 2000)
+}

@@ -36,6 +36,13 @@ struct Bar {
     rode_long: f32 = 0.0
 }
 
+/// What scrolls there is its owner's to move and to give a bar: it gets none of ours.
+pub fn State.owned(mut k: State, id: ui.Id) {
+    if k.own.contains(id.bits) { return }
+    if k.own.len() >= 16 { let _ = k.own.try_remove(0) }
+    k.own.push(id.bits)
+}
+
 /// The thumb: its top and its length.
 fn Bar.thumb(b: Bar) -> (f32, f32) {
     let long = std.num.min<f32>(std.num.max<f32>(b.view.h * b.view.h / std.num.max<f32>(b.view.h + b.most, 1.0), BAR_LEAST), b.view.h)
@@ -55,7 +62,7 @@ fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) 
             let by = to - scene.scroll_of(b.id)
             if by != 0.0 && scene.eph.scroll_by(b.id, by, b.most, now) { scene.invalidate() }
         }
-    } else if !(scene.eph.pointer is .Away) && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) {
+    } else if !(scene.eph.pointer is .Away) && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) && !k.own.contains(r.key) {
         // (over the thumb's own ride it's over the area the bar is of)
         let own = r.key == b.ride.bits && b.id != ui.NO_KEY
         let id = if own { b.id } else { ui.Id { bits: r.key } }
@@ -136,7 +143,7 @@ priv fn State.rails_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>) -> 
     let now: Vec<Bar> = []
     let shown = scene.slab.shown
     for i in 0..shown.id.len() {
-        if !(shown.kind[i] is .Scroll) { continue }
+        if !(shown.kind[i] is .Scroll) || k.own.contains(shown.id[i].bits) { continue }
         let (r, c) = (shown.presented[i], shown.clip[i])
         if c.w > 0.0 && c.h > 0.0 { let (x, y) = (std.num.max<f32>(r.x, c.x), std.num.max<f32>(r.y, c.y)); r = ui.Rect.new(x, y, std.num.min<f32>(r.right(), c.right()) - x, std.num.min<f32>(r.bottom(), c.bottom()) - y) }
         if r.w < RAIL * 2.0 || r.h < BAR_LEAST { continue }

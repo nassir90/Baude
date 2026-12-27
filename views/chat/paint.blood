@@ -32,11 +32,12 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
     let ground = s.areas.chat.look.c.view_bg_color
     let part: Option<look.Part> = if l.skin.on { part_of(c.kind) } else { .None }
     let worn = if part is .Some(p) { kit.grounded(l, p) } else { false }
-    let top = seat.page.top_of(i)
+    // (where the row was drawn, and how far past the window's edges things are: see `kit.page.Page.drawn_top_of`)
+    let (top, (lo, hi)) = (seat.page.drawn_top_of(i), seat.page.drawn_span())
     for j in 0..c.bits.len() {
         if c.sects.any(|x| x.bits.any(|k| k == j)) { continue }
         let b = c.bits[j]
-        if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 {
+        if top + b.at.y > hi || top + b.at.y + b.at.h < lo {
             if b.at == c.box && worn { if part is .Some(p) { if l.worn(p) is .Some(d) { ground = d.rest.on(ground) } } }
             else if b.at == c.box && b.fill.a > 0.0 { ground = look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) }
             continue
@@ -63,7 +64,7 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
             v.stack("whole", ui.Box { w: .Fixed(seat.page.w), h: .Fixed(c.sects[n].y1) }) { mut v =>
                 for j in c.sects[n].bits {
                     let b = c.bits[j]
-                    if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 { continue }
+                    if top + b.at.y > hi || top + b.at.y + b.at.h < lo { continue }
                     if b.what is .Box { let _ = v.paint_rect(ui.PaintRect { at: b.at, fill: look.mix(ground, b.fill.with_alpha(1.0), b.fill.a), radius: if b.radius >= 8.0 { l.card(b.radius) } else { b.radius }, border_w: if b.border.a > 0.0 { 1.0 } else { 0.0 }, border_color: look.mix(ground, b.border.with_alpha(1.0), b.border.a) }) }
                     else if b.what is .Words { write(mut v, l, b, b.at, look.mix(ground, b.color.with_alpha(1.0), b.color.a)) }
                 }
@@ -75,7 +76,7 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
     let over = if l.touch { seat.tapped == key } else { seat.page.under_pointer() is .Some(r) && r == i }
     for k in 0..c.bits.len() {
         let b = c.bits[k]
-        if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 { continue }
+        if top + b.at.y > hi || top + b.at.y + b.at.h < lo { continue }
         match b.what {
             .Button => {
                 // (one that's only there under the pointer comes and goes by degrees, and is pressed only while it's meant to be there)
@@ -120,17 +121,12 @@ priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: loo
 /// An open summary's heading, held at the top while what's under it is read: shut from there, its mark's at the top again.
 fn held_up(s: views.Model, at: views.At, seat: Seat, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.areas.chat.look
+    if held_key(seat) == 0 { return }
     let .Some(i) = seat.page.row_at(0.0) else { return }
-    let n = seat.page.rows[i].sort.to_u64()
-    if n >= seat.cells.len() { return }
-    let c = seat.cells[n]
-    if !(c.kind is .Compaction) || !c.open || c.about == "" { return }
+    let c = seat.cells[seat.page.rows[i].sort.to_u64()]
     let .Some(k) = c.bits.find_index(|b| b.what is .Button && b.act is .Fold) else { return }
     let head = c.bits[k].at
-    let top = seat.page.top_of(i)
     let h = head.h + 8.0
-    // Its own is in sight still, or it's all but gone.
-    if top + head.y >= 0.0 || top + seat.page.rows[i].h < h { return }
     let (left, wide) = column(w, seat.around)
     let key = c.key
     v.stack("held-up", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
@@ -147,6 +143,21 @@ fn held_up(s: views.Model, at: views.At, seat: Seat, w: f32, mut v: ui.View<view
     }
 }
 
+/// The row whose heading is held up now, by its key with a bit set; 0 when none is.
+fn held_key(seat: Seat) -> u64 {
+    let .Some(i) = seat.page.row_at(0.0) else { return 0 }
+    let n = seat.page.rows[i].sort.to_u64()
+    if n >= seat.cells.len() { return 0 }
+    let c = seat.cells[n]
+    if !(c.kind is .Compaction) || !c.open || c.about == "" { return 0 }
+    let .Some(k) = c.bits.find_index(|b| b.what is .Button && b.act is .Fold) else { return 0 }
+    let head = c.bits[k].at
+    let top = seat.page.top_of(i)
+    // Its own is in sight still, or it's all but gone.
+    if top + head.y >= 0.0 || top + seat.page.rows[i].h < head.h + 8.0 { return 0 }
+    c.key | 0x8000000000000000
+}
+
 /// Words on one line, in the middle of `r`'s height as prose's lines are.
 fn write(mut v: ui.View<views.Msg>, l: look.Look, b: Bit, r: ui.Rect, color: ui.Color) {
     let h = std.f32.ceil(b.size * l.text * 1.5)
@@ -156,15 +167,15 @@ fn write(mut v: ui.View<views.Msg>, l: look.Look, b: Bit, r: ui.Rect, color: ui.
 /// How far down the window the first ask in sight starts: notices stand over it, never on its buttons.
 pub fn ask_top(s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> Option<f32> {
     let c = s.seats[s.seat(at)].chat
-    let rows = rows_in(c, at).child("page").child("rows")
+    let page = rows_in(c, at).child("page")
     for k in c.ask_rows {
-        if w.rect_of(rows.index(c.cells[k].key)) is .Some(r) && r.h > 0.0 { return .Some(r.y) }
+        if w.rect_of(c.page.row_id(page, c.cells[k].key)) is .Some(r) && r.h > 0.0 { return .Some(r.y) }
     }
     .None
 }
 
 /// The words written under a question's Other, for `s.focus`.
-fn field_id(s: views.Model, at: views.At, key: u64, question: u64) -> ui.Id { rows_in(s.seats[s.seat(at)].chat, at).child("page").child("rows").index(key).child("bit").index(100000 + question).child("around").child("own") }
+fn field_id(s: views.Model, at: views.At, key: u64, question: u64) -> ui.Id { let c = s.seats[s.seat(at)].chat; c.page.row_id(rows_in(c, at).child("page"), key).child("bit").index(100000 + question).child("around").child("own") }
 
 /// A box of its own at a place of the row.
 @inline

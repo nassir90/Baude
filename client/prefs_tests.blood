@@ -10,7 +10,7 @@ test "a new installation is full width; an older file without the key keeps its 
 test "what's unset is what the app starts with" {
     let p = no_prefs()
     assert p.flag(.Notify) && p.flag(.MetaCommands) && p.flag(.CodeViewer) && p.flag(.CodeWrap) && p.flag(.TaskLogWrap) && p.flag(.SignalReader)
-    assert !p.flag(.AutoUpdate) && !p.flag(.RestartOnRebuild) && !p.flag(.MetaCodeMode) && !p.flag(.KubeLogWrap) && !p.flag(.SignalTools)
+    assert !p.flag(.AutoUpdate) && !p.flag(.RestartOnRebuild) && !p.flag(.KubeLogWrap) && !p.flag(.SignalTools)
     assert p.flag_or(.SignalLsp, true) && !p.flag_or(.SignalLsp, false)
     assert p.word(.CodeFont) == "JetBrains Mono"
     assert p.word(.MetaModel) == "haiku"

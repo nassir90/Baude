@@ -1,7 +1,7 @@
 /// A chat's MCP tools as commands in its agent's shell (BaudeInternal#688): `mcp__mesh__hosts | jq '.[].name'`.
 ///
 /// Each running agent has a folder of its own in the run folder, `agents/<chat>/`: `bin/`, a link to this program for each
-/// tool the chat has (mcp__<server>__<tool>), first on the agent's PATH; and `tools.sock`, which this host answers for that
+/// tool the chat has (mcp__<server>__<tool>), first on the agent's PATH; `python/`, the same for Python (python.blood); and `tools.sock`, which this host answers for that
 /// chat only. A command (shim.blood) connects to it, says which tool and its arguments, and the host runs the call itself,
 /// outside any sandbox the agent's commands are in, as the chat's own server would: the same server, run for the one call.
 /// Only tools the chat runs without asking run this way; the rest are refused, to be called as the MCP tool, where they're
@@ -140,9 +140,13 @@ pub fn shell_ready(mut h: daemon.Host, chat: str, t: AgentTools) -> Vec<(str, st
     }
     link(mut h, s)
     let path = h.env("PATH")
-    for e in h.chats.all[i].environment { if e.key == "PATH" { path = e.value.clone() } }
-    [("PATH", if path == "" { "${s.dir}/bin" } else { "${s.dir}/bin:${path}" }), ("BAUDE_AGENT_DIR", s.dir.clone())]
+    let python = h.env("PYTHONPATH")
+    for e in h.chats.all[i].environment { if e.key == "PATH" { path = e.value.clone() } else if e.key == "PYTHONPATH" { python = e.value.clone() } }
+    [("PATH", before("${s.dir}/bin", path)), ("PYTHONPATH", before("${s.dir}/python", python)), ("BAUDE_AGENT_DIR", s.dir.clone())]
 }
+
+/// A folder put first on a path.
+fn before(own: str, path: str) -> str { if path == "" { own.clone() } else { "${own}:${path}" } }
 
 /// bin/ brought up to date: a link for each of its servers' tools, those it no longer has gone, the rest left as they are (a
 /// command being run isn't taken away). A server that isn't this program's own is started to list them.
@@ -166,6 +170,10 @@ fn shell_made(dir: str, fresh: bool, exe: str, wanted: Vec<str>, kept: Vec<str>)
     if fresh {
         try { daemon.own_dir(dir)? } catch { e => return daemon.os_text(e, dir) }
         try { std.sys.Fs.remove("${dir}/tools.sock")? } catch { _ => {} }
+        try {
+            daemon.make_private_dir("${dir}/python")?
+            let _ = daemon.write_whole("${dir}/python/baude_tools.py", daemon.trimmed(PY_TOOLS), 0o600, false)?
+        } catch { e => std.sys.Stdio.eprintln("baude-server: a chat's tools for Python: $e") }
     }
     put_links(dir, exe, wanted, kept)
     ""

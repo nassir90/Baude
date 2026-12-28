@@ -1,12 +1,12 @@
 {
-  "description": "The Meta group of Settings: the first group in the Settings dialog, titled 'Meta', five rows that choose what Meta thinks with, where that runs, how hard it thinks, and whether it may run commands or act through code. Part of the Settings dialog (Settings.dialog.json); Baude and Record show the same group and the same settings. A change applies from Meta's next message, updates the send button's tooltip in Meta's box, and shows at once in every row and every window (also when another app on the machine changes it: Baude and Record share the settings file).",
+  "description": "The Meta group of Settings: the first group in the Settings dialog, titled 'Meta', four rows that choose what Meta thinks with, where that runs, how hard it thinks, and whether it may run commands. Part of the Settings dialog (Settings.dialog.json); Baude and Record show the same group and the same settings. A change applies from Meta's next message, updates the send button's tooltip in Meta's box, and shows at once in every row and every window (also when another app on the machine changes it: Baude and Record share the settings file).",
   "apps": ["baude", "record"],
-  "opens": ["☰ → Settings… → first group (Meta)", "Meta can show one of these rows under its reply ('show setting:<name>') and change Intelligence and Effort itself (set_setting); Run commands and Code mode it can only show"],
+  "opens": ["☰ → Settings… → first group (Meta)", "Meta can show one of these rows under its reply ('show setting:<name>') and change Intelligence and Effort itself (set_setting); Run commands it can only show"],
   "copy": ["meta_settings", "model_picker", "mode_effort", "model_providers"],
   "parts": [
     {
       "name": "group title",
-      "shows": "'Meta' (Meta's name), above the five rows.",
+      "shows": "'Meta' (Meta's name), above the four rows.",
       "text": ["Meta"]
     },
     {

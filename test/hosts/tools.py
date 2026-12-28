@@ -15,6 +15,8 @@ def _started(side, a="--"):
     """What its last agent (the last given `a`) was started with, its servers apart."""
     where, argv = [x for x in START.findall((side.root / "fake-claude.log").read_text()) if a in x[1]][-1]
     argv = json.loads(argv.replace(str(side.exe), "HOST").replace(str(side.exe.resolve()), "HOST"))
+    # (ours alone has its tools in Python: `in_python`)
+    argv = [re.sub(r" In Python, import them by the same names .*? where it fails\.", "", a) for a in argv]
     # (an option and what it's given on one line, so what differs says which)
     said = []
     for a in argv:
@@ -172,6 +174,32 @@ def in_the_shell(t):
     for c in t.conns:
         c.told(4)
     t.eq("folders left", *(len(list((side.root / "run/agents").iterdir())) for side in t.sides))
+
+
+def in_python(t):
+    "its tools imported in Python: one for each command, JSON parsed, arguments by name or as a dict and longer than a command's can be, a refusal and a failure raised (ours alone: the reference has none)"
+    c, log = _host(t)
+    script = t.sides[1].root / "home/ask.py"
+    script.write_text("""import os, baude_tools as b
+from baude_tools import mcp__mesh__hosts, mcp__chat__shared_docs, ToolError
+def tried(f, *a, **k):
+    try: return f(*a, **k)
+    except ToolError as e: return f"ToolError {e}"
+print("same", sorted(os.listdir(os.environ["BAUDE_AGENT_DIR"] + "/bin")) == [n for n in dir(b) if n.startswith("mcp__")])
+print("hosts", type(mcp__mesh__hosts()).__name__, "name" in mcp__mesh__hosts()[0])
+print("both", mcp__chat__shared_docs(action="list") == mcp__chat__shared_docs({"action": "list"}))
+print("asked", tried(b.mcp__mesh__run_task, id="x"))
+print("failed", tried(b.mcp__chat__read_ask, ask="nothing"))
+print("long", tried(b.mcp__chat__read_ask, ask="x" * 300000)[:9])
+print("none", hasattr(b, "mcp__mesh__nothing"))
+""")
+    c.ask({"op": "attach", "session": (s := t.id("juniper")), "live": True})
+    c.ask({"op": "input", "session": s, "msg": {"type": "user", "message": {"role": "user", "content": f"SHELL python3 {script}"}}})
+    said, end = "", time.time() + 40
+    while time.time() < end and "(exit" not in said:
+        said += json.dumps(c.told(0.5))
+    for want in ("same True", "hosts list True", "both True", "asked ToolError mcp__mesh__run_task asks for your approval", "failed ToolError mcp__chat__read_ask", "long ToolError", "none False", "(exit 0)"):
+        assert want in said, f"{want!r} isn't in what it said: {said[-1500:]}"
 
 
 def held(t):

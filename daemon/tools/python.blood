@@ -1,0 +1,105 @@
+/// A chat's tools as functions, for the Python its agent runs: `from baude_tools import mcp__mesh__hosts`. One for each command
+/// in bin/, looked at as it's asked for, so there's never one without the other. It asks the chat's socket itself, as a command
+/// does (shim.blood): no process for a call, and no most for what an argument can be.
+namespace daemon.tools
+
+const PY_TOOLS: str = r##"
+"""This chat's MCP tools as functions, each named as the tool and its shell command are.
+
+    from baude_tools import mcp__mesh__hosts
+    mcp__mesh__hosts()
+
+Arguments go by name, or as one dict. A call gives the tool's JSON parsed, its text where that isn't JSON, an image as the path
+of a file it was saved to, and raises ToolError where it fails. `mcp__mesh__hosts --help` in the shell prints a tool's schema.
+A - in a name is a _ here."""
+import base64
+import json
+import os
+import socket
+import time
+
+_DIR = os.environ.get("BAUDE_AGENT_DIR", "")
+
+
+class ToolError(Exception):
+    pass
+
+
+def _names():
+    try:
+        return {n.replace("-", "_"): n for n in os.listdir(os.path.join(_DIR, "bin"))}
+    except OSError:
+        return {}
+
+
+def _ask(name, arguments):
+    at = os.path.join(_DIR, "tools.sock")
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(at)
+            s.sendall(json.dumps({"tool": name, "arguments": arguments}).encode() + b"\n")
+            with s.makefile("rb") as f:
+                line = f.readline()
+    except OSError as e:
+        raise ToolError(f"{name}: this chat's tools aren't answering at {at} ({e})") from None
+    if not line.endswith(b"\n"):
+        raise ToolError(f"{name}: the host stopped before it answered")
+    return json.loads(line)
+
+
+def _saved(item, n):
+    kind = item.get("mimeType") or ""
+    out = os.path.join(_DIR, "out")
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    path = os.path.join(out, f"{time.time_ns()}-{n}.{kind[6:] if kind.startswith('image/') else 'png'}")
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(base64.b64decode(item.get("data") or ""))
+    return path
+
+
+def _said(result):
+    out = []
+    for n, item in enumerate(result.get("content") or []):
+        kind = item.get("type")
+        if kind == "text":
+            out.append(item.get("text") or "")
+        elif kind == "image":
+            out.append(_saved(item, n))
+        else:
+            out.append((item.get("resource") or {}).get("text") or json.dumps(item))
+    if not out and result.get("structuredContent") is not None:
+        out.append(json.dumps(result["structuredContent"]))
+    return "\n".join(out)
+
+
+def _tool(name):
+    def call(arguments=None, /, **more):
+        reply = _ask(name, {**(arguments or {}), **more})
+        if reply.get("error") is not None:
+            raise ToolError(reply["error"])
+        result = reply.get("result") or {}
+        text = _said(result)
+        if result.get("isError"):
+            raise ToolError(f"{name}: {text}")
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+
+    call.__name__ = call.__qualname__ = name.replace("-", "_")
+    return call
+
+
+def __getattr__(name):
+    own = _names().get(name)
+    if own is None:
+        raise AttributeError(f"{name} isn't one of this chat's tools")
+    return _tool(own)
+
+
+def __dir__():
+    return sorted(_names()) + ["ToolError"]
+
+
+__all__ = __dir__()
+"##

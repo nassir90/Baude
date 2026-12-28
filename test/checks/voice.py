@@ -727,6 +727,45 @@ def meta_says(p, words, n=1, s=12):
     p.until(lambda f: f.find(words, kind="text") and not (f.field and words in f.field.value), f"{words!r} said to Meta", s)
 
 
+@check("6-315", "6-242", own=True, s=120)
+def follows_to_meta(p):
+    "The microphone is on in a chat's box and goes on in Meta's as that's opened, its shell or its page, and back in the chat's as it's left; each box keeps what was said into it"
+    a = p.go_to("Water the seedlings")
+    listen(p)
+    p.speak("this is for the chat")
+    p.until(lambda f: "for the" in p.box.value, "words in the chat's box")
+    shell(p)
+    p.until(lambda f: f.find(ON), "the microphone on, step 1", 4)
+    p.speak("and this for the shell")
+    field_has(p, "and this for the shell")
+    p.shot("voice-follows-shell.png")
+    p.key("ctrl+/")
+    p.gone("Ask Meta")
+    p.until(lambda f: p.box.value == "this is for the chat", "the chat's box as it was, and not what was said to Meta", 4)
+    p.until(lambda f: f.find(ON), "the microphone on, step 2", 4)
+    p.speak("then more")
+    box_has(p, "this is for the chat then more")
+    open_meta(p)
+    p.until(lambda f: f.find(ON), "the microphone on, step 3", 4)
+    p.speak("on its page")
+    field_has(p, "and this for the shell on its page")
+    p.shot("voice-follows-page.png")
+    p.key("esc")
+    quiet(p)
+    # (off, it's held anew in Meta's box as in any)
+    n = len(p.spoken())
+    down(p, 0.5)
+    hears(p, n)
+    p.until(lambda f: f.find(ON), "the microphone on, step 4", 4)
+    p.speak("held here")
+    field_has(p, "and this for the shell on its page held here")
+    p.key("ctrl+m")
+    p.until(lambda f: not f.find("=Rotate"), "the chat again")
+    p.until(lambda f: f.find(ON), "the microphone on, step 5", 4)
+    p.speak("at last")
+    box_has(p, "this is for the chat then more at last")
+
+
 @check("6-312", "6-242", own=True, s=120)
 def dictates_to_meta(p):
     "Meta's box is dictated into as a chat's: Space held, Enter sends it with its last words and goes on listening, Escape ends it"

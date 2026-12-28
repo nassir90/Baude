@@ -212,7 +212,8 @@ fn moves(mut s: views.Model, at: views.At, host: str, chat: str) {
     } else {
         // (the box it was in keeps what it's heard)
         let muted = s.areas.voice.ears.on[0].muted
-        let _ = escape(mut s, s.areas.voice.at, to)
+        let at = s.areas.voice.at.clone()
+        let _ = escape(mut s, at, to)
         s.show(there, page)
         begin(mut s, there, .Chat, true, true)
         if muted { s.areas.voice.ears.on[0].mute(mut s.areas.voice.ears.out) }

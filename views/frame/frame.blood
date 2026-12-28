@@ -495,7 +495,7 @@ priv fn shell(mut s: views.Model, at: views.At) {
 pub fn shut_shell(mut s: views.Model, at: views.At) {
     let w = s.window(at)
     if !s.windows[w].asking { return }
-    views.voice.let_go(mut s, .Meta)
+    views.voice.shell_goes(mut s)
     s.windows[w].asking = false
     s.windows[w].keyboard_for = .None
     views.tell_shown(mut s, views.At { window: at.window }, views.Page.of(.Meta, "shell"), false)

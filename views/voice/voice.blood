@@ -39,6 +39,8 @@ pub struct State {
     /// Which box is spoken into: where it's shown, and which chat's.
     pub at: views.At = views.At {}
     into: Into = .Chat
+    /// It came to Meta's box from that chat's, and is back there as Meta's shell goes.
+    came: Option<views.At> = .None
     host: str = ""
     chat: str = ""
     /// Which dictation it is, for the box's undo.
@@ -266,6 +268,7 @@ fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: 
     let now = s.now()
     s.areas.voice.at = at
     s.areas.voice.into = to.clone()
+    s.areas.voice.came = .None
     s.areas.voice.host = host
     s.areas.voice.chat = chat
     s.areas.voice.run += 1
@@ -321,7 +324,7 @@ fn look(mut s: views.Model) {
     if s.areas.voice.ears.on.len() > 0 { follow(mut s, now) }
     if s.areas.voice.ears.on.len() > 0 { take(mut s, now) }
     for x in s.areas.voice.ears.settle(now) { settled(mut s, x) }
-    for x in s.areas.voice.ears.land(now) { views.composer.landed(mut s, x) }
+    for x in s.areas.voice.ears.land(now) { if x.host == "" && x.chat == METAS { landed(mut s, x) } else { views.composer.landed(mut s, x) } }
     ask(mut s)
     let next = s.areas.voice.ears.wake(now)
     if next == 0 { s.not_later(LOOK) } else { let at = resting(s); s.later(at, next - std.num.min<u64>(now, next), .Voice(.Look), LOOK) }
@@ -358,6 +361,11 @@ fn follow(mut s: views.Model, now: u64) {
         if !there(s, at, to) { let _ = s.areas.voice.ears.stop() }
         return
     }
+    // (Meta's page came where the chat was: heard of here before its box has the keys)
+    if !(s.seated(at) && views.composer.is_open(s, at)) && s.windows.find_index(|w| w.id == at.window) is .Some(w) {
+        let n = s.windows[w].now()
+        if s.windows[w].page_at(n).area is .Meta { comes(mut s, views.At { window: at.window, pane: n }, .Meta); if s.areas.voice.into is .Meta { return } }
+    }
     let there = s.seated(at) && views.composer.is_open(s, at)
     let (host, chat) = if there { views.composer.whose(s, at) } else { ("", "") }
     if there && host == s.areas.voice.host && chat == s.areas.voice.chat && !views.composer.read_only(s, host, chat) { return }
@@ -371,6 +379,35 @@ fn follow(mut s: views.Model, now: u64) {
     }
     let .Some(d) = s.areas.voice.ears.on.try_pop() else { return }
     if d.recording() { d.release(now, mut s.areas.voice.ears.out); s.areas.voice.ears.left_at(move d, from_host, from_chat) }
+}
+
+/// That box has the keys now: a microphone that's on goes with them, from a chat's box to Meta's and back, as it goes from chat to chat. What was
+/// just said stays the box's it was said into.
+pub fn comes(mut s: views.Model, at: views.At, to: Into) {
+    if s.areas.voice.ears.on.len() == 0 || !s.areas.voice.ears.on[0].listening() || s.areas.voice.into == to { return }
+    let back = match to { .Meta => s.areas.voice.into is .Chat, .Chat => s.areas.voice.into is .Meta, _ => false }
+    if !back || !there(s, at, to) { return }
+    let (host, chat) = if to is .Chat { views.composer.whose(s, at) } else { ("", "") }
+    if to is .Chat && views.composer.read_only(s, host, chat) { return }
+    let (from_host, from_chat) = if s.areas.voice.into is .Meta { ("", METAS) } else { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) }
+    let (now, text) = (s.now(), text_in(s, at, to))
+    let was = s.areas.voice.ears.retarget(text, now)
+    if was is .Some(old) { s.areas.voice.ears.left_at(move old, from_host, from_chat) }
+    seen(mut s)
+    s.areas.voice.came = if to is .Meta { .Some(s.areas.voice.at) } else { .None }
+    s.areas.voice.at = at
+    s.areas.voice.into = to.clone()
+    s.areas.voice.host = host
+    s.areas.voice.chat = chat
+    s.areas.voice.run += 1
+    seen(mut s)
+    look_soon(mut s)
+}
+
+/// Meta's shell goes: a microphone that came to it from a chat's box is back there, any other's off.
+pub fn shell_goes(mut s: views.Model) {
+    if s.areas.voice.came is .Some(at) { if s.seated(at) && s.areas.voice.into is .Meta { comes(mut s, at, .Chat) } }
+    let_go(mut s, .Meta)
 }
 
 /// A new session's box goes on as its chat's, once that's there.

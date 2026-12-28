@@ -76,7 +76,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .None => {}
         .Edit(ev) => {
             // (in the panel beside the page: ⌘F and the like are for it while its box has the keys)
-            if ev.kind is .Focus { let w = s.window(at); s.windows[w].side_keys = at.pane == 0 }
+            if ev.kind is .Focus { let w = s.window(at); s.windows[w].side_keys = at.pane == 0; views.voice.comes(mut s, at, .Meta) }
             if views.chat.boxed_key(mut s, at, ev) { return }
             let r = ev.rect
             if views.voice.typed(mut s, at, .Meta, ev, ui.Rect { x: r.x + r.w - BUTTON - INSET, y: r.y + r.h - BUTTON - INSET, w: BUTTON, h: BUTTON }, mut cmds) { return }

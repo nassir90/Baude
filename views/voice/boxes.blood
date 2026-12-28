@@ -48,6 +48,17 @@ fn put(mut s: views.Model, at: views.At, text: str) -> str {
     }
 }
 
+/// What Meta's box is called among those left with words still to come: no chat's id.
+const METAS: str = "meta's"
+
+/// The last words said to Meta before the microphone went elsewhere, if nobody's changed its box since.
+fn landed(mut s: views.Model, x: client.Landed) {
+    if s.areas.meta.edit.value() != x.was { return }
+    let (l, run) = (s.look.clone(), s.areas.voice.run)
+    let _ = s.areas.meta.edit.say(l, x.text, run)
+    views.meta.looks_other(mut s)
+}
+
 /// What's drawn of it may be another.
 fn seen(mut s: views.Model) {
     let at = s.areas.voice.at

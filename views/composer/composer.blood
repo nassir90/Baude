@@ -400,6 +400,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Edit(ev) => {
             // (the press is the box's own: the pane round it never hears that the keys are here now)
             if ev.kind is .Down { .. } { if at.pane != 0 && at.pane < views.work.THREADS { s.activate(at, at.pane) } }
+            if ev.kind is .Focus { views.voice.comes(mut s, at, .Chat) }
             if views.chat.boxed_key(mut s, at, ev) { return }
             let r = s.seats[i].composer.spot
             if views.voice.typed(mut s, at, .Chat, ev, ui.Rect { x: r.x + r.w - BUTTON - INSET, y: r.y + r.h - BUTTON - INSET, w: BUTTON, h: BUTTON }, mut cmds) { return }

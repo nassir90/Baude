@@ -12,6 +12,10 @@
 @property(strong) NSDictionary *d;
 @property(strong) NSImage *face;
 @property(strong) NSString *over;
+/// What a press began on, where it began, and where the card's top left was: nil when none's held.
+@property(strong) NSString *held;
+@property NSPoint from, was;
+@property bool moves;
 @end
 
 @interface CardPanel : NSPanel
@@ -22,6 +26,10 @@
 @end
 
 static CardPanel *g_card;
+/// Its top left where it was last put by hand, while the app runs.
+static NSPoint g_put;
+static bool g_is_put;
+static void fitted(CardPanel *p, NSRect r);
 
 @implementation Card
 - (BOOL)isFlipped { return YES; }
@@ -153,13 +161,34 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
     self.needsDisplay = YES;
 }
 - (void)mouseExited:(NSEvent *)e { (void)e; self.over = @""; self.needsDisplay = YES; }
+// (where the pointer is on the screen as it happened: a window that moves has its own places move with it)
+static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGEventGetUnflippedLocation(e.CGEvent)) : NSEvent.mouseLocation; }
 - (void)mouseDown:(NSEvent *)e {
-    NSString *on = [self at:[self convertPoint:e.locationInWindow fromView:nil]];
-    // (its picture is what it's taken hold of by)
-    if ([on isEqual:@"face"]) return [self.window performWindowDragWithEvent:e];
-    if (!on.length || e.clickCount > 1) return;
-    NSEvent *up = [self.window nextEventMatchingMask:NSEventMaskLeftMouseUp];
-    if ([[self at:[self convertPoint:up.locationInWindow fromView:nil]] isEqual:on]) tell(0, @"speech", @{ @"what": @"card", @"press": on });
+    self.held = e.clickCount > 1 ? @"" : [self at:[self convertPoint:e.locationInWindow fromView:nil]];
+    self.from = on_screen(e);
+    self.was = NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame));
+    self.moves = false;
+}
+// It's taken hold of anywhere, and moved by us: the system's own drag loses the place each time the words change its height.
+- (void)mouseDragged:(NSEvent *)e {
+    if (!self.held) return;
+    NSPoint p = on_screen(e);
+    double dx = p.x - self.from.x, dy = p.y - self.from.y;
+    if (!self.moves && hypot(dx, dy) < 4) return;
+    self.moves = true;
+    [self.window setFrameTopLeftPoint:NSMakePoint(self.was.x + dx, self.was.y + dy)];
+}
+- (void)mouseUp:(NSEvent *)e {
+    NSString *on = self.held;
+    self.held = nil;
+    if (self.moves) {
+        self.moves = false;
+        fitted((CardPanel *)self.window, self.window.frame);
+        g_put = NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame));
+        g_is_put = true;
+        return;
+    }
+    if (on.length && ![on isEqual:@"face"] && [[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:on]) tell(0, @"speech", @{ @"what": @"card", @"press": on });
 }
 
 // ---- for a screen reader
@@ -179,7 +208,13 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
 @end
 
 static void fitted(CardPanel *p, NSRect r) {
-    NSRect room = (p.screen ?: NSScreen.mainScreen).visibleFrame;
+    NSScreen *on = p.screen ?: NSScreen.mainScreen;
+    double most = 0;
+    for (NSScreen *x in NSScreen.screens) {
+        NSRect both = NSIntersectionRect(x.frame, r);
+        if (both.size.width * both.size.height > most) { most = both.size.width * both.size.height; on = x; }
+    }
+    NSRect room = on.visibleFrame;
     r.origin.x = MAX(NSMinX(room), MIN(r.origin.x, NSMaxX(room) - r.size.width));
     r.origin.y = MAX(NSMinY(room), MIN(r.origin.y, NSMaxY(room) - r.size.height));
     [p setFrame:r display:YES];
@@ -214,9 +249,11 @@ static void show(NSDictionary *d) {
     r.origin.y = top - h;
     if (made) {
         NSRect w = window_of(app_front()).frame;
-        r.origin = NSMakePoint(NSMaxX(w) - WIDE - 28, NSMaxY(w) - 80 - h);
+        r.origin = g_is_put ? NSMakePoint(g_put.x, g_put.y - h) : NSMakePoint(NSMaxX(w) - WIDE - 28, NSMaxY(w) - 80 - h);
     }
-    if (made || !NSEqualRects(r, g_card.frame)) fitted(g_card, r);
+    // (one that's being moved is put back on the screen once it's let go of)
+    if (c.moves) { if (!NSEqualRects(r, g_card.frame)) [g_card setFrame:r display:YES]; }
+    else if (made || !NSEqualRects(r, g_card.frame)) fitted(g_card, r);
     c.needsDisplay = YES;
     [g_card invalidateShadow];
     if (made) [g_card orderFrontRegardless];

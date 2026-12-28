@@ -728,7 +728,7 @@ def updates(home):
         check("standalone updater leaves neighbouring bundles alone", said(record) == said(emission) == "old" and "/record-blood.zip" not in asked and "/emission-blood.zip" not in asked, (asked, x))
         begun = was_opened(home)
         whole = not subprocess.run(["/usr/bin/codesign", "--verify", "--strict", here], capture_output=True).returncode
-        check("in its place, whole, the old one kept, opened again", said(here) == "new" and whole and said(apps / "baude-blood/before/Made Up.app") == "old" and begun.strip().endswith("/place/Made Up.app"), (begun, os.listdir(apps / "baude-blood"), x))
+        check("in its place, whole, the old one kept, opened again", said(here) == "new" and whole and said(apps / "baude-blood/before.noindex/Made Up.app") == "old" and begun.strip().endswith("/place/Made Up.app"), (begun, os.listdir(apps / "baude-blood"), x))
         ok, x = go(["show Updated Baude to 1.2.0", *BUILD, "show Up to date", "rest 1800", "words"])
         check("says so as it starts, and is up to date", ok, x)
         check("standalone start leaves neighbours alone", said(emission) == "old" and said(record) == "old", asked)

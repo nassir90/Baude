@@ -127,11 +127,12 @@ def archive(path, target, host, a, out):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--linux", type=pathlib.Path)
+    p.add_argument("--no-linux", action="store_true", help="its builder is out of reach: the list keeps the Linux version it has")
     p.add_argument("name"); p.add_argument("--mac", type=pathlib.Path); p.add_argument("--apk", type=pathlib.Path); p.add_argument("--publish", action="store_true")
     p.add_argument("--repo", default="nassir90/Baude"); p.add_argument("--key", type=pathlib.Path, required=True)
     p.add_argument("--notes", type=pathlib.Path); p.add_argument("--commit", default=""); p.add_argument("--out", type=pathlib.Path)
     a = p.parse_args()
-    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac and a.linux and a.commit) or (a.publish and not a.apk): p.error("a version such as 1.0.0, and what to give out")
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", a.name) or not (a.mac and a.commit) or bool(a.linux) == a.no_linux or (a.publish and not a.apk): p.error("a version such as 1.0.0, and what to give out")
     seed, tag = a.key.read_bytes(), f"blood-v{a.name}"
     if len(seed) != 32: sys.exit(f"{a.key} isn't a key")
     public = base64.b64encode(signed(seed, b"")[0]).decode()
@@ -146,8 +147,9 @@ def main():
         run("ditto", "-c", "-k", "--keepParent", app, to)
         files.append((which, "aarch64-apple-darwin", code, to))
     files.extend(archive(a.mac / "host-blood.tar.gz", MAC, True, a, out))
-    files.extend(archive(a.linux / "host-blood.tar.gz", LINUX, True, a, out))
-    files.extend(archive(a.linux / "baude-blood-linux-x86_64.tar.gz", LINUX, False, a, out))
+    if a.linux:
+        files.extend(archive(a.linux / "host-blood.tar.gz", LINUX, True, a, out))
+        files.extend(archive(a.linux / "baude-blood-linux-x86_64.tar.gz", LINUX, False, a, out))
     if len({code for _, _, code, _ in files[4:]}) != 1: sys.exit("inconsistent suite build numbers")
     if a.apk:
         code = phone(a.apk, a.name)

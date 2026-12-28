@@ -1,5 +1,5 @@
 """Rows of the ledger that had only been read in the code, shown in the running app. A row a check, or a few that are one thing."""
-import contextlib, json, os, re, time
+import contextlib, json, os, re, subprocess, time
 from checks import *
 import signal      # (after the star, which has checks/signal.py by that name once it's loaded)
 from checks.left import head, in_list, menu
@@ -1603,7 +1603,7 @@ def machine_counted(p):
     with contextlib.closing(p.rig.host("workshop")) as h:
         if '"disk_read"' not in json.dumps(h.ask("telemetry_read", what=["metrics"], **{"from": time.time() - 900})): raise NotBuilt("disk reads from this host (a newer one, or ours: BAUDE_DAEMON)")
     for w in ("Disk", "Disk Reads · Writes", "Sample the Machine"):
-        expect(any(w in t for t in said), f"{w} isn't there: {text[-900:]}")
+        expect(any(w in t for t in said), f"{w} isn't there: {text[-9000:]}")
     expect(any(re.search(r"(GB|TB).*(of|/).*(GB|TB)", t) for t in said), "the disk's room isn't said")
 
 
@@ -1842,6 +1842,40 @@ def docs_list_plain(p):
     lamps, south = of("Lamps"), of("South")
     expect(not lamps[0].icon and lamps[0].text == "Lamps" and [t.text for t in south] == ["South"], "a picture before a page's name")
     expect(south[0].rect.x > lamps[0].rect.x + 6, "the page under Lamps isn't set in")
+
+
+@check(own=True, s=70)
+def opened_starts_host(p):
+    "Opened with no host on this computer, the app starts the one that's installed, and its chats come; one that's quit while the app is open stays away"
+    import pathlib, shlex, rig as rigs
+    env = p.rig.env("workshop")
+    p.quit()
+    p.rig.stop("workshop")
+    at = pathlib.Path(env["BAUDE_BINS"]) / "baude-headless"
+    at.parent.mkdir(parents=True, exist_ok=True)
+    kept = at.read_bytes() if at.exists() else None
+    # (the app's folders aren't the host's in a test: the command has the host's)
+    at.write_text("#!/bin/sh\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items() if k == "HOME" or k.startswith("XDG_")) + f"exec {shlex.quote(str(rigs.DAEMON))} \"$@\"\n")
+    at.chmod(0o755)
+    there = lambda: subprocess.run([at, "list"], env=env, capture_output=True).returncode == 0
+    expect(not there(), "a host is there before the app is opened")
+    # (as in use: straight to the host's own socket, and not by the rig's line to it, which is there with no host)
+    near, p.near = p.near, False
+    try:
+        p.start()
+        p.until(lambda f: there(), "a host, started by the app", 30)
+        p.row("Sweep the attic stairs", 30)
+        subprocess.run([at, "quit"], env=env, capture_output=True, timeout=20)
+        wait_for = time.time() + 14
+        while time.time() < wait_for and there(): time.sleep(0.3)
+        expect(not there(), "it didn't quit")
+        p.rest(13)
+        expect(not there(), "one that was quit was started again")
+    finally:
+        p.near = near
+        subprocess.run([at, "quit"], env=env, capture_output=True, timeout=20)
+        at.write_bytes(kept) if kept is not None else at.unlink()
+        p.rig.start("workshop"); p.rig.save(); p.rig.ready(("workshop",))
 
 
 @check("P345-1", "P349-1", "P886-1", "P384-1", web=True, own=True, s=100)

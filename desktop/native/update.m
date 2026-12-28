@@ -188,7 +188,7 @@ static bool refresh_suite_engine(void) {
 static void place(uint32_t window, NSString *key, NSDictionary *d) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSNumber *code = d[@"code"];
-    NSString *at = [folder() stringByAppendingPathComponent:code.stringValue], *app = app_in(at), *here = NSBundle.mainBundle.bundlePath, *before = [folder() stringByAppendingPathComponent:@"before"];
+    NSString *at = [folder() stringByAppendingPathComponent:code.stringValue], *app = app_in(at), *here = NSBundle.mainBundle.bundlePath, *before = [folder() stringByAppendingPathComponent:@"before.noindex"];
     bool other = false;
     if (![here hasSuffix:@".app"]) return refuse(window, key, @"it isn't in a bundle");
     if (!app || !is_ours(app, NSBundle.mainBundle.bundleIdentifier, code.unsignedLongLongValue, &other)) return refuse(window, key, @"the new version isn't whole");
@@ -201,6 +201,8 @@ static void place(uint32_t window, NSString *key, NSDictionary *d) {
         return refuse(window, key, why);
     }
     [fm removeItemAtPath:before error:nil];
+    // (as it was called when Spotlight still listed what's in it)
+    [fm removeItemAtPath:[folder() stringByAppendingPathComponent:@"before"] error:nil];
     rename(at.fileSystemRepresentation, before.fileSystemRepresentation);
     note([NSString stringWithFormat:@"! placed %@ in %@", code, here]);
     answer(window, key, @{ @"engine_failed": @(!refreshed) });

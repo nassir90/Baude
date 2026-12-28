@@ -7,7 +7,13 @@ set -eu
 cd "$(dirname "$0")/.."
 NAME="Baude Blood" ID=dev.baude.Blood
 APP="out/$NAME.app" NEW=out/new.app
-mkdir -p out
+# (out is a link to a folder Spotlight doesn't look in: the apps made here aren't ones to be listed beside those that are installed)
+mkdir -p .tmp/out.noindex
+if [ -d out ] && [ ! -L out ]; then
+    for f in out/* out/.[!.]*; do if [ -e "$f" ] && [ ! -e ".tmp/out.noindex/${f#out/}" ]; then mv "$f" .tmp/out.noindex/; fi; done
+    rmdir out
+fi
+[ -L out ] || ln -s .tmp/out.noindex out
 ./sandboxed-blood build desktop --release -o out/baude
 rm -rf "$NEW"
 R=$NEW/Contents/Resources

@@ -396,7 +396,7 @@ fn App.pump(mut a: App, host: str, chat: str) {
 
 /// What a chat under another is called till its host has made it.
 pub fn unmade(parent: str) -> str { "~${parent}" }
-fn is_unmade(chat: str) -> bool { chat.starts_with("~") }
+pub fn is_unmade(chat: str) -> bool { chat.starts_with("~") }
 
 /// It's been made, as `chat`: what was sent to it meanwhile goes.
 pub fn App.chat_made(mut a: App, host: str, from: str, chat: str) {

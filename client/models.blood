@@ -564,6 +564,10 @@ pub fn model_icon(value: str, label: str) -> str {
 
 pub enum Setting { Model(str), Mode(str), Effort(str), Fast(bool) }
 
+pub fn Setting.same_kind(a: Setting, b: Setting) -> bool {
+    match a { .Model(_) => b is .Model(_), .Mode(_) => b is .Mode(_), .Effort(_) => b is .Effort(_), .Fast(_) => b is .Fast(_) }
+}
+
 pub fn ChatOptions.of(chat: wire.Session) -> ChatOptions {
     ChatOptions { model: chat.model.clone(), effort: chat.effort.clone(), mode: chat.mode.clone(), fast: chat.fast }
 }

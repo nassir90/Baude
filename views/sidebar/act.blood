@@ -172,6 +172,7 @@ fn under(mut s: views.Model, at: views.At, f: client.RowFacts, was: Option<wire.
     s.seats[i].sidebar.reveal = true
     changed(mut s, i)
     let _ = s.app.ask(f.host, .Sidebar, at.tag("start ${f.chat}"), start.write())
+    views.frame.begins(mut s, f.host, unmade(f.chat), start)
     // Its page and its box are there at once, and what's typed meanwhile is its.
     s.show(at, views.Page.chat(f.host, unmade(f.chat)))
 }
@@ -183,6 +184,8 @@ fn unmade(parent: str) -> str { client.unmade(parent) }
 fn begun(mut s: views.Model, at: views.At, host: str, parent: str, chat: str) {
     let i = s.seat(at)
     s.areas.sidebar.kids.insert(client.chat_key(host, parent), chat.clone())
+    // (before what was sent to it: it's answered by the model picked)
+    views.frame.began(mut s, host, unmade(parent), chat)
     s.app.chat_made(host, unmade(parent), chat)
     let mine = if s.seats[i].sidebar.set.pending is .Some(w) { w.host == host && w.parent == parent && w.chat == "" } else { false }
     if !mine { return }
@@ -218,6 +221,7 @@ fn child_to(mut s: views.Model, at: views.At, to: str) -> bool {
     s.seats[i].sidebar.set.pending = .Some(client.Writing { host: to.clone(), parent: bot.id.clone() })
     changed(mut s, i)
     let _ = s.app.ask(to, .Sidebar, at.tag("start ${bot.id}"), start.write())
+    views.frame.begins(mut s, to, unmade(bot.id), start)
     views.composer.carry(mut s, host, chat, unmade(bot.id), to)
     s.show(at, views.Page.chat(to, unmade(bot.id)))
     true
@@ -325,6 +329,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         s.seats[i].sidebar.set.pending = .None
         changed(mut s, i)
         s.app.chat_unmade(r.host, unmade(chat), r.error)
+        views.frame.never(mut s, r.host, unmade(chat))
         if s.here(at).id == unmade(chat) { open(mut s, at, r.host, chat) }
     }
     if r.op == "err" || r.op == "lost" {

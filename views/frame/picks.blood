@@ -5,6 +5,9 @@ namespace views.frame
 /// A model of another program picked while the chat was answering: it goes once the turn's over.
 struct Move { host: str, chat: str, was: str, to: str }
 
+/// A chat begun under another, till its host lists it: what it runs with, and what's been picked for it since.
+struct Early { host: str, chat: str, on: client.ChatOptions, picks: Vec<client.Setting> = [], account: Option<str> = .None }
+
 /// A mode asked of a chat's agent, till it answers.
 struct ModeAsked { host: str, chat: str, mode: str, id: str, since: u64 }
 /// One it didn't take, and why.
@@ -61,6 +64,61 @@ fn chat_of(s: views.Model, at: views.At) -> Option<(u64, u64)> {
 /// Which seat keeps what's picked for a new chat there: its pane's.
 fn draft_seat(s: views.Model, at: views.At) -> u64 { s.seat(views.At { window: at.window, pane: if at.pane == 0 { s.windows[s.window(at)].chat } else { at.pane } }) }
 
+fn early_of(s: views.Model, at: views.At) -> Option<u64> {
+    let page = s.here(at)
+    if page.id == "" { return .None }
+    s.areas.frame.early.find_index(|e| e.host == page.host && e.chat == page.id)
+}
+
+/// What's picked for the one there that its host has no row for: its own if it's begun under another, else the new chat's.
+fn picked(s: views.Model, at: views.At) -> client.ChatOptions {
+    if early_of(s, at) is .Some(k) { return s.areas.frame.early[k].on.clone() }
+    s.seats[draft_seat(s, at)].frame.draft.clone()
+}
+
+/// A chat's asked for under another, set like this; `chat` is what it's called till it's made.
+pub fn begins(mut s: views.Model, host: str, chat: str, start: wire.Start) {
+    never(mut s, host, chat)
+    let mode = start.mode.clone() ?? ""
+    s.areas.frame.early.push(Early { host: host.clone(), chat: chat.clone(), on: client.ChatOptions {
+        model: start.model.clone() ?? "", effort: start.effort.clone() ?? "", mode: if mode == "" { "default" } else { mode }, account: .Some(start.account.clone() ?? "")
+    } })
+}
+
+/// It couldn't be made.
+pub fn never(mut s: views.Model, host: str, chat: str) { s.areas.frame.early.retain(|e| !(e.host == host && e.chat == chat)) }
+
+/// It's made, as `chat`: what was picked for it meanwhile goes to it.
+pub fn began(mut s: views.Model, host: str, was: str, chat: str) {
+    let .Some(k) = s.areas.frame.early.find_index(|e| e.host == host && e.chat == was) else { return }
+    s.areas.frame.early[k].chat = chat.clone()
+    let account = s.areas.frame.early[k].account.clone()
+    let picks: Vec<client.Setting> = []
+    for p in s.areas.frame.early[k].picks { picks.push(p.clone()) }
+    if account is .Some(id) { send_account(mut s, host, chat, id) }
+    for p in picks { send_setting(mut s, host, chat, p) }
+    early_listed(mut s, host)
+}
+
+/// Those a host lists by now have their own row, with what was picked: the host's list may have been written before it heard.
+fn early_listed(mut s: views.Model, host: str) {
+    let .Some(i) = s.app.host_at(host) else { return }
+    let still: Vec<Early> = []
+    for e in move std.mem.replace(mut s.areas.frame.early, []) {
+        let row: Option<u64> = if e.host == host { s.app.hosts[i].sessions.find_index(|c| c.id == e.chat) } else { .None }
+        let .Some(j) = row else { still.push(move e); continue }
+        if e.picks.len() == 0 { continue }
+        let on = client.ChatOptions.of(s.app.hosts[i].sessions[j])
+        for p in e.picks { on.apply(p) }
+        s.app.hosts[i].local_row(j)
+        s.app.hosts[i].sessions[j].model = on.model.clone()
+        s.app.hosts[i].sessions[j].effort = on.effort.clone()
+        s.app.hosts[i].sessions[j].mode = on.mode.clone()
+        s.app.hosts[i].sessions[j].fast = on.fast
+    }
+    s.areas.frame.early = move still
+}
+
 /// The new session there is to be as that chat was.
 pub fn draft_as(mut s: views.Model, at: views.At, was: wire.Session) {
     let n = draft_seat(s, at)
@@ -84,7 +142,7 @@ pub fn draft_there(mut s: views.Model, at: views.At, host: str) {
 
 /// What the chat there runs with, or a new one will.
 pub fn runs(s: views.Model, at: views.At) -> client.ChatOptions {
-    let picked = s.seats[draft_seat(s, at)].frame.draft.clone()
+    let picked = picked(s, at)
     let usual = if host_of(s, at) is .Some(i) { models_of(s, s.app.hosts[i].key).usual.clone() } else { "" }
     if chat_of(s, at) is .Some((i, j)) {
         let out = client.ChatOptions.of(s.app.hosts[i].sessions[j])
@@ -184,7 +242,7 @@ fn accounts(s: views.Model, at: views.At) -> Option<client.AccountPicker> {
     let all = s.areas.frame.accounts.get_view_str(s.app.hosts[i].key)?
     let program = client.program_of(runs(s, at).model)
     if chat_of(s, at) is .Some((h, j)) { return client.account_picker(program, .Some(s.app.hosts[h].sessions[j].clone()), "", all) }
-    client.account_picker(program, .None, client.new_account(program, s.seats[draft_seat(s, at)].frame.draft.account, all), all)
+    client.account_picker(program, .None, client.new_account(program, picked(s, at).account, all), all)
 }
 
 // ---- picking
@@ -193,6 +251,16 @@ fn accounts(s: views.Model, at: views.At) -> Option<client.AccountPicker> {
 fn set(mut s: views.Model, at: views.At, move pick: client.Setting) {
     let page = s.here(at)
     let .Some((i, j)) = chat_of(s, at) else {
+        if early_of(s, at) is .Some(k) {
+            s.areas.frame.early[k].on.apply(pick)
+            // (another model takes its own effort and mode)
+            let kept: Vec<client.Setting> = []
+            if !(pick is .Model(_)) { for p in s.areas.frame.early[k].picks { if !p.same_kind(pick) { kept.push(p.clone()) } } }
+            kept.push(pick.clone())
+            s.areas.frame.early[k].picks = move kept
+            if !client.is_unmade(page.id) { send_setting(mut s, page.host, page.id, pick) }
+            return
+        }
         let n = draft_seat(s, at)
         s.seats[n].frame.draft.apply(pick)
         return
@@ -287,6 +355,7 @@ fn mode_answered(mut s: views.Model, h: client.Heard) {
 
 /// Its list came: a mode it's in now is no longer waited for or refused, and moves whose turn is over go.
 fn listed(mut s: views.Model, host: str) {
+    early_listed(mut s, host)
     let .Some(i) = s.app.host_at(host) else { return }
     let still: Vec<ModeAsked> = []
     for a in move std.mem.replace(mut s.areas.frame.modes, []) {
@@ -340,7 +409,7 @@ fn pick_model(mut s: views.Model, at: views.At, key: str) {
         let all = models_of(s, host)
         if all.by_key(key) is .Some(m) { (all.list[m].value.clone(), all.list[m].build.clone()) } else { (key.clone(), client.Build {}) }
     }
-    if chat_of(s, at) is .None {
+    if chat_of(s, at) is .None && early_of(s, at) is .None {
         // A new chat goes where its model is.
         let rows = client.host_rows(s.app.hosts[i].info)
         if !rows.any(|r| std.text.eq_ignore_ascii_case(r.value, value) && r.build.fits(build)) {
@@ -362,10 +431,18 @@ pub fn picked_account(s: views.Model, at: views.At) -> Option<str> {
 /// A subscription picked: the chat's, and what the next new one on its host takes.
 fn pick_account(mut s: views.Model, at: views.At, id: str) {
     let page = s.here(at)
-    if chat_of(s, at) is .None { let n = draft_seat(s, at); s.seats[n].frame.draft.account = .Some(id.clone()); return }
+    if early_of(s, at) is .Some(k) {
+        s.areas.frame.early[k].on.account = .Some(id.clone())
+        s.areas.frame.early[k].account = .Some(id.clone())
+        if client.is_unmade(page.id) { return }
+    } else if chat_of(s, at) is .None { let n = draft_seat(s, at); s.seats[n].frame.draft.account = .Some(id.clone()); return }
+    send_account(mut s, page.host, page.id, id)
+}
+
+fn send_account(mut s: views.Model, host: str, chat: str, id: str) {
     let name = words.subscriptions.cli_default()
-    if s.areas.frame.accounts.get_view_str(page.host) is .Some(a) { for x in a.accounts { if x.id == id { name = x.name.clone() } } }
-    let _ = s.app.ask(page.host, .Frame, "account ${page.id} ${name}", client.use_account(page.id, id).write())
+    if s.areas.frame.accounts.get_view_str(host) is .Some(a) { for x in a.accounts { if x.id == id { name = x.name.clone() } } }
+    let _ = s.app.ask(host, .Frame, "account ${chat} ${name}", client.use_account(chat, id).write())
 }
 
 /// The models each host's chats can be given, made again when what a host offers has changed.

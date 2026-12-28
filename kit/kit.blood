@@ -138,6 +138,12 @@ pub fn State.rolled(mut k: State, window: u64, r: ui.Rect) -> Option<(f32, f32, 
 /// The menu that's open, "" for none.
 pub fn State.open_now(k: State) -> str { if k.open.len() == 0 { "" } else { k.open[0].what.clone() } }
 
+/// A finger's menu that's open, or closing, has them from this box, which is to have them back: its keyboard stays.
+pub fn State.lends(k: State, box: ui.Id) -> bool {
+    if k.open.len() > 0 { k.open[0].placed && k.open[0].by is .Pointer && k.open[0].search.len() == 0 && k.back == box }
+    else { box != ui.NO_KEY && k.owes.values().any(|x| x == box) }
+}
+
 /// The app gives something the keys itself: what a menu took them from isn't given them back.
 pub fn State.keep_keys(mut k: State) { k.going.clear(); k.owes.clear() }
 

@@ -279,6 +279,9 @@ const STILL: f32 = 4.0
 const NEAR: f32 = 12.0
 const ROW_MOST: f32 = 96.0
 const EDGE: f32 = 8.0
+/// How far a held finger's menu is from the point it's held at: clear of the line of text there, and of the finger's end.
+const OVER_FINGER: f32 = 16.0
+const UNDER_FINGER: f32 = 28.0
 
 /// Whether the menu `what` is open.
 pub fn State.shows(k: State, what: str) -> bool { k.open.len() > 0 && k.open[0].what == what }
@@ -941,7 +944,7 @@ priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], 
     if from is .None && !(open.by is .Pointer) { h = std.num.max<f32>(std.num.min<f32>(h, if up { above } else { below }), std.num.min<f32>(h, 48.0)) }
     let hung = if up { open.at.y - gap - h } else { under + gap }
     let (x, y): (f32, f32) = match from {
-        .None => if open.by is .Pointer { (open.x, open.y) } else {
+        .None => if open.by is .Pointer { if l.touch { by_finger(open.x, open.y, h, room, edges) } else { (open.x, open.y) } } else {
             match m.hang {
                 .Middle => (open.at.x + (open.at.w - w) / 2.0, hung)
                 .Left => (open.at.x, hung)
@@ -966,6 +969,13 @@ priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], 
 
 fn menu_room(room: ui.Size, edges: ui.Insets) -> ui.Size {
     ui.Size { w: std.num.max<f32>(room.w - edges.left - edges.right, EDGE * 2.0 + 1.0), h: std.num.max<f32>(room.h - edges.top - edges.bottom, EDGE * 2.0 + 1.0) }
+}
+
+/// A finger's menu is over the finger, which would hide it: its foot's left at it. Where there's no room over it, it's under it.
+fn by_finger(x: f32, y: f32, h: f32, room: ui.Size, edges: ui.Insets) -> (f32, f32) {
+    let (over, under) = (y - OVER_FINGER - h, y + UNDER_FINGER)
+    let fits = over >= edges.top + EDGE || under + h > edges.top + room.h - EDGE && y - edges.top > room.h / 2.0
+    (x, if fits { over } else { under })
 }
 
 /// Within the free part of the window, whose origin is the top left inset.

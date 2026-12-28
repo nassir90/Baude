@@ -105,6 +105,8 @@ pub struct State {
     pub accounts: Map<str, wire.AccountsReply> = Map.new<str, wire.AccountsReply>()
     /// Models that go once their chat's turn is over, modes asked, and those refused.
     moves: Vec<Move> = []
+    /// Chats begun under another that their hosts haven't listed yet.
+    early: Vec<Early> = []
     modes: Vec<ModeAsked> = []
     refused: Vec<ModeRefused> = []
     serial: u64 = 0

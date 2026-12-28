@@ -33,7 +33,7 @@ fn whose(s: views.Model, at: views.At) -> Option<Whose> {
     let i = host_of(s, at)?
     let program = client.program_of(runs(s, at).model)
     if program == "" { program = "claude" }
-    let id = if s.areas.frame.accounts.get_view_str(s.app.hosts[i].key) is .Some(all) { client.new_account(program, s.seats[draft_seat(s, at)].frame.draft.account, all) } else { "" }
+    let id = if s.areas.frame.accounts.get_view_str(s.app.hosts[i].key) is .Some(all) { client.new_account(program, picked(s, at).account, all) } else { "" }
     if chat_of(s, at) is .Some((h, j)) { id = if s.app.hosts[h].sessions[j].account is .Some(a) { a.id.clone() } else { "" } }
     .Some(Whose { host: s.app.hosts[i].key.clone(), program, id })
 }

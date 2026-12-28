@@ -21,3 +21,18 @@ test "the phone's compact and searched menus use the body and leave room for enl
     assert Sort.Pick.search(l).0 >= lead(l, PHONE_BODY) + 12.0
     assert Sort.Tight.row(l) >= lead(l, PHONE_BODY) + 12.0
 }
+
+test "a finger's menu is over the finger, its foot's left at it, and under it only where there's no room over it" {
+    let edges = ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 300.0 }
+    let room = menu_room(ui.Size { w: 411.0, h: 914.0 }, edges)
+    // (in the message box, over the keyboard)
+    assert by_finger(120.0, 560.0, 180.0, room, edges) == (120.0, 560.0 - OVER_FINGER - 180.0)
+    // (near the top)
+    assert by_finger(120.0, 90.0, 180.0, room, edges) == (120.0, 90.0 + UNDER_FINGER)
+    // (one with room on neither side is where there's more)
+    assert by_finger(120.0, 400.0, 500.0, room, edges).1 < 400.0
+    // (at the right edge it moves aside, not down)
+    let (x, y) = by_finger(400.0, 560.0, 180.0, room, edges)
+    let (kx, ky) = keep(x, y, 200.0, 180.0, room, edges)
+    assert kx == 203.0 && ky == y
+}

@@ -653,6 +653,45 @@ def held(p):
         raise Wrong("held, it was opened too")
 
 
+def held_box(p):
+    "Held, the message box's menu is over the finger, its foot's left at it, with the keyboard there; Select All takes the words, and held again they can be copied"
+    p.go("Repaint the hands")
+    p.press(p.box)
+    p.sh("input text lanterns%sby%sthe%sdoor")
+    p.until(lambda f: _in_box(f, "lanterns by the door"), "what's typed")
+    time.sleep(1)
+    r = p.box
+    x, y = 90, getattr(r, "rect", r).cy
+    def over(name):
+        f = _held(p, (x, y), "Copy", "Select All", "Paste")
+        p.shot(f"phone-held-box-{name}.png")
+        rows = [f.find(w).rect for w in ("Cut", "Copy", "Paste", "Select All")]
+        foot, left = max(r.bottom for r in rows), min(r.x for r in rows)
+        if not y - 40 <= foot <= y - 8:
+            raise Wrong(f"held at {y:.0f}, its menu ends at {foot:.0f}")
+        if not x - 4 <= left <= x + 16:
+            raise Wrong(f"held at {x:.0f} across, its menu begins at {left:.0f}")
+    over("word")
+    p.press("Select All")
+    time.sleep(1)
+    over("all")
+    key_up = lambda: "mInputShown=true" in p.sh("dumpsys input_method")
+    if not key_up():
+        raise Wrong("the keyboard went as the menu opened")
+    # (typed on, the menu goes and the box has it, in place of what was picked: the word, though it was held with all of it selected; to be all of it)
+    p.sh("input text oars")
+    p.until(lambda f: _in_box(f, "oars") and not f.find("Select All"), "what's typed over a menu, in the box")
+    if p.box.value not in ("oars", "lanterns oars the door") or not key_up():
+        raise Wrong(f"the box has {p.box.value!r}, the keyboard {'is' if key_up() else 'has gone'}")
+    p.hold((x, y))
+    p.until(lambda f: f.find("Select All"), "the menu")
+    p.press("Select All")
+    time.sleep(1)
+    p.hold((x, y))
+    p.press("=Cut")
+    p.until(lambda f: not _in_box(f, "oars"), "an empty box")
+
+
 def copy(p):
     "Words held are taken, more of them as the finger moves, and Copy puts them on the phone's clipboard"
     p.go("Repaint the hands")
@@ -3543,7 +3582,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

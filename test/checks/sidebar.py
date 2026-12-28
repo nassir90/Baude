@@ -60,6 +60,38 @@ def child_appears(p):
     expect(a and b and 0 < b.rect.y - a.rect.y < 45 and b.rect.x > a.rect.x + 6, f"it's at {b and b.rect}, its parent at {a and a.rect}")
 
 
+@check("D-32", own=True, s=90)
+def child_changes_model(p):
+    "A new session under a chat or a Bot is given another maker's model and back before anything's said, at once as it opens too, and runs on it"
+    head = Rect(p.edge, 0, 2000, 44)
+
+    def pick(name):
+        l = p.until(lambda f: next((l for l in f.lines if re.match(r"Opus|Sonnet|Haiku|Fable|GPT|Codex|Default", l.text) and l.rect.y < 44 and l.rect.x > p.edge), None), "a model in the header", 5)
+        p.press((l.rect.x + 8, l.rect.cy))
+        p.see("Search models", 3)
+        p.type(name)
+        p.rest(0.4)
+        p.key("enter")
+        p.until(lambda f: not f.find("Search models"), "the list shut", 3)
+
+    for title, slow in ((p.spare(), False), ("Juniper", False), (p.spare(), True)):
+        if slow:
+            p.rig.link("near", "slow", "2000000")
+        p.right(p.row(title))
+        p.press(p.see("New session", 1.5, kind="text", last=True))
+        if not slow:
+            p.rest(1.5)
+        for name in ("GPT 5.4", "Opus 5.6", "GPT 5.4"):
+            pick(name)
+            try:
+                p.until(lambda f: any(l.text.startswith(name) and l.rect.y < 44 for l in f.lines), name, 5)
+                p.rest(1.5)
+                expect(any(l.text.startswith(name) and l.rect.y < 44 for l in p.now.lines), "it went back")
+            except Exception as e:
+                p.shot(f"child-model-{p.name}.png")
+                raise Wrong(f"under {title}{', over a slow line' if slow else ''}: {name} was picked and the header has {[l.text for l in p.now.lines if l.rect.y < 44 and l.rect.x > p.edge]}: {e}")
+
+
 @check("D-33", web=True)
 def round_pictures(p):
     "Every round picture has the gradient and the inner shadow, in the list, at the head of a chat and for sub-Bots"

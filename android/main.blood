@@ -13,6 +13,8 @@ struct App {
     /// Letters that came with no box to have them, and when: the box's that takes the keys next.
     early: str = ""
     early_at: u64 = 0
+    /// What the box had, and its selection, before letters it hasn't been given yet.
+    unheard: Option<(str, u64, u64)> = .None
     /// A finger or a button is down: the keyboard waits till it's lifted, or the page moves under it.
     down: bool = false
     /// The window was to be made again, and the frame only scrolled: it showed what was made before, moved, and the making
@@ -214,12 +216,18 @@ priv fn faces(mut s: App, host: u64) needs { ui.WindowHost } {
 priv fn follow_box(mut s: App) {
     if s.down { return }
     let .Some(t) = kit.typing(s.surface.inner.window) else {
-        if s.typing is .Some(_) { leave_box(mut s); s.typing = .None; s.field = ui.Id.none() }
+        // (a menu held open over what's typed: its keyboard stays, or all of it would move from under the menu; and as that closes, till the box is
+        // drawn with the keys)
+        if s.typing is .Some(t) { if s.model.kit.lends(t.id) || s.surface.inner.window.focused() == t.id { return }; leave_box(mut s); s.typing = .None; s.field = ui.Id.none() }
         return
+    }
+    let same = s.field == t.id && s.typing is .Some(_)
+    if s.unheard is .Some(_) {
+        if same { type_owed(mut s, move t); return }
+        s.unheard = .None
     }
     let held = t.held()
     let (from, to) = t.pick()
-    let same = s.field == t.id && s.typing is .Some(_)
     if !same {
         leave_box(mut s)
         s.editor = ui.android.Editor { revision: s.editor.revision + 1, keyboard: if t.masked { .Password } else if t.lines { .Message } else { .Text }, action: if t.lines { .Newline } else { .Done } }
@@ -268,10 +276,21 @@ priv fn type_late(mut s: App, data: [u8]) -> bool {
 /// What the keyboard did to the text it holds, done to the box.
 priv fn type_in(mut s: App, ev: ui.engine.HostEvent, data: [u8]) {
     let .Some(t) = s.typing.clone() else { return }
+    // (typed on with a menu open over it: the menu goes, and the box has it)
+    if s.model.kit.open_now() != "" && ev.kind == ui.android.EV_EDIT { s.surface.inner.window.input_with(mut s.model, ui.Input.Key { key: .Escape }, views.draw, views.on) }
     let was = s.editor.value.clone()
     let pick = s.editor.selection
     if !s.editor.receive(s.field, ev, data) || ev.kind != ui.android.EV_EDIT { return }
-    let typed = t.typed(was, std.num.min(pick.anchor, pick.caret), std.num.max(pick.anchor, pick.caret), s.editor.value, s.editor.selection.anchor, s.editor.selection.caret)
+    if s.unheard is .None { s.unheard = .Some((move was, std.num.min(pick.anchor, pick.caret), std.num.max(pick.anchor, pick.caret))) }
+    // (the menu's just gone, and the box has its keys back with the next frame: `follow_box`)
+    if s.model.kit.lends(t.id) && s.surface.inner.window.focused() != t.id { s.surface.inner.window.invalidate(); return }
+    type_owed(mut s, t)
+}
+
+/// What the keyboard did since the box last heard, done to it.
+priv fn type_owed(mut s: App, move t: kit.Typing) {
+    let .Some((was, from, to)) = std.mem.replace(mut s.unheard, .None) else { return }
+    let typed = t.typed(was, from, to, s.editor.value, s.editor.selection.anchor, s.editor.selection.caret)
     if t.masked && !t.raw { t.base = t.base + s.editor.value.len - was.len; s.typing = .Some(t) }
     match move typed {
         .ReplaceKeys { back, text } => {

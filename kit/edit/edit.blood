@@ -154,6 +154,8 @@ pub struct Edit {
     /// What ⌃K took, for ⌃Y.
     killed: str = ""
     grab: Option<Grab> = .None
+    /// What was selected as a finger came down, at `rev` and when: held on it, it's selected still.
+    held: Option<(Span, u64, u64)> = .None
     /// The keys came with no press, and the caret may be past the box's end: the next tick shows it.
     unseen: bool = false
     clock: Clock = Clock {}

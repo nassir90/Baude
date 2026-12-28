@@ -1,6 +1,8 @@
 {
   "description": "Auto restart on update and the version Baude and Record run: Settings' rows for them, and the toast after an update; the phone's own update words (its Settings row for metered networks, what it says when an update can't go ahead).",
   "messages": {
+    "suite_restarts": "These apps will restart when ready — {$apps}",
+    "suite_running": "Running {$version} until no chat is at work",
     "suite_linux": "Not available on Linux",
     "suite_move": "Move",
     "suite_handoff": "Move to the packaged host when no chat is at work.",

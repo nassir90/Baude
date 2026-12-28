@@ -87,6 +87,19 @@ pub fn ShellSaid.read(text: str) -> ShellSaid { try { std.json.decode<ShellSaid>
 /// News of a file: still coming (`part` of it), or `done`, with why if it didn't come.
 @derive(std.Json)
 pub struct ShellDownload { pub n: u64 = 0, pub name: str = "", pub path: str = "", pub part: f64 = 0.0, pub done: bool = false, pub error: str = "" }
+/// A program for the shell to run, and how it ended; one that never said how didn't do it.
+@derive(std.Json)
+pub struct ShellRun { pub argv: Vec<str>, pub cwd: str = "/", pub stdin: str = "" }
+
+@derive(std.Json)
+pub struct ShellRan { pub code: i64 = -1, pub out: str = "", pub err: str = "" }
+
+/// Where the shell is to put the version that's ready.
+@derive(std.Json)
+struct ShellPlace { @std.Json(rename: "do") pub does: str = "place", pub code: u64, pub to: str }
+
+pub fn ShellRan.read(text: str) -> ShellRan { try { std.json.decode<ShellRan>(text)? } catch { _ => ShellRan {} } }
+
 pub fn ShellDownload.read(text: str) -> ShellDownload { try { std.json.decode<ShellDownload>(text)? } catch { _ => ShellDownload {} } }
 
 @derive(std.Json)

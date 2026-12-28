@@ -5,7 +5,6 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #include <sys/stat.h>
-#include <libproc.h>
 #include <sys/stdio.h>
 
 static NSString *name_here(void) { return native_is_record() ? @"record-blood" : native_is_emission() ? @"emission-blood" : native_is_multiplex() ? @"multiplex-blood" : @"baude-blood"; }
@@ -39,6 +38,10 @@ static NSDictionary *mine(void) {
     NSMutableDictionary *out = [@{ @"code": @(code_of(info)), @"release": release.length ? @YES : @NO, @"given": release.length ? @YES : @NO, @"name": release, @"commit": said_in(info, @"BaudeCommit"), @"made": @(said_in(info, @"BaudeMade").longLongValue), @"folder": said_in(info, @"BaudeCheckout"),
                                    @"bundled": [b.bundlePath hasSuffix:@".app"] ? @YES : @NO, @"app": name_here(), @"target": target,
                                    @"idle": @(NSProcessInfo.processInfo.environment[@"BAUDE_IDLE_S"].longLongValue * 1000) } mutableCopy];
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *engine = [env[@"HOME"] stringByAppendingPathComponent:@".local/share/baude-blood/suite-engine"];
+    if (release.length && (![env[@"BAUDE_SUITE_TEST"] isEqual:@"1"] ? !g_quiet && !g_headless : YES) &&
+        engine.isAbsolutePath && [NSFileManager.defaultManager isExecutableFileAtPath:engine]) out[@"suite"] = @YES;
     // (what the start before this one went for, said once, within a day)
     NSData *raw = [NSData dataWithContentsOfFile:pending];
     NSDictionary *went = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
@@ -203,81 +206,6 @@ static void place(uint32_t window, NSString *key, NSDictionary *d) {
     answer(window, key, @{ @"engine_failed": @(!refreshed) });
 }
 
-// Only the three names desktop/bundle.sh installs alongside Baude. Never follow a
-// link to a different installation, or replace a newer copy put there by hand.
-static NSDictionary *companions(void) {
-    return @{ @"record-blood": @"Record", @"emission-blood": @"Emission", @"multiplex-blood": @"Multiplex" };
-}
-
-static NSString *identifier_for(NSString *name) { return [NSString stringWithFormat:@"dev.baude.%@.Blood", name]; }
-
-static NSString *older(NSString *name, unsigned long long code) {
-    if (!name || ![name_here() isEqual:@"baude-blood"]) return nil;
-    NSString *parent = NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent;
-    NSString *path = [parent stringByAppendingPathComponent:[name stringByAppendingString:@" Blood.app"]];
-    struct stat s;
-    if (lstat(path.fileSystemRepresentation, &s) || !S_ISDIR(s.st_mode)) return nil;
-    NSDictionary *info = info_of(path);
-    if (![said_in(info, @"CFBundleIdentifier") isEqual:identifier_for(name)]) return nil;
-    return code_of(info) && code_of(info) < code ? path : nil;
-}
-
-static bool in_use(NSString *path) {
-    NSString *exe = [path stringByAppendingPathComponent:[@"Contents/MacOS" stringByAppendingPathComponent:said_in(info_of(path), @"CFBundleExecutable")]];
-    pid_t pid;
-    return proc_listpidspath(PROC_ALL_PIDS, 0, exe.fileSystemRepresentation, PROC_LISTPIDSPATH_EXCLUDE_EVTONLY, &pid, sizeof(pid)) != 0;
-}
-
-// Keep the signed package while the old program has live work. On the next
-// tick (or after Baude restarts), check it against the feed again before use.
-static NSString *install_companion(uint32_t window, NSString *key, NSDictionary *d, NSString *dir, NSString *zip) {
-    NSString *name = companions()[d[@"app"]];
-    NSNumber *code = d[@"code"];
-    NSString *here = older(name, code.unsignedLongLongValue);
-    NSFileManager *fm = NSFileManager.defaultManager;
-    unsigned long long size = 0;
-    if (!here) { answer(window, key, @{}); return nil; }
-    if (in_use(here)) { answer(window, key, @{@"running": @YES}); return nil; }
-    NSString *at = [dir stringByAppendingPathComponent:@"unpacking"], *to = [dir stringByAppendingPathComponent:@"ready"];
-    NSString *why = [sha256_of(zip, &size) isEqual:d[@"sha256"]] && size == [d[@"size"] unsignedLongLongValue]
-        ? extract(zip, at, to, identifier_for(name), code) : @"unreadable";
-    [fm removeItemAtPath:at error:nil];
-    if (!why && older(name, code.unsignedLongLongValue)) {
-        if (in_use(here)) { answer(window, key, @{@"running": @YES}); return nil; }
-        NSString *app = app_in(to);
-        if (!app || renamex_np(app.fileSystemRepresentation, here.fileSystemRepresentation, RENAME_SWAP)) why = @"unwritable";
-        else {
-            NSString *before = [dir stringByAppendingPathComponent:@"before"];
-            [fm removeItemAtPath:before error:nil];
-            rename(to.fileSystemRepresentation, before.fileSystemRepresentation);
-        }
-    }
-    [fm removeItemAtPath:zip error:nil];
-    if (!why) answer(window, key, @{});
-    return why;
-}
-
-static void companion(uint32_t window, NSString *key, NSDictionary *d) {
-    NSString *name = companions()[d[@"app"]];
-    if (!older(name, [d[@"code"] unsignedLongLongValue])) return answer(window, key, @{});
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *dir = [folder() stringByAppendingPathComponent:name], *zip = [dir stringByAppendingPathComponent:@"pending.zip"];
-    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return refuse(window, key, @"unwritable");
-    if ([fm fileExistsAtPath:zip] && [[fm attributesOfItemAtPath:zip error:nil] fileSize] == [d[@"size"] unsignedLongLongValue]) {
-        NSString *why = install_companion(window, key, d, dir, zip);
-        if (why) refuse(window, key, why);
-        return;
-    }
-    NSNumber *room = [fm attributesOfFileSystemForPath:dir error:nil][NSFileSystemFreeSize];
-    if (g_quiet && NSProcessInfo.processInfo.environment[@"BAUDE_TEST_FULL"]) room = @0;
-    if (room && room.unsignedLongLongValue < [d[@"size"] unsignedLongLongValue]) return refuse(window, key, @"unwritable");
-    fetch(window, key, d[@"url"], [d[@"size"] longLongValue], 120, ^NSString *(NSURL *file) {
-        [fm removeItemAtPath:zip error:nil];
-        if (![fm moveItemAtURL:file toURL:[NSURL fileURLWithPath:zip] error:nil]) return @"unwritable";
-        return install_companion(window, key, d, dir, zip);
-    });
-}
-
 // Settings' Show in Applications: a small app for each of this suite's, in the person's Applications folder, that opens the one it's named after wherever that is.
 // (Nothing of theirs there is touched: one that isn't marked as such a launcher is neither written over nor removed.)
 static NSString *launchers(void) {
@@ -416,15 +344,9 @@ void update(uint32_t window, NSString *key, NSDictionary *d) {
             return fetch(window, key, d[@"url"], 4 << 20, 60, ^NSString *(NSURL *file) {
                 NSString *text = [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil];
                 if (!text) return @"it isn't text";
-                NSMutableDictionary *reply = [@{ @"text": text } mutableCopy];
-                for (NSString *app in companions()) {
-                    NSString *path = older(companions()[app], ULLONG_MAX);
-                    if (path) reply[app] = @(code_of(info_of(path)));
-                }
-                answer(window, key, reply);
+                answer(window, key, @{ @"text": text });
                 return nil;
             });
-        if ([what isEqualToString:@"companion"]) return companion(window, key, d);
         if ([what isEqualToString:@"get"]) {
             NSString *to = zip_of(d[@"code"]);
             return fetch(window, key, d[@"url"], [d[@"size"] longLongValue], 1800, ^NSString *(NSURL *file) {

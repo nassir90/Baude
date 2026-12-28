@@ -17,7 +17,8 @@ with tempfile.TemporaryDirectory() as d:
     exe.chmod(0o755)
     archive = feed/'archive'
     if mac:
-        (folder/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString='1.0',CFBundleIdentifier='dev.baude.Multiplex.Blood')))
+        (folder/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(BaudeRelease='1.0',CFBundleExecutable=exe.name,CFBundlePackageType="APPL",CFBundleShortVersionString='1.0',CFBundleIdentifier='dev.baude.Multiplex.Blood')))
+        subprocess.run(['/usr/bin/codesign','--force','--sign','-', folder], check=True)
         subprocess.run(['ditto','-c','-k','--keepParent',folder,archive],check=True)
     else:
         (folder/'release.json').write_text(json.dumps(dict(release='1.0')))

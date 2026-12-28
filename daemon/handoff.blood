@@ -36,7 +36,7 @@ eligible
 /// Use the ordinary signed installer and its private startup trial even for
 /// hosts installed before the handoff existed.
 pub fn verify_handoff(r: client.Release, url: str) -> str needs { Away } {
-    let script = "$MAC_VERSION\n$HANDOFF_FILES\n$SUITE_SH"
+    let script = "$SUITE_LOCK\nexclusive\n$MAC_VERSION\n$HANDOFF_FILES\n$SUITE_SH"
     let got = try { suite_run(["/bin/sh", "-ec", script, "suite", "handoff", "host-blood", url.clone(), r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins(), r.commit.clone()])? }
         catch { CliError { why } => { std.sys.Stdio.eprintln("baude-headless: $why"); return "" } }
     trimmed(got).to_owned()
@@ -49,7 +49,8 @@ fn handoff(h: Host) needs { std.sys.Host, Native, OnDisk } {
     let script = r##"
 root=$1 bins=$2 source=$3 version=$4 proof=$5
 mkdir "$root/.changing"
-trap 'rmdir "$root/.changing"' EXIT
+trap 'rm -rf "$root/.changing"' EXIT
+owner > "$root/.changing/owner"
 eligible
 [ -x "$source" ] && [ "$(readlink "$root/current")" = "$version" ] && [ "$(fingerprint)" = "$proof" ] || exit 1
 printf '%s' "$6" > "$root/.changing/launcher"
@@ -57,7 +58,7 @@ mv "$root/.changing/launcher" "$root/current/.source-launcher"
 printf 'source\n%s\n' "$source" > "$root/.changing/pending"
 mv "$root/.changing/pending" "$root/current/.pending"
 "##
-    let _ = try { suite_run(["/bin/sh", "-ec", "$HANDOFF_FILES\n$script", "handoff", root.clone(), bins(), h.exe.clone(), h.core.updates.ready.clone(), proof, launcher(h.exe, "baude-headless")])? }
+    let _ = try { suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\nexclusive\n$HANDOFF_FILES\n$script", "handoff", root.clone(), bins(), h.exe.clone(), h.core.updates.ready.clone(), proof, launcher(h.exe, "baude-headless")])? }
         catch { _ => return }
     if watch_package(root, h.args) { start_again(join(root, "current/bin/baude-daemon"), h.args); std.sys.Process.exit(1) }
 }

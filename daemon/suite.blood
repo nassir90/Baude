@@ -26,6 +26,15 @@ fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliErro
         if OnDisk.swap_apps(c(args[1]).view_of(), c(args[2]).view_of()) != 0 { fail CliError { why: "cannot exchange bundles" } }
         return
     }
+    if !home().starts_with("/") || home() == "/" { fail CliError { why: "suite needs an absolute HOME" } }
+    if op == "_recover" || op == "install" || op == "remove" || op == "update" || op == "_engine" || op == "_restart" {
+        recover_suite()?
+        if op == "_recover" { return }
+        if op == "_restart" && args.len() == 3 {
+            let _ = suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\n$SUITE_RESTART", "restart", args[1].clone(), args[2].clone()])?
+            return
+        }
+    }
     if op != "_engine" && op != "list" && op != "install" && op != "update" && op != "remove" { fail CliError { why: "suite list|install|update|remove [PART ...]" } }
     let parts: Vec<str> = []
     let confirmed = false
@@ -38,7 +47,6 @@ fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliErro
     }
     if parts.len() == 0 { parts = ["baude-blood", "record-blood", "emission-blood", "multiplex-blood", "host-blood"] }
     if op == "remove" && parts.contains("host-blood") && !confirmed { fail CliError { why: "Removing the host stops chats. Repeat with --stop-chats to confirm." } }
-    if !home().starts_with("/") || home() == "/" { fail CliError { why: "suite needs an absolute HOME" } }
     let target = match trimmed(suite_run(["/usr/bin/uname", "-sm"])?) {
         "Darwin arm64" => "aarch64-apple-darwin"
         "Linux x86_64" => "x86_64-unknown-linux-gnu"
@@ -53,12 +61,16 @@ fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliErro
         body = suite_run(["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "60", "--", feed.clone()])?
     }
     let engine = join(home(), ".local/share/baude-blood/suite-engine")
+    if op == "update" {
+        update_suite(parts, body, feed, target, key, engine)?
+        return
+    }
     let errors: Vec<str> = []
     if op == "list" && args.len() == 1 {
         let version = host_build(engine).name
         print("suite-engine ${if version != "" { version.clone() } else if is_file(engine) { "unversioned" } else { "not installed" }}")
     }
-    if !resumed && (op == "install" || op == "update" || op == "_engine") {
+    if !resumed && (op == "install" || op == "_engine") {
         let changed = try { refresh_engine(body, feed, target, key, engine)? } catch {
             CliError { why } => { errors.push("suite-engine: $why"); false }
         }
@@ -88,10 +100,7 @@ fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, exp
     }
     let r = client.Release {}
     let url = ""
-    if op == "install" || op == "update" {
-        if op == "update" {
-            let _ = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_INSPECT", "suite", bins(), op.clone(), id.clone()])?
-        }
+    if op == "install" {
         if client.newest_release(body, id, target) is .Some(found) { r = found }
         else { fail CliError { why: "no release on $target" } }
         url = client.beside(feed, r.file)
@@ -109,7 +118,7 @@ fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, exp
         } else { print("$id not installed") }
         return
     }
-    let out = suite_run(["/bin/sh", "-ec", "$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
+    let out = suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\nexclusive\n$MAC_VERSION\n$SUITE_SH", "suite", op.clone(), id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), own_exe(), bins()])?
     print(trimmed(out))
 }
 
@@ -121,23 +130,42 @@ fn refresh_engine(body: str, feed: str, target: str, key: str, engine: str) -> b
     if old != "" && !daemon.core.newer_version(old, r.name) { return false }
     let url = client.beside(feed, r.file)
     if !r.signed_by("host-blood", target, key) || url == "" { fail CliError { why: "invalid signed host package" } }
-    let _ = suite_run(["/bin/sh", "-ec", ENGINE_SH, "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine), own_exe()])?
+    let _ = suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\nexclusive\n$ENGINE_SH\n$ENGINE_SWITCH\n$ENGINE_PRUNE", "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine), own_exe()])?
     true
 }
 
-const ENGINE_SH: str = r##"PATH=/usr/bin:/bin:/usr/sbin:/sbin
+const ENGINE_SH: str = r##"journal=${8-}
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 engine=$1 url=$2 version=$3 size=$4 sha=$5 was=$6
 root=${engine%/*}
 mkdir -p "$root"
+if [ -z "$journal" ]; then
 mkdir "$root/.changing-engine" || { echo 'engine update already running' >&2; exit 1; }
 tmp=
 # A child of a startup trial can finish writing its caches after the
 # trial exits. Cleanup must never strand the installation lock.
-trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rmdir "$root/.changing-engine"' EXIT
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rm -rf "$root/.changing-engine"' EXIT
+owner > "$root/.changing-engine/owner"
+fi
 if [ -x "$engine" ] && [ ! "$engine" -ef "$was" ]; then echo 'engine changed during update' >&2; exit 1; fi
 case $version in ''|.*|*[!0-9.]*|*..*) echo 'invalid engine release' >&2; exit 1;; esac
-tmp=$(mktemp -d "$root/.engine.XXXXXXXX")
+log=$root/.changing-engine
+token=$(mktemp "$log/token.XXXXXXXX")
+tmp=$root/.engine.${token##*.}
+[ ! -e "$tmp" ] && [ ! -L "$tmp" ] || exit 1
+printf '%s\n' "$tmp" > "$log/engine"
+mkdir -m 700 "$tmp"
+if [ -n "$journal" ]; then
+    # Both use the same signed host row. Reuse its trialled executable.
+    if [ -f "$journal/host-blood/new" ]; then
+        staged=$(cat "$journal/host-blood/new")
+        mkdir -p "$tmp/host-blood/bin"
+        cp -p "$staged/bin/baude-daemon" "$tmp/host-blood/bin/"
+        cp -p "$staged/release.json" "$tmp/host-blood/"
+        exit 0
+    fi
+fi
 curl -q -gfsSL --proto '=https,http' --max-time 480 --max-filesize "$size" -o "$tmp/package" -- "$url"
 [ "$(wc -c < "$tmp/package")" -eq "$size" ] || { echo 'wrong engine package size' >&2; exit 1; }
 if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else sum=$(shasum -a 256 < "$tmp/package"); fi
@@ -145,7 +173,10 @@ if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else
 tar -xzf "$tmp/package" -C "$tmp" host-blood/bin/baude-daemon host-blood/release.json
 new=$tmp/host-blood/bin/baude-daemon
 [ ! -f "$root/host-blood/failed-$version" ] || { echo "host $version previously failed" >&2; exit 1; }
+if [ "$(uname)" = Darwin ]; then codesign --verify --strict "$new" || exit 1; fi
 "$7" suite _trial "$new" "$version" "$tmp/trial"
+"##
+const ENGINE_SWITCH: str = r##"
 dest=$root/engine-${tmp##*.}
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 1
 touch "$tmp/host-blood/.suite-engine"
@@ -157,10 +188,12 @@ if [ -f "$engine" ]; then
     mv -f "$tmp/before" "$engine.previous"
 fi
 mv -f "$tmp/next" "$engine"
+"##
+const ENGINE_PRUNE: str = r##"
 case "$previous" in
     engine-????????/bin/baude-daemon)
         dir=${previous%%/*}
-        if [ -f "$root/$dir/.suite-engine" ] && [ ! "$engine" -ef "$root/$previous" ] && [ ! "$engine.previous" -ef "$root/$previous" ]; then rm -rf "$root/$dir"; fi ;;
+        if [ -f "$root/$dir/.suite-engine" ] && [ ! "$engine" -ef "$root/$previous" ] && [ ! "$engine.previous" -ef "$root/$previous" ]; then rm -rf "$root/$dir" || :; fi ;;
 esac
 "##
 
@@ -228,16 +261,31 @@ fi
 
 const SUITE_SH: str = r##"PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+journal= phase=
+if [ "$1" = stage ] || [ "$1" = commit ]; then
+    phase=$1 journal=$2
+    shift 2
+fi
 op=$1 id=$2 url=$3 version=$4 size=$5 sha=$6 daemon=$7 bins=$8
 data=$HOME/.local/share
 root=$data/baude-blood/$id
 mkdir -p "$root" "$bins"
 die() { echo "$id: $*" >&2; exit 1; }
+if [ -n "$phase" ]; then
+    entry=$journal/$id
+    if [ "$phase" = stage ]; then
+        mkdir "$root/.changing" || die 'another change is in progress'
+        cp "$journal/owner" "$root/.changing/owner"
+        mkdir "$entry"
+    fi
+else
 mkdir "$root/.changing" || die 'another change is in progress'
 tmp=
 # A child of a startup trial can finish writing its caches after the
 # trial exits. Cleanup must never strand the installation lock.
-trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rmdir "$root/.changing"' EXIT
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp" || :; }; fi; rm -rf "$root/.changing"' EXIT
+if command -v owner >/dev/null; then owner > "$root/.changing/owner"; fi
+fi
 case $id in
 baude-blood) name=Baude;;
 record-blood) name=Record;;
@@ -306,6 +354,7 @@ if [ -x "$live/$binary" ] && { { [ "$mac" = yes ] && [ -n "$found" ]; } ||
     present=yes
 fi
 if [ "$op" = update ] && [ "$present" = no ]; then
+    if [ -f "$root/managed" ] || [ -n "$found" ]; then die 'installed executable missing or inaccessible'; fi
     # The source installer predates suite receipts. Only migrate its host launcher.
     [ "$name" = Host ] && [ -f "$bins/baude-headless" ] && [ -x "$bins/baude-headless" ] &&
         [ "$(sed -n '2p' "$bins/baude-headless")" = "# baude-daemon: this machine's host process, the Blood daemon." ] || exit 0
@@ -317,7 +366,21 @@ if [ "$present" = yes ] && [ -n "$version" ] && [ "$old" != unknown ] && [ "$old
         exit 1
     }'; then version=$old; fi
 fi
-if [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" != "$version" ]; then
+if [ "$phase" = stage ]; then
+    if [ "$mac" = yes ] && [ "$present" = yes ] && [ -z "$(plutil -extract BaudeRelease raw -o - "$live/Contents/Info.plist" 2>/dev/null || :)" ]; then exit 0; fi
+    [ -n "$url" ] || die 'missing or invalid signed release'
+    if [ "$version" != "$4" ]; then echo "$id already the newest known ($old)"; exit 0; fi
+    printf '%s\n' "$live" > "$entry/live"
+    printf '%s\n' "$version" > "$entry/version"
+    if [ "$old" = "$version" ]; then
+        if [ "$(cat "$root/managed" 2>/dev/null || :)" != "$old" ] || [ ! -x "$bins/$id" ] && [ "$mac" = yes ]; then
+            touch "$entry/repair"
+        else echo "$id already the newest known ($old)"
+        fi
+        exit 0
+    fi
+fi
+if [ "$op" != update ] && [ "$op" != list ] && [ "$present" = yes ] && [ "$name" != Host ] && [ "$old" != "$version" ]; then
     ps -ax -o command= > "$root/.changing/processes"
     busy=no
     grep -F -e "$live/" -e "$(cd "$live" && pwd -P)/" "$root/.changing/processes" | grep -v '^/bin/sh -ec ' >/dev/null && busy=yes
@@ -351,7 +414,20 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
         [ "$op" = handoff ] || [ ! -f "$live/.pending" ] || die 'waiting for the previous update to settle'
     fi
     mkdir -p "$dir"
-    tmp=$(mktemp -d "$dir/.suite.XXXXXXXX")
+    if [ "$phase" = commit ]; then
+        tmp=$(cat "$entry/tmp")
+        new=$(cat "$entry/new")
+        [ "$live" = "$(cat "$entry/live")" ] || die 'destination changed'
+    else
+    if [ "$phase" = stage ]; then
+        token=$(mktemp "$entry/token.XXXXXXXX")
+        tmp=$dir/.suite.${token##*.}
+        [ ! -e "$tmp" ] && [ ! -L "$tmp" ] || exit 1
+        printf '%s\n' "$tmp" > "$entry/tmp"
+        mkdir -m 700 "$tmp"
+    else
+        tmp=$(mktemp -d "$dir/.suite.XXXXXXXX")
+    fi
     curl -q -gfsSL --proto '=https,http' --max-time 480 --max-filesize "$size" -o "$tmp/package" -- "$url"
     [ "$(wc -c < "$tmp/package")" -eq "$size" ] || die 'wrong package size'
     if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$tmp/package"); else sum=$(shasum -a 256 < "$tmp/package"); fi
@@ -359,6 +435,8 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
     if [ "$mac" = yes ]; then
         ditto -x -k "$tmp/package" "$tmp"
         new="$tmp/$name Blood.app"
+        [ "$(plutil -extract BaudeRelease raw -o - "$new/Contents/Info.plist")" = "$version" ] || die 'wrong release'
+        codesign --verify --deep --strict "$new" || die 'invalid code signature'
         [ "$(plutil -extract CFBundleIdentifier raw -o - "$new/Contents/Info.plist")" = "$bundle" ] || die 'wrong bundle id' 
     else
         new=$tmp/new
@@ -367,6 +445,10 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
     fi
     [ -x "$new/$binary" ] && [ "$(read_version "$new")" = "$version" ] || die 'wrong package contents'
     if [ "$name" = Host ]; then
+        if [ "$phase" = stage ] && [ "$(uname)" = Darwin ] && ! codesign --verify --strict "$new/$binary"; then
+            touch "$root/failed-$version"
+            die 'invalid host signature'
+        fi
         if [ "$op" = handoff ]; then
             commit=$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$new/release.json")
             [ "$commit" = "$9" ] || die 'host commit differs from signed feed'
@@ -382,11 +464,22 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
         fi
         if [ "$present" = yes ] && [ "$op" != handoff ]; then printf '%s\n' "$old" > "$new/.pending"; fi
     fi
+    if [ "$phase" = stage ]; then
+        printf '%s\n' "$new" > "$entry/new"
+        exit 0
+    fi
+    fi
     if [ "$mac" = yes ]; then
         if [ "$present" = yes ]; then
-            "$daemon" suite _swap "$new" "$live"
-            rm -rf "$root/previous.bundle"
-            mv "$new" "$root/previous.bundle"
+            if [ "$phase" = commit ]; then stat -f %i "$new" > "$entry/swapped"; fi
+            if ! "$daemon" suite _swap "$new" "$live"; then
+                if [ "$phase" = commit ]; then rm -f "$entry/swapped"; fi
+                die 'bundle exchange failed'
+            fi
+            if [ "$phase" != commit ]; then
+                rm -rf "$root/previous.bundle"
+                mv "$new" "$root/previous.bundle"
+            fi
         else
             [ -z "$found" ] || die "check the executable in $found and try again"
             if [ -e "$live" ] || [ -L "$live" ]; then backup "$live"; fi
@@ -401,7 +494,9 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
         if [ -e "$live" ] && [ ! -L "$live" ]; then backup "$live"; fi
         if [ "$(uname)" = Darwin ]; then mv -fh "$tmp/link" "$live"; else mv -Tf "$tmp/link" "$live"; fi
         before=$(cat "$root/previous" 2>/dev/null || :)
-        if [ "$before" != "$version" ] && [ "$before" != "$was" ]; then discard_version "$before"; fi
+        if [ "$phase" = commit ]; then
+            printf '%s\n' "$before" > "$entry/discard"
+        elif [ "$before" != "$version" ] && [ "$before" != "$was" ]; then discard_version "$before"; fi
         echo "$was" > "$root/previous"
     fi
     echo "$version" > "$root/managed"
@@ -409,6 +504,7 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
     old=$version
 fi
 if [ "$op" = handoff ]; then fingerprint; exit 0; fi
+if [ "$phase" = commit ] && [ -f "$entry/repair" ]; then echo "$old" > "$root/managed"; fi
 # The old desktop also wrote "# baude:". Only an exact copy of our last
 # launcher is safe to replace without a backup.
 state=$data/baude-blood/launchers
@@ -546,7 +642,7 @@ fn watch_package(root: str, args: Vec<str>) -> bool needs { std.sys.Host, Native
     let live = real(join(root, "current"))
     if !is_file(join(live, ".pending")) { return false }
     let all: Vec<u8> = []
-    for a in ["/bin/sh", "-ec", WATCH_PACKAGE, "watch", root.clone(), live.clone(), "${Native.pid()}"] { put(mut all, a) }
+    for a in ["/bin/sh", "-ec", "$SUITE_LOCK\n$WATCH_PACKAGE", "watch", root.clone(), live.clone(), "${Native.pid()}"] { put(mut all, a) }
     for a in args { put(mut all, a) }
     let env: Vec<u8> = []
     for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
@@ -586,8 +682,12 @@ else
     case $old in ''|.*|*[!0-9.]*|*..*) exit 1;; esac
     [ -x "$root/$old/bin/baude-daemon" ] || exit 1
 fi
-while ! mkdir "$root/.changing" 2>/dev/null; do [ -d "$root" ] || exit 0; sleep 1; done
-trap 'rmdir "$root/.changing"' EXIT
+while ! suite_lock; do [ -d "$root" ] || exit 0; sleep 1; done
+[ ! -d "$suite_base/.changing-engine" ] || exit 0
+rm -rf "$root/.changing"
+mkdir "$root/.changing"
+trap 'rm -rf "$root/.changing"' EXIT
+owner > "$root/.changing/owner"
 [ -f "$live/.pending" ] && [ "$root/current" -ef "$live" ] || exit 0
 touch "$root/failed-$version"
 if [ "$old" = source ]; then
@@ -615,7 +715,8 @@ if [ "$old" = source ]; then
         rm -f "$saved"
     done
     rm -f "$root/current" "$root/managed" "$live/.pending"
-    rmdir "$root/.changing"
+    rm -rf "$root/.changing"
+    exec 9<&-
     trap - EXIT
     echo "$version did not stay up. Restoring source." >&2
     exec "$source" "$@" </dev/null
@@ -624,7 +725,8 @@ ln -s "$old" "$root/.changing/back"
 if [ "$(uname)" = Darwin ]; then mv -fh "$root/.changing/back" "$root/current"; else mv -Tf "$root/.changing/back" "$root/current"; fi
 echo "$old" > "$root/managed"
 echo "$version" > "$root/previous"
-rmdir "$root/.changing"
+rm -rf "$root/.changing"
+exec 9<&-
 trap - EXIT
 echo "$version did not stay up. Restoring $old." >&2
 exec "$root/current/bin/baude-daemon" "$@" </dev/null

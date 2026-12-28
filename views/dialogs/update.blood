@@ -36,10 +36,12 @@ pub fn updates_tick(mut s: views.Model) {
     if turned { s.app.updates.now() }
     if s.app.updates.installs && !s.app.updates.on() { s.app.call(.Dialogs, "update none", .Update, client.UpdateNone {}.text()) }
     let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0) && !views.voice.holds(s)
+    let poll = s.app.updates.poll_suite(s.app.now, free)
+    if poll != "" { s.app.call(.Dialogs, "update peers", .Run, poll) }
     let follow = follows(s)
     let next = s.app.updates.tick(s.app.now, free, s.app.prefs.flag(.AutoUpdate), follow)
     updates_next(mut s, move next)
-    if s.app.updates.on() || follow { s.later(views.At {}, client.UPDATE_TICK_MS, .Dialogs(.UpdatesTick), "updates") } else { s.not_later("updates") }
+    if s.app.updates.on() || s.app.updates.suite || follow { s.later(views.At {}, client.UPDATE_TICK_MS, .Dialogs(.UpdatesTick), "updates") } else { s.not_later("updates") }
 }
 
 /// Check for Updates, and Retry.
@@ -49,6 +51,7 @@ fn updates_check(mut s: views.Model) {
 }
 
 fn updates_next(mut s: views.Model, move n: client.UpdateNext) {
+    if n.run != "" { s.app.call(.Dialogs, "update suite", .Run, n.run.clone()) }
     for x in n.ask { s.app.call(.Dialogs, "update ${client.text_at(std.json.Cursor.new(x), "do")}", .Update, x) }
     if n.error != "" { s.app.toasts.push(n.error.clone()) }
     if n.open && s.app.updates.installs { let next = s.app.updates.go(); updates_next(mut s, move next) } else if n.open { update_ask(mut s, views.At { window: s.front_window() }) }
@@ -96,12 +99,22 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
     // Only packaged Record releases use a feed. Keep local notebooks independent of checkout and launcher handling.
     if s.record && did == "mine" && !client.flag_at(std.json.Cursor.new(r.body), "release") { return } // (untyped: inspect only the release flag before handing the shell reply to Updates)
     let was = s.app.updates.said
-    let next = s.app.updates.told(did, r.body, r.error)
+    let next = if did == "peers" {
+        let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0) && !views.voice.holds(s)
+        s.app.updates.suite_seen(client.ShellRan.read(r.body).out, free)
+    } else if did == "suite" {
+        let ran = client.ShellRan.read(r.body)
+        let why = if r.error != "" { r.error.clone() } else if ran.code != 0 {
+            let err = ran.err.trim().clone()
+            if err == "" { words.updates.suite_title() } else { err }
+        } else { "" }
+        s.app.updates.told("place", "{}", why)
+    } else { s.app.updates.told(did, r.body, r.error) }
     updates_next(mut s, move next)
     if did == "mine" {
         let went = s.app.updates.went(r.body)
         if went != "" { s.app.toasts.push(went) }
-        if !s.record { launcher_ask(mut s) }
+        if !s.record && !s.emission && !s.multiplex { launcher_ask(mut s) }
         updates_tick(mut s)
     }
     if did == "launcher" {
@@ -109,7 +122,7 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
         if client.flag_at(c, "did") { s.app.toasts.push(if client.flag_at(c, "on") { words.install.installed(client.text_at(c, "path")) } else { words.install.removed(client.text_at(c, "path")) }) }
         else if r.error != "" && s.app.updates.listed is .Some(_) { s.app.toasts.push(r.error.clone()) }
     }
-    if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings) }
+    if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings); if s.app.updates.suite { s.touch(.Frame) } }
 }
 
 /// Update pressed: from what, to what, before anything's put in place.
@@ -131,7 +144,7 @@ pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg
         .Ready(r) | .Waiting(r) => {
             let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
             v.col("update", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-                let words = words.update_bar.update()
+                let words = if u.restart_due || u.installed != "" { words.shared_settings.restart() } else { words.update_bar.update() }
                 v.row("bar", ui.Box { w: .Fixed(w - 12.0), h: .Hug, pad: ui.Insets.xy(8.0, 4.0), style: ground }) { mut v =>
                     let shown = kit.cut(l, mut v, words, kit.TEXT, w - 28.0)
                     kit.text(l, mut v, "words", shown, kit.TEXT, kit.ink(l))
@@ -162,7 +175,8 @@ fn update_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<vi
     let (w, each) = across(room, 2.0)
     let side = w - NAMES_W - 12.0
     v.col("ask", ASK) { mut v =>
-        heading(l, mut v, words.update_bar.dialog_title(), w)
+        heading(l, mut v, if u.suite { words.updates.suite_title() } else { words.update_bar.dialog_title() }, w)
+        if u.suite && u.peers != "" { kit.para(l, mut v, "open", words.updates.suite_restarts(u.peers), kit.TEXT, kit.ink(l), w) }
         update_row(l, mut v, "now", words.update_bar.current_build(), w) { mut v => kit.para(l, mut v, "value", u.mine.label(), kit.TEXT, kit.ink(l), side) }
         update_row(l, mut v, "new", words.update_bar.new_version(), w) { mut v => update_made(l, r, side, mut v) }
         if r.notes.trim() != "" || r.page != "" {
@@ -205,6 +219,15 @@ fn update_made(l: look.Look, r: client.Release, side: f32, mut v: ui.View<views.
     if r.published.len >= 10 { more = "${r.published[0..10]} · $more" }
     v.col("value", ui.Box { w: .Fixed(side), h: .Hug, gap: 2.0 }) { mut v =>
         kit.para(l, mut v, "label", r.label(), kit.TEXT, kit.ink(l), side)
-        kit.para(l, mut v, "more", more, kit.SMALL, kit.dim(l), side)
+        if r.size > 0 { kit.para(l, mut v, "more", more, kit.SMALL, kit.dim(l), side) }
     }
+}
+
+/// Suite apps without Baude's sidebar expose the same dialog in their header.
+pub fn suite_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let u = s.app.updates
+    if !u.suite || u.found is .UpToDate { return }
+    let label = if u.installed != "" || u.restart_due { words.shared_settings.restart() } else if u.found is .Failed(_) { words.update_bar.retry() } else { words.update_bar.update() }
+    let tip = if u.found is .Failed(why) { why.clone() } else { "" }
+    kit.button(s.head, s.kit, mut v, "suite", kit.Button { label, tip, w: 86.0, small: true, disabled: u.busy() }, to(at, if u.found is .Failed(_) { .UpdatesCheck } else { .UpdateAsk }))
 }

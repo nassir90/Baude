@@ -76,6 +76,12 @@ static char *mine(void) {
     putf(&t, "{\"code\":%.0f,\"release\":%s,\"name\":%s,\"commit\":%s,\"made\":%.0f,\"folder\":%s,\"bundled\":%s,\"app\":\"%s\",\"target\":\"" TARGET "\",\"idle\":%lld", j_num(info, "code"),
          *j_str(info, "release") ? "true" : "false", name, commit, j_num(info, "made"), made_in, root ? "true" : "false", app_id(), idle ? atoll(idle) * 1000 : 0);
     if (root && *j_str(info, "release")) puts_(&t, ",\"given\":true");
+    const char *test = getenv("BAUDE_SUITE_TEST"), *base = getenv("HOME");
+    if (base && *base == '/' && *j_str(info, "release") && ((!g_quiet && !g_headless) || (test && !strcmp(test, "1")))) {
+        char *engine = strf("%s/.local/share/baude-blood/suite-engine", base);
+        if (!access(engine, X_OK)) puts_(&t, ",\"suite\":true");
+        free(engine);
+    }
     // (what the start before this one went for, said once, within a day)
     double ago = went ? (double)time(NULL) - j_num(went, "at") : 1e9;
     if (ago > -86400 && ago < 86400) { puts_(&t, ",\"went\":"); put_json(&t, went); }

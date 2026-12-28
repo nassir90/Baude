@@ -122,6 +122,7 @@ priv fn record_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<vi
                 let said = kit.cut(l, mut v, host.words, kit.TEXT, host.w - (host.full(l) - l.wide(host.words, kit.TEXT)))
                 kit.menu_button(l, s.kit, mut v, "host", kit.Button { label: said, kind: .Flat, h: tall, part: .Some(.HeadDrop), lit: .Some(.HeadDropOn), caret: true, w: host.w, pad: 9.0, gap: 6.0, tip: host.tip.clone() }, views.menu(at, .Record, "host"), if s.areas.record.home is .Some(_) { views.menu(at, .Record, "host-own") } else { "" })
                 v.space()
+                views.dialogs.suite_button(s, at, mut v)
                 kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.right.shown, tip: "Meta, Files and Git (Ctrl+Alt+B)" }, msg(at, .Right))
                 kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Record, "main"))
             }

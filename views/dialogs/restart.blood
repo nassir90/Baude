@@ -75,7 +75,8 @@ fn restart_host(mut s: views.Model, host: str, now: bool) { s.areas.dialogs.held
 pub fn restart_app(mut s: views.Model) {
     // (what's being said is heard out first: it's asked for again then)
     if !views.voice.goes_down(mut s) { return }
-    let script = "app=$$BAUDE_PROGRAM; [ -x \"$$app\" ] || exit 1; old=$$PPID; case $$app in */Contents/MacOS/*) app=$${app%/Contents/MacOS/*};; esac; (trap '' HUP; while kill -0 $$old; do sleep 0.1; done; if [ -d \"$$app\" ]; then open \"$$app\"; else \"$$app\"; fi) >/dev/null 2>&1 </dev/null &"
+    let app = if s.app.updates.suite && (s.app.updates.restart_due || s.app.updates.installed != "") { "\"$$HOME/.local/bin/${s.app.updates.mine.app}\"" } else { "$$BAUDE_PROGRAM" }
+    let script = "app=$app; [ -x \"$$app\" ] || exit 1; old=$$PPID; case $$app in */Contents/MacOS/*) app=$${app%/Contents/MacOS/*};; esac; (trap '' HUP; while kill -0 $$old; do sleep 0.1; done; if [ -d \"$$app\" ]; then open \"$$app\"; else \"$$app\"; fi) >/dev/null 2>&1 </dev/null &"
     s.app.call(.Dialogs, "restart app", .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${client.quoted(script)}],\"cwd\":\"/\",\"stdin\":\"\"}")
 }
 

@@ -1,0 +1,107 @@
+namespace client
+
+/// The shell sets PPID to this desktop process. Only version numbers and
+/// presence travel through these files. No command comes from another app.
+const SUITE_COMMAND: str = r##"
+set -e
+base=$HOME/.local/share/baude-blood
+cd "$base"
+mode=$1 app=$2 running=$3 target=$4
+case $app in baude-blood|record-blood|multiplex-blood|emission-blood) ;; *) exit 1;; esac
+case $mode in
+idle|busy)
+    umask 077
+    mkdir -p open
+    printf '%s %s\n' "$mode" "$running" > "open/.$app.$PPID.$$"
+    mv "open/.$app.$PPID.$$" "open/$app.$PPID"
+    for peer in open/*-blood.*; do
+        [ -f "$peer" ] || continue
+        pid=${peer##*.}
+        case $pid in ''|*[!0-9]*) continue;; esac
+        if ! kill -0 "$pid" 2>/dev/null; then rm -f "$peer"; continue; fi
+        part=${peer%.*}
+        printf 'open %s %s\n' "${part#open/}" "$(cat "$peer")"
+    done
+    for lock in .changing-engine .suite-finished *-blood/.changing; do
+        if [ -d "$lock" ]; then "$base/suite-engine" suite _recover || exit 0; break; fi
+    done
+    for part in *-blood; do
+        [ -f "$part/managed" ] || continue
+        version=$(cat "$part/managed")
+        echo "disk $part $version"
+        if [ "$part" = "$app" ] && [ -f restart ] && [ "$(cat restart)" = "$version" ]; then echo requested; fi
+    done
+    ;;
+restart)
+    exec "$base/suite-engine" suite _restart "$app" "$target"
+    ;;
+update|auto)
+    export BAUDE_SUITE_FEED=$5 BAUDE_SUITE_KEY=$6 BAUDE_SUITE_RESTART=$target BAUDE_SUITE_MODE=$mode
+    exec "$base/suite-engine" suite update
+    ;;
+esac
+"##
+
+fn Updates.suite_command(u: Updates, mode: str, target: str) -> str {
+    let args: Vec<str> = [SUITE_COMMAND.clone(), "suite", mode.clone(), u.mine.app.clone(), u.mine.name.clone(), target.clone()]
+    if mode == "auto" || mode == "update" { args.push(u.url.clone()); args.push(u.key.clone()) }
+    let argv: Vec<str> = ["/bin/sh", "-c"]
+    for x in args { argv.push(x.clone()) }
+    std.json.encode<ShellRun>(ShellRun { argv })
+}
+
+pub fn Updates.poll_suite(mut u: Updates, now: u64, free: bool) -> str {
+    if !u.suite || u.polling { return "" }
+    u.polling = true
+    u.suite_command(if free && now >= u.used + u.idle { "idle" } else { "busy" }, "")
+}
+
+fn later_release(a: str, b: str) -> bool {
+    let x = std.text.split(a, ".")
+    let y = std.text.split(b, ".")
+    for i in 0..std.num.max<u64>(x.len(), y.len()) {
+        let n = std.text.parse_u64(x.get(i) ?? "0") ?? 0
+        let m = std.text.parse_u64(y.get(i) ?? "0") ?? 0
+        if n != m { return n > m }
+    }
+    false
+}
+
+pub fn Updates.suite_seen(mut u: Updates, text: str, free: bool) -> UpdateNext {
+    u.polling = false
+    u.quiet = text != ""
+    let peers: Vec<str> = []
+    let requested = false
+    let mixed = false
+    let installed = ""
+    for line in std.text.split(text, "\n") {
+        let f = std.text.split_whitespace(line)
+        if line == "requested" { requested = true }
+        if f.len() < 3 { continue }
+        if f[0] == "open" {
+            if f[2] != "idle" { u.quiet = false }
+            let name = match f[1] {
+                "record-blood" => words.updates.suite_record()
+                "multiplex-blood" => words.updates.suite_multiplex()
+                "emission-blood" => words.updates.suite_emission()
+                _ => words.updates.suite_baude()
+            }
+            if !peers.contains(name) { peers.push(name) }
+        } else if f[0] == "disk" {
+            if later_release(u.mine.name, f[2]) { mixed = true }
+            if f[1] == u.mine.app && later_release(f[2], u.mine.name) { installed = f[2].clone() }
+        }
+    }
+    let names = std.text.join(peers, ", ")
+    if names != u.peers { u.peers = names; u.said += 1 }
+    if mixed && !u.mixed { u.next = 0 }
+    u.mixed = mixed
+    if installed == "" || u.stage is .Placing { return UpdateNext {} }
+    if u.installed != installed || u.ready() is .None {
+        u.installed = installed.clone()
+        u.found = .Ready(Release { name: installed })
+        u.said += 1
+    }
+    if requested && !u.restart_due { u.restart_due = true; u.said += 1 }
+    UpdateNext { restart: requested && free }
+}

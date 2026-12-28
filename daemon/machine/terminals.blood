@@ -22,6 +22,7 @@ pub struct Terminal {
     clears: Clears
     /// Who's attached: each one's request, which every answer of its terminal's carries.
     viewers: Vec<daemon.Who> = []
+    reattach_until: u64 = 0
     status: Option<i64> = .None
     /// Its program's stream.
     stream: u64 = 0
@@ -159,6 +160,7 @@ pub fn leave_terminal(mut h: daemon.Host, conn: u64) {
     let .Some(i) = terminal_of(h, conn) else { return }
     h.machine.terminals[i].viewers.retain(|v: daemon.Who| -> bool { v.conn != conn })
     if h.machine.terminals[i].viewers.len() > 0 { return }
+    h.machine.terminals[i].reattach_until = h.mono + 60_000
     if h.machine.terminals[i].status is .Some(_) { forget(mut h, i) } else { h.after(.Machine, "left ${h.machine.terminals[i].id}", TERMINAL_KEEP_MS) }
 }
 
@@ -265,6 +267,7 @@ pub fn terminal_hup(mut h: daemon.Host, id: str) {
 pub fn terminal_over(mut h: daemon.Host, id: str) {
     let .Some(i) = terminal_at(h, id) else { return }
     if h.machine.terminals[i].viewers.len() > 0 { return }
+    h.machine.terminals[i].reattach_until = h.mono + 60_000
     h.signal(h.machine.terminals[i].stream, SIGHUP)
     h.after(.Machine, "left $id", TOLD_AGAIN_MS)
 }
@@ -277,4 +280,10 @@ pub fn terminals_running(h: daemon.Host, attended: bool) -> Vec<str> {
         out.push("{\"kind\":\"terminal\",\"terminal\":${daemon.quoted(t.id)},\"name\":${daemon.quoted(t.title)},\"what\":${daemon.quoted(std.text.join(t.argv, " "))}}")
     }
     out
+}
+
+
+/// Leave a short window for tabs to reattach across a desktop restart.
+pub fn reattaching(h: daemon.Host) -> bool {
+    h.machine.terminals.any(|t| t.status is .None && t.viewers.len() == 0 && h.mono < t.reattach_until)
 }

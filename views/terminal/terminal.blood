@@ -649,6 +649,9 @@ fn bar(s: views.Model, at: views.At, room: ui.Size, own: bool, mut v: ui.View<vi
         v.row("start", ui.Box { w: .Hug, h: .Fixed(room.h), align: .Center, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             kit.button(l, s.kit, mut v, "new", kit.Button { icon: .TabNew, kind: .Flat, tip: words.browser.new_tab() }, msg(at, .New))
         }
+        if own && s.multiplex && s.app.updates.suite && !(s.app.updates.found is .UpToDate) {
+            v.row("update", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => views.dialogs.suite_button(s, at, mut v) }
+        }
         if !own {
             v.row("end", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, gap: 10.0, pad: ui.Insets { left: room.w - 280.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
                 // (a page or a phone has the one window)

@@ -187,3 +187,22 @@ test "one that's given out knows where to look, a computer's own build doesn't, 
         assert u.on() == on
     }
 }
+
+test "suite uses one engine, waits for busy peers and offers the installed version offline" {
+    let u = begun()
+    u.suite = true
+    let _ = u.tick(20_000, true, false, false)
+    assert u.told("feed", feed([package(12)]), "").ask.len() == 0
+    assert u.ready() is .Some(_)
+    let busy = "open record-blood busy 0.2.10\nopen multiplex-blood idle 0.2.10"
+    assert !u.suite_seen(busy, true).restart
+    assert u.peers.contains("Multiplex") && !u.quiet
+    assert u.tick(90_000, true, true, false).run == ""
+    assert u.go().run.contains("suite-engine")
+    assert u.told("place", "{}", "").restart
+    let changed = "disk baude-blood 0.2.12\nrequested"
+    assert !u.suite_seen("disk baude-blood 0.2.12", true).restart
+    assert u.installed == "0.2.12"
+    assert !u.suite_seen(changed, false).restart && u.restart_due
+    assert u.suite_seen(changed, true).restart
+}

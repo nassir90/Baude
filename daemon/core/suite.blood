@@ -9,7 +9,7 @@ fn suite_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
     } else if a.action != "list" {
         let part = a.part ?? ""
         if (a.action != "install" && a.action != "update" && a.action != "remove") || !part.ends_with("-blood") { h.fail(who, "Invalid suite action"); return }
-        args.push(part)
+        if a.action != "update" { args.push(part) }
         if a.confirm ?? false { args.push("--stop-chats") }
     }
     let _ = h.job("suite", .Core { work: .Suite { who: who.clone(), args } })

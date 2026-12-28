@@ -18,7 +18,8 @@ def publish(version, bad=''):
     exe.write_text('#!/bin/sh\necho '+version+'\n')
     exe.chmod(0o755)
     if mac:
-        (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=version,CFBundleIdentifier="dev.baude.Record.Blood")))
+        (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(BaudeRelease=version,CFBundleExecutable=exe.name,CFBundlePackageType="APPL",CFBundleShortVersionString=version,CFBundleIdentifier="dev.baude.Record.Blood")))
+        subprocess.run(['/usr/bin/codesign','--force','--sign','-', app], check=True)
     else:
         (app/'release.json').write_text(json.dumps(dict(release=version)))
     archive = folder/'archive'

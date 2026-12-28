@@ -46,7 +46,8 @@ with tempfile.TemporaryDirectory() as d:
         binary.write_text('#!/bin/sh\necho '+record+'\n')
         binary.chmod(0o755)
         if mac:
-            (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.baude.Record.Blood',CFBundleShortVersionString=record)))
+            (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(BaudeRelease=record,CFBundleExecutable=binary.name,CFBundlePackageType="APPL",CFBundleIdentifier='dev.baude.Record.Blood',CFBundleShortVersionString=record)))
+            subprocess.run(['/usr/bin/codesign','--force','--sign','-', app], check=True)
         else:
             (app/'release.json').write_text(json.dumps(dict(release=record)))
         part=feed/'record'
@@ -69,8 +70,7 @@ with tempfile.TemporaryDirectory() as d:
     assert 'suite-engine 1.0.30' in run(cli,'list')
     first=engine.resolve()
     publish('1.0.31',record='1.1')
-    failed=run(cli,'update','baude','record','multiplex',fail=True)
-    assert 'baude-blood' in failed and 'multiplex-blood' in failed,failed
+    run(cli,'update','baude','record','multiplex')
     assert 'record-blood 1.1' in run(cli,'list')
     assert previous.resolve()==first and 'suite-engine 1.0.31' in run(cli,'list')
     second=engine.resolve()
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as d:
         publish('1.0.32',issue,'1.'+str(n))
         assert 'suite-engine' in run(cli,'update','record',fail=True)
         assert engine.resolve()==second and previous.resolve()==first
-        assert 'record-blood 1.'+str(n) in run(cli,'list')
+        assert 'record-blood 1.1' in run(cli,'list')
     publish('1.0.32',record='1.4')
     run(engine,'suite','_engine')
     assert previous.resolve()==second and 'suite-engine 1.0.32' in run(cli,'list')
@@ -89,4 +89,4 @@ with tempfile.TemporaryDirectory() as d:
     run(cli,'install','record')
     assert engine.resolve()==installed
     server.shutdown()
-    print('suite engine recovery, rotation, independent failures and downgrade guard passed')
+    print('suite engine recovery, rotation, atomic failures and downgrade guard passed')

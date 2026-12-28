@@ -1,0 +1,283 @@
+namespace daemon
+
+/// Pass only authenticated package coordinates to the installer. Missing rows
+/// are errors only for installed parts. Discovery runs under the same lock.
+fn update_suite(parts: Vec<str>, body: str, feed: str, target: str, key: str, engine: str) needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    let script = "$SUITE_LOCK\n$MAC_VERSION\npart() (\n$SUITE_SH\n)\nstage_engine() (\n$ENGINE_SH\n)\nswitch_engine() {\n$ENGINE_SWITCH\n}\nprune_engine() (\n$ENGINE_PRUNE\n)\n$RECOVERY\n$TRANSACTION"
+    let argv: Vec<str> = ["/bin/sh", "-ec", script, "suite", own_exe(), bins(), engine.clone(), real(engine)]
+    let old = host_build(engine).name
+    let ids: Vec<str> = ["suite-engine"]
+    for id in parts {
+        if id == "emission-blood" && target == "x86_64-unknown-linux-gnu" { continue }
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    for id in ids {
+        let app = if id == "suite-engine" { "host-blood" } else { id.clone() }
+        let r = client.newest_release(body, app, target) ?? client.Release {}
+        let url = if r.signed_by(app, target, key) { client.beside(feed, r.file) } else { "" }
+        if id == "suite-engine" {
+            if r.name == "" && old == "" || old != "" && r.name == old { url = "-" }
+            else if url == "" || old != "" && !daemon.core.newer_version(old, r.name) { fail CliError { why: "suite-engine: invalid or older host release" } }
+        }
+        for field in [id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone()] { argv.push(field.clone()) }
+    }
+    let done = try { run(Run { argv, seconds: 3600 })? } catch { e => fail CliError { why: os_text(e, "suite") } }
+    if done.code != 0 || done.cut || done.late { fail CliError { why: if done.said() == "" { "suite update interrupted" } else { done.said() } } }
+    print(trimmed(done.text()))
+}
+
+/// flock belongs to the shell's open directory, including children still
+/// switching after a parent dies. A PID or a clock value alone is not a lock.
+const SUITE_LOCK: str = r##"
+suite_lock() {
+    suite_base=$HOME/.local/share/baude-blood
+    mkdir -p "$suite_base" || return 1
+    exec 9<"$suite_base"
+    if [ "$(uname)" = Darwin ]; then
+        /usr/bin/perl -MFcntl=:flock -e 'flock(STDIN, LOCK_EX | LOCK_NB) or exit 1' <&9 || return 1
+    else
+        /usr/bin/flock -n 9 || return 1
+    fi
+}
+owner() {
+    if [ "$(uname)" = Darwin ]; then
+        boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null || ps -p "$$" -o lstart=)
+    else boot=$(cat /proc/sys/kernel/random/boot_id)
+    fi
+    printf '%s %s %s\n' "$$" "$(date +%s)" "$boot"
+}
+exclusive() {
+    suite_lock || { echo 'another suite change is in progress' >&2; exit 1; }
+    [ ! -d "$suite_base/.changing-engine" ] || { echo 'suite recovery required' >&2; exit 1; }
+    for id in baude record emission multiplex host; do
+        if [ -d "$suite_base/$id-blood/.changing" ]; then rm -rf "$suite_base/$id-blood/.changing"; fi
+    done
+}
+"##
+
+/// Invoked before network I/O, including by a desktop that is offline.
+fn recover_suite() needs { std.sys.Host, Native, OnDisk } fails { CliError } {
+    let _ = suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\nprune_engine() (\n$ENGINE_PRUNE\n)\n$RECOVERY", "recover", own_exe(), bins()])?
+}
+
+const RECOVERY: str = r##"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+daemon=$1 bins=$2
+base=$HOME/.local/share/baude-blood
+engine=$base/suite-engine
+journal=$base/.changing-engine
+suite_lock || { echo 'another suite change is in progress' >&2; exit 1; }
+# Every replacement of a small file (including symlinks) has a before
+# image or an explicit absence. Never recursively remove a destination.
+save() {
+    slot=$entry/${1##*/}.$2
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        [ ! -d "$1" ] || [ -L "$1" ] || return 1
+        cp -pP "$1" "$slot"
+    else
+        touch "$slot.absent"
+    fi
+}
+restore() {
+    slot=$entry/${1##*/}.$2
+    if [ -f "$slot.absent" ]; then rm -f "$1"
+    elif [ -e "$slot" ] || [ -L "$slot" ]; then
+        if [ "$(uname)" = Darwin ]; then mv -fh "$slot" "$1"; else mv -Tf "$slot" "$1"; fi
+    fi
+}
+files() {
+    for f in managed previous; do "$1" "$base/$id/$f" receipt; done
+    case $id in
+        host-blood) names='baude-headless baude-daemon baude-oneshot';;
+        baude-blood) names=baude-blood;;
+        emission-blood) names='emission-blood emission emission-blood-agent';;
+        *) names="$id ${id%-blood}";;
+    esac
+    for f in $names baude; do
+        "$1" "$bins/$f" bin
+        "$1" "$base/launchers/$f" saved
+        "$1" "$base/launchers/$f.backup" saved
+    done
+    if [ "$(uname)" != Darwin ] && [ "$id" != host-blood ]; then
+        label=$(printf '%s' "${id%-blood}" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+        "$1" "$base/../applications/dev.baude.$label.desktop" desktop
+        "$1" "$base/launchers/dev.baude.$label.desktop" saved
+    fi
+}
+# Redoing finish is safe if a recovery itself was interrupted. In particular
+# the inode test distinguishes a swap from the intent to perform one.
+finish() {
+    [ -d "$journal" ] || return 0
+    committed=no
+    if [ -f "$journal/committed" ]; then
+        committed=yes
+        root=$base
+        previous=$(readlink "$journal/suite-engine.previous.pointer" || :)
+        prune_engine
+        if [ -f "$journal/restart" ]; then mv -f "$journal/restart" "$base/restart"; fi
+    elif [ -f "$journal/pointers" ]; then
+        entry=$journal
+        restore "$engine.previous" pointer
+        restore "$engine" pointer
+    fi
+    if [ -f "$journal/bins" ]; then bins=$(cat "$journal/bins"); fi
+    pending=
+    if [ -f "$journal/order" ]; then pending=$(cat "$journal/order"); fi
+    for id in $pending; do
+        case $id in baude-blood|record-blood|multiplex-blood|emission-blood|host-blood) ;; *) exit 1;; esac
+        entry=$journal/$id
+        if [ -f "$entry/swapped" ]; then
+            new=$(cat "$entry/new")
+            live=$(cat "$entry/live")
+            if [ -d "$new" ] && [ "$(stat -f %i "$live")" = "$(cat "$entry/swapped")" ]; then
+                if [ "$committed" = yes ]; then
+                    rm -rf "$base/$id/previous.bundle"
+                    mv "$new" "$base/$id/previous.bundle"
+                else
+                    "$daemon" suite _swap "$new" "$live"
+                fi
+            fi
+        fi
+        if [ "$committed" = no ] && [ -f "$entry/prepared" ]; then
+            files restore
+            if [ "$(cat "$entry/live")" = "$base/$id/current" ]; then
+                restore "$base/$id/current" link
+                candidate=$base/$id/$(cat "$entry/version")
+                if [ -f "$candidate/.suite-owned" ] && [ ! "$candidate" -ef "$base/$id/current" ]; then rm -rf "$candidate"; fi
+            fi
+        elif [ "$committed" = yes ] && [ -f "$entry/discard" ]; then
+            old=$(cat "$entry/discard")
+            case $old in ''|.*|*[!0-9.]*|*..*) ;; *)
+                path=$base/$id/$old
+                if [ -f "$path/.suite-owned" ] && [ ! "$path" -ef "$base/$id/current" ] && [ "$old" != "$(cat "$base/$id/previous")" ]; then rm -rf "$path"; fi;;
+            esac
+        fi
+        if [ -f "$entry/tmp" ]; then
+            tmp=$(cat "$entry/tmp")
+            system=/Applications
+            if [ "$BAUDE_SUITE_TEST" = 1 ]; then system=$HOME/System/Applications; fi
+            case "$tmp" in "$base/$id"/.suite.????????|"$HOME/Applications"/.suite.????????|"$system"/.suite.????????) rm -rf "$tmp";; esac
+        fi
+    done
+    if [ -f "$journal/engine" ]; then
+        tmp=$(cat "$journal/engine")
+        case "$tmp" in "$base"/.engine.????????)
+            candidate=$base/engine-${tmp##*.}
+            if [ "$committed" = no ] && [ -f "$candidate/.suite-engine" ] && [ ! "$engine" -ef "$candidate/bin/baude-daemon" ]; then rm -rf "$candidate"; fi
+            rm -rf "$tmp";;
+        esac
+    fi
+    # Retire the entire log before unlinking any of its evidence.
+    mv "$journal" "$base/.suite-finished"
+    rm -rf "$base/.suite-finished"
+}
+clear_parts() {
+    for id in baude record emission multiplex host; do
+        if [ -d "$base/$id-blood/.changing" ]; then rm -rf "$base/$id-blood/.changing"; fi
+    done
+}
+rm -rf "$base/.suite-finished"
+finish
+clear_parts
+bins=$2
+"##
+
+const TRANSACTION: str = r##"
+was=$4
+shift 4
+stage_url=$2 release=$3 stage_size=$4 stage_sha=$5
+shift 5
+pending= current=suite-engine
+mkdir -m 700 "$journal"
+end_transaction() {
+    status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ]; then echo "$current: suite update failed" >&2; fi
+    finish
+    clear_parts
+    exit "$status"
+}
+trap end_transaction EXIT
+owner > "$journal/owner"
+printf '%s\n' "$bins" > "$journal/bins"
+checkpoint() {
+    if [ "$BAUDE_SUITE_TEST" = 1 ] && [ "$BAUDE_SUITE_PAUSE" = "$1" ]; then
+        echo "$1" > "$journal/paused"
+        while [ -f "$journal/paused" ]; do sleep 0.1 9<&-; done
+    fi
+}
+stage() {
+    while [ "$#" -gt 0 ]; do
+        current=$1
+        pending="$1 $pending"
+        printf '%s\n' "$pending" > "$journal/order.next"
+        mv "$journal/order.next" "$journal/order"
+        part stage "$journal" update "$1" "$2" "$3" "$4" "$5" "$daemon" "$bins"
+        checkpoint "stage-$1"
+        shift 5
+    done
+}
+check_idle() {
+    [ "$BAUDE_SUITE_MODE" = auto ] || return 0
+    for peer in "$base"/open/*-blood.*; do
+        [ -f "$peer" ] || continue
+        pid=${peer##*.}
+        case $pid in ''|*[!0-9]*) continue;; esac
+        if kill -0 "$pid" 2>/dev/null && ! grep -q '^idle ' "$peer"; then
+            echo "${peer##*/} is busy" >&2
+            exit 1
+        fi
+    done
+}
+check_idle
+stage "$@"
+if [ -n "$BAUDE_SUITE_RESTART" ]; then
+    [ "$release" = "$BAUDE_SUITE_RESTART" ] || { echo 'feed changed, check again' >&2; exit 1; }
+    printf '%s\n' "$release" > "$journal/restart"
+fi
+for receipt in "$journal"/*-blood/version; do
+    [ -f "$receipt" ] || continue
+    part_dir=${receipt%/*}
+    if [ -n "$release" ] && [ "$(cat "$receipt")" != "$release" ] && [ -n "$BAUDE_SUITE_RESTART" ]; then
+        echo "${part_dir##*/}: inconsistent release" >&2
+        exit 1
+    fi
+done
+current=suite-engine
+if [ "$stage_url" != - ]; then
+    stage_engine "$engine" "$stage_url" "$release" "$stage_size" "$stage_sha" "$was" "$daemon" "$journal"
+fi
+check_idle
+while [ "$#" -gt 0 ]; do
+    id=$1 current=$1 entry=$journal/$1
+    if [ -f "$entry/tmp" ] || [ -f "$entry/repair" ]; then
+        files save
+        if [ "$(cat "$entry/live")" = "$base/$id/current" ]; then save "$base/$id/current" link; fi
+        touch "$entry/prepared"
+        part commit "$journal" update "$1" "$2" "$3" "$4" "$5" "$daemon" "$bins"
+        checkpoint "switch-$1"
+    fi
+    shift 5
+done
+current=suite-engine
+if [ "$stage_url" != - ]; then
+    root=$base tmp=$(cat "$journal/engine") entry=$journal
+    save "$engine" pointer
+    save "$engine.previous" pointer
+    touch "$journal/pointers"
+    switch_engine
+fi
+touch "$journal/committed"
+checkpoint committed
+
+"##
+
+
+const SUITE_RESTART: str = r##"
+exclusive
+case $1 in baude-blood|record-blood|multiplex-blood|emission-blood) ;; *) exit 1;; esac
+[ "$(cat "$suite_base/$1/managed")" = "$2" ]
+printf '%s\n' "$2" > "$suite_base/.restart"
+mv -f "$suite_base/.restart" "$suite_base/restart"
+"##

@@ -2,6 +2,10 @@
 /// Auto restart on update and the version Baude and Record run: Settings' rows for them, and the toast after an update; the phone's own update words (its Settings row for metered networks, what it says when an update can't go ahead).
 namespace words.updates
 
+pub fn suite_restarts(apps: str) -> str { "These apps will restart when ready — ${apps}" }
+
+pub fn suite_running(version: str) -> str { "Running ${version} until no chat is at work" }
+
 pub fn suite_linux() -> str { "Not available on Linux" }
 
 pub fn suite_move() -> str { "Move" }

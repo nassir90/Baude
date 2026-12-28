@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory() as d:
         def manual(*args):
             def attempt():
                 result=subprocess.run([bins/'baude',*args],cwd=home,env=env,capture_output=True,text=True)
-                if result.returncode and 'another change is in progress' in result.stderr: return False
+                if result.returncode and 'change is in progress' in result.stderr: return False
                 assert result.returncode==0,result.stderr
                 return result
             return until(attempt,'installer free',5).stdout
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:os.readlink(root/'current')==v,'staged '+v,35)
             assert h.chats()[chat]['state']=='working'
             label=f'host-blood {v} (running 2.{n-1})'
-            assert label in command(env,bins/'baude','list')
+            assert label in manual('list')
             assert label in h.ask('suite',action='list')['parts']
             until(lambda:running(v),'automatic restart '+v,45)
             until(lambda:not (root/'current/.pending').exists(),'confirmed '+v,20)

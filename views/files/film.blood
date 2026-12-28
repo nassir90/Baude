@@ -33,7 +33,7 @@ const FILM_BUTTON: f32 = 28.0
 /// The longer side of its frames, at most.
 const FRAMES: f32 = 1920.0
 /// How much of another host's is asked for at once (the shell's PIECE).
-const A_PIECE: i64 = 524288
+const A_PIECE: i64 = 131072
 
 fn film_call(mut s: views.Model, window: u32, f: Film, more: str) {
     s.app.call(.Files, views.At { window }.tag("film ${f.id}"), .Play, "{\"id\":${client.quoted(f.id)},\"film\":${f.slot}${more}}")  // (untyped: the shell's own request)

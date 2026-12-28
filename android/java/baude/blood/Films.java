@@ -358,7 +358,8 @@ final class Films {
             if (d.has("mute")) mute(d.getBoolean("mute"));
             if (d.has("pause")) wanted = !d.getBoolean("pause");
             if (!ready) return;
-            if (d.has("at")) { over = false; player.seekTo((long)(d.getDouble("at") * 1000), MediaPlayer.SEEK_CLOSEST); }
+            // (put somewhere once it has come to its end, it goes on from there)
+            if (d.has("at")) { if (over) wanted = true; over = false; player.seekTo((long)(d.getDouble("at") * 1000), MediaPlayer.SEEK_CLOSEST); }
             if (wanted && !away) runs(); else if (player.isPlaying()) player.pause();
             says();
         }

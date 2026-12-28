@@ -18,6 +18,9 @@
 @property bool on, over;
 // It's another host's, read as it's played.
 @property bool far;
+// It moves once so many seconds from where it is are here: few as it begins or is put somewhere, more each time it runs out. `ran`: it has moved since.
+@property double need, tried;
+@property bool ran;
 // One that goes round, quietly, for as long as it's in sight: nothing's said of where it is. `cut`: only so much of its middle is drawn.
 @property bool loops;
 @property CGSize cut;
@@ -49,14 +52,19 @@ static double now_at(Film *f) {
 }
 
 // A film on another host: read a piece at a time as it's played, by way of the app, which asks the host (`wants`, answered by `piece`).
-#define PIECE (512 * 1024)
-#define NEAR_BY (4LL * PIECE)
+// (small: nothing of one is of use till all of it has come)
+#define PIECE (128 * 1024)
+#define NEAR_BY (2LL << 20)
+// Seconds that are enough to begin on, to go on once it has run out, and that at most.
+#define SOON_S 0.5
+#define AGAIN_S 2.0
+#define AGAIN_MOST_S 8.0
 #define AHEAD_S 30.0
 // An ask's film that's read as it plays goes round its first seconds.
 #define ROUND_S 20.0
-#define HELD_MOST 256
+#define HELD_MOST 1024
 // A look at one, for its picture, reads 24 MB at most.
-#define FACE_PIECES 48
+#define FACE_PIECES 192
 @interface Far : NSObject <AVAssetResourceLoaderDelegate>
 @property(strong) NSString *which, *type;
 @property uint32_t window;
@@ -66,9 +74,13 @@ static double now_at(Film *f) {
 @property int most;
 // Where it's played, and how far on it may be read: set as it goes.
 @property long long upto;
+// Where what says where everything is begins, if it's after the rest, as cameras write it: nothing plays without it, so it's asked for before anything else. 0: it isn't.
+@property long long tail;
+// How many pieces are asked for at once: as many as come soon, so that what's asked for where it's put doesn't wait behind many others.
+@property NSUInteger wide;
 @property(strong) NSMutableArray<AVAssetResourceLoadingRequest *> *asks;
 @property(strong) NSMutableDictionary<NSNumber *, NSData *> *had;
-@property(strong) NSMutableSet<NSNumber *> *asked;
+@property(strong) NSMutableDictionary<NSNumber *, NSNumber *> *asked;
 @end
 static NSMutableDictionary<NSString *, Far *> *g_fars;
 
@@ -82,12 +94,48 @@ static dispatch_queue_t pieces(void) {
 
 @implementation Far
 - (instancetype)init {
-    if ((self = [super init])) { _asks = [NSMutableArray array]; _had = [NSMutableDictionary dictionary]; _asked = [NSMutableSet set]; }
+    if ((self = [super init])) { _asks = [NSMutableArray array]; _had = [NSMutableDictionary dictionary]; _asked = [NSMutableDictionary dictionary]; _wide = 4; }
     return self;
 }
-// What's asked for is given as far as it's here; the first piece that isn't is asked for, the newest request's first: that's where it was sent to.
+- (void)want:(long long)n {
+    if (self.had[@(n)] || self.asked[@(n)]) return;
+    self.asked[@(n)] = @(CACurrentMediaTime());
+    tell(self.window, @"wants", @{ @"id": self.which, @"at": @(n * PIECE), @"most": @(PIECE) });
+}
+// What it begins with, in whole pieces, and where its index is.
+- (void)begins:(NSData *)all {
+    for (long long at = 0; at < (long long)all.length; at += PIECE) {
+        long long n = MIN(PIECE, (long long)all.length - at);
+        if (n == PIECE || at + n == self.size) self.had[@(at / PIECE)] = [all subdataWithRange:NSMakeRange((NSUInteger)at, (NSUInteger)n)];
+    }
+    const uint8_t *b = all.bytes;
+    unsigned long long at = 0;
+    while (at + 16 <= all.length) {
+        unsigned long long n = CFSwapInt32BigToHost(*(const uint32_t *)(const void *)(b + at));
+        if (!memcmp(b + at + 4, "moov", 4)) return;
+        if (n == 1) { uint64_t big; memcpy(&big, b + at + 8, 8); n = CFSwapInt64BigToHost(big); }
+        if (n < 8 || n >= (unsigned long long)self.size - at) return;
+        at += n;
+    }
+    if (at >= all.length) self.tail = (long long)at;
+}
+// What's asked for is given as far as it's here, and what isn't is asked for: first the little that's asked for exactly, which is what the player waits
+// for, with the few after it, as it goes on to those one by one; then what's read ahead, the newest first: that's where it was sent to.
 - (void)feed {
-    for (AVAssetResourceLoadingRequest *r in self.asks.reverseObjectEnumerator.allObjects) {
+    if (self.tail) {
+        bool all = true;
+        for (long long n = self.tail / PIECE; n * PIECE < self.size; n++) {
+            if (self.had[@(n)]) continue;
+            all = false;
+            if (self.asked.count < 8) [self want:n];
+        }
+        if (all) self.tail = 0;
+    }
+    bool newest = true;
+    NSArray *all = self.asks.reverseObjectEnumerator.allObjects;
+    NSPredicate *ahead = [NSPredicate predicateWithBlock:^BOOL(AVAssetResourceLoadingRequest *r, NSDictionary *_) { (void)_; return r.dataRequest.requestsAllDataToEndOfResource; }];
+    all = [[all filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:ahead]] arrayByAddingObjectsFromArray:[all filteredArrayUsingPredicate:ahead]];
+    for (AVAssetResourceLoadingRequest *r in all) {
         if (r.finished || r.cancelled) { [self.asks removeObject:r]; continue; }
         AVAssetResourceLoadingDataRequest *d = r.dataRequest;
         long long at = d.currentOffset ?: d.requestedOffset, end = d.requestsAllDataToEndOfResource ? self.size : MIN(self.size, d.requestedOffset + (long long)d.requestedLength);
@@ -101,17 +149,19 @@ static dispatch_queue_t pieces(void) {
         }
         if (at >= end) { [r finishLoading]; [self.asks removeObject:r]; continue; }
         long long nth = at / PIECE;
-        if (at >= MAX(d.requestedOffset + NEAR_BY, self.upto) || self.asked.count >= 3) continue;
-        for (long long n = nth; n < nth + 2 && n * PIECE < end && self.asked.count < 3; n++) {
-            if (self.had[@(n)] || [self.asked containsObject:@(n)]) continue;
-            [self.asked addObject:@(n)];
-            tell(self.window, @"wants", @{ @"id": self.which, @"at": @(n * PIECE), @"most": @(PIECE) });
-        }
+        if (at >= MAX(d.requestedOffset + NEAR_BY, self.upto) || self.tail) continue;
+        if (!d.requestsAllDataToEndOfResource) { for (long long n = nth; n < nth + 4 && n * PIECE < self.size; n++) [self want:n]; continue; }
+        // (the first of where it was sent to waits for none of the others)
+        if (newest) [self want:nth];
+        newest = false;
+        for (long long n = nth; n < nth + (long long)self.wide && n * PIECE < end && self.asked.count < self.wide; n++) [self want:n];
     }
 }
 - (void)took:(NSData *)all at:(long long)at {
     NSNumber *n = @(at / PIECE);
-    [self.asked removeObject:n];
+    double took = CACurrentMediaTime() - self.asked[n].doubleValue;
+    self.wide = took < 0.4 ? MIN(16, self.wide + 1) : took > 1 ? MAX(2, self.wide - 1) : self.wide;
+    [self.asked removeObjectForKey:n];
     if (all.length) self.had[n] = all;
     if (self.most && --self.most == 0) return [self end];
     // (a long one isn't held whole: what's furthest from here goes)
@@ -151,7 +201,7 @@ static AVURLAsset *far_film(uint32_t window, NSDictionary *d, NSString *which) {
     f.type = [kind isEqual:@"mov"] ? AVFileTypeQuickTimeMovie : [kind isEqual:@"m4v"] ? AVFileTypeAppleM4V : AVFileTypeMPEG4;
     f.most = [d[@"face"] doubleValue] > 0 ? FACE_PIECES : 0;
     NSData *first = [[NSData alloc] initWithBase64EncodedString:d[@"first"] ?: @"" options:NSDataBase64DecodingIgnoreUnknownCharacters];
-    if (first.length) f.had[@0] = first;
+    if (first.length) [f begins:first];
     dispatch_sync(pieces(), ^{ if (!g_fars) g_fars = [NSMutableDictionary dictionary]; [g_fars[which] end]; g_fars[which] = f; });
     AVURLAsset *a = [AVURLAsset assetWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"baude-film://far/%@.%@", NSUUID.UUID.UUIDString, kind.length ? kind : @"mp4"]]];
     [a.resourceLoader setDelegate:f queue:pieces()];
@@ -187,6 +237,18 @@ static double ready_to(Film *f) {
         if (from <= now + 0.1 && end > to) to = end;
     }
     return MIN(to, f.length);
+}
+
+// It doesn't wait to be sure of all of it, as a player does by itself: what's here is played.
+static void soon(Film *f) {
+    if (!f.far || !f.on) return;
+    if (f.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) { f.ran = true; return; }
+    if (f.player.timeControlStatus != AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate || CACurrentMediaTime() < f.tried + 0.25) return;
+    if (f.ran) { f.ran = false; f.need = MIN(AGAIN_MOST_S, MAX(AGAIN_S, f.need * 2)); }
+    double to = ready_to(f);
+    if (to < now_at(f) + f.need && to < f.length - 0.1) return;
+    f.tried = CACurrentMediaTime();
+    [f.player playImmediatelyAtRate:1];
 }
 
 static void where(Film *f) {
@@ -289,9 +351,13 @@ static void go_on(Film *f, NSDictionary *d) {
     double to = d[@"at"] ? MAX(0, MIN([d[@"at"] doubleValue], f.length)) : -1;
     // (come to its end, it's begun again)
     if (to < 0 && f.over && plays) to = 0;
+    // (put somewhere once it has come to its end, it goes on from there)
+    if (to >= 0 && f.over) plays = true;
     f.on = plays;
     if (to >= 0) {
-        f.over = false;
+        f.over = f.ran = false;
+        f.need = SOON_S;
+        f.tried = 0;
         [f.player seekToTime:CMTimeMakeWithSeconds(to, 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     }
     if (plays) [f.player play]; else [f.player pause];
@@ -315,6 +381,7 @@ static Film *started(uint32_t window, NSString *which, NSDictionary *d, void (^n
         Film *me = weak;
         if (!me) return;
         next(me);
+        if (me.far) on_main(^{ if (g_films[me.which] == me) soon(me); });
         if (CACurrentMediaTime() < me.told + 0.25) return;
         me.told = CACurrentMediaTime();
         on_main(^{
@@ -389,6 +456,7 @@ static void begin(uint32_t window, NSString *key, NSDictionary *d, NSString *whi
         f.cut = cut;
         f.lent = lent;
         f.far = d[@"far"] != nil;
+        f.need = SOON_S;
         f.length = length;
         f.player = [AVPlayer playerWithPlayerItem:item];
         f.player.actionAtItemEnd = AVPlayerActionAtItemEndPause;

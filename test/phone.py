@@ -2085,6 +2085,43 @@ def far_film(p):
     p.until(lambda f: "lanterns.mp4" in f.all, "the chat again")
 
 
+def far_clip(p):
+    "A clip of 5 MB on another host moves soon after it is pressed, goes on from wherever it is put, and from there too once it has come to its end"
+    import side
+    chat = p.rig.ids["attic/scratch"]
+    with contextlib.closing(p.rig.host("attic")) as h:
+        at = pathlib.Path(h.chats()[chat]["cwd"]) / "harbour.mp4"
+        at.parent.mkdir(parents=True, exist_ok=True)
+        # (what says where everything is comes at its end, as a camera writes it; a whole picture each ten seconds, as in recordings of screens)
+        subprocess.run([side.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=960x540:d=25:r=30,noise=alls=18:allf=t", "-f", "lavfi", "-i", "sine=f=330:d=25",
+                        "-c:v", "libx264", "-preset", "veryfast", "-b:v", "1500k", "-maxrate", "1500k", "-bufsize", "3M", "-g", "300", "-pix_fmt", "yuv420p", "-c:a", "aac", str(at)], check=True)
+        size = at.stat().st_size
+        h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": "SAY The harbour is harbour.mp4 now."}})
+    p.go("Mend the attic window")
+    p.until(lambda f: "harbour.mp4" in f.all, "the message that names it", 20)
+    time.sleep(6)      # (its first picture, which reads some of it by itself)
+    playing = lambda f: (m := re.search(r"0:(\d\d) / 0:2[45]", f.all)) and int(m[1])
+    p.press("Play harbour.mp4")
+    p.until(lambda f: (playing(f) or 0) >= 6, "it to play", 40)
+    line = p.now.find("Pause").rect
+    def put(share):
+        p.press((line.right + 12 + (p.wide - 32 - 56 - 90 - 12) * share, line.cy))
+        return int(share * 25)
+    # (paused, it stays where it's put, and goes on from there; how wide its line is is a guess)
+    p.press((line.cx, line.cy))
+    p.until(lambda f: "Play harbour.mp4" in f.all, "it to be paused")
+    for share in (0.1, 0.7, 0.2, 0.8):
+        to = put(share)
+        p.until(lambda f: (n := playing(f)) is not None and abs(n - to) <= 2, f"it to be at {to} s", 15)
+    p.press((line.cx, line.cy))
+    p.until(lambda f: (playing(f) or 0) > 21, "it to go on from there", 20)
+    p.until(lambda f: (playing(f) or 0) >= 24 and "Play harbour.mp4" in f.all, "its end", 20)
+    to = put(0.3)
+    p.until(lambda f: to < (playing(f) or 0) < 24 and "Pause" in f.all, "it to go on from where it's put, once it has ended", 20)
+    p.shot("phone-far-clip.png")
+    p.key("back")
+
+
 def this_phone(p):
     "This phone: a key made in Android's keystore is an ssh key, whole; a new one takes its place once it's said so; its name is kept over a restart"
     def page():
@@ -3506,7 +3543,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

@@ -15,38 +15,75 @@ import org.json.JSONObject;
 /** A film on another host: read a piece at a time as it's played, by way of the app, which asks the host (`wants`, answered by `piece`). What has
  * come is kept in a file of the app's cache till the film's left, never in memory. */
 final class FarFilm extends MediaDataSource {
-    static final int PIECE = 512 * 1024;
-    /** How many after the one that's read are asked for with it, and how often one that failed is asked for again, a second apart. */
-    private static final int AHEAD = 2, TRIES = 20;
+    /** (small: nothing of one is of use till all of it has come) */
+    static final int PIECE = 128 * 1024;
+    /** How far on from what's read it's read ahead, how many are asked for with the one that's waited for, and how often one that failed is asked for
+     * again, a second apart. */
+    private static final int AHEAD = 48, NEXT = 3, TRIES = 20;
 
     private final Wire wire;
     private final String id;
     private final long size;
+    /** One that's looked at for its picture, and not played, isn't read ahead. */
+    private final int ahead;
     private final File at;
     private final RandomAccessFile kept;
-    private final BitSet here = new BitSet(), asked = new BitSet();
+    private final BitSet here = new BitSet();
+    /** When each that's on its way was asked for. */
+    private final java.util.Map<Integer, Long> asked = new java.util.HashMap<>();
+    /** How many are asked for at once: as many as come soon, so that what's asked for where it's put doesn't wait behind many others. */
+    private int wide = 4;
+    /** Where what says where everything is begins, if it's after the rest, as cameras write it: nothing plays without it, so it comes first. 0: it isn't. */
+    private long tail;
+    /** The one that was read last. */
+    private int last;
     private boolean closed;
     /** How often in a row a piece didn't come, and since when a reader has waited for one (0: none does). */
     private int failed;
     private long since;
 
     FarFilm(Wire wire, File cache, String id, long size, byte[] first) throws IOException {
-        this.wire = wire; this.id = id; this.size = size;
+        this.wire = wire; this.id = id; this.size = size; ahead = first == null ? NEXT : AHEAD;
         at = File.createTempFile("film", null, cache);
         kept = new RandomAccessFile(at, "rw");
         // (nobody else opens it: it goes with the app, however that ends)
         at.delete();
         if (first == null) return;
-        if (first.length != Math.min(PIECE, size)) { close(); throw new IOException("its first piece is short"); }
-        put(0, first);
+        // (an ask's is more than a piece of it)
+        for (int from = 0; from < first.length; from += PIECE) {
+            int n = Math.min(PIECE, first.length - from);
+            if (n == PIECE || from + n == size) put(from / PIECE, java.util.Arrays.copyOfRange(first, from, from + n));
+        }
+        if (!here.get(0)) { close(); throw new IOException("its first piece is short"); }
+        tail = index(first);
+        more(0);
+    }
+
+    /** Where its index is, if it's beyond these first bytes; 0: it's among them, or can't be told. */
+    private long index(byte[] b) {
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(b);
+        long at = 0;
+        while (at + 16 <= b.length) {
+            int i = (int)at;
+            long n = in.getInt(i) & 0xffffffffL;
+            if (in.getInt(i + 4) == 0x6d6f6f76) return 0;       // moov
+            if (n == 1) n = in.getLong(i + 8);
+            if (n < 8 || n >= size - at) return 0;
+            at += n;
+        }
+        return at >= b.length ? at : 0;
     }
 
     /** A piece the app was asked for, or null: it couldn't be had. */
     synchronized void given(long from, byte[] b) throws IOException {
         int n = (int)(from / PIECE);
-        asked.clear(n);
+        Long when = asked.remove(n);
         if (closed) return;
-        if (b != null && b.length == Math.min(PIECE, size - from)) { failed = 0; put(n, b); } else failed++;
+        if (when != null) {
+            long took = System.currentTimeMillis() - when;
+            wide = took < 400 ? Math.min(16, wide + 1) : took > 1000 ? Math.max(2, wide - 1) : wide;
+        }
+        if (b != null && b.length == Math.min(PIECE, size - from)) { failed = 0; put(n, b); more(last); } else failed++;
         notifyAll();
     }
 
@@ -74,13 +111,28 @@ final class FarFilm extends MediaDataSource {
         return k;
     }
 
+    /** What's read, with the few after it: it waits for none of the others. */
     private void want(int p) throws IOException {
-        for (int n = p; n <= p + AHEAD && (long)n * PIECE < size; n++) {
-            if (here.get(n) || asked.get(n)) continue;
-            asked.set(n);
-            try { wire.says("wants", new JSONObject().put("id", id).put("at", (long)n * PIECE).put("most", PIECE)); }
-            catch (JSONException e) { throw new IOException(e); }
+        last = p;
+        for (int n = p; n <= p + NEXT; n++) if (!here.get(p) || asked.size() < wide) ask(n);
+        more(p);
+    }
+
+    /** On from there, as many at once as there may be. Its index comes before the rest. */
+    private void more(int p) throws IOException {
+        if (tail > 0) {
+            int from = (int)(tail / PIECE), most = (int)((size - 1) / PIECE);
+            if (here.nextClearBit(from) > most) tail = 0;
+            else { for (int n = from; n <= most && asked.size() < 8; n++) ask(n); return; }
         }
+        for (int n = here.nextClearBit(p); n <= p + ahead && (long)n * PIECE < size && asked.size() < wide; n = here.nextClearBit(n + 1)) ask(n);
+    }
+
+    private void ask(int n) throws IOException {
+        if ((long)n * PIECE >= size || here.get(n) || asked.containsKey(n)) return;
+        asked.put(n, System.currentTimeMillis());
+        try { wire.says("wants", new JSONObject().put("id", id).put("at", (long)n * PIECE).put("most", PIECE)); }
+        catch (JSONException e) { throw new IOException(e); }
     }
 
     /** Whether what plays it has waited long enough for a piece to say so. */

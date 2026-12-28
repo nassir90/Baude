@@ -90,6 +90,9 @@ pub enum Do {
     Along(f32)
     Seek
     Unpull
+    /// So many steps faster, or slower; and it's still held down.
+    Pace(i64)
+    Holding
 }
 
 /// The numbers films' frames come under: from here, past every web page's.
@@ -413,11 +416,19 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             if clicks == 2 && on && !item.film && !item.pdf { s.areas.files.large[i].direct = false; s.areas.files.large[i].held = .None; s.areas.files.large[i].zoom_to(size, stage, z, x, y); return }
             let held = Held { x, y, pan_x: l.pan_x, pan_y: l.pan_y, moved: false, t_ns }
             s.areas.files.large[i].held = .Some(held)
+            if item.film && drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y) { s.later(at, HOLD, .Files(.Large(.Holding)), HOLDING) }
+        }
+        .Holding => {
+            let .Some(h) = s.areas.files.large[i].held else { return }
+            if item.film && !h.moved { film_held(mut s, i, h.x < stage.x + stage.w / 2.0) }
         }
         .Move(x, y) => {
             let .Some(h) = s.areas.files.large[i].held else { return }
+            // (held for its speed, it isn't pulled)
+            if s.areas.files.large[i].film is .Some(f) && f.held is .Some(_) { return }
             let (dx, dy) = (x - h.x, y - h.y)
-            let moved = h.moved || std.f32.abs(dx) + std.f32.abs(dy) > 3.0
+            // (a finger that's held down is never quite still)
+            let moved = h.moved || std.f32.abs(dx) + std.f32.abs(dy) > (if item.film && s.look.touch { 10.0 } else { 3.0 })
             if item.pdf && s.app.phone.here && moved {
                 s.areas.files.large[i].held = .Some(Held { x, y, pan_x: 0.0, pan_y: 0.0, moved: true, t_ns: h.t_ns })
                 pages_did(mut s, i, room, .Pan(dx, dy))
@@ -446,6 +457,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let .Some(h) = s.areas.files.large[i].held else { return }
             let (moved, dx, quick) = (h.moved, x - h.x, t_ns < h.t_ns + 250000000)
             s.areas.files.large[i].held = .None
+            if film_let_go(mut s, i) { return }
             let zoomed = s.areas.files.large[i].zoom > 1.0
             if moved {
                 if zoomed || !s.look.touch || (item.pdf && s.app.phone.here) { return }
@@ -463,7 +475,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
             let on = if item.pdf { on_page(s.areas.files.large[i], x, y, room) } else { drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y) }
             if !zoomed && !on { let _ = s.shut(at) } else if item.film { film_turned(mut s, i) }
         }
-        .Drop => { s.areas.files.large[i].held = .None; if s.areas.files.large[i].zoom <= 1.0 { s.areas.files.large[i].pan_x = 0.0; s.areas.files.large[i].pan_y = 0.0 } }
+        .Drop => { let _ = film_let_go(mut s, i); s.areas.files.large[i].held = .None; if s.areas.files.large[i].zoom <= 1.0 { s.areas.files.large[i].pan_x = 0.0; s.areas.files.large[i].pan_y = 0.0 } }
         .Close => { let _ = s.shut(at) }
         .Copy => {
             let data = base64_of(s, finest(s.areas.files.large[i], item))
@@ -479,7 +491,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
         .Files => { let _ = s.shut(at); open_file(mut s, at, item.host, item.path, 0) }
         .Open => if item.path != "" && item.host == "" { s.app.call(.Files, at.tag("open"), .Url, client.file_url(item.path)) } else if item.film && item.path != "" { let k = s.window(at); let to = views.At { window: at.window, pane: s.windows[k].now() }; views.chat.open_away(mut s, to, item.host, item.path) } else { open_kept(mut s, at, finest(s.areas.files.large[i], item), false) }
         .Browser => s.app.call(.Files, at.tag("open"), .Url, item.url)
-        .Turn | .Mute | .Along(_) | .Seek | .Unpull => film_did(mut s, i, move what)
+        .Turn | .Mute | .Along(_) | .Seek | .Unpull | .Pace(_) => film_did(mut s, i, move what)
     }
 }
 
@@ -844,7 +856,11 @@ priv fn keys(at: views.At, zoomed: bool, item: Shown, page: f32, mut v: ui.View<
     let none = ui.Mods {}
     v.key(.Left, none, say(at, .Step(0 - 1)))
     v.key(.Right, none, say(at, .Step(1)))
-    if item.film { v.key(.Space, none, say(at, .Turn)) }
+    if item.film {
+        v.key(.Space, none, say(at, .Turn))
+        v.key(.Char { ch: 91 }, none, say(at, .Pace(0 - 1)))
+        v.key(.Char { ch: 93 }, none, say(at, .Pace(1)))
+    }
     if item.pdf {
         let most = page * 0.9
         v.key(.Up, none, say(at, .Pan(0.0, 60.0)))

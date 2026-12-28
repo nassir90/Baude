@@ -984,6 +984,68 @@ def a_film_plays_large(p):
     p.until(lambda f: green(spot()) or red(spot()), "its picture back in its tile", 4)
 
 
+BAR = re.compile(r"(?:(\d(?:\.\d)?×) )?(\d+):(\d\d) / \d+:\d\d")
+
+
+def its_speed(f):
+    """What the bar of a film says its speed is; "" at the usual one."""
+    return next((m[1] or "" for l in f.lines if (m := BAR.fullmatch(tidy(l.text)))), None)
+
+
+def film_second(f):
+    return next((int(m[2]) * 60 + int(m[3]) for l in f.lines if (m := BAR.fullmatch(tidy(l.text)))), None)
+
+
+@check("P640-1", ways=(DARK,), own=True, s=90)
+def a_film_goes_faster(p):
+    "A film held down on its right half goes twice as fast till it's let go of, on its left half as fast, and plays on after either; [ and ] set its speed by 0.2, and a press still pauses it"
+    if sys.platform != "darwin":
+        return
+    import side as sides
+    from .files import folder
+    at = folder(p, "press-pace")
+    subprocess.run([sides.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:d=90:r=30", "-f", "lavfi", "-i", "sine=f=440:d=90", "-pix_fmt", "yuv420p", str(at / "pace.mp4")], check=True)
+    p.mine()
+    p.press(p.box)
+    p.type(f"SHELL echo 'See {at}/pace.mp4.'")
+    p.key("cmd+enter")
+    p.done(15)
+    name = p.until(lambda f: next((l.rect for l in reversed(f.lines) if l.text.startswith("pace.") and "/" not in l.text), None), "its tile", 6)
+    p.rest(1.5)
+    p.press((name.cx, name.y - 40))
+    p.until(lambda f: (film_second(f) or 0) >= 1, "it plays", 10)
+    w, h = p.now.size
+    def held(x, said, least, most):
+        p.grab((x, h / 2))
+        p.until(lambda f: its_speed(f) == said, f"{said} while it's held", 3)
+        a = film_second(p.now)
+        p.rest(4)
+        b = film_second(p.now)
+        p.shot(f"film-held-{said[:-1]}.png")
+        p.drop()
+        expect(least <= b - a <= most, f"held at {said} it went {b - a} s in 4")
+        p.until(lambda f: its_speed(f) == "" and next((c for c in f.controls if tidy(str(c.value)) == "Pause"), None), "its usual speed, and still playing", 3)
+    held(w * 0.7, "2×", 7, 10)
+    held(w * 0.3, "0.5×", 1, 3)
+    for key, said in (("]", "1.2×"), ("]", "1.4×"), ("[", "1.2×"), ("[", ""), ("[", "0.8×")):
+        p.key(key)
+        p.until(lambda f: its_speed(f) == said, f"{said or 'the usual speed'} after {key}", 3)
+    held_from = its_speed(p.now)
+    for _ in range(11):
+        p.key("]")
+    p.until(lambda f: its_speed(f) == "3×", f"3× from {held_from}", 3)
+    a = film_second(p.now)
+    p.rest(4)
+    expect(10 <= film_second(p.now) - a <= 15, f"at 3× it went {film_second(p.now) - a} s in 4")
+    p.press((w / 2, h / 2))
+    p.until(lambda f: next((c for c in f.controls if tidy(str(c.value)).startswith("Play pace")), None), "a press pauses it", 4)
+    p.key("[")
+    a = film_second(p.now)
+    p.rest(1.5)
+    expect(film_second(p.now) == a, "its speed set, a paused film stays paused")
+    p.key("esc")
+
+
 def paged(path, colours, size=(400, 520)):
     "A PDF of as many pages, each all of one colour."
     out, at = [b"%PDF-1.4\n"], []

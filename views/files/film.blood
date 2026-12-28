@@ -25,7 +25,25 @@ struct Film {
     lost: Vec<(i64, i64)> = []
     /// Where along its line the pointer has it, not let go yet.
     pulled: Option<f32> = .None
+    /// How fast it plays, in tenths: as the keys have set it, and as long as it's held down.
+    pace: i64 = USUAL
+    held: Option<i64> = .None
 }
+
+const USUAL: i64 = 10
+/// A key's step, and how slow and fast they go.
+const PACE_STEP: i64 = 2
+const SLOWEST: i64 = 2
+const FASTEST: i64 = 50
+/// Held down on its left half, and on its right.
+const HELD_LEFT: i64 = 5
+const HELD_RIGHT: i64 = 20
+/// How long a press is before it's held down, in ms.
+const HOLD: u64 = 350
+const HOLDING: str = "a film's held"
+
+fn Film.speed(f: Film) -> i64 { f.held ?? f.pace }
+fn speed_said(tenths: i64) -> str { if tenths % 10 == 0 { "${tenths / 10}×" } else { "${tenths / 10}.${tenths % 10}×" } }
 
 const FILM_BAR: f32 = 820.0
 const FILM_FOOT: f32 = 8.0
@@ -176,6 +194,30 @@ fn film_turned(mut s: views.Model, i: u64) {
     s.touch(.Files)
 }
 
+/// As fast as it's to be now, `next`: the player's told where that's another speed than `f` has.
+priv fn paced(mut s: views.Model, i: u64, f: Film, move next: Film) {
+    let to = next.speed()
+    if to != f.speed() { film_call(mut s, s.areas.files.large[i].window, f, ",\"speed\":${to / 10}.${to % 10}") }  // (untyped: the shell's own request)
+    s.areas.files.large[i].film = .Some(next)
+    s.touch(.Files)
+}
+
+/// The press on it is still down: on its left half it goes half as fast till that's let go of, on its right twice.
+fn film_held(mut s: views.Model, i: u64, left: bool) {
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    if f.failed || !f.on { return }
+    paced(mut s, i, f, move Film { held: .Some(if left { HELD_LEFT } else { HELD_RIGHT }), ..f.clone() })
+}
+
+/// Let go of. False: it wasn't held.
+fn film_let_go(mut s: views.Model, i: u64) -> bool {
+    s.not_later(HOLDING)
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return false }
+    if f.held.is_none() { return false }
+    paced(mut s, i, f, move Film { held: .None, ..f.clone() })
+    true
+}
+
 fn film_did(mut s: views.Model, i: u64, move what: Do) {
     let .Some(f) = s.areas.files.large[i].film.clone() else { return }
     if f.failed { return }
@@ -192,6 +234,7 @@ fn film_did(mut s: views.Model, i: u64, move what: Do) {
             film_call(mut s, window, f, ",\"at\":${said}")
             s.areas.files.large[i].film = .Some(Film { pulled: .None, at: to, ..f })
         }
+        .Pace(by) => { paced(mut s, i, f, move Film { pace: std.num.clamp<i64>(f.pace + by * PACE_STEP, SLOWEST, FASTEST), ..f.clone() }); return }
         .Unpull => s.areas.files.large[i].film = .Some(Film { pulled: .None, ..f })
         _ => {}
     }
@@ -260,7 +303,9 @@ fn film_bar(s: views.Model, at: views.At, g: Large, room: ui.Size, stage: ui.Rec
     let now = if f.pulled is .Some(p) { p.to_f64() * f.length } else { f.at }
     let time = "${views.chat.clock_said(now)} / ${views.chat.clock_said(f.length)}"
     let time_w = std.f32.ceil(l.width(mut v, time, 12.0)) + 1.0
-    let line = std.num.max<f32>(wide - 2.0 * FILM_BUTTON - time_w - 3.0 * 6.0, 10.0)
+    let speed = if f.speed() == USUAL { "" } else { speed_said(f.speed()) }
+    let speed_w = if speed == "" { 0.0 } else { std.f32.ceil(l.width(mut v, speed, 12.0)) + 1.0 + 6.0 }
+    let line = std.num.max<f32>(wide - 2.0 * FILM_BUTTON - time_w - speed_w - 3.0 * 6.0, 10.0)
     let pulled = f.pulled is .Some(_)
     v.col("foot", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FILM_FOOT + s.edges.bottom } }) { mut v =>
         v.row("film", ui.Box { w: .Fixed(wide), h: .Fixed(FILM_BUTTON), gap: 6.0, align: .Center }) { mut v =>
@@ -285,6 +330,7 @@ fn film_bar(s: views.Model, at: views.At, g: Large, room: ui.Size, stage: ui.Rec
                     _ => .Pass
                 }
             }
+            if speed != "" { kit.text(l, mut v, "speed", speed, 12.0, ink) }
             kit.text(l, mut v, "time", time, 12.0, white(l, 0.75))
             film_button(l, mut v, "mute", if f.muted { .AudioVolumeMuted } else { .AudioVolumeHigh }, if f.muted { words.linked_media.unmute() } else { words.linked_media.mute() }, say(at, .Mute))
         }
@@ -299,4 +345,12 @@ test "what's here of a film is told in stretches, joined as what's between them 
     assert c.len() == 2 && c[0] == (0, 50) && c[1] == (70, 80)
     assert with_stretch(c, 45, 75) == [(0, 80)]
     assert bytes_in("YWJj") == 3 && bytes_in("YWI=") == 2 && bytes_in("YQ==") == 1
+}
+
+test "a speed is said as short as it goes" {
+    assert speed_said(5) == "0.5×" && speed_said(20) == "2×" && speed_said(12) == "1.2×"
+    let f = Film { id: "f", slot: 1, item: 0, name: "a.mp4", pace: 14 }
+    assert f.speed() == 14
+    let held = Film { held: .Some(HELD_RIGHT), ..f }
+    assert held.speed() == 20
 }

@@ -1556,6 +1556,41 @@ def films(p):
     p.until(lambda f: f.find("First"), "the ask again")
 
 
+def film_speed(p):
+    "A film held down on its right half goes twice as fast till it's let go of, on its left half as fast, and plays on"
+    import base64, side
+    at = p.rig.root / "pace.mp4"
+    subprocess.run([side.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:d=90:r=10", "-f", "lavfi", "-i", "sine=f=440:d=90", "-pix_fmt", "yuv420p", str(at)], check=True)
+    h = p.rig.host("workshop")
+    with contextlib.closing(h):
+        with h.as_(p.rig.ids["scratch"]) as own:
+            own.ask("inbox_raise", session=p.rig.ids["scratch"], title="How fast?", body="![Clip](pace.mp4)", buttons=[{"label": "First"}],
+                    pictures=[{"name": "pace.mp4", "data": base64.b64encode(at.read_bytes()).decode()}])
+    p.press("Inbox")
+    p.press("How fast?")
+    p.until(lambda f: f.find("How fast?") and f.find("First"), "the ask")
+    time.sleep(3)
+    p.press((170, 270))
+    def second(f):
+        return next((int(m[1]) * 60 + int(m[2]) for m in [re.search(r"(\d+):(\d\d) / 1:30", f.all)] if m), None)
+    p.until(lambda f: (second(f) or 0) >= 1, "it plays, large", 15)
+    w, h = (int(n) / p.dp for n in re.findall(r"(\d+)x(\d+)", p.sh("wm size"))[-1])
+    for x, said, more in ((0.75, "2×", 7), (0.25, "0.5×", -3.5)):
+        p.until(lambda f: second(f) is not None, "its time")
+        a, began = second(p.now), time.time()
+        t = threading.Thread(target=p.hold, args=((w * x, h / 2), 7))
+        t.start()
+        p.until(lambda f: said in f.all, f"{said} while it's held", 5)
+        p.shot(f"phone-film-{said[:-1]}.png")
+        t.join()
+        p.until(lambda f: said not in f.all and f.find("Pause"), "its usual speed, and still playing", 5)
+        went, took = second(p.now) - a, time.time() - began
+        if abs(went - took - more) > 2:         # (seconds are said whole, and a look at the phone takes one)
+            raise Wrong(f"held 7 s of {took:.1f} at {said} it went {went} s")
+    p.press((w / 2, h / 2))
+    p.until(lambda f: f.find("Play") or "Play pace.mp4" in f.all or any((c.name or "").startswith("Play") for c in f.controls), "a tap pauses it", 5)
+
+
 RELAY = """import os, socket, sys, threading
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
 def back():
@@ -3609,7 +3644,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, film_speed, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

@@ -166,6 +166,26 @@
         {
           "by": "click or drag the line",
           "does": "Seeks."
+        },
+        {
+          "by": "hold down on a playing video's left half, or its right",
+          "does": "Plays at half speed, or at 2×, till it's let go of; it plays on, and the bar says the speed."
+        },
+        {
+          "by": "key [ or ]",
+          "does": "0.2× slower or faster, from 0.2× to 5×; the bar says the speed while it isn't 1×."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "if i hold click or hold tap on the left hand side of a playing video it should go half as fast, and on the right two times as fast; also square bracket left to slow down and square bracket right to speed up, 0.2x increment (spoken)",
+          "rule": "A playing video held down on its left half goes at 0.5×, on its right half at 2×, till it's let go of, on desktops and phones; [ and ] change its speed by 0.2×",
+          "decided": "2026-12-28",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+            }
+          ]
         }
       ]
     },

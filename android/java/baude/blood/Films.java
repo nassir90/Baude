@@ -291,6 +291,7 @@ final class Films {
         final Surface surface;
         final float[] turn = new float[16];
         boolean ready, wanted, over;
+        float speed = 1, runsAt = 1;
         ByteBuffer out;
         final Runnable tell = this::tells;
 
@@ -366,9 +367,17 @@ final class Films {
 
         double length() { return Math.max(0, player.getDuration()) / 1000.0; }
 
-        void runs() { over = false; player.start(); on.removeCallbacks(tell); on.postDelayed(tell, EVERY); }
+        void runs() { over = false; player.start(); paced(); on.removeCallbacks(tell); on.postDelayed(tell, EVERY); }
+
+        /** Only of one that's going: a player that's told how fast goes by that alone. */
+        void paced() {
+            if (speed == runsAt) return;
+            try { player.setPlaybackParams(new android.media.PlaybackParams().setSpeed(speed).setPitch(1)); runsAt = speed; }
+            catch (IllegalArgumentException | IllegalStateException tooFast) { }
+        }
 
         @Override void goes(JSONObject d) throws JSONException {
+            if (d.has("speed")) speed = (float)d.getDouble("speed");
             if (d.has("mute")) mute(d.getBoolean("mute"));
             if (d.has("pause")) wanted = !d.getBoolean("pause");
             if (!ready) return;

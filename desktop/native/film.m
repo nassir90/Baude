@@ -15,6 +15,8 @@
 @property(strong) dispatch_source_t clock;
 @property(strong) id ends;
 @property double length, told;
+// How fast it plays.
+@property float speed;
 @property bool on, over;
 // It's another host's, read as it's played.
 @property bool far;
@@ -248,7 +250,7 @@ static void soon(Film *f) {
     double to = ready_to(f);
     if (to < now_at(f) + f.need && to < f.length - 0.1) return;
     f.tried = CACurrentMediaTime();
-    [f.player playImmediatelyAtRate:1];
+    [f.player playImmediatelyAtRate:f.speed];
 }
 
 static void where(Film *f) {
@@ -257,7 +259,7 @@ static void where(Film *f) {
     if (f.far) {
         d[@"ready"] = @(ready_to(f));
         d[@"waits"] = @(f.on && f.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
-        far_upto(f.which, now_at(f) + AHEAD_S, f.length);
+        far_upto(f.which, now_at(f) + AHEAD_S * MAX(1, f.speed), f.length);
     }
     tell(f.window, @"playing", d);
 }
@@ -347,6 +349,7 @@ static void hand_over(Film *f) {
 
 static void go_on(Film *f, NSDictionary *d) {
     if (d[@"mute"]) f.player.muted = [d[@"mute"] boolValue] || g_quiet || g_headless;
+    if ([d[@"speed"] floatValue] > 0) f.speed = [d[@"speed"] floatValue];
     bool plays = d[@"pause"] ? ![d[@"pause"] boolValue] : f.on;
     double to = d[@"at"] ? MAX(0, MIN([d[@"at"] doubleValue], f.length)) : -1;
     // (come to its end, it's begun again)
@@ -360,7 +363,7 @@ static void go_on(Film *f, NSDictionary *d) {
         f.tried = 0;
         [f.player seekToTime:CMTimeMakeWithSeconds(to, 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     }
-    if (plays) [f.player play]; else [f.player pause];
+    if (plays) f.player.rate = f.speed; else [f.player pause];
 }
 
 // It goes from here: its clock, and its place among those there are. (On the main thread.)
@@ -373,6 +376,7 @@ static Film *started(uint32_t window, NSString *which, NSDictionary *d, void (^n
     f.slot = [d[@"film"] unsignedIntValue];
     f.loops = [d[@"loop"] boolValue];
     f.on = true;
+    f.speed = 1;
     g_films[which] = f;
     __weak Film *weak = f;
     f.clock = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, reel());
@@ -449,6 +453,7 @@ static void begin(uint32_t window, NSString *key, NSDictionary *d, NSString *whi
     bool round = d[@"far"] && [d[@"loop"] boolValue];
     if (round && length > ROUND_S) item.forwardPlaybackEndTime = CMTimeMakeWithSeconds(ROUND_S, 600);
     if (round) far_upto(which, ROUND_S, length);
+    item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmTimeDomain;
     [item addOutput:out];
     on_main(^{
         Film *f = started(window, which, d, ^(Film *me) { hand_over(me); });

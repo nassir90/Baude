@@ -49,7 +49,7 @@ pub enum Do {
     Mic
     /// Plays sound: as it comes, {id, rate, pcm: base64, end?: that was all}; a whole one, {id, file: a path | sound: base64, at?, pause?, speed?};
     /// {id, stop: true}. `playing` and `played` say how it goes. A film of this computer's, the Mac app's alone (a phone's plays one given as `data`, and another host's): {id, film: the number its frames come
-    /// as (Web's frame), file: a path, wide: its frames' longer side at most}, answered {length, w, h}; then {id, film, at?, pause?, mute?} and
+    /// as (Web's frame), file: a path, wide: its frames' longer side at most}, answered {length, w, h}; then {id, film, at?, pause?, mute?, speed?: 1 is as it was made} and
     /// {id, film, stop: true}. A small one that goes round, a GIF too: {id, film, data: base64, loop: true, w, h, cut?: its middle fills that}. One of another host's: {id, film, far: its name, size, first: base64, its first 512 kB, wide}; `wants` {id, at, most} asks for more of it, given by {id, film, piece: at, data | failed: true}, and `playing` says how far it's `ready` and whether it `waits`. At its end it's `playing`, not on; `played` with `failed` if it broke off.
     Play
     /// Brings a window of the app's in front of everything, out of the Dock if it's there. data: {window: its number}.

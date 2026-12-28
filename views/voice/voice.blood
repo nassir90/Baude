@@ -286,7 +286,7 @@ fn off(mut s: views.Model) {
 /// Escape with nothing over the box: what's been heard stays in it. False: nobody's speaking into it.
 pub fn escape(mut s: views.Model, at: views.At, to: Into = .Chat) -> bool {
     if !ours(s, at, to) { return false }
-    let text = s.areas.voice.ears.stop()
+    let text = s.areas.voice.ears.stop(text_in(s, at, to))
     if text != text_in(s, at, to) { let _ = put(mut s, at, text) }
     look(mut s)
     true
@@ -358,7 +358,7 @@ fn follow(mut s: views.Model, now: u64) {
     let at = s.areas.voice.at
     if !(s.areas.voice.into is .Chat) {
         let to = s.areas.voice.into.clone()
-        if !there(s, at, to) { let _ = s.areas.voice.ears.stop() }
+        if !there(s, at, to) { let _ = s.areas.voice.ears.stop("") }
         return
     }
     // (Meta's page came where the chat was: heard of here before its box has the keys)
@@ -431,7 +431,7 @@ fn take(mut s: views.Model, now: u64) {
             if last != "" && last != text { let _ = put(mut s, at, last) }
         }
         .Some(.Failed(why)) => {
-            let kept = s.areas.voice.ears.stop()
+            let kept = s.areas.voice.ears.stop(text)
             if kept != text { let _ = put(mut s, at, kept) }
             if why.starts_with(NOT_HERE) { not_here(mut s, at, to) } else { s.toast(at, why) }
         }

@@ -63,7 +63,7 @@ fn goes(mut s: views.Model, now: u64) {
     if s.areas.voice.ears.on.len() > 0 {
         if !s.areas.voice.ears.on[0].ended(now - std.num.min<u64>(now, g.since)) { let at = resting(s); s.later(at, EACH, .Voice(.Look), LOOK); return }
         let at = s.areas.voice.at
-        let text = s.areas.voice.ears.stop()
+        let text = s.areas.voice.ears.stop(text_in(s, at, .Chat))
         if text != text_in(s, at, .Chat) { let _ = put(mut s, at, text) }
     }
     let r = g.resumes.clone()
@@ -84,7 +84,7 @@ pub fn ending(mut s: views.Model) {
     if s.areas.voice.ears.on.len() == 0 { return }
     let (at, to) = (s.areas.voice.at, s.areas.voice.into.clone())
     let here = there(s, at, to)
-    let text = s.areas.voice.ears.stop()
+    let text = s.areas.voice.ears.stop(if here { text_in(s, at, to) } else { "" })
     if here && text != text_in(s, at, to) { let _ = put(mut s, at, text) }
 }
 
@@ -122,7 +122,7 @@ fn lacks(mut s: views.Model, model: str, picked: bool) {
     if !calling && s.areas.voice.ears.on.len() == 0 { return }
     let (at, to) = if calling { (s.areas.voice.call_at, s.areas.voice.call_to.clone()) } else { (s.areas.voice.at, s.areas.voice.into.clone()) }
     if calling { hang_up(mut s) } else {
-        let text = s.areas.voice.ears.stop()
+        let text = s.areas.voice.ears.stop(text_in(s, at, to))
         if text != text_in(s, at, to) { let _ = put(mut s, at, text) }
         look(mut s)
     }

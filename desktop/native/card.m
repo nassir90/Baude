@@ -164,14 +164,13 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
 // (where the pointer is on the screen as it happened: a window that moves has its own places move with it)
 static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGEventGetUnflippedLocation(e.CGEvent)) : NSEvent.mouseLocation; }
 - (void)mouseDown:(NSEvent *)e {
-    self.held = e.clickCount > 1 ? @"" : [self at:[self convertPoint:e.locationInWindow fromView:nil]];
+    self.held = e.clickCount > 1 ? nil : [self at:[self convertPoint:e.locationInWindow fromView:nil]];
     self.from = on_screen(e);
     self.was = NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame));
     self.moves = false;
 }
 // It's taken hold of anywhere, and moved by us: the system's own drag loses the place each time the words change its height.
 - (void)mouseDragged:(NSEvent *)e {
-    if (!self.held) return;
     NSPoint p = on_screen(e);
     double dx = p.x - self.from.x, dy = p.y - self.from.y;
     if (!self.moves && hypot(dx, dy) < 4) return;
@@ -188,7 +187,11 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
         g_is_put = true;
         return;
     }
-    if (on.length && ![on isEqual:@"face"] && [[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:on]) tell(0, @"speech", @{ @"what": @"card", @"press": on });
+    if (!on || ![[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:on]) return;
+    // (anywhere but on a button is on whose it is: Baude comes forward there)
+    bool button = on.length && ![on isEqual:@"face"];
+    if (!button) [NSApp activateIgnoringOtherApps:YES];
+    tell(0, @"speech", @{ @"what": @"card", @"press": button ? on : @"open" });
 }
 
 // ---- for a screen reader

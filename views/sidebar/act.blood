@@ -114,10 +114,9 @@ fn do_it(mut s: views.Model, at: views.At, d: client.RowDo) {
             left(mut s, f.host, f.chat)
         }
         .Paste => {
-            let (sends, said) = s.seats[i].sidebar.picks.paste(f)
-            for x in sends { send(mut s, at, x) }
+            let hosts = s.app.hosts.clone()
+            for x in s.seats[i].sidebar.picks.paste(hosts, f) { send(mut s, at, x) }
             changed(mut s, i)
-            if said != "" { s.toast(at, said) }
         }
         .ArchivePicked => {
             let hosts = s.app.hosts.clone()
@@ -391,9 +390,7 @@ fn drop_there(mut s: views.Model, at: views.At) {
     let d = std.mem.replace(mut s.seats[i].sidebar.drag, Drag {})
     if d.over != "" {
         if s.seats[i].sidebar.rows.find_index(|r| r.key == d.over) is .Some(n) {
-            let (sends, said) = client.drop_on(s.seats[i].sidebar.rows, d.what, n)
-            for x in sends { send(mut s, at, x) }
-            if said != "" { s.toast(at, said) }
+            for x in client.drop_on(s.app.hosts, s.seats[i].sidebar.rows, d.what, n) { send(mut s, at, x) }
         }
     } else if d.group is .Some(g) {
         let (now, first, said) = client.drop_in_group(s.app.hosts, d.what)

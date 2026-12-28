@@ -2,7 +2,7 @@
 /// Every message of schema/copy as it's written, in order of key.
 namespace daemon.copy
 
-pub const MESSAGES: [Message; 2950] = [
+pub const MESSAGES: [Message; 2951] = [
     Message { key: "access.add_operator", text: "Add an Operator" },
     Message { key: "access.apply", text: "Apply" },
     Message { key: "access.asking", text: "Asking {$$host}…" },
@@ -2058,7 +2058,6 @@ pub const MESSAGES: [Message; 2950] = [
     Message { key: "sidebar.open_folder_on", text: "Open a folder on {$$host}" },
     Message { key: "sidebar.open_folder_tip", text: "Work in another folder" },
     Message { key: "sidebar.paste_n", text: "Paste {$$n} Chats Here" },
-    Message { key: "sidebar.paste_other_host", text: "{$$n} of the chats cut are on another host than {$$bot}'s: only chats on its host can go under it" },
     Message { key: "sidebar.persist", text: "Persist" },
     Message { key: "sidebar.rename_bot", text: "Rename Bot" },
     Message { key: "sidebar.rename_group_ellipsis", text: "Rename Group" },
@@ -2858,6 +2857,8 @@ pub const MESSAGES: [Message; 2950] = [
     Message { key: "updates.suite_multiplex", text: "Multiplex Blood" },
     Message { key: "updates.suite_record", text: "Record Blood" },
     Message { key: "updates.suite_remove", text: "Remove" },
+    Message { key: "updates.suite_restarts", text: "These apps will restart when ready — {$$apps}" },
+    Message { key: "updates.suite_running", text: "Running {$$version} until no chat is at work" },
     Message { key: "updates.suite_source", text: "Source" },
     Message { key: "updates.suite_title", text: "Suite" },
     Message { key: "updates.suite_update", text: "Update" },

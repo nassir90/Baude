@@ -231,7 +231,14 @@ priv fn nest(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) ne
     let .Some(i) = h.chats.at(id) else { return }
     let under = daemon.text_at(m.at(), "under")
     let of: Option<BotOf> = .None
-    if under != "" {
+    let far = daemon.text_at(m.at(), "under_host")  // (untyped: read in place, as nest's other fields are)
+    if under != "" && far != "" && far != h.id && !h.chats.has(under) {
+        // (another host's: whose it is comes with it, as a chat started from there has it)
+        if !daemon.is_id(under) || under == id { fail No { text: "The parent chat is unavailable" } }
+        if daemon.node_at(m.at(), "bot_of") is .Some(b) {
+            if daemon.bots.ref_at(b, far) is .Some(r) { if r.id != id { of = .Some(BotOf { id: r.id.clone(), raw: r.json() }) } }
+        }
+    } else if under != "" {
         let there = if h.chats.at(under) is .Some(p) { under != id && !h.chats.all[p].meta.ephemeral } else { false }
         if !there { fail No { text: "The parent chat is unavailable" } }
         if h.member(who.conn) && !h.allowed(who.conn, .BaudeWrite, under) { fail No { level: .BaudeWrite } }

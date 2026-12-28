@@ -952,3 +952,51 @@ def update_at_the_foot(p):
         expect(p.now.find("=Update", kind="text", inside=foot(p.now)) and not p.over(), "Later didn't leave it there")
     finally:
         web.shutdown()
+
+
+@check("P856-1", own=True, s=120)
+def moved_across(p):
+    "A chat of one host goes under a Bot of another: dragged there, cut and pasted, and by the Bot's own agent; it's listed under it, and can come out again"
+    shop, attic = p.rig.host("workshop"), p.rig.host("attic")
+    bot = next(k for k, c in shop.chats().items() if (c.get("bot") or {}).get("name") == "Sorrel")
+    names = []
+    for n in range(3):
+        words = p.fresh(f"across {n}")
+        kid = attic.ask("start", cwd=str(p.rig.root / "attic/home"), prompt=words, title=words)["session"]["id"]
+        names.append((words, kid))
+    under = lambda kid: (c := attic.chats()[kid]).get("spawned_by") == bot and (c.get("bot_of") or {}).get("name") == "Sorrel" and (c["bot_of"].get("host") or "") != ""
+    # two of them, cut and pasted
+    for title, kid in names[:2]:
+        p.press(p.row(title), mods="cmd")
+    p.right(p.row(names[1][0]))
+    p.press(p.see("=Cut", 2, kind="text"))
+    p.right(p.row("Sorrel"))
+    p.press(p.see("Paste 2 Chats Here", 2, kind="text"))
+    p.until(lambda f: all(under(kid) for _, kid in names[:2]), "pasted under Sorrel", 8)
+    # one dragged
+    title, kid = names[2]
+    at = p.row(title)
+    # (the groups come in at the list's foot as it's dragged: one above it)
+    onto, row = next((k, r.rect) for k, c in shop.chats().items() if c.get("title") and (r := p.now.find("=" + c["title"], kind="text", inside=p.side)) and 300 < r.rect.cy < 420)
+    p.drag(at, to=row)
+    p.until(lambda f: attic.chats()[kid].get("spawned_by") in shop.chats(), f"dragged onto {onto}, a chat of the other host", 8)
+    p.rest(1)
+    p.row("Sorrel")
+    p.shot("moved-across.png")
+    p.lack("on Attic", 1, inside=p.side)
+    for _, kid in names:
+        attic.ask("nest", session=kid, under="")
+    expect(not any(attic.chats()[kid].get("bot_of") for _, kid in names), "at the top again they're still the Bot's")
+    # by an agent: it names the chat and the Bot, and no host
+    title, kid = names[1]
+    p.press(p.row("Sorrel"))
+    p.until(lambda f: f.page == bot, "Sorrel's chat", 5)
+    p.settle(0.4, 6)
+    p.press(p.box)
+    p.type('TOOL mesh call_op ' + json.dumps({"op": "nest", "args": {"session": kid, "under": bot}}))
+    p.key("cmd+enter")
+    p.until(lambda f: under(kid), "moved by the agent", 20)
+    attic.ask("nest", session=kid, under="")
+    expect(not attic.chats()[kid].get("bot_of"), "at the top again it's still the Bot's")
+
+

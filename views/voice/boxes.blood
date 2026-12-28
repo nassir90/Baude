@@ -80,7 +80,7 @@ pub fn typed(mut s: views.Model, at: views.At, to: Into, ev: ui.InputEvent, corn
 /// The box is gone, or what's in it has been: it's not spoken into any more.
 pub fn let_go(mut s: views.Model, to: Into) {
     if s.areas.voice.ears.on.len() == 0 || s.areas.voice.into != to { return }
-    let _ = s.areas.voice.ears.stop()
+    let _ = s.areas.voice.ears.stop("")
     look(mut s)
 }
 

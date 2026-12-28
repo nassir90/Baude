@@ -115,9 +115,24 @@ fn mic_notice(s: views.Model, voice: bool) -> str {
     ",\"notice\":${std.json.encode<MicNotice>(note)}"
 }
 
+/// Whose it is, in front of every other app: the window it's in, or the front one with that chat where it's in none.
+fn come_forward(mut s: views.Model) {
+    let calling = s.areas.voice.call.len() > 0
+    let to = if calling { s.areas.voice.call_to.clone() } else { s.areas.voice.into.clone() }
+    let (host, chat) = if calling { (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone()) } else { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) }
+    let window = s.window_for(s.front_window())
+    if !calling && s.areas.voice.ears.on.len() > 0 { window = s.window_for(s.areas.voice.at.window) }
+    else if in_sight(s, host, chat) is .Some(at) { window = at.window }
+    else if to is .Meta { s.show(views.At { window }, views.Page.of(.Meta)) }
+    else if chat != "" { s.show(views.At { window }, views.Page.chat(host, chat)) }
+    s.app.out.push(client.Out { kind: .Window, data: client.ShellWindow { window }.text() })
+    float(mut s)
+}
+
 /// A press on it.
 fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()
+    if press == "open" { come_forward(mut s); return }
     if press == "end" {
         if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }
     } else if s.areas.voice.call.len() > 0 {

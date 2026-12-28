@@ -479,10 +479,12 @@ pub fn Ears.leave(mut e: Ears, id: str, current: str, now: u64, end: bool = fals
 pub fn Ears.left_at(mut e: Ears, move d: Dictation, host: str, chat: str) { e.left.push(LeftBox { words: move d, host: host.clone(), chat: chat.clone() }) }
 
 /// It's over at once, the words heard so far kept: what the box is to hold.
-pub fn Ears.stop(mut e: Ears) -> str {
-    let .Some(d) = e.on.try_pop() else { return "" }
+pub fn Ears.stop(mut e: Ears, current: str) -> str {
+    let .Some(d) = e.on.try_pop() else { return current.clone() }
     if d.open { e.out.push(.Stop) }
-    if d.begun { d.recovered() } else { d.rendered.clone() }
+    // (typed or pasted since it was last looked at: the person's, and kept)
+    if d.begun { d.edits(current); return d.recovered() }
+    if current == d.prefix || current == "${d.prefix} " { d.rendered.clone() } else { current.clone() }
 }
 
 /// Nothing's said to it, and nothing's still to come.

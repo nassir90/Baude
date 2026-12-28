@@ -462,6 +462,10 @@ def floats(p):
     expect(card(p) == "", "a card over its own app")
     p.verb('shell front {"on":false}')
     card_has(p, a, "send")
+    fronts = lambda: len(re.findall(r"^.*! front \d+$", (p.rig.root / "apps" / p.name / "wire").read_text(errors="replace"), re.M))
+    n = fronts()
+    on_card(p, "open")
+    p.until(lambda f: fronts() > n, "the window asked forward", 3)
     p.speak("wind the longcase")
     card_has(p, "wind the longcase")
     on_card(p, "pause")
@@ -504,6 +508,13 @@ def floats_a_call(p):
     p.mine()
     card_has(p, a)
     expect("send" not in card(p), "a call's sent by its pauses")
+    # (pressed anywhere but on its buttons, its chat comes forward)
+    on_card(p, "open")
+    p.until(lambda f: p.box.value == "" and f.find(a), "the call's chat", 5)
+    p.until(lambda f: card(p) == "", "the card gone, its chat in sight", 5)
+    p.need("Voice on", 3)
+    p.mine()
+    card_has(p, a)
     on_card(p, "end")
     p.until(lambda f: card(p) == "", "the card gone")
     p.until(lambda f: p.spoken()[-1]["do"] == "stop", "the microphone off", 3)
@@ -962,6 +973,30 @@ def goes_on_past_files(p):
     expect("look at the harbour and its lamp" in said and ("image" in said or "harbour.png" in said), f"the words and the picture aren't one message: {said[:300]}")
 
 
+@check("6-319", s=90)
+def escape_keeps_a_paste(p):
+    "What's pasted or typed while dictation is on is still in the box once Esc stops it, before anything's said, after, and as words are being heard"
+    p.mine()
+    listen(p)
+    p.clips(text="https://example.org/a/long/link")
+    p.rest(0.4)
+    p.key("cmd+v")
+    p.key("esc")
+    quiet(p)
+    p.rest(0.4)
+    box_has(p, "https://example.org/a/long/link")
+    listen(p)
+    p.speak("and see this")
+    box_has(p, "https://example.org/a/long/link and see this")
+    p.clips(text=" (two lines\nof notes)")
+    p.rest(0.4)
+    p.key("cmd+v")
+    p.key("esc")
+    quiet(p)
+    p.rest(0.4)
+    expect(p.box.value.startswith("https://example.org/a/long/link and see this") and p.box.value.endswith("of notes)"), f"the paste is gone: {p.box.value!r}")
+
+
 @check("6-319", s=90, own=True)
 def escape_by_turns(p):
     "Esc shuts the picture on top, then pauses a sound that plays, and only then stops dictation, its words kept"
@@ -1011,3 +1046,4 @@ def in_a_window_of_its_own(p):
     quiet(p)
     p.window(here[0])
     expect(p.box.value == "" and p.host_has(words, chat="clock") == 0, "it went to the other window's chat too")
+

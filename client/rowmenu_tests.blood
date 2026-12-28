@@ -168,12 +168,16 @@ test "several archived or trashed at once leave those at work or out of reach" {
     assert picked(p) == "here/b studio/x"
 }
 
-test "the chats cut go under a Bot of their host, the others stay cut" {
+test "the chats cut go under a Bot, those of another host too, told which host it's on" {
     let p = client.Picks {}
     for k in ["here/a", "studio/x"] { p.cut.insert(k.clone()) }
-    let (sends, said) = p.paste(client.RowFacts { bot: "Juniper", chat: "b", ..facts() })
-    assert sends.len() == 1 && sends[0].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"b\"}"
-    assert said.contains("Juniper") && p.cut.items() == ["studio/x"]
+    let here = client.Host { key: "here", id: "id-here", sessions: [wire.Session { id: "b", bot: .Some(wire.BotListing { name: "Juniper" }) }] }
+    let sends = p.paste([here], client.RowFacts { bot: "Juniper", chat: "b", ..facts() })
+    assert sends.len() == 2 && p.cut.is_empty()
+    let own = sends.find_index(|x| x.host == "here") ?? 9
+    let far = sends.find_index(|x| x.host == "studio") ?? 9
+    assert sends[own].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"b\"}"
+    assert sends[far].chat == "x" && sends[far].body.contains("\"under\":\"b\"") && sends[far].body.contains("\"under_host\":\"id-here\"") && sends[far].body.contains("\"bot_of\":{\"id\":\"b\",\"name\":\"Juniper\",\"host\":\"id-here\"}")
 }
 
 test "a drag carries what's picked, and goes under no chat of its own family above it" {
@@ -184,9 +188,9 @@ test "a drag carries what's picked, and goes under no chat of its own family abo
     assert client.drag_label(p.dragged("here/a"), "a") == "2 chats" && client.drag_label(["here/c"], "c") == "c"
     // (rows: heading, a, b, c, d)
     assert client.can_drop(r, ["here/a", "here/b"], 3) && !client.can_drop(r, ["here/a", "here/b"], 2)
-    assert !client.can_drop(r, ["here/c"], 4) && !client.can_drop(r, ["here/a"], 0) && !client.can_drop(r, ["studio/a"], 3)
-    assert client.drop_on(r, ["here/a"], 3).0[0].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"c\"}"
-    assert client.drop_on(r, ["studio/a"], 3).0.is_empty() && client.drop_on(r, ["studio/a"], 3).1 != ""
+    assert !client.can_drop(r, ["here/c"], 4) && !client.can_drop(r, ["here/a"], 0) && client.can_drop(r, ["studio/a"], 3)
+    assert client.drop_on([], r, ["here/a"], 3)[0].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"c\"}"
+    assert client.drop_on([], r, ["studio/a"], 3)[0].host == "studio" && client.drop_on([], r, ["here/c"], 4).is_empty()
 }
 
 test "a nested chat let go on a group comes out from under its parent first" {

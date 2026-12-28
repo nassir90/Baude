@@ -405,17 +405,30 @@ pub fn Picks.to_trash(p: Picks, hosts: Vec<Host>) -> Option<(str, str, Vec<Send>
     .Some((words.sidebar.trash_n_heading("${out.len()}"), words.sidebar.trash_n_body(), out))
 }
 
-/// The chats cut put under this Bot. Another host's can't be: they stay cut, and are said.
-pub fn Picks.paste(mut p: Picks, onto: RowFacts) -> (Vec<Send>, str) {
+/// The chats cut put under this Bot, whichever hosts they're on.
+pub fn Picks.paste(mut p: Picks, hosts: Vec<Host>, onto: RowFacts) -> Vec<Send> {
     let out: Vec<Send> = []
-    let left = Set.new<str>()
-    for key in p.cut.items() {
-        let (host, chat) = unkey(key)
-        if host == onto.host { out.push(nest(host, chat, onto.chat)) } else { left.insert(key.clone()) }
+    for key in p.cut.items() { let (host, chat) = unkey(key); out.push(nest_under(hosts, host, chat, onto.host, onto.chat)) }
+    p.cut = Set.new<str>()
+    out
+}
+
+/// A chat put under one of any host's: where that's another than its own, its host is told which, and whose Bot's it is.
+fn nest_under(hosts: Vec<Host>, host: str, chat: str, to_host: str, to: str) -> Send {
+    let n = wire.Nest { session: chat.clone(), under: to.clone() }
+    if host != to_host {
+        for h in hosts {
+            if h.key != to_host { continue }
+            let id = if h.id != "" { h.id.clone() } else { h.key.clone() }
+            n.under_host = .Some(id.clone())
+            for c in h.sessions {
+                if c.id != to { continue }
+                if c.bot is .Some(b) { n.bot_of = .Some(wire.NestBotOf { id: c.id.clone(), name: .Some(b.name.clone()), host: .Some(id.clone()) }) }
+                else if c.bot_of is .Some(o) { n.bot_of = .Some(wire.NestBotOf { id: o.id.clone(), name: .Some(o.name.clone()), host: .Some(if o.host != "" { o.host.clone() } else { id.clone() }) }) }
+            }
+        }
     }
-    let n = left.len()
-    p.cut = left
-    (out, if n == 0 { "" } else { words.sidebar.paste_other_host("${n}", if onto.bot == "" { words.sidebar.bot() } else { onto.bot }) })
+    Send { host: host.clone(), chat: chat.clone(), op: "nest", body: n.write() }
 }
 
 fn nest(host: str, chat: str, under: str) -> Send {
@@ -427,7 +440,7 @@ pub fn Picks.dragged(p: Picks, key: str) -> Vec<str> { if p.picked.contains(key)
 
 pub fn drag_label(dragged: Vec<str>, title: str) -> str { if dragged.len() == 1 { title.clone() } else { words.meta_chats.chats("${dragged.len()}") } }
 
-/// Whether they can be let go on the row at `onto`: a chat of the same host, none of them itself or over it.
+/// Whether they can be let go on the row at `onto`: a chat of any host, none of them itself or over it.
 pub fn can_drop(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> bool {
     let to = rows[onto]
     if to.chat == "" || to.unsaved { return false }
@@ -438,16 +451,14 @@ pub fn can_drop(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> bool {
         i -= 1
         if rows[i].depth < depth { depth = rows[i].depth; above.push(rows[i].key.clone()) }
     }
-    dragged.all { k => unkey(k).0 == to.host && unkey(k).1 != "" && !above.contains(k) }
+    dragged.all { k => unkey(k).1 != "" && !above.contains(k) }
 }
 
-/// Let go on a chat: each put under it, or why not.
-pub fn drop_on(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> (Vec<Send>, str) {
+/// Let go on a chat: each put under it.
+pub fn drop_on(hosts: Vec<Host>, rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> Vec<Send> {
     let to = rows[onto]
-    let away = [k.clone() for k in dragged if unkey(k).0 != to.host]
-    if !away.is_empty() { return ([], words.sidebar.paste_other_host("${away.len()}", to.title)) }
-    if !can_drop(rows, dragged, onto) { return ([], "") }
-    ([nest(to.host, unkey(k).1, to.chat) for k in dragged], "")
+    if !can_drop(rows, dragged, onto) { return [] }
+    [nest_under(hosts, unkey(k).0, unkey(k).1, to.host, to.chat) for k in dragged]
 }
 
 /// Let go on a group: the ids to `put_in_group` now, and what takes the nested ones out from under their parent first

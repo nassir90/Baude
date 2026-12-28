@@ -576,6 +576,20 @@ fn search_chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
 
 // ---- any request
 
+/// A chat moved under one of another host's: which host that is, and whose Bot's the parent is, as the chat's own host is to keep it.
+fn under_far(c: Call, to: Where, mut msg: std.json.Value) needs { Hands } fails { Fail } {  // (untyped: call_op's fields are the agent's own JSON)
+    let under = daemon.js.text_in(msg, "under")  // (untyped: call_op's fields are the agent's own JSON)
+    if under == "" || daemon.js.some(msg, "under_host").is_some() { return }  // (untyped: call_op's fields are the agent's own JSON)
+    let (at, p) = find(c, under, .None, true)?
+    daemon.js.put(mut msg, "under", daemon.js.s(daemon.js.text_in(p, "id")))  // (untyped: call_op's fields are the agent's own JSON)
+    if at.host == to.host { return }
+    if daemon.js.text_in(p, "spawned_by") == daemon.js.text_in(msg, "session") { fail Fail { text: "A chat cannot be moved under itself or its descendants" } }  // (untyped: call_op's fields are the agent's own JSON)
+    let on = at.host ?? daemon.js.text_in(here(c)?, "id")  // (untyped: call_op's fields are the agent's own JSON)
+    daemon.js.put(mut msg, "under_host", daemon.js.s(on))  // (untyped: call_op's fields are the agent's own JSON)
+    let whose = if bot_name(p) is .Some(n) { (daemon.js.text_in(p, "id"), n, "") } else if daemon.js.some(p, "bot_of") is .Some(b) { (daemon.js.text_in(b, "id"), daemon.js.opt_text(b, "name") ?? "", daemon.js.opt_text(b, "host") ?? "") } else { ("", "", "") }  // (untyped: call_op's fields are the agent's own JSON)
+    if whose.0 != "" { daemon.js.put(mut msg, "bot_of", daemon.js.obj([("id", daemon.js.s(whose.0)), ("name", daemon.js.s(whose.1)), ("host", daemon.js.s(if whose.2 != "" { whose.2 } else { on }))])) }  // (untyped: call_op's fields are the agent's own JSON)
+}
+
 fn call_op(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     let a: view std.json.Value = c.input
     let args = daemon.js.some(a, "args")
@@ -587,8 +601,10 @@ fn call_op(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     if args is .Some(.Object { keys, values }) {
         for i in 0..keys.len() { if !one_of(keys.get(i), ["op", "req", "as", "as_meta", "as_agent"]) { daemon.js.put(mut msg, keys.get(i), values.get(i).clone()) } }
     }
+    let to = if name == "nest" { let on = text(a, "host"); if on.is_none() { find(c, daemon.js.text_in(msg, "session"), .None, false)?.0 } else { where_is(c, on)? } } else { where_is(c, text(a, "host"))? }  // (untyped: call_op's fields are the agent's own JSON)
+    if name == "nest" { under_far(c, to, mut msg)? }
     let t = daemon.js.opt_int(a, "timeout_s") ?? 0
-    let got = exchange(c, where_is(c, text(a, "host"))?, msg, if t > 0 && t <= 600 { t.to_f64() } else { 30.0 })?
+    let got = exchange(c, to, msg, if t > 0 && t <= 600 { t.to_f64() } else { 30.0 })?
     let out: Vec<(str, std.json.Value)> = []
     if got is .Object { keys, values } { for i in 0..keys.len() { if keys.get(i) != "req" { out.push((keys.get(i).clone(), values.get(i).clone())) } } }
     daemon.js.obj(move out)

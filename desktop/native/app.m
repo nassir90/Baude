@@ -703,6 +703,7 @@ static NSCursor *cursor_named(NSString *n) {
 }
 
 void app_look(uint32_t window, NSString *key, NSDictionary *d) {
+    if ([d[@"front"] boolValue]) note([NSString stringWithFormat:@"! front %u", window]);
     Seat *s = seat(window);
     NSWindow *w = s.window;
     if (w) {

@@ -83,8 +83,6 @@ pub fn bulk_left(n: str) -> str { "${n} of them left as they are: at work, or th
 
 pub fn paste_n(n: str) -> str { "Paste ${n} Chats Here" }
 
-pub fn paste_other_host(n: str, bot: str) -> str { "${n} of the chats cut are on another host than ${bot}'s: only chats on its host can go under it" }
-
 pub fn unarchive() -> str { "Unarchive" }
 
 pub fn move_to_group() -> str { "Move to Group" }

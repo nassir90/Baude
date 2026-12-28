@@ -43,7 +43,7 @@ fn Edit.note(e: Edit, l: look.Look) -> str {
     let text = if e.shape.masked || end - base > ROUND * 4 { "" } else { e.text[base..end].clone() }
     if text.len == 0 { base = s.from; end = s.from }
     let to = std.num.max(std.num.min(s.to, end), base)
-    "${TYPING}${r.x},${r.y},${r.h},${o.x},${o.y},${o.h},${e.rev},${e.text.len},${base},${s.from - base},${to - base},${std.num.max(c.from, base) - base},${std.num.max(c.to, base) - base},${bit(e.rules.spell && !e.shape.masked)},${bit(e.shape.masked)},${bit(e.rules.lines)},${text}"
+    "${TYPING}${r.x},${r.y},${r.h},${o.x},${o.y},${o.h},${e.rev},${e.text.len},${base},${s.from - base},${to - base},${std.num.max(c.from, base) - base},${std.num.max(c.to, base) - base},${bit(e.rules.spell && !e.shape.masked)},${bit(e.shape.masked)},${(if e.rules.lines { 1u64 } else { 0u64 }) + (if e.lent { 2u64 } else { 0u64 })},${text}"
 }
 
 /// In a node of the caller's own that has the keys and takes them as they are, last in it: where its cursor is, on that node.
@@ -60,8 +60,8 @@ pub fn raw_box<Msg>(mut v: ui.View<Msg>, key: str, name: str, said: str) {
     labelled(mut v, v.scope_id().child(key), at, name)
 }
 
-/// The box that has the keys in what this window last drew.
-pub fn typing<Msg>(scene: ui.Scene<Msg>) -> Option<Typing> {
+/// The box that has the keys in what this window last drew; `lent`: the one a menu over it has them from.
+pub fn typing<Msg>(scene: ui.Scene<Msg>, lent: bool = false) -> Option<Typing> {
     let decl = scene.slab.v.decl
     for m in decl.marks {
         if m.value_len < 4 { continue }
@@ -72,12 +72,13 @@ pub fn typing<Msg>(scene: ui.Scene<Msg>) -> Option<Typing> {
         if parts.len() < 17 { continue }
         let n: Vec<u64> = []
         for i in 6..16 { n.push(try { std.num.parse_u64(parts[i])? } catch { _ => 0 }) }
+        if (n[9] >= 2) != lent { continue }
         let at: Vec<f32> = []
         for i in 0..6 { at.push(try { std.num.parse_f32(parts[i])? } catch { _ => 0.0f32 }) }
         let .Some(r) = scene.rect_of(decl.id[m.node.to_u64()]) else { continue }
         return .Some(Typing {
             id: decl.id[decl.parent[m.node.to_u64()].to_u64()], at: ui.Rect.new(r.x + at[0], r.y + at[1], 1.0, at[2]), other: ui.Rect.new(r.x + at[3], r.y + at[4], 1.0, at[5])
-            rev: n[0], size: n[1], base: n[2], text: parts[16].clone(), from: n[3], to: n[4], mark_from: n[5], mark_to: n[6], spell: n[7] == 1, masked: n[8] > 0, raw: n[8] == 2, lines: n[9] == 1 })
+            rev: n[0], size: n[1], base: n[2], text: parts[16].clone(), from: n[3], to: n[4], mark_from: n[5], mark_to: n[6], spell: n[7] == 1, masked: n[8] > 0, raw: n[8] == 2, lines: n[9] % 2 == 1 })
     }
     .None
 }

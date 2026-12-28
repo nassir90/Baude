@@ -897,36 +897,45 @@ test "touch fields release a word on blur except while its own menu takes focus"
     }
 }
 
-/// A finger down at `x` and held: the press it begins as, let go of, then the hold.
-fn finger(mut e: kit.Edit, x: f32, presses: u32 = 1) -> bool {
+fn sent(mut e: kit.Edit, hand: look.Look, move kind: ui.InputKind, x: f32, ms: u64) -> kit.Did {
+    let ev = event(move kind, ui.Mods {}, x, 12.0)
+    ev.time_ns = ms * 1000000
+    e.apply(hand, move ev)
+}
+
+/// A finger down at `x` and held at `ms`, as Android sends it: a press, two more at once as it's held, and the menu as it's let go of.
+fn finger(mut e: kit.Edit, x: f32, ms: u64, to: f32 = 0.0) {
     let hand = l()
     hand.touch = true
-    if presses > 0 {
-        let _ = e.apply(hand, event(.Down { button: .Left, clicks: presses }, ui.Mods {}, x, 12.0))
-        let _ = e.apply(hand, event(.Move, ui.Mods {}, x, 12.0))
-        let _ = e.apply(hand, event(.Cancel, ui.Mods {}, x, 12.0))
+    let _ = sent(mut e, hand, .Down { button: .Left, clicks: 1 }, x, ms)
+    for n in 1u32..3u32 {
+        let _ = sent(mut e, hand, .Up { button: .Left }, x, ms + 470)
+        let _ = sent(mut e, hand, .Down { button: .Left, clicks: n }, x, ms + 470)
     }
-    let _ = e.apply(hand, event(.Blur))
-    e.apply(hand, event(.Down { button: .Right, clicks: 1 }, ui.Mods {}, x, 12.0)) is .Menu { .. }
+    let _ = sent(mut e, hand, .Move, if to != 0.0 { to } else { x }, ms + 3000)
+    let _ = sent(mut e, hand, .Up { button: .Left }, x, ms + 3000)
+    assert sent(mut e, hand, .Down { button: .Right, clicks: 1 }, if to != 0.0 { to } else { x }, ms + 3000) is .Menu { .. }
 }
 
 test "a finger held on what's selected keeps it, and beside it takes the word that's under it, on either half of a letter" {
     for rules in [FIELD, CHAT, PLAIN] {
         let e = box("one two three|", rules)
-        let two = e.rect_of(l(), 7)
-        assert finger(mut e, two.x - 1.0) && e.selected() == "two"
-        e.select_all()
-        assert finger(mut e, two.x - 1.0) && e.selected() == "one two three"
-        // (a host that keeps the press back till it knows it's one)
-        assert finger(mut e, two.x - 1.0, 0) && e.selected() == "one two three"
-        // (soon after another it's counted as a double press)
-        assert finger(mut e, two.x - 1.0, 2) && e.selected() == "one two three"
-        let _ = e.apply(l(), event(.Down { button: .Left, clicks: 2 }, ui.Mods {}, two.x - 1.0, 12.0))
-        let _ = e.apply(l(), event(.Move, ui.Mods {}, two.x - 1.0, 12.0))
+        let two = e.rect_of(l(), 7).x - 1.0
+        finger(mut e, two, 10000)
         assert e.selected() == "two"
-        let _ = e.apply(l(), event(.Down { button: .Left, clicks: 1 }, ui.Mods {}, two.x - 1.0, 12.0))
-        assert show(e) == "one two| three"
+        e.select_all()
+        finger(mut e, two, 20000)
+        assert e.selected() == "one two three"
+        // (taken along, it's what it went to)
+        finger(mut e, two, 30000, e.rect_of(l(), 13).x)
+        assert e.selected() == "two three"
         e.select(0, 3)
-        assert finger(mut e, two.x - 1.0) && e.selected() == "two"
+        finger(mut e, two, 40000)
+        assert e.selected() == "two"
+        let _ = e.apply(l(), event(.Down { button: .Left, clicks: 2 }, ui.Mods {}, two, 12.0))
+        let _ = e.apply(l(), event(.Move, ui.Mods {}, two, 12.0))
+        assert e.selected() == "two"
+        let _ = e.apply(l(), event(.Down { button: .Left, clicks: 1 }, ui.Mods {}, two, 12.0))
+        assert show(e) == "one two| three"
     }
 }

@@ -114,6 +114,8 @@ pub struct Edit {
     pub focused: bool = false
     /// The selection belongs to a text menu while it takes focus.
     pub menu_selection: bool = false
+    /// That menu has the keys, and is to give them back.
+    lent: bool = false
     /// Goes up with every change of the text.
     pub rev: u64 = 1
     /// What's being composed, a stretch of `text`.

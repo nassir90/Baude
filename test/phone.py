@@ -678,10 +678,10 @@ def held_box(p):
     key_up = lambda: "mInputShown=true" in p.sh("dumpsys input_method")
     if not key_up():
         raise Wrong("the keyboard went as the menu opened")
-    # (typed on, the menu goes and the box has it, in place of what was picked: the word, though it was held with all of it selected; to be all of it)
+    # (typed on, the menu goes and the box has it, in place of what was picked)
     p.sh("input text oars")
     p.until(lambda f: _in_box(f, "oars") and not f.find("Select All"), "what's typed over a menu, in the box")
-    if p.box.value not in ("oars", "lanterns oars the door") or not key_up():
+    if p.box.value != "oars" or not key_up():
         raise Wrong(f"the box has {p.box.value!r}, the keyboard {'is' if key_up() else 'has gone'}")
     p.hold((x, y))
     p.until(lambda f: f.find("Select All"), "the menu")

@@ -115,11 +115,11 @@ pub fn Edit.apply(mut e: Edit, l: look.Look, move ev: ui.InputEvent) -> Did {
         .Move => e.drag(l, x, y)
         .Up { .. } | .Cancel => { e.grab = .None; .Took }
         .Wheel { dy, .. } => { let was = e.scroll; e.scroll = std.num.clamp<f32>(e.scroll + dy, 0.0, e.laid.over()); if r.rolls && e.scroll == was { .Pass } else { .Took } }
-        .Focus => { e.focused = true; e.unseen = !e.rules.lines && e.anchor == e.caret; e.clock.typed = e.clock.now; .Took }
+        .Focus => { e.focused = true; e.lent = false; e.unseen = !e.rules.lines && e.anchor == e.caret; e.clock.typed = e.clock.now; .Took }
         .Blur => {
             e.settle()
-            // (what was selected before a finger came down is what it's held on, whatever its press took)
-            if l.touch && !e.menu_selection { if !e.holds() { e.hold_on() }; e.anchor = e.caret }
+            if l.touch && !e.menu_selection { e.anchor = e.caret }
+            e.lent = e.menu_selection
             e.menu_selection = false
             e.focused = false
             e.grab = .None
@@ -418,8 +418,8 @@ fn Edit.unit(e: Edit, at: u64, clicks: u32) -> Span {
     Span { from: kit.edit.line_from(e.text, at), to: std.num.min(kit.edit.line_to(e.text, at) + 1, e.text.len) }
 }
 
-/// The longest from a finger coming down to its hold.
-const HELD_FOR: u64 = 1500000000
+/// The longest from a finger coming down to its hold's own presses: it's let go of and put down again twice, and takes a word so.
+const HELD_FOR: u64 = 700000000
 
 /// What's selected is about to be let go of: a hold on it has it back.
 fn Edit.hold_on(mut e: Edit) {
@@ -440,8 +440,8 @@ fn Edit.press(mut e: Edit, l: look.Look, x: f32, y: f32, clicks: u32, mods: ui.M
     let (at, before) = e.hit(l, x, y)
     if (mods.cmd || !e.rules.mac && mods.ctrl) && !shift && e.rules.markdown { if e.link_at(at) is .Some(to) { return .Link { at, to: move to } } }
     let u = e.unit(if clicks > 1 { e.letter(l, x, at, before) } else { at }, clicks)
-    e.held = .None
-    if l.touch { e.hold_on() }
+    if l.touch && e.holds() { if e.held is .Some(h) { e.held = .Some((h.0, h.1, e.clock.now)) } }
+    else { e.held = .None; if l.touch { e.hold_on() } }
     if shift && clicks == 1 {
         // (a press past one end of a selection keeps the other)
         let s = e.selection()
@@ -540,8 +540,11 @@ fn Edit.drag(mut e: Edit, l: look.Look, x: f32, y: f32) -> Did {
 fn Edit.menu(mut e: Edit, l: look.Look, x: f32, y: f32) -> Did {
     e.settle()
     let (at, before) = e.hit(l, x, y)
-    // (the finger's own coming down let go of it, a moment ago)
-    if e.holds() && e.held is .Some(h) && at >= h.0.from && at <= h.0.to { e.anchor = h.0.from; e.caret = h.0.to }
+    // (the finger's own presses let go of it, and took the word there: unless it went on to take more)
+    if e.held is .Some(h) && h.1 == e.rev && at >= h.0.from && at <= h.0.to {
+        let (s, u) = (e.selection(), e.unit(e.letter(l, x, at, before), 2))
+        if s.from == s.to || s.from == u.from && s.to == u.to { e.anchor = h.0.from; e.caret = h.0.to }
+    }
     e.held = .None
     let s = e.selection()
     if at < s.from || at > s.to || s.from == s.to {
@@ -609,6 +612,7 @@ fn Edit.pull(e: Edit) -> f32 {
 /// A tap that closed the selection menu. It can't start a drag or open a link.
 pub fn Edit.dismiss(mut e: Edit, l: look.Look, box: Option<ui.Rect>, x: f32, y: f32) {
     e.grab = .None
+    e.lent = false
     if box is .Some(r) && r.contains(x, y) {
         let (at, before) = e.hit(l, x - r.x, y - r.y)
         e.select(at, at)

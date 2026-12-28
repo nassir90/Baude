@@ -215,7 +215,12 @@ priv fn faces(mut s: App, host: u64) needs { ui.WindowHost } {
 /// After a frame: what Android's editor holds is the box's again, if it isn't.
 priv fn follow_box(mut s: App) {
     if s.down { return }
-    let .Some(t) = kit.typing(s.surface.inner.window) else {
+    let has = kit.typing(s.surface.inner.window)
+    // (a menu's open over it: what's selected there is Android's to know too, and what's typed waits for the box)
+    if has is .None && s.typing is .Some(was) && s.unheard is .None && s.model.kit.lends(was.id) {
+        if kit.typing(s.surface.inner.window, true) is .Some(t) { if t.id == was.id { has = .Some(t) } }
+    }
+    let .Some(t) = has else {
         // (a menu held open over what's typed: its keyboard stays, or all of it would move from under the menu; and as that closes, till the box is
         // drawn with the keys)
         if s.typing is .Some(t) { if s.model.kit.lends(t.id) || s.surface.inner.window.focused() == t.id { return }; leave_box(mut s); s.typing = .None; s.field = ui.Id.none() }

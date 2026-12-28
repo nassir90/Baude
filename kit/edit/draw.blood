@@ -111,7 +111,7 @@ pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint
             // (the caret's the last thing painted in it)
             if e.clock.beats && e.careted() && v.decl.paints.len() > 0 { v.describe(0, "${NOTE}c${v.decl.paints.len() - 1}|${e.clock.typed}") }
         }
-        if e.focused && !e.rules.read_only {
+        if (e.focused || e.lent) && !e.rules.read_only {
             v.stack("typing", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 } }) { mut v => }
             v.describe(0, e.note(l))
         }

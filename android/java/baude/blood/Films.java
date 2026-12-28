@@ -42,8 +42,11 @@ final class Films {
     private final HandlerThread thread = new HandlerThread("films");
     private final Handler on;
     private final Map<String, One> all = new HashMap<>();
-    /** Those of another host's whose first picture's being made, and the one line they're made in. */
-    private final Map<String, FarFilm> faces = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Another host's, played or having its first picture made, and the line what comes of them is handed over in: never `thread`, which waits in the
+     * player's calls while the player itself waits for more of the film. */
+    private final Map<String, FarFilm> fars = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ExecutorService pieces = java.util.concurrent.Executors.newSingleThreadExecutor();
+    /** The one line first pictures are made in. */
     private final java.util.concurrent.ExecutorService making = java.util.concurrent.Executors.newSingleThreadExecutor();
     private final File cache;
     private EGLDisplay display;
@@ -64,7 +67,8 @@ final class Films {
         });
         thread.quitSafely();
         making.shutdownNow();
-        for (FarFilm f : faces.values()) try { f.close(); } catch (IOException never) { }
+        pieces.shutdown();
+        for (FarFilm f : fars.values()) try { f.close(); } catch (IOException never) { }
     }
 
     /** {id, film: 0, face: how large at most, far: its name, size, kept: what it's kept by}: another host's film's first picture and how long it is, read as
@@ -76,7 +80,7 @@ final class Films {
         long size = d.getLong("size");
         if (at.isFile()) { making.execute(() -> { try { made(tag, java.nio.file.Files.readAllBytes(at.toPath())); } catch (IOException | JSONException | RuntimeException e) { wire.refuse(tag, "there's no picture of it"); } }); return; }
         FarFilm f = new FarFilm(wire, cache, id, size, null);
-        faces.put(id, f);
+        fars.put(id, f);
         making.execute(() -> {
             try {
                 byte[] b = f.face(most);
@@ -84,7 +88,7 @@ final class Films {
                 if (at.getParentFile().isDirectory() || at.getParentFile().mkdirs()) { java.nio.file.Files.write(half.toPath(), b); half.renameTo(at); }
                 made(tag, b);
             } catch (IOException | JSONException | RuntimeException | OutOfMemoryError e) { wire.refuse(tag, "there's no picture of it"); }
-            finally { faces.remove(id, f); }
+            finally { fars.remove(id, f); }
         });
     }
 
@@ -103,26 +107,36 @@ final class Films {
     void away(boolean yes) { on.post(() -> { for (One f : all.values().toArray(new One[0])) f.away(yes); }); }
 
     void play(String tag, JSONObject d) {
+        if (pieces.isShutdown()) return;
+        if (d.has("piece")) { pieces.execute(() -> piece(tag, d)); return; }
+        // (at once: what's to end it may be behind a call that waits for more of it)
+        FarFilm left = d.optBoolean("stop") ? fars.get(d.optString("id")) : null;
+        if (left != null) pieces.execute(() -> { try { left.close(); } catch (IOException never) { } });
         on.post(() -> {
             try { does(tag, d); }
             catch (Exception | OutOfMemoryError e) { wire.refuse(tag, "can't be played"); }
         });
     }
 
+    private void piece(String tag, JSONObject d) {
+        try {
+            FarFilm far = fars.get(d.getString("id"));
+            if (far != null) far.given(d.getLong("piece"), d.optBoolean("failed") ? null : FarFilm.bytes(d, "data"));
+            wire.answer(tag, new JSONObject());
+        } catch (IOException | JSONException | RuntimeException | OutOfMemoryError e) { wire.refuse(tag, "can't be played"); }
+    }
+
     private void does(String tag, JSONObject d) throws Exception {
         String id = d.getString("id");
         One f = all.get(id);
-        if (d.has("piece")) {
-            FarFilm far = f instanceof Film ? ((Film)f).far : faces.get(id);
-            if (far != null) far.given(d.getLong("piece"), d.optBoolean("failed") ? null : FarFilm.bytes(d, "data"));
-            wire.answer(tag, new JSONObject());
-            return;
-        }
         if (d.has("face")) { face(tag, d); return; }
         if (d.has("far")) {
             if (f != null) f.gone();
             begin();
-            all.put(id, new Film(id, tag, d, new FarFilm(wire, cache, id, d.getLong("size"), FarFilm.bytes(d, "first"))));
+            FarFilm far = new FarFilm(wire, cache, id, d.getLong("size"), FarFilm.bytes(d, "first"));
+            fars.put(id, far);
+            try { far.begins(); all.put(id, new Film(id, tag, d, far)); }
+            catch (Exception | OutOfMemoryError e) { fars.remove(id, far); far.close(); throw e; }
             return;
         }
         if (d.has("data")) {
@@ -388,7 +402,7 @@ final class Films {
             on.removeCallbacks(tell);
             all.remove(id, this);
             // (first: the player ends only once nothing waits for more of it)
-            if (far != null) try { far.close(); } catch (IOException never) { }
+            if (far != null) { fars.remove(id, far); try { far.close(); } catch (IOException never) { } }
             player.release();
             surface.release();
             frames.release();

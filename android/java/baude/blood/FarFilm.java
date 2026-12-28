@@ -56,8 +56,10 @@ final class FarFilm extends MediaDataSource {
         }
         if (!here.get(0)) { close(); throw new IOException("its first piece is short"); }
         tail = index(first);
-        more(0);
     }
+
+    /** Its first pieces are asked for: once whoever hands them over knows it. */
+    synchronized void begins() throws IOException { more(0); }
 
     /** Where its index is, if it's beyond these first bytes; 0: it's among them, or can't be told. */
     private long index(byte[] b) {

@@ -2161,6 +2161,33 @@ def far_clip(p):
     p.key("back")
 
 
+def big_film(p):
+    "A tall film of 20 Mbit a second on another host, whose first picture alone is half a megabyte, plays soon after it is pressed, also from its middle"
+    import side
+    chat = p.rig.ids["attic/scratch"]
+    with contextlib.closing(p.rig.host("attic")) as h:
+        at = pathlib.Path(h.chats()[chat]["cwd"]) / "trestle.mp4"
+        at.parent.mkdir(parents=True, exist_ok=True)
+        # (what says where everything is comes first, as an editor's export has it, and the first pictures before any sound: the player begins while
+        # it still waits for more)
+        subprocess.run([side.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:d=20:r=24,noise=alls=60:allf=t", "-f", "lavfi", "-i", "sine=f=330:d=20",
+                        "-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-b:v", "20M", "-maxrate", "24M", "-bufsize", "20M", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-movflags", "+faststart", str(at)], check=True)
+        h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": "SAY The trestle is trestle.mp4 now."}})
+    p.go("Mend the attic window")
+    p.until(lambda f: "trestle.mp4" in f.all, "the message that names it", 20)
+    time.sleep(6)      # (its first picture, which reads some of it by itself)
+    playing = lambda f: (m := re.search(r"0:(\d\d) / 0:(?:19|20)", f.all)) and int(m[1])
+    p.press("Play trestle.mp4")
+    p.until(lambda f: (playing(f) or 0) >= 4, "it to play", 30)
+    p.shot("phone-big-film.png")
+    line = p.now.find("Pause").rect
+    p.press((line.right + 12 + (p.wide - 32 - 56 - 90 - 12) * 0.7, line.cy))
+    p.until(lambda f: (playing(f) or 0) >= 16, "it to go on from there", 25)
+    p.key("back")
+    p.until(lambda f: "0:20" not in f.all or "trestle.mp4" in f.all, "the chat again", 10)
+
+
 def this_phone(p):
     "This phone: a key made in Android's keystore is an ssh key, whole; a new one takes its place once it's said so; its name is kept over a restart"
     def page():
@@ -3582,7 +3609,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])

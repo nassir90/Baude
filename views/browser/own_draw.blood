@@ -24,7 +24,7 @@ priv fn own_bar(s: views.Model, at: views.At, w: f32) -> (f32, f32) {
     let start = s.windows[s.window(at)].inset + (OWN_BUTTON + OWN_APART) * if slim(w) { 2.0 } else { 3.0 }
     let who = who_w(s.look, profile(s, s.here(views.At { window: at.window, pane: 1 }).id).name, w)
     let o = s.seats[s.seat(views.At { window: at.window, pane: 1 })].browser.own
-    let end = (if s.app.updates.suite && !(s.app.updates.found is .UpToDate) { 86.0 + OWN_APART } else { 0.0 }) + (OWN_BUTTON + OWN_APART) * 2.0 + who + OWN_APART + if way_out(o) { exit_wide(s.look, o, w) + OWN_APART } else { 0.0 }
+    let end = (if s.app.updates.suite && !(s.app.updates.found is .UpToDate) { views.dialogs.suite_wide(s) + OWN_APART } else { 0.0 }) + (OWN_BUTTON + OWN_APART) * 2.0 + who + OWN_APART + if way_out(o) { exit_wide(s.look, o, w) + OWN_APART } else { 0.0 }
     let wide = std.num.max<f32>(start, end)
     if w - wide * 2.0 >= 180.0 { (wide + 4.0, w - wide * 2.0 - 8.0) } else { (start + 4.0, std.num.max<f32>(w - start - end - 8.0, 60.0)) }
 }

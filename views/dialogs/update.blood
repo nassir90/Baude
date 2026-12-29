@@ -99,7 +99,10 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
     // Only packaged Record releases use a feed. Keep local notebooks independent of checkout and launcher handling.
     if s.record && did == "mine" && !client.flag_at(std.json.Cursor.new(r.body), "release") { return } // (untyped: inspect only the release flag before handing the shell reply to Updates)
     let was = s.app.updates.said
-    let next = if did == "peers" {
+    let next = if did == "progress" {
+        s.app.updates.suite_part(client.ShellRan.read(r.body).out)
+        client.UpdateNext {}
+    } else if did == "peers" {
         let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0) && !views.voice.holds(s)
         s.app.updates.suite_seen(client.ShellRan.read(r.body).out, free)
     } else if did == "suite" {
@@ -125,13 +128,22 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
     if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings); if s.app.updates.suite { s.touch(.Frame) } }
 }
 
-/// What stands in Update's place from the press on it till the app restarts.
-pub const UPDATING: str = "Updating…"
+/// How far it is, once a second while it's fetched and put in place.
+fn update_progress(mut s: views.Model) {
+    let ask = s.app.updates.ask_part()
+    if ask == "" { return }
+    s.app.call(.Dialogs, "update progress", .Run, ask)
+    s.later(views.At {}, 1000, .Dialogs(.UpdateProgress), "update progress")
+}
+
+/// This computer, by the name its host has.
+fn this_computer(s: views.Model) -> str { if s.app.host_at(client.HERE) is .Some(i) { client.machine(s.app.hosts[i]) } else { "" } }
 
 fn updating_tip(s: views.Model) -> str {
     let u = s.app.updates
     let to = if u.ready() is .Some(r) { r.label() } else { "" }
-    "${u.mine.label()} → ${to}\n${s.called()} restarts once it's in place"
+    let on = this_computer(s)
+    "${if on == "" { "" } else { "On ${on}\n" }}${u.mine.label()} → ${to}\n${s.called()} restarts once it's in place"
 }
 
 /// Restart & Update pressed: it's said at once, for it's a while before anything else is seen of it.
@@ -139,8 +151,12 @@ fn update_go(mut s: views.Model, at: views.At) {
     let _ = s.shut(at)
     let next = s.app.updates.go()
     let to = if s.app.updates.ready() is .Some(r) { r.label() } else { "" }
-    if next.run != "" { s.toast(at, "Updating to ${to}. ${s.called()} restarts once it's in place.") }
+    if next.run != "" { 
+        let on = this_computer(s)
+        s.toast(at, "Updating ${if on == "" { "" } else { "${on} " }}to ${to}. ${s.called()} restarts once it's in place.")
+    }
     updates_next(mut s, move next)
+    update_progress(mut s)
     s.touch(.Sidebar)
     s.touch(.Settings)
     s.touch(.Frame)
@@ -157,14 +173,15 @@ fn update_ask(mut s: views.Model, at: views.At) {
 pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.side
     let u = s.app.updates
+    host_waits(s, at, w, mut v)
     if u.found is .UpToDate { return }
     let rule = v.style(ui.Style { bg: .Some(l.c.borders) })
     v.rect("update rule", ui.Box { h: .Fixed(1.0), style: rule })
-    if u.fetching() { v.stack("update coming", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: rule }) { mut v => v.rect("part", ui.Box { w: .Fixed(w * u.part.to_f32()), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) }) } }
+    if u.fetching() || u.placing() && u.part > 0.0 { v.stack("update coming", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: rule }) { mut v => v.rect("part", ui.Box { w: .Fixed(w * u.part.to_f32()), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) }) } }
     if u.placing() {
         v.col("update", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
             v.row("bar", ui.Box { w: .Fixed(w - 12.0), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-                kit.text(l, mut v, "words", UPDATING, kit.TEXT, kit.dim(l))
+                kit.text(l, mut v, "words", u.placing_said(), kit.TEXT, kit.dim(l))
                 v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: 4.0 }) })
                 views.beating(mut v)
             }
@@ -185,7 +202,8 @@ pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg
                 v.describe(0, words)
             }
             // (on the box round it: a tip on the row would be read out in its place)
-            kit.tip(l, s.kit, mut v, "${u.mine.label()} → ${r.label()}")
+            let on = if u.suite { this_computer(s) } else { "" }
+            kit.tip(l, s.kit, mut v, "${if on == "" { "" } else { "On ${on}\n" }}${u.mine.label()} → ${r.label()}")
         }
         .Failed(why) => v.col("update", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v => {
             kit.pickable(l, s.kit, mut v, "why", "update why", why, kit.SMALL, kit.dim(l), w - 24.0)
@@ -196,6 +214,34 @@ pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg
         } }
         _ => {}
     }
+}
+
+/// This computer's host has a restart that waits (for its own new version, mostly): how much still runs there, for as long as it waits. Pressed,
+/// what runs is listed, with Force Restart.
+fn host_waits(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let .Some(i) = s.app.host_at(client.HERE) else { return }
+    if !(s.app.hosts[i].link is .Joined) { return }
+    let .Some(r) = s.app.hosts[i].info.restart else { return }
+    let l = s.look
+    let n = r.blockers.len()
+    v.rect("waits rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.c.borders) }) })
+    v.col("host waits", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+        let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+        let words = if n == 0 { "Host restarting…" } else if r.by is .Update { "Host update waiting" } else { "Host restart waiting" }
+        v.col("bar", ui.Box { w: .Fixed(w - 12.0), h: .Hug, gap: 2.0, pad: ui.Insets.xy(8.0, 4.0), style: ground }) { mut v =>
+            let shown = kit.cut(l, mut v, words, kit.TEXT, w - 28.0)
+            kit.text(l, mut v, "words", shown, kit.TEXT, kit.ink(l))
+            if n > 0 {
+                let more = kit.cut(l, mut v, "$n running · See or force restart", kit.SMALL, w - 28.0)
+                kit.text(l, mut v, "more", more, kit.SMALL, kit.dim(l))
+            }
+        }
+        v.on_click(to(at, .Details(client.HERE)))
+        v.describe(0, words)
+    }
+    let names: Vec<str> = []
+    for b in r.blockers { let x = if b.name != "" { b.name.clone() } else { b.what.clone() }; if x != "" && names.len() < 8 { names.push(x) } }
+    kit.tip(l, s.kit, mut v, "The host on ${client.machine(s.app.hosts[i])} restarts once this is done${if names.len() == 0 { "" } else { ":\n${std.text.join(names, "\n")}" }}")
 }
 
 /// Update Baude: this build and the new one, what's new in it, Later and Restart & Update.
@@ -209,12 +255,15 @@ fn update_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<vi
     v.col("ask", ASK) { mut v =>
         heading(l, mut v, if u.suite { words.updates.suite_title() } else { words.update_bar.dialog_title() }, w)
         if u.suite && u.peers != "" { kit.para(l, mut v, "open", words.updates.suite_restarts(u.peers), kit.TEXT, kit.ink(l), w) }
+        let on = if u.suite { this_computer(s) } else { "" }
+        if on != "" { update_row(l, mut v, "on", "Computer", w) { mut v => kit.para(l, mut v, "value", on, kit.TEXT, kit.ink(l), side) } }
         update_row(l, mut v, "now", words.update_bar.current_build(), w) { mut v => kit.para(l, mut v, "value", u.mine.label(), kit.TEXT, kit.ink(l), side) }
         update_row(l, mut v, "new", words.update_bar.new_version(), w) { mut v => update_made(l, r, side, mut v) }
         if r.notes.trim() != "" || r.page != "" {
             update_row(l, mut v, "news", words.update_bar.whats_new(), w) { mut v => update_news(s, l, at, r, side, mut v) }
         }
         if !u.mine.release && u.mine.folder != "" { kit.para(l, mut v, "moves", words.update_bar.switch_warning(u.mine.folder), kit.TEXT, l.c.warning_color, w) }
+        if on != "" { kit.para(l, mut v, "chats", "Chats keep running. The host changes over once none is at work.", kit.SMALL, kit.dim(l), w) }
         v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
             kit.answer(l, s.kit, mut v, "cancel", words.update_bar.later(), .Plain, each, to(at, .Shut))
             kit.answer(l, s.kit, mut v, "go", words.update_bar.restart_update(), .Suggested, each, to(at, .UpdateGo))
@@ -255,11 +304,13 @@ fn update_made(l: look.Look, r: client.Release, side: f32, mut v: ui.View<views.
     }
 }
 
+pub fn suite_wide(s: views.Model) -> f32 { if s.app.updates.placing() { 140.0 } else { 86.0 } }
+
 /// Suite apps without Baude's sidebar expose the same dialog in their header.
 pub fn suite_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let u = s.app.updates
     if !u.suite || u.found is .UpToDate { return }
-    let label = if u.placing() { UPDATING } else if u.installed != "" || u.restart_due { words.shared_settings.restart() } else if u.found is .Failed(_) { words.update_bar.retry() } else { words.update_bar.update() }
+    let label = if u.placing() { u.placing_said() } else if u.installed != "" || u.restart_due { words.shared_settings.restart() } else if u.found is .Failed(_) { words.update_bar.retry() } else { words.update_bar.update() }
     let tip = if u.placing() { updating_tip(s) } else if u.found is .Failed(why) { why.clone() } else { "" }
-    kit.button(s.head, s.kit, mut v, "suite", kit.Button { label, tip, w: if u.placing() { 112.0 } else { 86.0 }, small: true, disabled: u.busy() && !u.placing(), busy: u.placing() }, to(at, if u.found is .Failed(_) { .UpdatesCheck } else { .UpdateAsk }))
+    kit.button(s.head, s.kit, mut v, "suite", kit.Button { label, tip, w: suite_wide(s), small: true, disabled: u.busy() && !u.placing(), busy: u.placing() }, to(at, if u.found is .Failed(_) { .UpdatesCheck } else { .UpdateAsk }))
 }

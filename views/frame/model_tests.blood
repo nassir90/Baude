@@ -45,3 +45,19 @@ test "the phone offers its keyboard once to the requested editor only" {
     s.focus(views.FIRST, menu)
     assert !s.windows[0].take_keyboard(field)
 }
+
+test "a host elsewhere that updates itself says nothing over this window, this computer's does" {
+    let s = views.Model.new(7, false)
+    s.app.hosts.push(client.Host { key: "attic", name: "Attic", link: .Joined })
+    let i = s.app.hosts.len() - 1
+    s.app.hosts[i].info.restart = .Some(wire.RestartState { by: .Update, to: "1.0.9", blockers: [wire.RestartBlocker { name: "a" }] })
+    restarts(mut s)
+    assert !s.windows[0].toasts.any(|t| t.text.contains("Attic")) && s.areas.frame.waits.len() == 0
+    s.app.hosts[i].info.restart = .None
+    restarts(mut s)
+    assert s.windows[0].toasts.len() == 0
+    // (one that a person asked for there is said, as ever)
+    s.app.hosts[i].info.restart = .Some(wire.RestartState { by: .Head, blockers: [wire.RestartBlocker { name: "a" }] })
+    restarts(mut s)
+    assert s.windows[0].toasts.any(|t| t.text.contains("Attic"))
+}

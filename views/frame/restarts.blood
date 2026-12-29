@@ -26,6 +26,8 @@ pub fn restarts(mut s: views.Model) {
         let mine = key == client.HERE
         let known = s.areas.frame.waits.find_index(|x| x.host == key)
         if s.app.hosts[h].info.restart is .Some(r) {
+            // (another computer's host puts its own updates in place, whatever's pressed here: Mesh lists it, and nothing's said over this window)
+            if !mine && r.by is .Update && known is .None && !s.areas.dialogs.paused.contains(key) { continue }
             let n = r.blockers.len()
             let said = if r.paused { words.hosts.restart_paused() } else if n == 0 { words.host_status.restarting(if mine { words.host_menu.daemon() } else { label.clone() }) } else { words.hosts.restart_waiting(n) }
             if !mine && (r.paused || n > 0) { said = words.hosts.restart_on(label, said) }
@@ -40,15 +42,18 @@ pub fn restarts(mut s: views.Model) {
                 // (gone by itself or put away, it isn't said again: it goes on as it was)
                 for w in 0..s.windows.len() { for t in 0..s.windows[w].toasts.len() { if s.windows[w].toasts[t].same == "restart ${key}" { s.windows[w].toasts[t].text = said.clone(); s.touch(.Frame) } } }
                 s.areas.frame.waits[k].said = move said
+                s.touch(.Sidebar)
                 continue
             }
             s.toast(at, said, words.hosts.restart_details(), .Some(msg(at, .Details(key.clone()))), WAITS_MS, "restart ${key}")
+            s.touch(.Sidebar)
             s.areas.frame.waits.push(Wait { host: move key, pid, said: move said })
         } else if known is .Some(k) {
             let again = s.areas.frame.waits[k].gone || s.areas.frame.waits[k].pid != pid
             s.areas.frame.waits.retain(|x| x.host != key)
             for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${key}") }
             s.touch(.Frame)
+            s.touch(.Sidebar)
             if again { s.toast(at, if mine { words.hosts.daemon_restarted() } else { words.hosts.restart_on(label, words.hosts.daemon_restarted()) }, "", .None, WAITS_MS) }
         }
     }

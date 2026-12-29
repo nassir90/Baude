@@ -32,6 +32,17 @@ idle|busy)
         if [ "$part" = "$app" ] && [ -f restart ] && [ "$(cat restart)" = "$version" ]; then echo requested; fi
     done
     ;;
+progress)
+    log=.changing-engine
+    [ -f "$log/want" ] || exit 0
+    got=0
+    for at in "$log"/*-blood/tmp "$log/engine"; do
+        [ -f "$at" ] || continue
+        file=$(cat "$at")/package
+        if [ -f "$file" ]; then got=$((got+$(wc -c < "$file"))); fi
+    done
+    echo "progress $got $(cat "$log/want")"
+    ;;
 restart)
     exec "$base/suite-engine" suite _restart "$app" "$target"
     ;;
@@ -55,6 +66,8 @@ pub fn Updates.poll_suite(mut u: Updates, now: u64, free: bool) -> str {
     u.polling = true
     u.suite_command(if free && now >= u.used + u.idle { "idle" } else { "busy" }, "")
 }
+
+pub fn Updates.ask_part(u: Updates) -> str { if u.suite && u.placing() { u.suite_command("progress", "") } else { "" } }
 
 fn later_release(a: str, b: str) -> bool {
     let x = std.text.split(a, ".")

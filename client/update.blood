@@ -121,6 +121,8 @@ pub struct Updates {
     pub mixed: bool = false
     pub quiet: bool = false
     pub polling: bool = false
+    /// The update that goes on was pressed for, not begun by itself.
+    by_hand: bool = false
     /// The one being fetched.
     coming: Release = Release {}
     /// A person asked for this look, so what's found is opened.
@@ -241,6 +243,8 @@ pub fn Updates.go(mut u: Updates) -> UpdateNext { if u.found is .Ready(_) && !u.
 
 fn Updates.place(mut u: Updates, auto: bool) -> UpdateNext {
     u.stage = .Placing
+    u.part = 0.0
+    u.by_hand = !auto
     u.said += 1
     let r = u.ready() ?? Release {}
     if u.suite { return UpdateNext { run: u.suite_command(if auto { "auto" } else if u.installed == r.name { "restart" } else { "update" }, r.name) } }
@@ -325,6 +329,8 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
     }
     if did == "place" && u.stage is .Placing {
         u.stage = .Idle
+        // (what a person pressed for says why it didn't happen where they pressed, till it's tried again)
+        if error != "" && u.suite && u.by_hand { return u.fail(words.updates.couldnt_update(plain_failure(error))) }
         if error != "" { return UpdateNext { error: words.updates.couldnt_update(error) } }
         if u.suite { u.restart_due = true }
         let failed = flag_at(c, "engine_failed") // (untyped: desktop updater place result)
@@ -335,6 +341,37 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
 
 /// How much of it has come, as the shell says while it comes.
 pub fn Updates.coming_in(mut u: Updates, part: f64) { if u.stage is .Getting && u.asked { u.part = std.num.clamp<f64>(part, 0.0, 1.0); u.said += 1 } }
+/// The same for the suite on a computer, whose engine is asked once a second: "progress 1200 4800".
+pub fn Updates.suite_part(mut u: Updates, text: str) {
+    if !u.placing() { return }
+    for line in std.text.split(text, "\n") {
+        let f = std.text.split_whitespace(line)
+        if f.len() != 3 || f[0] != "progress" { continue }
+        let (got, all) = (std.text.parse_u64(f[1]) ?? 0, std.text.parse_u64(f[2]) ?? 0)
+        if all == 0 { continue }
+        // (what's cleared away as it ends doesn't take it back)
+        let part = std.num.max<f64>(u.part, std.num.min<f64>(got.to_f64() / all.to_f64(), 1.0))
+        if part != u.part { u.part = part; u.said += 1 }
+    }
+}
+/// What stands in Update's place from the press on it till the app restarts.
+pub fn Updates.placing_said(u: Updates) -> str {
+    if u.part <= 0.0 { return "Updating…" }
+    if u.part >= 1.0 { return "Installing…" }
+    "Updating… ${(u.part * 100.0).to_u64()}%"
+}
+/// The engine's own words without what's only its bookkeeping.
+fn plain_failure(why: str) -> str {
+    let out: Vec<str> = []
+    for line in std.text.split(why, "\n") {
+        let x = line.trim().clone()
+        if x == "" || x.ends_with(": suite update failed") { continue }
+        for lead in ["baude-daemon: ", "error: ", "suite failed: ", "suite-engine: ", "host-blood: "] { if x.starts_with(lead) { x = x[lead.len..x.len].clone() } }
+        if x.starts_with("curl: (") { x = "the download failed (${x})" }
+        if !out.contains(x) { out.push(x) }
+    }
+    if out.len() == 0 { "it was cut off" } else { std.text.join(out, "\n") }
+}
 /// A person waits for one that's coming.
 pub fn Updates.fetching(u: Updates) -> bool { u.asked && u.installs && (u.stage is .Getting || u.stage is .Unpacking) }
 

@@ -136,12 +136,39 @@ def cli_test():
         print('one concurrent winner, CLI updated all open apps and host without restarting',flush=True)
         for p in live: p.communicate('done\n',timeout=5)
 
+def started():
+    """A host in its first minute is waited for, and is then the one to go back to; another update is waited for too."""
+    import fcntl
+    host=base/'host-blood'
+    was=os.readlink(host/'current')
+    publish('1.0.47')
+    claim=(host/'current/.watching.owner').open('w')
+    fcntl.flock(claim,fcntl.LOCK_EX)
+    turn=os.open(base,os.O_RDONLY)
+    fcntl.flock(turn,fcntl.LOCK_EX)
+    with subprocess.Popen([cli,'update'],env=dict(env,BAUDE_SUITE_MODE='update',BAUDE_SUITE_RESTART='1.0.46'),cwd=home,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as p:
+        time.sleep(3)
+        assert p.poll() is None and not (base/'.changing-engine').exists()
+        os.close(turn)
+        until=time.monotonic()+40
+        while not (base/'.changing-engine/want').is_file(): assert p.poll() is None and time.monotonic()<until; time.sleep(.05)
+        assert int((base/'.changing-engine/want').read_text())==sum((feed/(part(n)+'.pkg')).stat().st_size for n in [*names,'Host'])
+        time.sleep(4)
+        assert p.poll() is None and os.readlink(host/'current')==was
+        (host/'current/.pending').unlink()
+        claim.close()
+        out,err=p.communicate(timeout=90)
+        assert not p.returncode,(out,err)
+    check('1.0.47')
+    assert (base/'restart').read_text().strip()=='1.0.47'
+    assert (host/'current/.pending').read_text().split()==[was]==[(host/'previous').read_text().strip()]
+    print('waited its turn, and for a host in its first minute; a newer one than was offered went in',flush=True)
+
 def interrupted():
     import signal
     journal=base/'.changing-engine'
     for k,step in enumerate(['stage-baude-blood','switch-baude-blood','committed'],44):
-        # This fixture has no running host to confirm the preceding release.
-        (base/'host-blood/current/.pending').unlink(missing_ok=True)
         version=f'1.0.{k}'
         publish(version)
         with subprocess.Popen([cli,'update'],env=dict(env,BAUDE_SUITE_PAUSE=step),cwd=home,
@@ -179,6 +206,11 @@ def interrupted():
             check(f'1.0.{k-1}')
         run(cli,'update')
         check(version)
+        # No host here ever starts what's put in place: each gives way to the next, and what to go back to stays the one that ran.
+        host=base/'host-blood'
+        assert (host/'current/.pending').read_text().split()==['1.0.42'],(host/'current/.pending').read_text()
+        assert (host/'previous').read_text().strip()=='1.0.42'
+        assert sorted(p.name for p in host.iterdir() if p.name[0]=='1')==['1.0.42',version]
         for folder in [base,home/('Applications' if mac else '.local/share/applications'),*(base/part(n) for n in names+['Host'])]:
             assert not [p.name for p in folder.iterdir() if p.name.startswith(('.changing','.engine.','.suite.','.suite-finished'))],folder
         assert len(list(base.glob('engine-????????')))<=2
@@ -299,7 +331,7 @@ def windows():
             if n=='Multiplex':
                 lines+=['rest 2000','type lamp=olive; echo alive$((2+3))','enter','show alive5','key cmd+t' if mac else 'key ctrl+shift+t','rest 1200','type tide=low; echo second$((4+3))','enter','show second7']
             if n=='Record': lines+=['rest 2000','list','see Update','press Update','see Restart & Update','rest 22000','press Later']
-            if n=='Multiplex': lines+=['rest 2000','list','see Update','rest 11500','press Update','see Restart & Update','show Record Blood','press Restart & Update','show Updating…','rest 600',
+            if n=='Multiplex': lines+=['rest 2000','list','see Update','rest 11500','press Update','see Restart & Update','show Record Blood','press Restart & Update','show Updating…','rest 2500','show %',
                     f'shot {path}/updating.png' if mac else 'call Run '+json.dumps(dict(argv=['/usr/bin/touch',str(path/'updating.png')]))]
             lines+=['rest 75000']
             script.write_text('\n'.join(lines))
@@ -393,4 +425,5 @@ with tempfile.TemporaryDirectory() as d:
             else:
                 cli_test()
                 interrupted()
+                started()
         finally: server.shutdown()

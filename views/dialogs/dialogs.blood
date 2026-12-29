@@ -29,6 +29,7 @@ pub enum Msg {
     Named
     /// This app's own update (update.blood): looked at again, Check for Updates or Retry, Update, Restart & Update, and its release notes.
     UpdatesTick
+    UpdateProgress
     ApartDue
     UpdatesCheck
     UpdateAsk
@@ -82,6 +83,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Named => if naming_phone(s, at) { phone_named(mut s, at) } else { named(mut s, at) }
         .Phone(x) => phone_does(mut s, at, x)
         .UpdatesTick => updates_tick(mut s)
+        .UpdateProgress => update_progress(mut s)
         .ApartDue => { s.touch(.Composer); s.touch(.Chat) }
         .UpdatesCheck => updates_check(mut s)
         .UpdateAsk => update_ask(mut s, at)

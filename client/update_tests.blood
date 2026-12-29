@@ -201,10 +201,31 @@ test "suite uses one engine, waits for busy peers and offers the installed versi
     let said = u.said
     assert u.go().run.contains("suite-engine")
     assert u.placing() && u.said > said && u.go().run == ""
+    assert u.placing_said() == "Updating…" && u.ask_part().contains("progress")
+    u.suite_part("progress 1200 4800")
+    assert u.placing_said() == "Updating… 25%"
+    u.suite_part("progress 0 4800\nprogress x")
+    assert u.placing_said() == "Updating… 25%"
+    u.suite_part("progress 4800 4800")
+    assert u.placing_said() == "Installing…"
     assert u.told("place", "{}", "").restart
     let changed = "disk baude-blood 0.2.12\nrequested"
     assert !u.suite_seen("disk baude-blood 0.2.12", true).restart
     assert u.installed == "0.2.12"
     assert !u.suite_seen(changed, false).restart && u.restart_due
     assert u.suite_seen(changed, true).restart
+    assert u.ask_part() == ""
+}
+
+test "a suite update that was pressed for says in plain words why it failed, and is offered again" {
+    let u = begun()
+    u.suite = true
+    let _ = u.tick(20_000, true, false, false)
+    let _ = u.told("feed", feed([package(12)]), "")
+    let _ = u.go()
+    assert u.told("place", "{}", "host-blood: Try again in a minute.\nhost-blood: suite update failed").error == ""
+    assert u.found is .Failed(_)
+    assert u.status().ends_with("Couldn't update: Try again in a minute.")
+    let _ = u.check(30_000)
+    assert u.told("feed", feed([package(12)]), "").open
 }

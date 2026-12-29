@@ -342,6 +342,31 @@ backup() {
     mv "$1" "$dest"
     echo "Kept $1 as $dest" >&2
 }
+# One put in place earlier has yet to prove itself. Started, it's given its
+# minute (its watcher holds the claim meanwhile). Never started, for chats
+# still run on the one before it, it gives way: what to go back to stays.
+settled() {
+    n=0
+    while [ -f "$live/.pending" ] && [ -f "$live/.watching.owner" ] && watched; do
+        n=$((n+1))
+        [ "$n" -le 90 ] || die 'The Baude host has only just started a new version. Try again in a minute.'
+        sleep 1 9<&-
+    done
+}
+watched() {
+    if [ "$(uname)" = Darwin ]; then
+        ! /usr/bin/perl -MFcntl=:flock -e 'flock(STDIN, LOCK_EX | LOCK_NB) or exit 1' < "$live/.watching.owner"
+    else
+        ! /usr/bin/flock -n "$live/.watching.owner" true
+    fi
+}
+# What the new one goes back to if it doesn't stay up.
+keep_way_back() {
+    if [ -f "$live/.pending" ]; then
+        cp -p "$live/.pending" "$new/.pending"
+        if [ -f "$live/.source-launcher" ]; then cp -p "$live/.source-launcher" "$new/"; fi
+    else printf '%s\n' "$old" > "$new/.pending"; fi
+}
 discard_version() {
     case $1 in ''|.*|*[!0-9.]*|*..*) return 0;; esac
     if [ -f "$root/$1/.suite-owned" ]; then rm -rf "$root/$1"; fi
@@ -411,13 +436,14 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
     case $version in ''|.*|*[!0-9.]*|*..*) die 'invalid version';; esac
     if [ "$name" = Host ]; then
         [ ! -f "$root/failed-$version" ] || die "$version failed previously"
-        [ "$op" = handoff ] || [ ! -f "$live/.pending" ] || die 'waiting for the previous update to settle'
+        if [ "$op" != handoff ]; then settled; fi
     fi
     mkdir -p "$dir"
     if [ "$phase" = commit ]; then
         tmp=$(cat "$entry/tmp")
         new=$(cat "$entry/new")
         [ "$live" = "$(cat "$entry/live")" ] || die 'destination changed'
+        if [ "$name" = Host ] && [ "$present" = yes ]; then keep_way_back; fi
     else
     if [ "$phase" = stage ]; then
         token=$(mktemp "$entry/token.XXXXXXXX")
@@ -462,7 +488,7 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
             fingerprint
             exit 0
         fi
-        if [ "$present" = yes ] && [ "$op" != handoff ]; then printf '%s\n' "$old" > "$new/.pending"; fi
+        if [ "$present" = yes ] && [ "$op" != handoff ]; then keep_way_back; fi
     fi
     if [ "$phase" = stage ]; then
         printf '%s\n' "$new" > "$entry/new"
@@ -487,6 +513,8 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
         fi
     else
         was=$(readlink "$live" || :)
+        skipped=no
+        if [ "$name" = Host ] && [ "$op" != handoff ] && [ -f "$live/.pending" ]; then skipped=yes; fi
         touch "$new/.suite-owned"
         if [ -e "$root/$version" ] || [ -L "$root/$version" ]; then backup "$root/$version"; fi
         mv "$new" "$root/$version"
@@ -494,6 +522,12 @@ elif [ "$op" = handoff ] || { [ "$op" != list ] && [ "$version" != "$old" ]; }; 
         if [ -e "$live" ] && [ ! -L "$live" ]; then backup "$live"; fi
         if [ "$(uname)" = Darwin ]; then mv -fh "$tmp/link" "$live"; else mv -Tf "$tmp/link" "$live"; fi
         before=$(cat "$root/previous" 2>/dev/null || :)
+        # (one that never started isn't what to go back to: the one that runs is)
+        if [ "$skipped" = yes ]; then
+            tmpwas=$was
+            was=$before
+            before=$tmpwas
+        fi
         if [ "$phase" = commit ]; then
             printf '%s\n' "$before" > "$entry/discard"
         elif [ "$before" != "$version" ] && [ "$before" != "$was" ]; then discard_version "$before"; fi

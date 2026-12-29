@@ -46,9 +46,18 @@ owner() {
     fi
     printf '%s %s %s\n' "$$" "$(date +%s)" "$boot"
 }
+# A person's own press waits its turn: the host looks for its own update every few minutes.
+suite_turn() {
+    n=0
+    until suite_lock; do
+        n=$((n+1))
+        [ "$BAUDE_SUITE_MODE" = update ] && [ "$n" -le 500 ] || { echo 'Another update is in progress on this computer. Try again in a minute.' >&2; exit 1; }
+        sleep 1
+    done
+}
 exclusive() {
-    suite_lock || { echo 'another suite change is in progress' >&2; exit 1; }
-    [ ! -d "$suite_base/.changing-engine" ] || { echo 'suite recovery required' >&2; exit 1; }
+    suite_turn
+    [ ! -d "$suite_base/.changing-engine" ] || { echo 'The last update was cut off. Try again.' >&2; exit 1; }
     for id in baude record emission multiplex host; do
         if [ -d "$suite_base/$id-blood/.changing" ]; then rm -rf "$suite_base/$id-blood/.changing"; fi
     done
@@ -67,7 +76,7 @@ daemon=$1 bins=$2
 base=$HOME/.local/share/baude-blood
 engine=$base/suite-engine
 journal=$base/.changing-engine
-suite_lock || { echo 'another suite change is in progress' >&2; exit 1; }
+suite_turn
 # Every replacement of a small file (including symlinks) has a before
 # image or an explicit absence. Never recursively remove a destination.
 save() {
@@ -230,10 +239,25 @@ check_idle() {
         fi
     done
 }
+# How much there is to fetch, for whoever shows how far it is.
+wanted() {
+    total=0 host=no
+    while [ "$#" -gt 0 ]; do
+        if [ -n "$2" ] && [ -f "$base/$1/managed" ] && [ "$(cat "$base/$1/managed")" != "$3" ]; then
+            total=$((total+$4))
+            if [ "$1" = host-blood ]; then host=yes; fi
+        fi
+        shift 5
+    done
+    if [ "$stage_url" != - ] && [ "$host" = no ]; then total=$((total+stage_size)); fi
+    echo "$total" > "$journal/want"
+}
 check_idle
+wanted "$@"
 stage "$@"
 if [ -n "$BAUDE_SUITE_RESTART" ]; then
-    [ "$release" = "$BAUDE_SUITE_RESTART" ] || { echo 'feed changed, check again' >&2; exit 1; }
+    # (a newer one than was offered, out since: that's the one put in place)
+    [ -n "$release" ] || { echo 'The list of versions could not be read. Try again.' >&2; exit 1; }
     printf '%s\n' "$release" > "$journal/restart"
 fi
 for receipt in "$journal"/*-blood/version; do

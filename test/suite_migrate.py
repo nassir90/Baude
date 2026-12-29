@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory() as d:
         def manual(*args):
             def attempt():
                 result=subprocess.run([bins/'baude',*args],cwd=home,env=env,capture_output=True,text=True)
-                if result.returncode and 'change is in progress' in result.stderr: return False
+                if result.returncode and 'in progress' in result.stderr: return False
                 assert result.returncode==0,result.stderr
                 return result
             return until(attempt,'installer free',5).stdout

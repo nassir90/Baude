@@ -283,11 +283,11 @@ def same_lines(what, line):
 OTHERWISE = {'Grep {"pattern": "^t.o$", "path": "a.txt"}'}
 
 def without_access(line):
-    """tools/list, but for `access`, which the Rust list hasn't, and what it says of call_op and Bash, which ours lets."""
+    """tools/list, but for `access` and `archive_chats`, which the Rust list hasn't, `chats`, which gives more here (test/chats_under.py), and what it says of call_op and Bash, which ours lets."""
     line = line.replace(': never through Bash', '') if isinstance(line, str) else line
     try: m = json.loads(line)
     except (ValueError, TypeError): return line
-    if 'tools' in (m.get('result') or {}): m['result']['tools'] = [x for x in m['result']['tools'] if x['name'] != 'access']; return json.dumps(m, ensure_ascii=False)
+    if 'tools' in (m.get('result') or {}): m['result']['tools'] = [x for x in m['result']['tools'] if x['name'] not in ('access', 'chats', 'archive_chats')]; return json.dumps(m, ensure_ascii=False)
     return line
 
 def first_difference(a, b):
@@ -316,8 +316,8 @@ def main():
             if what == 'tools/list': a, b = without_access(a), without_access(b)
             a, b = same_lines(what, a), same_lines(what, b)
             quiet += (b or '(nothing').startswith('(nothing')
-            if a != b and what not in OTHERWISE: here += 1; print(f'  {part}: {what}\n    answers differ {first_difference(a, b)}')
-            if asked_a != asked_b: here += 1; print(f'  {part}: {what}\n    asks differ\n' + '\n'.join(f'      {"rust" if g in asked_a else "ours"} {g[:600]}' for g in sorted(set(asked_a) ^ set(asked_b)) or [f'{len(asked_a)} by rust, {len(asked_b)} by ours']))
+            if a != b and what not in OTHERWISE and not what.startswith('chats '): here += 1; print(f'  {part}: {what}\n    answers differ {first_difference(a, b)}')
+            if asked_a != asked_b and not what.startswith('chats '): here += 1; print(f'  {part}: {what}\n    asks differ\n' + '\n'.join(f'      {"rust" if g in asked_a else "ours"} {g[:600]}' for g in sorted(set(asked_a) ^ set(asked_b)) or [f'{len(asked_a)} by rust, {len(asked_b)} by ours']))
         print(f'{part}: {"the same" if not here else f"{here} differences"} ({len(rust)} answers{f', {quiet} of them none' if quiet else ''})'); bad += here
     print(f'{n} answers, {bad} differences'); sys.exit(bool(bad))
 

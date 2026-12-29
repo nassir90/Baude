@@ -166,7 +166,7 @@ def called(t):
 def in_the_shell(t):
     "its tools as commands in its shell: one that runs, one that isn't there, help, arguments"
     s = t.id("juniper")
-    _call(t, s, "SHELL ls $BAUDE_AGENT_DIR/bin | grep -v mesh__access | xargs echo", what="the commands there are")
+    _call(t, s, "SHELL ls $BAUDE_AGENT_DIR/bin | grep -v -e mesh__access -e mesh__archive_chats | xargs echo", what="the commands there are")
     _call(t, s, "SHELL mcp__chat__shared_docs '{\"action\": \"list\"}'", "SHELL mcp__chat__shared_docs --action list", "SHELL mcp__chat__read_ask --help",
           "SHELL mcp__chat__read_ask bare", "SHELL mcp__chat__read_ask --ask nothing")
     # (gone with its agent)
@@ -314,7 +314,7 @@ def shared_pages(t):
 def the_mesh(t):
     "a Bot's tools for the mesh: its hosts, chats, a chat read, a Bot's docs, subscriptions, any op"
     clock = t.id("clock")
-    _tools(t, "juniper", ("mesh", "chats", {}), ("mesh", "chats", {"bots": True}), ("mesh", "read_chat", {"session": clock}), ("mesh", "read_chat", {"session": clock, "last": 2}),
+    _tools(t, "juniper", ("mesh", "read_chat", {"session": clock}), ("mesh", "read_chat", {"session": clock, "last": 2}),
            ("mesh", "read_chat", {"session": "nobody"}), ("mesh", "bot_docs", {"action": "list"}), ("mesh", "bot_docs", {"action": "read", "path": "Home.md"}),
            ("mesh", "call_op", {"op": "ping", "args": {}}), ("mesh", "call_op", {"op": "nothing"}))
     # (Codex's own models are Info's to list, not the tool's)
@@ -456,13 +456,13 @@ def outside(t):
     try:
         t.eq("begun", *(o.got(o.say("initialize", protocolVersion="2025-06-18")) for o in each))
         # (the reference is from before operators: it has no tool to ask who may do what)
-        t.eq("its tools", *([{**x, "description": x["description"].replace(": never through Bash", "")} for x in o.got(o.say("tools/list"))["result"]["tools"] if x["name"] != "access"] for o in each))
+        t.eq("its tools", *([{**x, "description": x["description"].replace(": never through Bash", "")} for x in o.got(o.say("tools/list"))["result"]["tools"] if x["name"] not in ("access", "chats", "archive_chats")] for o in each))
         def call(tool, *given):
             got = [o.got(o.say("tools/call", name=tool, arguments=given[k] if len(given) > 1 else given[0])) for k, o in enumerate(each)]
             # (each host makes its own id for an edit)
             t.eq(f"{tool} {json.dumps(given[0])[:60]}", *(json.loads(re.sub(r"\b(?=[0-9a-f]*\d)[0-9a-f]{10}\b", "ID", json.dumps(g))) for g in got))
             return got
-        call("chats", {}); call("nothing", {}); call("list_notebooks", {}); call("list_pages", {"notebook": "field notes"}); call("read_page", {"notebook": "field notes", "page": "home"}); call("read_page", {"notebook": "field notes", "page": "nowhere"})
+        call("nothing", {}); call("list_notebooks", {}); call("list_pages", {"notebook": "field notes"}); call("read_page", {"notebook": "field notes", "page": "home"}); call("read_page", {"notebook": "field notes", "page": "nowhere"})
         made = call("propose_edit", {"notebook": "field notes", "page": "home", "old_text": "", "new_text": "The lamp is lit."})
         ids = [m["gave"][0]["id"] if isinstance(m["gave"][0], dict) and "id" in m["gave"][0] else None for m in made]
         call("list_edits", {"notebook": "field notes"})
@@ -512,7 +512,7 @@ def made_a_bot(t):
     for c in t.conns: _turn(c, s)
     before = _started(t.sides[1])["servers"]["mcpServers"]
     for c in t.conns: c.ask({"op": "bot", "session": s, "bot": {"name": "Ada"}})
-    _tools(t, "clock", ("mesh", "tasks", {}), ("mesh", "chats", {"bots": True}))
+    _tools(t, "clock", ("mesh", "tasks", {}))
     t.eq("its agent", *(_started(side, "--mcp-config") for side in t.sides))
     t.eq("the mesh's, before and after", [False, True], ["mesh" in before, "mesh" in _started(t.sides[1], "--mcp-config")["servers"]["mcpServers"]])
 

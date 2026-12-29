@@ -432,23 +432,151 @@ fn revise_other(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
 
 // ---- chats read
 
-fn chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
-    let bots = truthy(c.input, "bots", false)
-    let mine: Vec<std.json.Value> = []
-    let rest: Vec<std.json.Value> = []
-    for s in sessions(c, where_is(c, text(c.input, "host"))?)? {
-        let bot = bot_name(s)
-        if bot.is_none() && (bots || daemon.js.flag_in(s, "draft")) { continue }
-        let id = daemon.js.text_in(s, "id")
-        let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s(id)), ("title", member(s, "title")), ("state", member(s, "state")), ("bot", daemon.js.s_or_null(bot)),
-            ("cwd", member(s, "cwd")), ("model", member(s, "model"))]
-        // (listed so it can be found, said so it isn't taken for a live chat: BaudeInternal#627)
-        if daemon.js.flag_in(s, "archived") { m.push(("archived", daemon.js.b(true))) }
-        if c.is_me(id) { mine.push(daemon.js.obj(move m)) } else { rest.push(daemon.js.obj(move m)) }
+/// A host's chats as `chats` found them, or why it couldn't.
+struct Asked { place: Place, listed: Result<Vec<wire.Session>, str> }
+
+/// Every host of the mesh, this one first, those that can't be reached too: each with why, if it can't be asked.
+fn everywhere(c: Call) -> Vec<(Place, str)> needs { Hands } fails { Fail } {
+    let me = here(c)?
+    let view = mesh_of(me)
+    let off = [daemon.js.said(x) for x in items_of(view, "inactive")]
+    let out: Vec<(Place, str)> = [(Place { id: daemon.js.opt_text(me, "id"), name: daemon.js.opt_text(me, "name"), at: Where {} }, "")]  // (untyped: the mesh as Info has it, read as hosts reads it)
+    for key in ["members", "gone"] {
+        for m in items_of(view, key) {
+            let .Some(id) = text(m, "id") else { continue }
+            if out.any(|x| (x.0.id ?? "") == id) { continue }
+            let why = if off.contains(id) { "switched off in this mesh" } else if key == "gone" { "out of reach now (restarting, say)" } else { "" }
+            out.push((Place { id: .Some(id.clone()), name: daemon.js.opt_text(m, "name"), at: Where { host: .Some(id) } }, why.clone()))  // (untyped: the mesh as Info has it, read as hosts reads it)
+        }
+    }
+    out
+}
+
+/// A host's chats, asked for again if its connection goes before it has answered: nothing's changed by asking.
+fn sessions_or_why(c: Call, at: Where) -> Result<Vec<wire.Session>, str> needs { Hands } {
+    let end = std.sys.Clock.now() + secs(20.0)
+    loop {
+        let got: Result<Vec<wire.Session>, str> = try { .Ok([wire.Session.read(daemon.cursor(s.encode())) for s in sessions(c, at)?]) } catch { Fail { text } => .Err(text) }
+        if got is .Err(why) { if why.starts_with("lost the connection") && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.seconds(1)); continue } }
+        return got
+    }
+}
+
+/// The chats of the host named, or of every one, all asked at once.
+fn asked_all(c: Call, host: Option<str>) -> Vec<Asked> needs { Hands } fails { Fail } {
+    let all: Vec<(Place, str)> = if host is .Some(_) { [(p.clone(), "") for p in places(c, host)?] } else { everywhere(c)? }
+    let got = std.tasks.par_map(all) { x => if x.1 != "" { Result<Vec<wire.Session>, str>.Err(x.1.clone()) } else { sessions_or_why(c, x.0.at) } }
+    let out: Vec<Asked> = []
+    for i in 0..all.len() { out.push(Asked { place: all[i].0.clone(), listed: got[i].clone() }) }
+    out
+}
+
+fn Asked.name(a: Asked) -> str { (a.place.name ?? a.place.id ?? "").clone() }
+
+/// The hosts that couldn't be asked, each with why.
+fn missed_of(all: Vec<Asked>) -> Vec<std.json.Value> {  // (untyped: what a tool gives its agent)
+    let out: Vec<std.json.Value> = []
+    for a in all { if a.listed is .Err(why) { out.push(daemon.js.obj([("host", daemon.js.s(a.name())), ("error", daemon.js.s(why))])) } }
+    out
+}
+
+/// Which hosts a chat might be on that couldn't be asked, for what's said when it isn't found.
+fn unasked(all: Vec<Asked>) -> str {
+    let names = [a.name() for a in all if a.listed is .Err(_)]
+    if names.len() == 0 { "" } else { " (not asked, out of reach: ${std.text.join(names, ", ")})" }
+}
+
+fn text_or_null(t: str) -> std.json.Value { if t == "" { .Null } else { daemon.js.s(t) } }  // (untyped: what a tool gives its agent)
+
+/// A chat as `chats` lists it.
+fn listed_chat(s: wire.Session, host: str) -> std.json.Value {  // (untyped: what a tool gives its agent)
+    let bot = if s.bot is .Some(b) { b.name.clone() } else { "" }
+    let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s(s.id)), ("title", text_or_null(s.title)), ("state", daemon.js.s(s.state.text())), ("bot", text_or_null(bot)),  // (untyped: what a tool gives its agent)
+        ("cwd", text_or_null(s.cwd)), ("model", text_or_null(s.model)), ("host", daemon.js.s(host))]
+    maybe_text(mut m, "spawned_by", s.spawned_by)
+    if s.fork_from != "" { m.push(("fork_from", daemon.js.s(s.fork_from))) }
+    let at = client.last_used(s)
+    if at > 0.0 { m.push(("last_active", daemon.js.f(at))) }
+    // (said so it isn't taken for a live chat: BaudeInternal#627)
+    if s.archived { m.push(("archived", daemon.js.b(true))) }
+    daemon.js.obj(move m)
+}
+
+/// The chats under one, as the sidebar nests them: (its host, its place there) of each.
+fn those_under(c: Call, all: Vec<Asked>, under: str) -> Vec<(u64, u64)> fails { Fail } {
+    let me = std.text.lower(daemon.trimmed(under)) == "me"
+    let id = if !me { daemon.trimmed(under).to_owned() } else if c.setup.me is .Some(m) { m.clone() } else { fail Fail { text: "under: no chat is asking, so \"me\" is nobody: give a chat's id" } }
+    let hosts = [client.Host { key: "$n", name: "$n", sessions: if all[n].listed is .Ok(l) { l.clone() } else { [] } } for n in 0..all.len()]
+    for n in 0..hosts.len() { for k in 0..hosts[n].sessions.len() { if hosts[n].sessions[k].id == id { return client.beneath(hosts, n, k) } } }
+    fail Fail { text: "no chat $id in the mesh${unasked(all)}" }
+}
+
+fn chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {  // (untyped: what a tool gives its agent)
+    let a: view std.json.Value = c.input
+    let (bots, archived) = (truthy(a, "bots", false), truthy(a, "archived", false))
+    let (limit, offset) = (int(a, "limit")?, int(a, "offset")?)
+    let host = text(a, "host")
+    let under = text(a, "under") ?? ""
+    // (one under another may be on any host, and what's between them too: all are asked, and the host given picks from what's found)
+    let only: Option<Where> = if under != "" && host is .Some(_) { .Some(where_is(c, host)?) } else { .None }
+    let all: Vec<Asked> = if under != "" { asked_all(c, .None)? } else {
+        let at = where_is(c, host)?
+        let who = named(c, at)
+        let one: Vec<Asked> = [Asked { place: Place { id: who.host.clone(), name: who.name.clone(), at: at.clone() }, listed: sessions_or_why(c, at) }]
+        one
+    }
+    if under == "" { if all[0].listed is .Err(why) { fail Fail { text: why.clone() } } }
+    let found: Vec<(u64, u64)> = []
+    if under != "" { found = those_under(c, all, under)? } else if all[0].listed is .Ok(l) { for k in 0..l.len() { found.push((0, k)) } }
+    let mine: Vec<std.json.Value> = []  // (untyped: what a tool gives its agent)
+    let rest: Vec<std.json.Value> = []  // (untyped: what a tool gives its agent)
+    for (n, k) in found {
+        if only is .Some(w) { if all[n].place.at.host != w.host { continue } }
+        let .Ok(l) = all[n].listed else { continue }
+        let s = l[k]
+        if s.archived && !archived || s.bot is .None && (bots || s.draft) { continue }
+        let row = listed_chat(s, all[n].name())
+        if c.is_me(s.id) { mine.push(move row) } else { rest.push(move row) }
     }
     for r in move rest { mine.push(move r) }
-    if mine.len() > 200 { mine.truncate(200) }
-    daemon.js.list(move mine)
+    let total = mine.len()
+    let from = std.num.min<u64>(std.num.max<i64>(offset ?? 0, 0).to_u64(), total)
+    let to = std.num.min<u64>(from + std.num.clamp(limit ?? 200, 1, 1000).to_u64(), total)
+    let out: Vec<(str, std.json.Value)> = [("chats", daemon.js.list([mine[i].clone() for i in from..to])), ("total", daemon.js.i(total.to_i64()))]  // (untyped: what a tool gives its agent)
+    if to < total { out.push(("next", daemon.js.i(to.to_i64()))) }
+    let missed = missed_of(all)
+    if missed.len() > 0 { out.push(("missed", daemon.js.list(move missed))) }
+    daemon.js.obj(move out)
+}
+
+/// Several chats archived, or taken out again: each on its own host, as its own request, and what each came to.
+fn archive_chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {  // (untyped: what a tool gives its agent)
+    let a: view std.json.Value = c.input
+    let ids: Vec<str> = []
+    for x in items_of(a, "sessions") { let id = daemon.trimmed(daemon.js.said(x)).to_owned(); if id != "" && !ids.contains(id) { ids.push(move id) } }  // (untyped: what a tool gives its agent)
+    if ids.len() == 0 { fail Fail { text: "sessions: the chats' ids (chats lists them)" } }
+    let away = truthy(a, "archived", true)
+    let all = asked_all(c, text(a, "host"))?
+    let done = std.tasks.par_map(ids) { id => archived_one(c, all, id, away) }
+    daemon.js.obj([("chats", daemon.js.list(move done))])
+}
+
+fn archived_one(c: Call, all: Vec<Asked>, id: str, away: bool) -> std.json.Value needs { Hands } {  // (untyped: what a tool gives its agent)
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(id))]  // (untyped: what a tool gives its agent)
+    for x in all {
+        let .Ok(l) = x.listed else { continue }
+        for s in l {
+            if s.id != id { continue }
+            let bot = if s.bot is .Some(b) { b.name.clone() } else { "" }
+            m.push(("title", text_or_null(if bot != "" { bot } else { s.title.clone() })))
+            m.push(("host", daemon.js.s(x.name())))
+            let why = try { let _ = exchange(c, x.place.at, op(if away { "archive" } else { "unarchive" }, [("session", daemon.js.s(id))]), 30.0)?; "" } catch { Fail { text } => text }
+            m.push(if why == "" { ("archived", daemon.js.b(away)) } else { ("error", daemon.js.s(why)) })
+            return daemon.js.obj(move m)
+        }
+    }
+    m.push(("error", daemon.js.s("no such chat${unasked(all)}")))
+    daemon.js.obj(move m)
 }
 
 /// A chat's transcript's size now.
@@ -626,6 +754,7 @@ fn mesh_call(c: Call) -> Said needs { Hands } fails { Fail } {
         else if name == "subscriptions" { subscriptions(c)? }
         else if name == "start_session" { start_session(c)? }
         else if name == "chats" { chats(c)? }
+        else if name == "archive_chats" { archive_chats(c)? }
         else if name == "bot_docs" { bot_docs(c)? }
         else if name == "promote" { promote(c)? }
         else if name == "read_chat" { read_chat(c)? }

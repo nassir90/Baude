@@ -426,3 +426,18 @@ test "a chat more in the list, not in sight, asks for room once at most" {
         assert many - few <= 3000
     } }
 }
+
+fn ids_under(hosts: Vec<client.Host>, n: u64, k: u64) -> str { std.text.join([hosts[x.0].sessions[x.1].id.clone() for x in client.beneath(hosts, n, k)], " ") }
+
+test "the chats beneath one are those the list nests under it, on every host, forks and theirs too" {
+    let here = desk([bot("b", "Clerk", 9.0), under("kid", "b", 8.0), under("grand", "kid", 7.0), wire.Session { fork_from: "kid", ..chat("fork", 6.0) }
+        wire.Session { fork_from: "kid", spawned_by: .Some(""), ..chat("top", 5.0) }, chat("other", 4.0), wire.Session { archived: true, ..under("old", "b", 3.0) }, wire.Session { draft: true, ..under("draft", "b", 2.0) }])
+    let there = far("studio", [under("away", "b", 1.0), under("deep", "away", 0.5), under("loop", "loop", 0.4)])
+    let hosts: Vec<client.Host> = [here, there]
+    assert ids_under(hosts, 0, 0) == "deep away old fork grand kid"
+    assert ids_under(hosts, 0, 1) == "fork grand" && ids_under(hosts, 1, 0) == "deep" && ids_under(hosts, 0, 4) == "" && ids_under(hosts, 1, 2) == ""
+    // The same that hang under it in the list.
+    let shown = drawn(client.list_rows(hosts, dated(.Updated), at_chat("b"), NOON, client.Zone {}))
+    for id in ["deep", "away", "fork", "grand", "kid"] { assert shown.contains(".$id") }
+    assert !shown.contains(".top") && !shown.contains(".other")
+}

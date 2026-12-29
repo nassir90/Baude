@@ -549,21 +549,7 @@ pub fn list_order(hosts: Vec<Host>, p: Prefs, s: ListState) -> ListOrder {
         }
     }
 
-    // who each is under
-    let parent: Vec<Option<u64>> = []
-    for i in 0..all.len() {
-        let e = all[i]
-        let c = hosts[e.host].sessions[e.at]
-        let up = if c.spawned_by is .Some(id) { places.where_is(hosts, all, e.host, c.id, id) } else { Option.None<u64> }
-        // ("" as its agent is a chat put at the top by hand: not even the one it was forked from has it. A fork
-        // whose original isn't listed stands on its own; an agent's chat is with its agent or nowhere)
-        if up is .None && c.spawned_by != .Some("") {
-            up = places.where_is(hosts, all, e.host, c.id, c.fork_from)
-            if up is .Some(u) { if all[u].out && !e.out { up = .None } }
-        }
-        parent.push(up)
-    }
-    unloop(mut parent)
+    let parent = parents(hosts, all, places)
 
     // the open chat, archived, stays where it was with the archived ones over it
     let at = open
@@ -582,6 +568,49 @@ pub fn list_order(hosts: Vec<Host>, p: Prefs, s: ListState) -> ListOrder {
     }
 
     ListOrder { all, open, writing, own_draft, under, tops }
+}
+
+/// Who each is under, by its place in `all`: the sidebar's nesting, and the mesh tools' (`beneath`).
+fn parents(hosts: Vec<Host>, all: Vec<Entry>, places: Places) -> Vec<Option<u64>> {
+    let parent: Vec<Option<u64>> = []
+    for i in 0..all.len() {
+        let e = all[i]
+        let c = hosts[e.host].sessions[e.at]
+        let up = if c.spawned_by is .Some(id) { places.where_is(hosts, all, e.host, c.id, id) } else { Option.None<u64> }
+        // ("" as its agent is a chat put at the top by hand: not even the one it was forked from has it. A fork
+        // whose original isn't listed stands on its own; an agent's chat is with its agent or nowhere)
+        if up is .None && c.spawned_by != .Some("") {
+            up = places.where_is(hosts, all, e.host, c.id, c.fork_from)
+            if up is .Some(u) { if all[u].out && !e.out { up = .None } }
+        }
+        parent.push(up)
+    }
+    unloop(mut parent)
+    parent
+}
+
+/// The chats under one, however deep and on whichever host, newest first: each its host's place in `hosts` and its own there.
+/// Archived ones are among them, and what's under those.
+pub fn beneath(hosts: Vec<Host>, host: u64, at: u64) -> Vec<(u64, u64)> {
+    let all: Vec<Entry> = []
+    for n in 0..hosts.len() {
+        for k in 0..hosts[n].sessions.len() {
+            let c = hosts[n].sessions[k]
+            if c.draft && !(n == host && k == at) { continue }
+            all.push(Entry { host: n, at: k, away: false, gone: false, out: false, archived: c.archived, time: last_used(c) })
+        }
+    }
+    all.sort_by { a, b => newest(a.time, b.time) }
+    let parent = parents(hosts, all, Places.of(hosts, all, ListState {}))
+    let out: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let up = parent[i]
+        while up is .Some(u) {
+            if all[u].host == host && all[u].at == at { out.push((all[i].host, all[i].at)); break }
+            up = parent[u]
+        }
+    }
+    out
 }
 
 /// Every heading's chats, in the list's order, whether or not it's folded.

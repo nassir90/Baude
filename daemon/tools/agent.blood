@@ -5,7 +5,7 @@ namespace daemon.tools
 
 /// The mesh's tools that run code here, asked about rather than allowed. (start_session isn't: a new session is started
 /// without a card, as any regular call. BaudeInternal#622)
-pub const ASKED_ABOUT: Vec<str> = ["set_task", "run_task", "inline_task", "call_op"]
+pub const ASKED_ABOUT: Vec<str> = ["set_task", "run_task", "inline_task", "call_op", "archive_chats"]
 
 /// One of them: how it's run. Its environment in order of name.
 pub struct Server { pub name: str, pub args: Vec<str>, pub env: Vec<(str, str)> = [] }

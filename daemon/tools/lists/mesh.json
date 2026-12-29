@@ -137,10 +137,14 @@
  },
  {
   "name": "chats",
-  "description": "The chats on a host (this one if none's given), newest first: each one's id, title, state, and its Bot's name if it's a Bot.",
+  "description": "Chats, newest first: each one's id, title, state, host, Bot's name if it's a Bot, the chat that started it (spawned_by) or it was forked from (fork_from), and when it was last active. For \"my chats\", or the chats under this Bot, give under: \"me\": every chat beneath it at any depth, on every host, as the sidebar nests them. Without under, those on one host (this one if none's given). total counts all that match; next is the offset to go on from when there are more; missed names any host that couldn't be asked, whose chats aren't here.",
   "inputSchema": {
    "type": "object",
    "properties": {
+    "under": {
+     "type": "string",
+     "description": "Only the chats beneath this one: a chat's id, or \"me\" for yours"
+    },
     "host": {
      "type": "string",
      "description": "A host's id or name"
@@ -148,9 +152,48 @@
     "bots": {
      "type": "boolean",
      "description": "Only Bots"
+    },
+    "archived": {
+     "type": "boolean",
+     "description": "Archived chats too (default false)"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "How many (default 200, at most 1000)"
+    },
+    "offset": {
+     "type": "integer",
+     "description": "How many to skip: next, from the call before"
     }
    },
    "required": []
+  }
+ },
+ {
+  "name": "archive_chats",
+  "description": "Archive chats, on whichever hosts they are: each one's agent is ended and it leaves the list, and it can be taken out again (archived: false). What each came to, or why not; one that can't be doesn't stop the rest. Only when the user asked for this.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "sessions": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The chats' ids (chats lists them)"
+    },
+    "archived": {
+     "type": "boolean",
+     "description": "false takes them out of the archive again (default true)"
+    },
+    "host": {
+     "type": "string",
+     "description": "Their host's id or name; looked for on every host if none"
+    }
+   },
+   "required": [
+    "sessions"
+   ]
   }
  },
  {

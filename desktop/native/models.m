@@ -1,5 +1,5 @@
-// Getting the speech models: what rust/voice/models.sh fetches, to the same folder, and only when the person asks, as with the Rust app, in
-// a terminal: `"Baude Blood" --install-voice-models cpu` (or parakeet-v2, parakeet-v3), which Settings → Dependencies gives to copy. Each file's
+// Getting the speech models: what rust/voice/models.sh fetches, to the same folder, and only when the person asks: by Install in Settings →
+// Dependencies, here in the app, or in a terminal by the command beside it: `"Baude Blood" --install-voice-models cpu` (or parakeet-v2, parakeet-v3). Each file's
 // checksum is known before it's asked for; one that isn't what it should be is thrown away.
 #import "native.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -34,13 +34,24 @@ static bool has(NSString *under, NSArray<NSString *> *names) {
     return true;
 }
 
+// What's being got for each kind asked for in the app: how much of it, 0 to 100, or why it stopped.
+static NSMutableDictionary<NSString *, id> *getting(void) {
+    static NSMutableDictionary *all;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ all = [NSMutableDictionary dictionary]; });
+    return all;
+}
+
 NSArray *models_here(void) {
     NSArray *transducer = @[ @"encoder.int8.onnx", @"decoder.int8.onnx", @"joiner.int8.onnx", @"tokens.txt" ];
     NSArray *voices = @[ @"alba.wav", @"marius.wav", @"anna.wav", @"fantine.wav", @"javert.wav", @"cosette.wav", @"jean.wav", @"eponine.wav", @"azelma.wav" ];
     NSString *exe = [NSProcessInfo.processInfo.arguments[0].stringByResolvingSymlinksInPath stringByReplacingOccurrencesOfString:@"'" withString:@"'\"'\"'"];
     NSMutableArray *out = [NSMutableArray array];
     void (^row)(NSString *, NSString *, NSString *, NSString *, bool) = ^(NSString *dep, NSString *name, NSString *kind, NSString *at, bool here) {
-        [out addObject:@{ @"dep": dep, @"name": name, @"fix": [NSString stringWithFormat:@"'%@' %@ %@", exe, INSTALL, kind], @"present": @(here), @"path": here ? [folder() stringByAppendingPathComponent:at] : @"" }];
+        id now = nil;
+        @synchronized (getting()) { now = getting()[kind]; }
+        [out addObject:@{ @"dep": dep, @"name": name, @"fix": [NSString stringWithFormat:@"'%@' %@ %@", exe, INSTALL, kind], @"present": @(here), @"path": here ? [folder() stringByAppendingPathComponent:at] : @"",
+            @"kind": kind, @"got": [now isKindOfClass:NSNumber.class] ? now : @(-1), @"why": [now isKindOfClass:NSString.class] ? now : @"" }];
     };
     row(@"silero-vad", @"Silero VAD", @"cpu", @"silero_vad.onnx", has(@"", @[ @"silero_vad.onnx" ]));
     row(@"nemo-streaming", @"CPU / NeMo Streaming", @"cpu", STREAMING, has(STREAMING, transducer));
@@ -123,11 +134,14 @@ static NSString *hash_of(NSString *path) {
 @property(strong) NSString *nth;
 @property(strong) dispatch_semaphore_t came;
 @property double told;
+// Told how much of the file is here, 0 to 1; without it, it's said on the terminal.
+@property(copy) void (^far)(double);
 @end
 
 @implementation Getting
 // On a terminal the line's written over; elsewhere there's a line a file.
 - (void)say:(int64_t)done of:(int64_t)of {
+    if (self.far) { if (of > 0) self.far((double)done / of); return; }
     if (!isatty(1)) return;
     if (of > 0) printf("\r\033[K%s %s  %lld%% of %.1f MB", self.nth.UTF8String, self.name.UTF8String, done * 100 / of, of / 1e6);
     else printf("\r\033[K%s %s  %.1f MB", self.nth.UTF8String, self.name.UTF8String, done / 1e6);
@@ -187,7 +201,7 @@ static NSString *hash_of(NSString *path) {
     // (as models.sh marks what's unpacked: neither does it over)
     NSString *ready = [[self.to substringToIndex:self.to.length - 8] stringByAppendingPathComponent:@".ready"];
     if (!came && access(ready.fileSystemRepresentation, F_OK) == 0) return nil;
-    if (isatty(1)) { printf("\r\033[K%s %s  unpacking", self.nth.UTF8String, self.name.UTF8String); fflush(stdout); }
+    if (!self.far && isatty(1)) { printf("\r\033[K%s %s  unpacking", self.nth.UTF8String, self.name.UTF8String); fflush(stdout); }
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tar"];
     t.arguments = @[ @"-xjf", self.name ];
@@ -202,26 +216,73 @@ static NSString *hash_of(NSString *path) {
 }
 @end
 
+// Every file of a kind, one after another. Why it stopped, or nil. `ends`, told of each.
+static NSString *get_all(NSArray<NSDictionary *> *files, void (^far)(NSUInteger, double), void (^ends)(Getting *, NSString *)) {
+    NSError *e = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtPath:folder() withIntermediateDirectories:YES attributes:nil error:&e]) return e.localizedDescription;
+    NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    c.timeoutIntervalForRequest = 60;
+    Getting *g = [Getting new];
+    g.came = dispatch_semaphore_create(0);
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:c delegate:g delegateQueue:nil];
+    NSString *stopped = nil;
+    for (NSUInteger i = 0; i < files.count && !stopped; i++) @autoreleasepool {
+        g.name = files[i][@"name"];
+        g.nth = [NSString stringWithFormat:@"%lu/%lu", (unsigned long)i + 1, (unsigned long)files.count];
+        if (far) { far(i, 0); g.far = ^(double part) { far(i, part); }; }
+        NSString *why = [g get:files[i] with:session];
+        if (ends) ends(g, why);
+        if (why) stopped = [NSString stringWithFormat:@"%@: %@", g.name, why];
+    }
+    // (it holds its delegate until it's told)
+    [session finishTasksAndInvalidate];
+    return stopped;
+}
+
+// About how many MB a file is: how far along the whole is goes by these.
+static double weight(NSDictionary *f) {
+    NSString *name = f[@"name"];
+    if ([name hasPrefix:STREAMING]) return 100;
+    if ([name hasPrefix:POCKET]) return 94;
+    if ([name hasPrefix:WHISPER]) return 199;
+    return [name hasSuffix:@"encoder.int8.onnx"] ? 640 : 1;
+}
+
+// Asked for in the app. One kind at a time: they share files.
+bool models_get(NSString *kind) {
+    NSArray<NSDictionary *> *files = wanted(kind);
+    if (!files.count) return false;
+    @synchronized (getting()) {
+        if ([getting()[kind] isKindOfClass:NSNumber.class]) return true;
+        getting()[kind] = @0;
+    }
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("baude.models", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
+    dispatch_async(q, ^{
+        double all = 0;
+        for (NSDictionary *f in files) all += weight(f);
+        NSString *why = get_all(files, ^(NSUInteger i, double part) {
+            double have = weight(files[i]) * MIN(part, 1);
+            for (NSUInteger k = 0; k < i; k++) have += weight(files[k]);
+            // (all of it only once it's unpacked too)
+            @synchronized (getting()) { getting()[kind] = @(MIN((int)(have * 100 / all), 99)); }
+        }, nil);
+        @synchronized (getting()) { getting()[kind] = why; }
+    });
+    return true;
+}
+
 // This start is only to install them: the program's exit code. -1: it isn't.
 int models_install(void) {
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     if (args.count < 2 || ![args[1] isEqual:INSTALL]) return -1;
     NSArray<NSDictionary *> *files = args.count == 3 ? wanted(args[2]) : nil;
     if (!files.count) { fprintf(stderr, "Expected %s cpu, parakeet-v2 or parakeet-v3\n", INSTALL.UTF8String); return 2; }
-    NSError *e = nil;
-    if (![NSFileManager.defaultManager createDirectoryAtPath:folder() withIntermediateDirectories:YES attributes:nil error:&e]) { fprintf(stderr, "%s\n", e.localizedDescription.UTF8String); return 1; }
-    NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    c.timeoutIntervalForRequest = 60;
-    Getting *g = [Getting new];
-    g.came = dispatch_semaphore_create(0);
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:c delegate:g delegateQueue:nil];
-    for (NSUInteger i = 0; i < files.count; i++) @autoreleasepool {
-        g.name = files[i][@"name"];
-        g.nth = [NSString stringWithFormat:@"%lu/%lu", (unsigned long)i + 1, (unsigned long)files.count];
-        NSString *why = [g get:files[i] with:session];
+    NSString *stopped = get_all(files, nil, ^(Getting *g, NSString *why) {
         printf("%s%s %s  %s\n", isatty(1) ? "\r\033[K" : "", g.nth.UTF8String, g.name.UTF8String, why ? "failed" : "installed");
         fflush(stdout);
-        if (why) { fprintf(stderr, "%s: %s\n", g.name.UTF8String, why.UTF8String); return 1; }
-    }
-    return 0;
+    });
+    if (stopped) fprintf(stderr, "%s\n", stopped.UTF8String);
+    return stopped ? 1 : 0;
 }

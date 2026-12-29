@@ -24,6 +24,9 @@ pub enum Msg {
     Pick(str, bool)
     Decider(wire.DecidersWhat, str)
     DeciderAdd
+    /// A speech model's Install, by the kind it comes with; and how far they are, looked at again.
+    Install(str)
+    Installing
     /// A new decider's lines: its name, its URL.
     Line(u64, ui.InputEvent)
     Blink(u64, u64)
@@ -62,6 +65,8 @@ pub struct State {
     deps: Vec<HostDeps> = []
     /// The speech models, which this computer's own app has or hasn't.
     voice: Vec<wire.Dep> = []
+    /// Which of its installs each is of, and how that one goes.
+    installs: Vec<views.accounts.Install> = []
     deciders: Vec<wire.Decider> = []
     deciders_error: str = ""
     /// The lines typed for a new one.
@@ -132,6 +137,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Pick(key, add) => pick_hosts(mut s, key, add)
         .Decider(what, id) => decider_does(mut s, what, id)
         .DeciderAdd => decider_add(mut s)
+        .Install(kind) => s.app.call(.Settings, "voice", .Speech, "{\"do\":\"install\",\"kind\":${client.quoted(kind)}}")  // (untyped: shell speech commands)
+        .Installing => s.app.call(.Settings, "voice", .Speech, "{\"do\":\"models\"}")  // (untyped: shell speech commands)
         .Line(i, ev) => line_typed(mut s, at, i, move ev, mut cmds)
         .Blink(i, ns) => line_tick(mut s, at, i, ns, mut cmds)
         .Fade => fade_on(mut s)

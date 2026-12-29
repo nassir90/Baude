@@ -87,6 +87,7 @@ void card(NSDictionary *d);
 // The speech models on this computer, and getting them: the program's exit code, or -1 when that isn't what it was started for.
 NSArray *models_here(void);
 int models_install(void);
+bool models_get(NSString *kind);
 // Opus, a packet of 20 ms at a time (opus.m). 960 samples as one; one as 16-bit sound, nil for what isn't.
 typedef struct Opus Opus;
 Opus *opus_new(void);

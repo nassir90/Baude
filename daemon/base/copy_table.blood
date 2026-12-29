@@ -2,7 +2,7 @@
 /// Every message of schema/copy as it's written, in order of key.
 namespace daemon.copy
 
-pub const MESSAGES: [Message; 2951] = [
+pub const MESSAGES: [Message; 2953] = [
     Message { key: "access.add_operator", text: "Add an Operator" },
     Message { key: "access.apply", text: "Apply" },
     Message { key: "access.asking", text: "Asking {$$host}…" },
@@ -571,8 +571,10 @@ pub const MESSAGES: [Message; 2951] = [
     Message { key: "deps.copied_restart", text: "Copied: run it in a terminal, then Restart" },
     Message { key: "deps.copied_try_again", text: "Copied: run it in a terminal, then Try Again" },
     Message { key: "deps.git_github", text: "Git and GitHub" },
+    Message { key: "deps.install", text: "Install" },
     Message { key: "deps.install_page", text: "Install Page" },
     Message { key: "deps.installed", text: "Installed" },
+    Message { key: "deps.installing", text: "Installing {$$percent}%" },
     Message { key: "deps.models", text: ".input {$$n :number} .match $$n one {{{$$n} model}} * {{{$$n} models}}" },
     Message { key: "deps.multiplex", text: "Multiplex" },
     Message { key: "deps.needs", text: "{$$feature} needs {$$dep}" },

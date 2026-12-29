@@ -81,11 +81,17 @@ fn pick_hosts(mut s: views.Model, key: str, add: bool) {
 fn voice_came(mut s: views.Model, r: client.Reply) {
     if r.error != "" { return }
     let rows: Vec<wire.Dep> = []
+    let installs: Vec<views.accounts.Install> = []
     if client.node_at(std.json.Cursor.new(r.body), "rows") is .Some(list) {
         let e = list
-        while wire.next_of(mut e) is .Some(x) { rows.push(wire.Dep { r#where: .App, group: "deps.voice", ..wire.Dep.read(x) }) }
+        while wire.next_of(mut e) is .Some(x) {
+            rows.push(wire.Dep { r#where: .App, group: "deps.voice", ..wire.Dep.read(x) })
+            installs.push(views.accounts.Install { kind: client.text_at(x, "kind"), got: client.num_at(x, "got"), why: client.text_at(x, "why") })  // (untyped: the shell's own rows)
+        }
     }
     s.areas.settings.voice = move rows
+    if installs.any(|i| i.got >= 0.0) { s.later(views.At {}, 400, .Settings(.Installing), "voice installs") }
+    s.areas.settings.installs = move installs
 }
 
 fn deps_came(mut s: views.Model, r: client.Reply) {
@@ -186,7 +192,9 @@ fn needed(s: views.Model, at: views.At, w: f32, host: str, name: str, deps: Vec<
     group(s, mut v, "group ${host} ${name}", group_name(name), w) { mut v =>
         for k in 0..deps.len() {
             if k > 0 { views.parts.rule(s.look, mut v, "rule ${k}") }
-            views.accounts.dep(s, at, mut v, "dep ${deps[k].dep}", w - 2.0, deps[k], "", "$host $name")
+            let own = if name == "deps.voice" && k < s.areas.settings.installs.len() { s.areas.settings.installs[k].clone() } else { views.accounts.Install {} }
+            let go: Option<views.Msg> = if own.kind != "" { .Some(msg(at, .Install(own.kind.clone()))) } else { .None }
+            views.accounts.dep(s, at, mut v, "dep ${deps[k].dep}", w - 2.0, deps[k], "", "$host $name", own, move go)
         }
     }
 }

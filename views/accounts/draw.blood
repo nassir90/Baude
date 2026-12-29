@@ -184,19 +184,28 @@ fn cell(l: look.Look, mut v: ui.View<views.Msg>, n: u64, c: client.LimitCell, w:
     v.describe(0, "${c.tip} ${c.percent}")
 }
 
-/// A program and whether it's there: what installs it with Copy, or its page. The Dependencies page's rows too.
-pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, d: wire.Dep, title: str = "", place: str = "") {
+/// What the app can install itself: the kind it comes with ("" for what it can't), how much is here while it's being got (0 to 100, -1 not), and why
+/// the last try stopped.
+pub struct Install { pub kind: str = "", pub got: f64 = -1.0, pub why: str = "" }
+
+const INSTALL_W: f32 = 78.0
+
+/// A program and whether it's there: what installs it with Copy, and Install where the app can (`go`), or its page. The Dependencies page's rows too.
+pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, d: wire.Dep, title: str = "", place: str = "", own: Install = Install {}, move go: Option<views.Msg> = .None) {
     let l = s.look
     let name = if title != "" { title.clone() } else { d.name.clone() }
     let path = if d.present { d.path.clone() } else { "" }
-    let fix = if d.present { "" } else { d.fix.clone() }
-    let text = if d.present { if d.ready != "" { d.ready.clone() } else { words.deps.installed() } } else if fix != "" { "" } else { d.ready.clone() }
+    let going = !d.present && own.got >= 0.0
+    let fix = if d.present || going { "" } else { d.fix.clone() }
+    let text = if going { words.deps.installing("${own.got.to_u64()}") } else if d.present { if d.ready != "" { d.ready.clone() } else { words.deps.installed() } } else if fix != "" { "" } else { d.ready.clone() }
     let link = if !d.present && fix == "" && text == "" && !d.check { d.link.clone() } else { "" }
     if fix != "" {
         let most = std.num.min<f32>(320.0, w * 0.55)
         let wide = std.num.min<f32>(std.f32.ceil(l.wide(fix, kit.TEXT, look.MONO)), most)
         let copied = if d.r#where is .Host { words.deps.copied() } else { words.deps.copied_restart() }
-        views.parts.row(l, mut v, key, w, name, path, 0.0, |mut v| {}, wide + 6.0 + kit.SHORT, |mut v| {
+        let install = if go is .Some(_) { INSTALL_W + 6.0 } else { 0.0 }
+        views.parts.row(l, mut v, key, w, name, own.why, 0.0, |mut v| {}, install + wide + 6.0 + kit.SHORT, |mut v| {
+            if go.clone() is .Some(m) { kit.answer(l, s.kit, mut v, "install", words.deps.install(), .Plain, INSTALL_W, m) }
             kit.line(l, mut v, "fix", fix, kit.TEXT, kit.ink(l), wide, look.MONO)
             if l.wide(fix, kit.TEXT, look.MONO) > most { kit.tip(l, s.kit, mut v, fix) }
             kit.button(l, s.kit, mut v, "copy", kit.Button { icon: .EditCopy, kind: .Flat, small: true, tip: words.common.copy() }, msg(at, .Copy(fix.clone(), copied.clone())))

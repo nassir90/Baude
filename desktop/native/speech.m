@@ -282,7 +282,8 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
     NSString *what = d[@"do"] ?: @"";
     if ([what isEqual:@"card"]) { card(d); return answer(window, key, nil); }
     dispatch_async(speech(), ^{ @autoreleasepool {
-        if ([what isEqual:@"models"]) return answer(window, key, @{ @"rows": models_here() });
+        if ([what isEqual:@"install"]) models_get(d[@"kind"] ?: @"");
+        if ([what isEqual:@"models"] || [what isEqual:@"install"]) return answer(window, key, @{ @"rows": models_here() });
         NSData *raw = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if ([what isEqual:@"check"]) {
             NSString *why = start();

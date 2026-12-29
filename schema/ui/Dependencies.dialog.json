@@ -47,7 +47,7 @@
     },
     {
       "name": "dependency row",
-      "shows": "The program's name (its own spelling: kubectl), then, while it's there, what the host says of it (dim): \"Installed\", \"Signed in\" (GitHub Account), \"2 contexts\" (kubeconfig), \"Running, 3 models\" (Ollama), \"2 models\" (MLX, the downloaded ones); else the command that installs it on that host, or readies it (gh auth login; ollama serve for an Ollama that's installed and not running), in monospace (the phone's wraps to two lines) with a Copy button; else, with no command, an Install Page link for a program, and nothing more for a check (kubeconfig, GitHub Account: its status only); \"Couldn't check\" when looking at it failed, and \"Running, needs a key\" for an Ollama that wants a key.",
+      "shows": "The program's name (its own spelling: kubectl), then, while it's there, what the host says of it (dim): \"Installed\", \"Signed in\" (GitHub Account), \"2 contexts\" (kubeconfig), \"Running, 3 models\" (Ollama), \"2 models\" (MLX, the downloaded ones); else the command that installs it on that host, or readies it (gh auth login; ollama serve for an Ollama that's installed and not running), in monospace (the phone's wraps to two lines) with a Copy button, and before it, for a speech model (what the app can get itself), an Install button: it's got in the app, \"Installing 40%\" in the command's place, and why under its name if it stops; else, with no command, an Install Page link for a program, and nothing more for a check (kubeconfig, GitHub Account: its status only); \"Couldn't check\" when looking at it failed, and \"Running, needs a key\" for an Ollama that wants a key.",
       "copy": [
         "deps.installed",
         "deps.signed_in",

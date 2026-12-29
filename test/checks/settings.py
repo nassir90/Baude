@@ -421,6 +421,63 @@ def dependencies(p):
     p.gone("=Oak", 8)
 
 
+@check("10-22", own=True, s=90)
+def installs_a_model(p):
+    "A speech model that's missing is installed by its row's Install: how far it is, what went wrong with another try, and Installed once it's here"
+    import hashlib, http.server, sys, threading
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    at = p.rig.root / "voice-files"
+    at.mkdir(exist_ok=True)
+    model, part = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", b"made up " * 4096
+    bad, slow = [True], threading.Event()
+
+    class Files(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(part) * 2))
+            self.end_headers()
+            self.wfile.write(part)
+            self.wfile.flush()
+            if not bad[0]: slow.wait(20)
+            self.wfile.write(b"x" * len(part) if bad[0] else part)
+
+        def log_message(self, *a): pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    whole = hashlib.sha256(part * 2).hexdigest()
+    files = [{"name": f"{model}/{n}", "hash": whole, "url": f"http://127.0.0.1:{server.server_port}/{n}"} for n in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")]
+    (at / "list.json").write_text(json.dumps({"parakeet-v3": files}))
+    p.more.update(BAUDE_VOICE_DIR=str(at / "models"), BAUDE_VOICE_LIST=str(at / "list.json"))
+    p.again()
+    general(p)
+    p.press("=Dependencies")
+    name = "=CPU / Parakeet TDT v3"
+    head = p.see("=Providers", 10).rect
+    for _ in range(20):
+        p.settle(0.2, 3)
+        if p.now.find(name) and p.now.find("=CPU / Pocket TTS"): break
+        p.scroll((head.x + 40, head.y + 120), 200)
+    def beside(f, what):
+        """The one on that model's row."""
+        at = f.find(name)
+        return at and f.find(what, inside=Rect(0, at.rect.cy - 24, f.size[0], 48))
+    picture(p, "voice-install")
+    p.press(p.until(lambda f: beside(f, "=Install"), "Install beside the missing model", 5))
+    p.until(lambda f: any("checksum" in w.text for w in f.lines), "why it stopped", 10)
+    picture(p, "voice-install-failed")
+    bad[0] = False
+    p.press(p.until(lambda f: beside(f, "=Install"), "Install again", 5))
+    p.until(lambda f: beside(f, "Installing "), "how far it is", 8)
+    p.until(lambda f: beside(f, "Installing 49%"), "half of the largest file", 8)
+    picture(p, "voice-installing")
+    slow.set()
+    p.until(lambda f: any(w.text.strip().endswith(model) for w in f.lines), "it's here, and where", 10)
+    expect(not p.now.find("Installing "), "it still says it's installing")
+    picture(p, "voice-installed")
+    server.shutdown()
+
+
 @check("5-93", ways=(DARK,), web=True, s=60)
 def paths_picked_and_local(p):
     "A program's path in Dependencies is picked with the pointer and copied; the app's own machine is local in Telemetry as it is there"

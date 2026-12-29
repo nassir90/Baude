@@ -18,6 +18,10 @@ pub fn installed() -> str { "Installed" }
 
 pub fn install_page() -> str { "Install Page" }
 
+pub fn install() -> str { "Install" }
+
+pub fn installing(percent: str) -> str { "Installing ${percent}%" }
+
 pub fn copied() -> str { "Copied: run it in a terminal" }
 
 pub fn copied_restart() -> str { "Copied: run it in a terminal, then Restart" }

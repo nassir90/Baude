@@ -14,11 +14,11 @@ test "resets are laid out by the viewer's day and hour, soonest first, an accoun
     let two = client.HostAccounts { key: "attic", name: "Attic", listed: true, said: one.said.clone() }
     let all = client.resets_ahead([one, two], now, z)
     assert all.len() == 2
-    assert all[0].day == 1 && all[0].block == 0 && all[0].whose() == "Harbour · 5h"
-    assert all[1].day == 6 && all[1].block == 4 && all[1].whose() == "Harbour · Week"
+    assert all[0].day == 1 && all[0].block == 0 && all[0].whose() == "Harbour · 5h" && all[0].short
+    assert all[1].day == 6 && all[1].block == 12 && all[1].whose() == "Harbour · Week" && !all[1].short
     let (block, part) = client.block_now(now, z)
-    assert block == 4 && part > 0.16 && part < 0.17
-    assert client.block_hour(4, z) == "12:00" && client.block_hour(0, client.Zone {}) == "12 AM" && client.block_hour(5, client.Zone {}) == "3 PM"
+    assert block == 12 && part > 0.49 && part < 0.51
+    assert client.block_hour(12, z) == "12:00" && client.block_hour(0, client.Zone {}) == "12 AM" && client.block_hour(15, client.Zone {}) == "3 PM"
     let (day, date) = client.day_ahead(3, now, z)
     assert day == "Fri" && date == "1 Jan"
 }

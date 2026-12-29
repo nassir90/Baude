@@ -230,14 +230,15 @@ function ready(file) {
 
 async function preview(file) {
   const all = await createImageBitmap(file)
-  const drawn = (most, type) => {
+  const drawn = (most, type, quality = 0.9) => {
     const by = Math.min(1, most / Math.max(all.width, all.height)), c = document.createElement('canvas')
     c.width = Math.max(1, Math.round(all.width * by)); c.height = Math.max(1, Math.round(all.height * by))
     c.getContext('2d').drawImage(all, 0, 0, c.width, c.height)
-    return { data: c.toDataURL(type, 0.9).split(',')[1], w: c.width, h: c.height }
+    return { data: c.toDataURL(type, quality).split(',')[1], w: c.width, h: c.height }
   }
   let big = drawn(1568, 'image/png'), media = 'image/png'
-  if (big.data.length > 5000000) { big = drawn(1568, 'image/jpeg'); media = 'image/jpeg' }
+  // (several of them go in a chat's queue at once)
+  for (const q of [0.9, 0.8, 0.7, 0.55, 0.4]) if (big.data.length > 750000) { big = drawn(1568, 'image/jpeg', q); media = 'image/jpeg' }
   const small = drawn(144, 'image/png').data
   all.close()
   return { picture: big.data, media, small, w: big.w, h: big.h }

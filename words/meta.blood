@@ -14,8 +14,6 @@ pub fn copied() -> str { "Conversation copied" }
 
 pub fn send_tip(model: str, shortcut: str) -> str { "Ask Meta (${model}) (${shortcut})\nNew line: Enter\n@: a chat, a file…\nclear or /clear: a new conversation" }
 
-pub fn with_commands(model: str) -> str { "${model}, runs commands" }
-
 pub fn unavailable() -> str { "This model is unavailable" }
 
 pub fn too_small() -> str { "Window too small for Meta: pick a larger model" }

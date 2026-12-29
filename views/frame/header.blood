@@ -267,6 +267,18 @@ priv fn meta_runs(s: views.Model, room: f32) -> Runs {
     Runs { drops }
 }
 
+/// The same in a card of Settings, `room` wide: there each is as tall as its words need, in the card's own colours.
+pub fn meta_line(s: views.Model, at: views.At, room: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let drops = views.settings.meta_drops(s)
+    fit(l, mut drops, room)
+    for d in drops {
+        let given = d.w - (d.full(l) - l.wide(d.words, kit.TEXT))
+        let said = kit.cut(l, mut v, d.words, kit.TEXT, given)
+        kit.menu_button(l, s.kit, mut v, d.what, kit.Button { label: said, icon: d.icon.clone(), kind: .Flat, h: BUTTON, caret: d.caret, w: d.w, pad: d.pad, gap: 6.0, disabled: !d.live, tip: d.tip.clone() }, views.menu(at, .Frame, d.what))
+    }
+}
+
 /// What the chat runs on.
 priv fn chat_runs(s: views.Model, at: views.At, room: f32) -> Runs {
     let h = heading(s, at)

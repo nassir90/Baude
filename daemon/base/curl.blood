@@ -45,11 +45,13 @@ struct Unasked { why: str }
 /// A value in curl's config.
 priv fn told_curl(v: str) -> str {
     let out = "\""
+    // (cut only before those two, never within a letter)
+    let from: u64 = 0
     for i in 0..v.len {
         let c = v.byte(i)
-        if c == '"' || c == '\\' { out.push("\\") }
-        out.push(v[i..i + 1])
+        if c == '"' || c == '\\' { out.push(v[from..i]); out.push("\\"); from = i }
     }
+    out.push(v[from..v.len])
     out.push("\"")
     out
 }

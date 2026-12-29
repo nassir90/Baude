@@ -7,7 +7,7 @@ namespace client
 
 @derive(Copy, Eq)
 pub enum Flag {
-    FullWidth, CodeWrap, Notify, AutoUpdate, MeteredUpdates, RestartOnRebuild, MetaCommands
+    FullWidth, CodeWrap, Notify, AutoUpdate, MeteredUpdates, RestartOnRebuild, ShortResets
     FilesGallery, DismissedOpen, CodeViewer, TaskLogWrap, KubeLogWrap
     SignalReader, SignalLsp, SignalTools
 }
@@ -153,7 +153,7 @@ fn Flag.key(f: Flag) -> str {
         .AutoUpdate => "auto_update"
         .MeteredUpdates => "metered_updates"
         .RestartOnRebuild => "restart_on_rebuild"
-        .MetaCommands => "meta_commands"
+        .ShortResets => "short_resets"
         .FilesGallery => "files_gallery"
         .DismissedOpen => "inbox_dismissed_open"
         .CodeViewer => "code_viewer"
@@ -167,7 +167,7 @@ fn Flag.key(f: Flag) -> str {
 
 /// `SignalLsp` unset is on where language servers are installed: ask with `flag_or`.
 fn Flag.unset(f: Flag) -> bool {
-    f is .Notify || f is .MetaCommands || f is .CodeViewer || f is .CodeWrap || f is .TaskLogWrap || f is .SignalReader
+    f is .Notify || f is .ShortResets || f is .CodeViewer || f is .CodeWrap || f is .TaskLogWrap || f is .SignalReader
 }
 
 pub fn Prefs.flag(p: Prefs, f: Flag) -> bool { p.flag_or(f, f.unset()) }

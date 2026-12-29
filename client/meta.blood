@@ -6,7 +6,7 @@ namespace client
 /// Its tool server's name, as its chat's agent knows it (mcp__app__*).
 const META_SERVER: str = "app"
 
-/// Claude Code's own tools it acts with (Run commands), and those it never has: it asks in its reply, its plan is its
+/// Claude Code's own tools it acts with, and those it never has: it asks in its reply, its plan is its
 /// answer, and it starts agents with the app's own tools, where the person sees them.
 const COMMAND_TOOLS: [str; 6] = ["Bash", "PowerShell", "Edit", "Write", "WebFetch", "WebSearch"]
 const NOT_METAS: [str; 16] = [
@@ -76,8 +76,8 @@ pub struct Meta {
 
 pub fn Prefs.meta_model(p: Prefs) -> str { p.word(.MetaModel) }
 
-/// Whether it's to run commands: a model of this computer's own only reads.
-pub fn Prefs.meta_runs_commands(p: Prefs) -> bool { p.flag(.MetaCommands) && !(runs_on(p.meta_model()) is "pi" | "apple") }
+/// Whether it runs commands: every model does but one of this computer's own, which only reads.
+pub fn Prefs.meta_runs_commands(p: Prefs) -> bool { !(runs_on(p.meta_model()) is "pi" | "apple") }
 
 fn withheld(model: str, commands: bool) -> Vec<str> {
     if runs_on(model) != "claude" { return [] }

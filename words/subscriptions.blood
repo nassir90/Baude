@@ -204,6 +204,8 @@ pub fn sort_reset() -> str { "Time to Reset" }
 
 pub fn reset_calendar() -> str { "Reset Calendar" }
 
+pub fn short_resets() -> str { "5h Resets" }
+
 pub fn sorted_up(name: str) -> str { "${name} ↑" }
 
 pub fn sorted_down(name: str) -> str { "${name} ↓" }

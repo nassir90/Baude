@@ -72,9 +72,9 @@ pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<vi
             }
         }
         "link" => link_items(at, id, mut m)
-        "meta provider" => views.settings.menu(s, at, "provider", "", mut m)
-        "meta model" => views.settings.menu(s, at, "model", "", mut m)
-        "meta effort" => views.settings.menu(s, at, "effort", "", mut m)
+        "meta-provider" => views.settings.menu(s, at, "provider", "", mut m)
+        "meta-model" => views.settings.menu(s, at, "model", "", mut m)
+        "meta-effort" => views.settings.menu(s, at, "effort", "", mut m)
         _ => {}
     }
     let _ = id.len

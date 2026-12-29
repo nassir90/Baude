@@ -1,15 +1,11 @@
 {
-  "description": "Settings → Meta (Model, Provider, Effort, Run commands), and the names of the settings Meta changes, as its action lines say them.",
+  "description": "Settings → Meta (Model, Provider, Effort), and the names of the settings Meta changes, as its action lines say them.",
   "messages": {
     "provider": "Provider",
     "provider_picker": "Where Meta's model runs",
     "effort": "Effort",
     "effort_default": "Default",
     "no_effort": "{$model} has no effort setting",
-    "run_commands": "Run commands",
-    "asks_each": "{$note}: Meta asks before each command",
-    "only_reads": "{$model} only reads: Claude's models run commands",
-    "no_auto": "Claude Code didn't start {$model} in Auto mode here",
     "text_scale": "Text Scale",
     "icon_scale": "Icon Scale",
     "global_scale": "Global Scale",

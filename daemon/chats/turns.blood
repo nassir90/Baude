@@ -111,6 +111,7 @@ priv fn told(mut h: daemon.Host, id: str, s: Said, line: str) needs { daemon.Her
     if (stream || s.kind == "assistant") && h.chats.all[i].note_acting(s) { h.changed() }
     if s.kind == "assistant" && s.top() && h.chats.all[i].note_peeks(s, h.now) { h.changed() }
     if h.chats.all[i].track.follow(s, h.now) { h.changed() }
+    daemon.accounts.spending(mut h, id, s.kind, line)
     if result { out = turn_ended(mut h, id, s, line) }
     // (a stream's event writes nothing in its transcript)
     if !stream { scan_soon(mut h, id) }

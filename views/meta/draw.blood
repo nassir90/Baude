@@ -163,14 +163,14 @@ fn name_on(s: views.Model, host: u64, model: str) -> str {
     if all.entry(model) is .Some(i) { all.list[i].label.clone() } else { all.name(model) }
 }
 
-/// The model the next message will use, its effort, and whether it runs commands.
+/// The model the next message will use, and its effort.
 fn next_model(s: views.Model) -> str {
     let model = s.app.prefs.meta_model()
     let named = client.unlisted_name(model)
     if s.app.host_at(s.app.meta_host()) is .Some(i) { named = name_on(s, i, model) }
     let effort = s.app.prefs.word(.MetaEffort)
     if effort != "" && effort != "default" { named.push(", "); named.push(client.effort_label(effort)) }
-    if !s.record && s.app.prefs.meta_runs_commands() { words.meta.with_commands(named) } else { named }
+    named
 }
 
 fn button(s: views.Model, at: views.At, stops: bool, mut v: ui.View<views.Msg>) {

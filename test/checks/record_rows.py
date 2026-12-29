@@ -221,44 +221,35 @@ def views_over_the_notes(p):
 
 @check("P158-2", "P228-2", "P284-2", "P452-2", record=books, s=120)
 def meta_settings_in_record(p):
-    "Record's Settings has Meta's model, picked from a list that's searched, its effort with that model's levels and whether it runs commands; one that only reads says so and can't. Notifications are on till turned off; Telemetry is a page of it"
+    "Record's Settings has what Meta thinks with on one line, as over a chat: its model, picked from a list that's searched, and its effort with that model's levels, greyed for one that has none. Notifications are on till turned off; Telemetry is a page of it"
     at = p.rig.root / "apps" / p.name / "app/settings.json"
     kept = lambda k: json.loads(at.read_text()).get(k) if at.exists() else None
     p.key("cmd+,")
     p.press(p.see("=General", 5))
     p.settle(0.3, 5)
-    row = lambda n: p.see("=" + n, 4, kind="text").rect
-    def button(n):
-        def at(f):
-            r = f.find("=" + n, kind="text")
-            return r and max((c for c in f.controls if abs(c.rect.cy - r.rect.cy) < 20 and c.rect.x > r.rect.right and c.rect.w > 20), key=lambda c: c.rect.x, default=None)
-        p.settle(0.3, 4)
-        return p.until(at, f"{n}'s own control", 4)
-    p.press(button("Model"))
+    line = lambda f: sorted(meta_line(f), key=lambda c: c.rect.x)
+    p.press(p.until(lambda f: line(f) and line(f)[0], "Meta's model", 4))
     p.see("Search models", 4)
     p.type("Opus 5.6")
     p.settle(0.3, 4)
-    said = [t for t in p.now.texts if t.text == "Opus 5.6"]
     p.press(max((l for l in p.now.lines if l.text.startswith("Opus 5.6")), key=lambda l: l.rect.y))
     until_disk(p, lambda: "opus" in (kept("meta_model") or ""), "the model")
     p.settle(0.3, 4)
-    p.press(button("Effort"))
+    expect(abs(line(p.now)[0].rect.cy - line(p.now)[-1].rect.cy) < 4, "its model and effort aren't on one line")
+    p.press(line(p.now)[-1])
     p.settle(0.3, 4)
     p.shot(f"record-meta-effort-{getattr(p, 'tag', 'app')}.png")
     for n in ("Low", "Medium", "High", "Max"): p.see(f"={n} effort", 2, kind="text")
     p.press(p.see("=High effort", kind="text"))
     until_disk(p, lambda: kept("meta_effort") == "high", "the effort")
-    p.press(button("Run commands"))
-    until_disk(p, lambda: kept("meta_commands") is False, "no commands")
-    p.press(button("Run commands"))
-    until_disk(p, lambda: kept("meta_commands") is not False, "commands again")
-    expect(not p.now.find("=Provider", kind="text"), "Claude's model has a place to pick")
+    p.settle(0.3, 4)
+    expect(not p.now.find("Run commands"), "commands are still a setting")
     p.shot(f"record-meta-settings-{getattr(p, 'tag', 'app')}.png")
-    top = row("Model")
-    at_text = Rect(top.x, top.y, 40, 20)
-    down_to(p, "Notifications", at_text)
+    r = p.see("=Meta", kind="text", last=True).rect
+    down_to(p, "Notifications", Rect(r.x, r.y, 40, 20))
     expect(kept("notify") is not False, "they're off before anybody turned them off")
-    p.press(button("Notifications"))
+    n = p.see("=Notifications", 4, kind="text").rect
+    p.press(max((c for c in p.now.controls if abs(c.rect.cy - n.cy) < 20 and c.rect.x > n.right and c.rect.w > 20), key=lambda c: c.rect.x))
     until_disk(p, lambda: kept("notify") is False, "no notifications")
     p.press("=Telemetry")
     p.see("Collect Telemetry", 8)
@@ -268,12 +259,18 @@ def meta_settings_in_record(p):
     another_writes(p, {"meta_model": "ollama/none-such"})
     p.key("cmd+,")
     p.press(p.see("=General", 5))
-    p.show("only reads: Claude's models run commands", 5)
-    p.show("has no effort setting")
-    was = kept("meta_commands")
-    p.press(button("Run commands"))
+    p.settle(0.4, 5)
+    p.press(line(p.now)[-1])
     p.rest(0.5)
-    expect(kept("meta_commands") == was, "it was turned where it can't be")
+    expect(not p.now.find("=High effort", kind="text"), "a model without levels has some to pick")
+
+
+def meta_line(f):
+    """The buttons of Meta's line in Settings, as `f` has them."""
+    under = f.find("Full-width text", kind="text") or f.find("Code Font", kind="text") or f.find("Notifications", kind="text")
+    m = [t.rect for t in f.texts if t.text == "Meta" and under and abs(t.rect.x - under.rect.x) < 24]
+    m = m[0] if m else None
+    return [c for c in f.controls if m and c.role == "button" and 20 < c.rect.cy - m.cy < 75 and c.rect.x > m.x - 12 and c.rect.w < 400]
 
 
 @check("P393-2", record=books, own=True, ways=(DARK,), s=110)

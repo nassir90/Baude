@@ -108,6 +108,46 @@ def usage_page(p, t):
     picture(p, "usage-year")
 
 
+@check("AC-11", s=150)
+def tokens_as_theyre_used(p):
+    "A chat at work counts in Tokens a minute before its turn is over, also on a host that collects no telemetry"
+    import time, uuid
+    h = p.rig.host()
+    h.ask("telemetry_set", on=False)
+    def used():
+        u = h.ask("telemetry_read", what=["usage"], **{"from": time.time() - 3600, "to": time.time() + 60})["usage"]
+        return sum(r["tokens"] for r in u.get("rate") or [])
+    title = p.mine()
+    was = used()
+    p.say("STEPS 200 0.3")
+    p.until(lambda f: used() > was, "tokens while it's at work", 40)
+    at_work = used()
+    expect(p.now.find("Working") or p.any("Stop"), "its turn is over already")
+    p.until(lambda f: used() > at_work, "more of them", 30)
+    # (nothing's still meanwhile)
+    p.press(p.any("open-menu", "=Menu"))
+    p.rest(0.5)
+    p.press(p.any("Settings…", "Settings"))
+    p.press(p.need("=Usage", 5, role="button"))
+    p.show("Tokens a minute", 10)
+    p.rest(1)
+    p.shot("access-usage-live.png")
+    p.key("esc")
+
+
+@check("AC-12", s=60)
+def suite_waits(p):
+    "Settings' Suite is as wide as its other pages while it waits for its hosts"
+    p.press(p.any("open-menu", "=Menu"))
+    p.settle(0.4, 3)
+    p.press(p.any("Settings…", "Settings"))
+    p.press(p.need("=Suite", 5, role="button"))
+    said = p.see("Working…", 4, kind="text").rect
+    get, right = p.pixels(), p.now.size[0] / 2 + 440
+    expect(get(right, said.cy) == get(said.right + 6, said.cy) != get(right, said.y - 32), "what it says is in a box narrower than the page")
+    p.shot(f"suite-first-{'light' if p.light else 'dark'}-{p.now.size[0]:.0f}.png")
+
+
 @check("AC-5", s=60)
 def before_operators(p):
     "On a host of before there were operators the pages say so, and a chat has no Share"

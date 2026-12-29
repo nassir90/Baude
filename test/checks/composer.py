@@ -196,6 +196,40 @@ def files_attached(p):
     p.shot("composer-sent.png")
 
 
+def rough(name, w=2400, h=1500):
+    """A PNG as heavy as a screenshot of a drawn scene: some of it can't be made smaller."""
+    import random
+    TMP.mkdir(parents=True, exist_ok=True)
+    r = random.Random(name)
+    low = bytes(b & 31 for b in range(256))
+    rows = b"".join(b"\0" + r.randbytes(w * 3).translate(low) for _ in range(h)) if hasattr(r, "randbytes") else b"".join(b"\0" + r.getrandbits(w * 24).to_bytes(w * 3, "big").translate(low) for _ in range(h))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    at = TMP / name
+    at.write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 1)) + part(b"IEND", b""))
+    return at
+
+
+@check("2-20", s=120)
+def large_pictures_queue(p):
+    "Five heavy screenshots sent to a chat at work wait in its queue and go with their message after the turn"
+    p.mine()
+    all_ = [rough(f"scene-{n}.png") for n in range(5)]
+    p.say("WORK 14")
+    p.until(p.is_working, "working", 6)
+    p.press(p.box)
+    p.verb("dropfiles Message <- " + " | ".join(map(str, all_)))
+    p.need("Remove scene-4.png", 30)
+    words = p.fresh("five scenes")
+    p.type(words)
+    p.key("cmd+enter")
+    p.until(lambda f: not f.find("Remove scene-0.png"), "the chips gone", 5)
+    p.rest(2)
+    expect(not p.now.find("Remove scene-0.png") and not p.now.find("invalid data type"), "it came back to the box")
+    p.until(lambda f: p.host_has(words) == 1, "the host to have it once the turn's over", 40)
+    sent = next(r for r in p.rig.said(p.key_of_chat) if words in json.dumps(r.get("message", "")) and r["type"] == "user")
+    expect(sum(x.get("type") == "image" for x in sent["message"]["content"]) == 5, "its pictures aren't with it")
+
+
 @check("6-9", "2-5", "D-13")
 def files_kept(p):
     "What's attached is kept with the chat's draft, over switching"

@@ -133,6 +133,8 @@ test "usage: hosts added up by operator, by minute and by day" {
     assert p.total(.Week, now, z) == 20 && p.total(.Month, now, z) == 30 && p.total(.Year, now, z) == 32
     let b = p.burns(now)
     assert b.len() == 1 && b[0].name == "Sam" && b[0].minutes[58] == 14 && b[0].total == 14
+    // (a minute that has only begun counts too)
+    assert p.rate_now(now) == 3 && p.rate_now(now - 59.0) == 14 / 4 && p.rate_now(now + 600.0) == 0
     let week = p.board(now, z)
     assert week[0].bars.len() == 7 && week[0].bars[0].tokens == 20 && week[0].bars[0].name == "Mon 22 Dec" && week[0].bars[4].ahead
     p.stretch = .Month

@@ -23,6 +23,8 @@ pub struct Turn {
     pub with_cache: i64 = 0
     /// Whose message began it: "" where that isn't known.
     pub operator: str = ""
+    /// A part of a turn that isn't over (spending.blood): its tokens count, and it's no turn yet.
+    pub going: bool = false
 }
 
 /// The family a model name is of (opus, from opus, opus[1m] or claude-opus-5-5[1m]), "" for none.
@@ -149,7 +151,7 @@ pub struct Sum {
 }
 
 priv fn Sum.add(mut s: Sum, t: Turn) {
-    s.turns += 1
+    if !t.going { s.turns += 1 }
     s.input += t.input
     s.cache_write += t.cache_write
     s.cache_read += t.cache_read

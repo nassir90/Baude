@@ -156,6 +156,18 @@ pub fn pill(l: look.Look, mut v: ui.View<views.Msg>, key: str, label: str, on: b
     v.describe(if on { ui.SELECTED } else { 0u8 }, label)
 }
 
+/// A page or one of its parts, in a bar over it: its icon and its name.
+pub fn tab(l: look.Look, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, name: str, on: bool, move msg: views.Msg) {
+    let ink = l.c.window_fg_color
+    let ground = v.style(ui.Style { bg: if on { .Some(kit.glaze(l, ink, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, ink, if on { 0.1 } else { 0.07 })), radius: l.control() })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0), style: ground }) { mut v =>
+        kit.icon(l, mut v, "icon", icon, 16.0, kit.ink(l))
+        kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+    }
+    v.on_click(move msg)
+    v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+}
+
 /// How much of a limit is used, its percentage in it.
 pub fn meter(l: look.Look, mut v: ui.View<views.Msg>, key: str, part: f64, said: str, w: f32) {
     let f = std.num.clamp<f32>(part.to_f32(), 0.0, 1.0)

@@ -534,7 +534,8 @@ priv fn Thread.used_tokens(mut w: Thread, mut io: Io, usage: std.json.Value) {
     let .Some(used) = daemon.js.opt_int(last, "totalTokens") else { return }
     let said = daemon.js.obj([("totalTokens", daemon.js.i(used)), ("maxTokens", number(usage, "modelContextWindow")), ("showWithoutLimit", daemon.js.b(true))])
     w.context_usage = .Some(said.clone())
-    system(mut io, "codex_context", [("usage", move said)])
+    // (what the turn has used so far, for the host to count as it goes)
+    system(mut io, "codex_context", [("usage", move said), ("spent", turn_usage(w.used_from, w.used))])
 }
 
 /// How long a turn took (0 if it doesn't say).

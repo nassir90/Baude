@@ -59,7 +59,7 @@ pub fn wrapped(script: str) -> str {
         let out = ""
         let i: u64 = 1
         while i < rest.len {
-            if rest.byte(i) != '\'' { out.push(rest[i..i + 1]); i += 1; continue }
+            if rest.byte(i) != '\'' { let end = std.text.find_byte_in(rest, i, rest.len, '\''); out.push(rest[i..end]); i = end; continue }
             if rest[i..rest.len].starts_with("'\\''") { out.push("'"); i += 4; continue }
             return out
         }

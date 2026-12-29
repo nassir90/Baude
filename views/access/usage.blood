@@ -56,12 +56,10 @@ fn hour(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: 
     }
 }
 
-/// The page's figures in short: a minute's tokens now, by the last hour, and the week's, the month's and the year's. In full when pointed at.
+/// The page's figures in short: a minute's tokens now, by its last five, and the week's, the month's and the year's. In full when pointed at.
 fn figures(s: views.Model, p: client.Spent, now: f64, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
-    let hour: i64 = 0
-    for b in p.burns(now) { hour += b.total }
-    let all: Vec<(str, i64)> = [(words.operators.burn_rate(), hour / client.MINUTES.to_i64())]
+    let all: Vec<(str, i64)> = [(words.operators.burn_rate(), p.rate_now(now))]
     for x in client.STRETCHES { all.push((x.name(), p.total(x, now, s.app.zone))) }
     // (two by two on a phone)
     let across: u64 = if w < 480.0 { 2 } else { 4 }

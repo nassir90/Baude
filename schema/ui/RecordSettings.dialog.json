@@ -19,8 +19,40 @@
     {
       "name": "Subscriptions page",
       "shows": "The dialog's second page, after General (the existing rows): the Claude and Codex accounts of the host picked beside New session. Described in Subscriptions.dialog.json.",
-      "copy": ["subscriptions.general", "subscriptions.title"],
-      "decisions": [{"said": "Baude needs to be able to support running claude with different subscriptions (paraphrased)", "rule": "Every app's Settings has the Subscriptions page after General, switched to by the dialog's page switcher (on a narrow screen, the phone's included, the bar at its foot)", "decided": "2026-11-22", "source": [{"issue": "BaudeInternal#190"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "ac03d59c-4c08-4acd-87a6-78a79a1e0dc9"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "7d38ce29-c6e4-4827-b56a-d688129471eb"}]}, {"said": "There needs to be a way of seeing claude sub usage in the app", "rule": "Subscription usage is on that page in every app", "decided": "2026-11-24", "source": [{"issue": "BaudeInternal#204"}]}]
+      "copy": [
+        "subscriptions.general",
+        "subscriptions.title"
+      ],
+      "decisions": [
+        {
+          "said": "Baude needs to be able to support running claude with different subscriptions (paraphrased)",
+          "rule": "Every app's Settings has the Subscriptions page after General, switched to by the dialog's page switcher (on a narrow screen, the phone's included, the bar at its foot)",
+          "decided": "2026-11-22",
+          "source": [
+            {
+              "issue": "BaudeInternal#190"
+            },
+            {
+              "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
+              "message": "ac03d59c-4c08-4acd-87a6-78a79a1e0dc9"
+            },
+            {
+              "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
+              "message": "7d38ce29-c6e4-4827-b56a-d688129471eb"
+            }
+          ]
+        },
+        {
+          "said": "There needs to be a way of seeing claude sub usage in the app",
+          "rule": "Subscription usage is on that page in every app",
+          "decided": "2026-11-24",
+          "source": [
+            {
+              "issue": "BaudeInternal#204"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "Dependencies page",
@@ -88,25 +120,37 @@
     },
     {
       "name": "group: Meta",
-      "shows": "A group titled \"Meta\", the same rows as Baude's.",
+      "shows": "A group titled \"Meta\", the same line as Baude's (MetaSettings.dialog.json): provider, model, effort.",
       "parts": [
         {
           "name": "Intelligence",
-          "shows": "Row \"Model\" (no subtitle), a flat model picker at the right (a search box and a list with each family's icon: Claude's models first, then every other in the mesh). Taken from Meta's next message.",
+          "shows": "A flat model picker on the line, after the provider's (a search box and a list with each family's icon: Claude's models first, then every other in the mesh). Taken from Meta's next message.",
           "copy": [
             "common.model"
           ],
           "actions": [
             {
               "by": "pick a model",
-              "does": "Meta thinks with it from its next message; the Provider and Effort rows follow."
+              "does": "Meta thinks with it from its next message; the provider and effort beside it follow."
             }
           ],
-          "decisions": [{"said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?", "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"}]}]
+          "decisions": [
+            {
+              "said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?",
+              "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc",
+                  "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"
+                }
+              ]
+            }
+          ]
         },
         {
           "name": "Provider",
-          "shows": "Row \"Provider\" (no subtitle), a host picker at the right (this machine first). Greyed and off on Claude's models (claude runs where it is).",
+          "shows": "The line's first button, a menu of the providers that have the model (this machine first). Not shown on Claude's models (claude runs where it is).",
           "copy": [
             "meta_settings.provider",
             "meta_settings.provider_picker"
@@ -120,20 +164,11 @@
         },
         {
           "name": "Effort",
-          "shows": "A choice row \"Effort\" (no subtitle); choices \"Default\" then the levels its model takes. Greyed with \"{model} has no effort setting\" when the model has none.",
+          "shows": "The line's last button; choices \"Default\" then the levels its model takes. Greyed, with \"{model} has no effort setting\" as its tooltip, when the model has none.",
           "copy": [
             "meta_settings.effort",
             "meta_settings.effort_default",
             "meta_settings.no_effort"
-          ]
-        },
-        {
-          "name": "Run commands",
-          "shows": "A switch \"Run commands\", no subtitle; \"{note}: Meta asks before each command\" when that applies; greyed and off with \"{model} only reads: Claude's models run commands\" on a model that only reads.",
-          "copy": [
-            "meta_settings.run_commands",
-            "meta_settings.asks_each",
-            "meta_settings.only_reads"
           ]
         }
       ]
@@ -174,7 +209,18 @@
           "copy": [
             "shared_settings.accent_colour"
           ],
-          "decisions": [{"said": "The Baude icon should take the selected accent on platforms that allow it (paraphrased)", "rule": "Every app whose platform lets it recolour its icon draws its logo in the accent picked (the Dock tile, the windows' icon, the launcher entry); with System it keeps its own colours", "decided": "2026-11-21", "source": [{"issue": "BaudeInternal#178"}]}]
+          "decisions": [
+            {
+              "said": "The Baude icon should take the selected accent on platforms that allow it (paraphrased)",
+              "rule": "Every app whose platform lets it recolour its icon draws its logo in the accent picked (the Dock tile, the windows' icon, the launcher entry); with System it keeps its own colours",
+              "decided": "2026-11-21",
+              "source": [
+                {
+                  "issue": "BaudeInternal#178"
+                }
+              ]
+            }
+          ]
         },
         {
           "name": "Theme",
@@ -243,7 +289,29 @@
         },
         {
           "name": "Show in Applications",
-          "decisions": [{"said": "The added to application menu path shouldn't go into the chat; it should be a toast", "rule": "Every app says what turning this on or off did in a toast, never as a note in the chat", "decided": "2026-11-22", "source": [{"issue": "BaudeInternal#191"}]}, {"said": "if \"Add apps in application register (on MAcos the command+search pane, on androdid the app list and such), we should make sure that all of: Record, Baude, Emission, Multiplex are all visible and vice versa for when it is removed", "rule": "Every app's Show in Applications setting adds Baude, Record, Emission and Multiplex to the platform's list of apps together and takes all four out together; it's one setting shared by every app", "decided": "2026-11-22", "source": [{"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "a7629583-162d-43b1-b7a1-f388a7e7fc1d"}]}],
+          "decisions": [
+            {
+              "said": "The added to application menu path shouldn't go into the chat; it should be a toast",
+              "rule": "Every app says what turning this on or off did in a toast, never as a note in the chat",
+              "decided": "2026-11-22",
+              "source": [
+                {
+                  "issue": "BaudeInternal#191"
+                }
+              ]
+            },
+            {
+              "said": "if \"Add apps in application register (on MAcos the command+search pane, on androdid the app list and such), we should make sure that all of: Record, Baude, Emission, Multiplex are all visible and vice versa for when it is removed",
+              "rule": "Every app's Show in Applications setting adds Baude, Record, Emission and Multiplex to the platform's list of apps together and takes all four out together; it's one setting shared by every app",
+              "decided": "2026-11-22",
+              "source": [
+                {
+                  "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
+                  "message": "a7629583-162d-43b1-b7a1-f388a7e7fc1d"
+                }
+              ]
+            }
+          ],
           "shows": "A switch \"Show in Applications\" (macOS) or \"Show in application menu\" (Linux), no subtitle. The same one setting as Baude's Settings row: on when Baude, Record, Emission and Multiplex are all in the platform's list of apps, read again each time Settings opens. On: all four are added (per user), each with its logo (Baude's and Record's in the accent picked), each starting its command in ~/.local/bin, written with Baude's other commands; off: all four removed (the commands stay).",
           "copy": [
             "window.show_in",
@@ -294,5 +362,17 @@
     }
   ],
   "scenes": [],
-  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
+  "decisions": [
+    {
+      "said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts",
+      "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "session": "f26ac109-8d52-42f9-9b61-d79283e9898d",
+          "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"
+        }
+      ]
+    }
+  ]
 }

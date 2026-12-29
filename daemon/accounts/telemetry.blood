@@ -38,6 +38,8 @@ pub struct Tel {
     pub to_put: Vec<(str, f64, str)> = []
     /// The day old files were last cleared away.
     pub pruned: str = ""
+    /// What turns still going have used.
+    pub going: Vec<Spending> = []
 }
 
 /// An error kept: `rest` is its whole row.
@@ -554,9 +556,10 @@ fn rows_put(mut h: daemon.Host) needs { daemon.Here } {
     keep_rows(mut h, std.mem.replace(mut h.accounts.tel.to_put, []))
 }
 
-/// A turn of a chat here ended, by its agent's result: a row of the host's own, with whose message began it.
+/// A turn of a chat here ended, by its agent's result: a row of the host's own, with whose message began it. Kept with telemetry off too:
+/// it's what Usage adds up, and says nothing of what was done.
 pub fn turn_ended(mut h: daemon.Host, id: str, m: std.json.Cursor) needs { daemon.Here } {
-    if !h.accounts.tel.on { return }
+    no_longer(mut h, id)
     let .Some(i) = h.chats.at(id) else { return }
     let meta = h.chats.all[i].meta
     let t = turn_of(m, meta.model ?? "")
@@ -655,7 +658,7 @@ pub fn telemetry_set(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) ne
 }
 
 /// What's asked of the files: a job's.
-pub struct Reading { pub dir: str, pub what: Vec<str>, pub from: f64, pub to: f64, pub limit: u64, pub now: f64, pub head: str, pub errors: Vec<ErrorRow>
+pub struct Reading { pub dir: str, pub what: Vec<str>, pub from: f64, pub to: f64, pub limit: u64, pub now: f64, pub head: str, pub errors: Vec<ErrorRow>, pub going: Vec<Turn> = []
     /// For the local models loaded: the host's environment and home, and its chats on them (JSON).
     pub vars: Map<str, str> = Map.new(), pub home: str = "", pub chats: str = "[]"
 }
@@ -687,6 +690,7 @@ pub fn telemetry_read(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) n
         dir: telemetry_dir(h), what: what.clone(), from: daemon.num_at(c, "from"), to: daemon.opt_num(c, "to") ?? h.now, limit: limit.to_u64(), now: h.now,
         head: "\"host\":${daemon.quoted(h.id)},\"state\":${telemetry_state(h)}", errors: [],
     }
+    if what.contains("usage") { r.going = [t.clone() for t in going(h) if t.at >= r.from && t.at <= r.to] }
     if what.contains("local_models") { r.vars = h.vars.clone(); r.home = h.home.clone(); r.chats = on_local_models(h) }
     if what.contains("errors") { if h.accounts.tel.errors is .Some(all) { r.errors = all.clone() } }
     let n = h.token()
@@ -739,6 +743,7 @@ pub fn read_back(r: Reading) -> str needs { daemon.Away } {
     if r.what.contains("usage") {
         let turns: Vec<Turn> = []
         each_row(r, "events") { (line: [u8], _: f64) -> () => if Turn.read(line) is .Some(t) { turns.push(t.clone()) } }
+        for t in r.going { turns.push(t.clone()) }
         out.push(",\"usage\":${usage_of(turns, r.now)}")
     }
     if r.what.contains("errors") {

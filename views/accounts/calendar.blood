@@ -1,18 +1,25 @@
-/// The Reset Calendar: today and the week after it, in blocks of hours, each with the marks of what resets in it.
+/// The Reset Calendar: today and the week after it, hour by hour, each with the marks of what resets in it: a week's limit in a full line, a
+/// five hours' in a dashed one.
 namespace views.accounts
 
-const TALL: f32 = 42.0
-const GAP: f32 = 3.0
+const TALL: f32 = 24.0
+const GAP: f32 = 2.0
 const MARK: f32 = 16.0
 
-fn calendar(s: views.Model, at: views.At, w: f32, hosts: bool, mut v: ui.View<views.Msg>) {
+fn calendar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let now = secs(s)
     let z = s.app.zone.clone()
-    let all = client.resets_ahead(s.areas.accounts.known.shown(), now, z)
-    if hosts { v.row("filter", ui.Box { w: .Fixed(w), h: .Hug, justify: .End }) { mut v => views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts")) } }
+    let short = s.app.prefs.flag(.ShortResets)
+    let all = [r.clone() for r in client.resets_ahead(s.areas.accounts.known.shown(), now, z) if short || !r.short]
+    v.row("filter", ui.Box { w: .Fixed(w), h: .Hug, min_h: 34.0, gap: 10.0, align: .Center }) { mut v =>
+        views.parts.switch(l, mut v, "short", words.subscriptions.short_resets(), short, .In(at, .Settings(.Flag(.ShortResets, !short))))
+        kit.text(l, mut v, "name", words.subscriptions.short_resets(), kit.TEXT, kit.ink(l))
+        v.space()
+        views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts"))
+    }
     let days = client.RESET_DAYS.to_f32()
-    let side = std.f32.ceil(l.wide(client.block_hour(4, z), kit.SMALL)) + 8.0
+    let side = std.f32.ceil(l.wide(client.block_hour(12, z), kit.SMALL)) + 8.0
     let each = std.f32.floor((w - side) / days - GAP)
     let (block, part) = client.block_now(now, z)
     v.col("calendar", ui.Box { w: .Fixed(w), gap: GAP }) { mut v =>
@@ -30,8 +37,8 @@ fn calendar(s: views.Model, at: views.At, w: f32, hosts: bool, mut v: ui.View<vi
         }
         for b in 0..client.RESET_BLOCKS {
             v.row_at("block", b, ui.Box { h: .Fixed(TALL), gap: GAP }) { mut v =>
-                v.col("hour", ui.Box { w: .Fixed(side) }) { mut v => kit.text(l, mut v, "said", client.block_hour(b, z), kit.SMALL, kit.dim(l)) }
-                for d in 0..client.RESET_DAYS { slot(s, mut v, d, b, [r.clone() for r in all if r.day == d && r.block == b], each, if d == 0 && b == block { .Some(part.to_f32()) } else { .None }, d == 0 && b < block) }
+                v.col("hour", ui.Box { w: .Fixed(side), h: .Fixed(TALL), justify: .Center }) { mut v => kit.text(l, mut v, "said", client.block_hour(b, z), kit.SMALL, kit.dim(l)) }
+                for d in 0..client.RESET_DAYS { slot(s, mut v, d, [r.clone() for r in all if r.day == d && r.block == b], each, if d == 0 && b == block { .Some(part.to_f32()) } else { .None }, d == 0 && b < block) }
             }
         }
     }
@@ -51,31 +58,19 @@ fn calendar(s: views.Model, at: views.At, w: f32, hosts: bool, mut v: ui.View<vi
     }
 }
 
-/// One block of a day: a mark for each reset in it, and where now is. Pointed at, it says whose they are and exactly when.
-fn slot(s: views.Model, mut v: ui.View<views.Msg>, day: u64, block: u64, here: Vec<client.Reset>, w: f32, now: Option<f32>, gone: bool) {
+/// An hour of a day: what resets in it, and where now is. Pointed at, it says whose they are and exactly when.
+fn slot(s: views.Model, mut v: ui.View<views.Msg>, day: u64, here: Vec<client.Reset>, w: f32, now: Option<f32>, gone: bool) {
     let l = s.look
     let z = s.app.zone
-    let tint = if here.len() > 0 { l.c.accent_bg_color.with_alpha(0.28) } else { kit.glaze(l, l.c.window_fg_color, if gone { 0.02 } else { 0.06 }) }
-    let face = v.style(ui.Style { bg: .Some(tint), radius: 5.0 })
-    let mark = kit.icon_size(l, MARK)
-    let across = std.num.max<u64>(((w - 6.0 + 3.0) / (mark + 3.0)).to_u64(), 1)
-    let fits = across * std.num.max<u64>(((TALL - 6.0 + 3.0) / (mark + 3.0)).to_u64(), 1)
-    // (the last place says how many more there are)
-    let drawn = if here.len() > fits { fits - 1 } else { here.len() }
+    let face = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, if gone { 0.02 } else { 0.05 })), radius: 5.0 })
+    let long = [r.clone() for r in here if !r.short]
+    let short = [r.clone() for r in here if r.short]
+    // (both in an hour: half of it each)
+    let part = if long.len() > 0 && short.len() > 0 { std.f32.floor((w - GAP) / 2.0) } else { w }
     v.stack_at("slot", day, ui.Box { w: .Fixed(w), h: .Fixed(TALL), style: face }) { mut v =>
-        v.col("marks", ui.Box { w: .Fixed(w), h: .Fixed(TALL), gap: 3.0, justify: .Center, align: .Center }) { mut v =>
-            let i: u64 = 0
-            let places = if here.len() > fits { fits } else { drawn }
-            while i < places {
-                let from = i
-                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
-                    for k in from..std.num.min<u64>(from + across, places) {
-                        if k < drawn { v.col_ix(k, ui.Box { w: .Hug, h: .Hug }) { mut v => kit.icon(l, mut v, "logo", logo_of(client.provider_logo(here[k].provider)), MARK, kit.ink(l)) } }
-                        else { kit.text(l, mut v, "more", "+${here.len() - drawn}", kit.SMALL, kit.ink(l)) }
-                    }
-                }
-                i += across
-            }
+        v.row("both", ui.Box { w: .Fixed(w), h: .Fixed(TALL), gap: GAP }) { mut v =>
+            if long.len() > 0 { marks(l, mut v, "long", long, part, false) }
+            if short.len() > 0 { marks(l, mut v, "short", short, part, true) }
         }
         if now is .Some(part) {
             let line = v.style(ui.Style { bg: .Some(l.c.accent_color), radius: 1.0 })
@@ -86,4 +81,32 @@ fn slot(s: views.Model, mut v: ui.View<views.Msg>, day: u64, block: u64, here: V
     let said = client.day_name(here[0].at, z)
     for r in here { said.push("\n${client.clock_time(r.at, z)}  ${r.whose()}") }
     kit.tip_of(mut v, said)
+}
+
+/// Those of one kind, `w` wide: as many logos as fit, and how many more there are.
+fn marks(l: look.Look, mut v: ui.View<views.Msg>, key: str, of: Vec<client.Reset>, w: f32, dashed: bool) {
+    let ink = l.c.accent_color
+    let mark = kit.icon_size(l, MARK)
+    let room = w - 6.0
+    let fits = std.num.max<u64>(((room + 2.0) / (mark + 2.0)).to_u64(), 1)
+    let drawn = of.len()
+    if drawn > fits {
+        let more = std.f32.ceil(l.wide("+${of.len()}", kit.SMALL)) + 2.0
+        drawn = std.num.min<u64>(((std.num.max<f32>(room - more, 0.0) + 2.0) / (mark + 2.0)).to_u64(), of.len() - 1)
+    }
+    let face = v.style(ui.Style { bg: .Some(l.c.accent_bg_color.with_alpha(if dashed { 0.07 } else { 0.28 })), radius: 5.0, border_w: if dashed { 0.0 } else { 1.0 }, border: if dashed { .None } else { .Some(ink) } })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TALL), style: face }) { mut v =>
+        if dashed { v.canvas_static("edge", ui.Size { w, h: TALL }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_DASH, dash_period: 5.0, dash_duty: 0.6 }
+            let (x, y) = (w - 0.5, TALL - 0.5)
+            c.line(ui.canvas.Pt.new(3.0, 0.5), ui.canvas.Pt.new(x - 2.5, 0.5), st)
+            c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(x - 2.5, y), st)
+            c.line(ui.canvas.Pt.new(0.5, 3.0), ui.canvas.Pt.new(0.5, y - 2.5), st)
+            c.line(ui.canvas.Pt.new(x, 3.0), ui.canvas.Pt.new(x, y - 2.5), st)
+        } }
+        v.row("logos", ui.Box { w: .Fixed(w), h: .Fixed(TALL), gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+            for k in 0..drawn { v.col_ix(k, ui.Box { w: .Hug, h: .Hug }) { mut v => kit.icon(l, mut v, "logo", logo_of(client.provider_logo(of[k].provider)), MARK, kit.ink(l)) } }
+            if of.len() > drawn { kit.text(l, mut v, "more", if drawn == 0 { "${of.len()}" } else { "+${of.len() - drawn}" }, kit.SMALL, kit.ink(l)) }
+        }
+    }
 }

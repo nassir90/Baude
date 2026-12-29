@@ -3,12 +3,12 @@ namespace client
 
 /// Days across, today the first: a week's limit that was just begun is still on it.
 pub const RESET_DAYS: u64 = 8
-/// Hours in one block, and blocks in a day.
-pub const RESET_HOURS: u64 = 3
-pub const RESET_BLOCKS: u64 = 8
+/// Hours in one block, and blocks in a day: a five hours' reset is told from the next.
+pub const RESET_HOURS: u64 = 1
+pub const RESET_BLOCKS: u64 = 24
 
-/// One limit's reset. `day` counts from today on the viewer's clock.
-pub struct Reset { pub at: f64, pub provider: str, pub name: str, pub limit: str, pub host: str, pub day: u64, pub block: u64 }
+/// One limit's reset. `day` counts from today on the viewer's clock; `short`: it's a five hours' one, which comes round several times a day.
+pub struct Reset { pub short: bool, pub at: f64, pub provider: str, pub name: str, pub limit: str, pub host: str, pub day: u64, pub block: u64 }
 
 /// Every reset still to come, soonest first. An account that several hosts have is there once.
 pub fn resets_ahead(hosts: Vec<HostAccounts>, now: f64, z: Zone) -> Vec<Reset> {
@@ -29,7 +29,7 @@ pub fn resets_ahead(hosts: Vec<HostAccounts>, now: f64, z: Zone) -> Vec<Reset> {
                 let m = z.moment(l.resets)
                 let (_, heading) = group_at(l.key)
                 out.push(Reset {
-                    at: l.resets, provider: x.0.clone(), name: if x.1 is .Some(i) { h.said.accounts[i].name.clone() } else { words.subscriptions.cli_default() }
+                    short: window_of(l.key) is .Hours, at: l.resets, provider: x.0.clone(), name: if x.1 is .Some(i) { h.said.accounts[i].name.clone() } else { words.subscriptions.cli_default() }
                     limit: if heading == "" { limit_name(l) } else { "${heading} · ${limit_name(l)}" }, host: if id == "" && hosts.len() > 1 { h.name.clone() } else { "" }
                     day: (m.day - today).to_u64(), block: m.hour.to_u64() / RESET_HOURS
                 })

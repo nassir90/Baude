@@ -60,7 +60,7 @@ pub const PING_S: i64 = 5
 pub const QUERY_ROWS_MAX: i64 = 1000
 
 /// A chat's queue, as its host keeps it, at most, in characters of JSON (its messages' pictures and documents too): a message that would take it past this is refused, and stays the head's own.
-pub const QUEUE_CHARS_MAX: i64 = 8000000
+pub const QUEUE_CHARS_MAX: i64 = 32000000
 
 /// A browser screenshot's longest side, in pixels, unless its width is asked for.
 pub const SHOT_MAX: i64 = 768

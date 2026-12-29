@@ -354,9 +354,19 @@ fn inside(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w:
     if page == "operator" || page == "access" || page == "usage" { views.access.page(s, at, page, w, mut v) }
 }
 
-/// The page's name, and what closes it all.
+/// The page's name (Subscriptions' two parts, to turn between), and what closes it all.
 fn head(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, page: str, side: f32) {
     let l = s.look
+    if page == "subscriptions" {
+        v.row("head", ui.Box { h: .Fixed(47.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.spacer("start", .Fixed(kit.SHORT), .Fixed(1.0))
+            v.space()
+            views.accounts.tabs(s, at, mut v)
+            v.space()
+            kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, msg(at, .Close))
+        }
+        return
+    }
     v.row("head", ui.Box { h: .Fixed(47.0), align: .Center, pad: ui.Insets { left: side, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
         kit.line(l, mut v, "title", page_title(page), 18.0, kit.ink(l), w - side - 6.0 - kit.SHORT, look.SANS_BOLD)
         v.space()

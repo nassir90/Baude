@@ -1,69 +1,192 @@
 {
-  "description": "The Meta group of Settings: the first group in the Settings dialog, titled 'Meta', four rows that choose what Meta thinks with, where that runs, how hard it thinks, and whether it may run commands. Part of the Settings dialog (Settings.dialog.json); Baude and Record show the same group and the same settings. A change applies from Meta's next message, updates the send button's tooltip in Meta's box, and shows at once in every row and every window (also when another app on the machine changes it: Baude and Record share the settings file).",
-  "apps": ["baude", "record"],
-  "opens": ["☰ → Settings… → first group (Meta)", "Meta can show one of these rows under its reply ('show setting:<name>') and change Intelligence and Effort itself (set_setting); Run commands it can only show"],
-  "copy": ["meta_settings", "model_picker", "mode_effort", "model_providers"],
+  "description": "The Meta group of Settings: the first group in the Settings dialog, titled 'Meta': one line that chooses what Meta thinks with, as the line over a chat does: where that runs, the model, how hard it thinks. Meta is always in Auto mode. Part of the Settings dialog (Settings.dialog.json); Baude and Record show the same line and the same settings. A change applies from Meta's next message, updates the send button's tooltip in Meta's box, and shows at once in every window (also when another app on the machine changes it: Baude and Record share the settings file).",
+  "apps": [
+    "baude",
+    "record"
+  ],
+  "opens": [
+    "☰ → Settings… → first group (Meta)",
+    "Meta can show this line under its reply ('show setting:<name>') and change the model and Effort itself (set_setting)"
+  ],
+  "copy": [
+    "meta_settings",
+    "model_picker",
+    "mode_effort",
+    "model_providers"
+  ],
   "parts": [
     {
       "name": "group title",
-      "shows": "'Meta' (Meta's name), above the four rows.",
-      "text": ["Meta"]
+      "shows": "'Meta' (Meta's name), above the line.",
+      "text": [
+        "Meta"
+      ]
     },
     {
       "name": "Intelligence",
-      "shows": "A row with the title 'Model' (no subtitle), and at the end a picker button showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing the row opens the picker.",
-      "copy": ["common.model"],
+      "shows": "A button on the line, after the provider's, showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing it opens the picker. Its tooltip is 'Model'.",
+      "copy": [
+        "common.model"
+      ],
       "parts": [
         {
           "name": "model picker popover",
           "shows": "A command-palette popover: a search field at the top (placeholder 'Search models'), under it a scrolling list (at most 420 px tall, at least 280 px wide) of the models grouped under their family's name in the order the families first appear, each row with the family icon (or a blank slot), the model name (ellipsised at 40 characters, tooltip with the whole name if longer) and a tick at the end on the picked one. When nothing matches the list says 'No models match'.",
-          "copy": ["model_picker.search", "model_picker.none"],
+          "copy": [
+            "model_picker.search",
+            "model_picker.none"
+          ],
           "actions": [
-            {"by": "type", "does": "narrows the list: every word must be found in the name, the value or the family name"},
-            {"by": "key Up / Down", "does": "moves the highlight"},
-            {"by": "key Enter / click a row", "does": "picks that model: Meta's next message uses it; the Provider and Effort rows update (Effort offers the new model's levels; Provider shows where it runs); the send button's tooltip changes"},
-            {"by": "key Esc", "does": "closes the popover"}
+            {
+              "by": "type",
+              "does": "narrows the list: every word must be found in the name, the value or the family name"
+            },
+            {
+              "by": "key Up / Down",
+              "does": "moves the highlight"
+            },
+            {
+              "by": "key Enter / click a row",
+              "does": "picks that model: Meta's next message uses it; the provider and effort beside it update (Effort offers the new model's levels; the provider shows where it runs); the send button's tooltip changes"
+            },
+            {
+              "by": "key Esc",
+              "does": "closes the popover"
+            }
           ]
         }
       ],
-      "decisions": [{"said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.", "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).", "decided": "2026-11-13", "source": [{"issue": "BaudeInternal#56"}]}, {"said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?", "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"}]}]
+      "decisions": [
+        {
+          "said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.",
+          "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).",
+          "decided": "2026-11-13",
+          "source": [
+            {
+              "issue": "BaudeInternal#56"
+            }
+          ]
+        },
+        {
+          "said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?",
+          "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc",
+              "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"
+            }
+          ]
+        },
+        {
+          "said": "We should change the intelligence thing for META to just be a mimic of the regular top bar, where in a single line you can configure the provider, the model, the effort level … and then just it'll be auto",
+          "rule": "Every app sets what Meta thinks with on one line, as over a chat: provider, model, effort. Its mode is always Auto",
+          "decided": "2026-12-29",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "Provider",
-      "shows": "A row with the title 'Provider' (no subtitle), and a picker button at the end showing '<host> / <provider>' (shortened in the middle past 30 characters). The menu lists, for the model picked, every provider that has it (the same model on another host, or served another way), in sections headed by the host's name with this machine ('local') first and a rule between hosts; the picked one has the selection mark. Picking another moves Meta's model to that provider's copy of it from the next message (Intelligence follows). The row is greyed when only one provider has the model, and is hidden when Meta's model is one of Claude's (Claude runs where it is: no provider of its own).",
-      "copy": ["meta_settings.provider", "meta_settings.provider_picker"],
+      "shows": "The line's first button, showing '<host> / <provider>' (shortened in the middle past 30 characters). The menu lists, for the model picked, every provider that has it (the same model on another host, or served another way), in sections headed by the host's name with this machine ('local') first and a rule between hosts; the picked one has the selection mark. Picking another moves Meta's model to that provider's copy of it from the next message (Intelligence follows). It is greyed when only one provider has the model, and is hidden when Meta's model is one of Claude's (Claude runs where it is: no provider of its own).",
+      "copy": [
+        "meta_settings.provider",
+        "meta_settings.provider_picker"
+      ],
       "states": [
-        {"name": "one provider", "shows": "Greyed out, not changeable"},
-        {"name": "Claude model", "shows": "Row not shown"}
+        {
+          "name": "one provider",
+          "shows": "Greyed out, not changeable"
+        },
+        {
+          "name": "Claude model",
+          "shows": "Not shown"
+        }
       ],
       "decisions": [
-        {"said": "It should be 'Mac / MLX', not 'Mac * MLX', and with MLX in the provider the '(MLX)' in the model name is redundant.", "rule": "Every app names a provider '<host> / <provider>' and doesn't repeat the provider in the model's name.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#68"}]},
-        {"said": "Switching providers didn't switch at once: it kept running on the old one, an Ollama start showing with MLX picked.", "rule": "Every app moves to the picked provider's copy of the model as soon as a provider is picked, from the next message, as picking a model does.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#81"}]}
+        {
+          "said": "It should be 'Mac / MLX', not 'Mac * MLX', and with MLX in the provider the '(MLX)' in the model name is redundant.",
+          "rule": "Every app names a provider '<host> / <provider>' and doesn't repeat the provider in the model's name.",
+          "decided": "2026-11-14",
+          "source": [
+            {
+              "issue": "BaudeInternal#68"
+            }
+          ]
+        },
+        {
+          "said": "Switching providers didn't switch at once: it kept running on the old one, an Ollama start showing with MLX picked.",
+          "rule": "Every app moves to the picked provider's copy of the model as soon as a provider is picked, from the next message, as picking a model does.",
+          "decided": "2026-11-14",
+          "source": [
+            {
+              "issue": "BaudeInternal#81"
+            }
+          ]
+        }
       ]
     },
     {
       "name": "Effort",
-      "shows": "A drop-down row titled 'Effort'. Choices: 'Default' then the levels the picked model takes, named as the mode/effort pickers name them ('No thinking', 'Low effort', 'Medium effort', 'High effort', 'Extra-high effort', 'Max effort'). Subtitle 'How hard Meta thinks'. A model that takes no effort levels: the row is greyed and the subtitle reads '<model> has no effort setting'. Changing the model reloads the choices; an effort the new model does not take falls back to Default. The send button's tooltip names the effort ('<model>, <effort>').",
-      "copy": ["meta_settings.effort", "meta_settings.effort_default", "meta_settings.no_effort", "mode_effort.effort_off", "mode_effort.effort_low", "mode_effort.effort_medium", "mode_effort.effort_high", "mode_effort.effort_xhigh", "mode_effort.effort_max"],
-      "states": [
-        {"name": "model without effort levels", "shows": "Greyed, subtitle '<model> has no effort setting', value Default"}
-      ]
-    },
-    {
-      "name": "Run commands",
-      "shows": "A switch row titled 'Run commands'. No subtitle in the usual state. On: Meta may run shell commands, edit and write files, and fetch or search the web, in Claude Code's Auto mode; anything it holds back is put to you in a permission card. Default on. Only Claude's models run commands, started by claude on this machine: for a smaller model (run by pi, Apple's adapter, or another host) the row is greyed, off, and the subtitle reads '<model> only reads: Claude's models run commands'. If claude did not start the model in Auto mode here, the subtitle reads 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'; the switch still works but every command is asked. The setting's value is kept while the row is greyed.",
-      "copy": ["meta_settings.run_commands", "meta_settings.only_reads", "meta_settings.no_auto", "meta_settings.asks_each"],
-      "states": [
-        {"name": "model only reads", "shows": "Greyed, off, subtitle '<model> only reads: Claude's models run commands'"},
-        {"name": "not started in Auto mode", "shows": "Subtitle 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'"}
+      "shows": "The line's last button, showing the effort picked, or 'Effort' where none is. Choices: 'Default' then the levels the picked model takes, named as the mode/effort pickers name them ('No thinking', 'Low effort', 'Medium effort', 'High effort', 'Extra-high effort', 'Max effort'). A model that takes no effort levels: the button is greyed and its tooltip reads '<model> has no effort setting'. Changing the model reloads the choices; an effort the new model does not take falls back to Default. The send button's tooltip names the effort ('<model>, <effort>').",
+      "copy": [
+        "meta_settings.effort",
+        "meta_settings.effort_default",
+        "meta_settings.no_effort",
+        "mode_effort.effort_off",
+        "mode_effort.effort_low",
+        "mode_effort.effort_medium",
+        "mode_effort.effort_high",
+        "mode_effort.effort_xhigh",
+        "mode_effort.effort_max"
       ],
-      "decisions": [{"said": "Meta on Haiku was unhelpful; Claude's models should be able to run shell commands in Auto mode, smaller models maybe not", "rule": "In every app, Meta on Claude's models may run shell commands, edit files and fetch pages in Auto mode (Run commands, on by default), asking Allow or Deny for what Auto mode holds back; other models only read.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#99"}]}]
+      "states": [
+        {
+          "name": "model without effort levels",
+          "shows": "Greyed, tooltip '<model> has no effort setting'"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "Run commands is code mode for meta like as we said earlier we're getting rid of this because it's made redundant by the ability of methods to use Bash",
+          "rule": "Every app has no setting for whether Meta runs commands: on Claude's and Codex's models it always may, in Auto mode, asking Allow or Deny for what Auto holds back; pi's and Apple's only read",
+          "decided": "2026-12-29",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "other settings Meta can show or change",
       "shows": "Not rows of this group but settings Meta can name with 'show setting:<name>' and change with set_setting, drawn as the row Settings has for them: Accent Colour, Code Font, Text Scale, Icon Scale, Global Scale, Full-width text, automatic update (the 'auto restart' row), and in Baude 'group_by' (the sidebar's group-by: Folder, Created or Updated), in Record 'markup' (Markup visibility) and 'backup_all' (Include glossary and chats in backup). Their rows and wording are described with Settings.",
-      "copy": ["shared_settings.accent_colour", "shared_settings.code_font", "meta_settings.text_scale", "meta_settings.icon_scale", "meta_settings.global_scale", "meta_settings.full_width"]
+      "copy": [
+        "shared_settings.accent_colour",
+        "shared_settings.code_font",
+        "meta_settings.text_scale",
+        "meta_settings.icon_scale",
+        "meta_settings.global_scale",
+        "meta_settings.full_width"
+      ]
     }
   ],
-  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
+  "decisions": [
+    {
+      "said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts",
+      "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "session": "f26ac109-8d52-42f9-9b61-d79283e9898d",
+          "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"
+        }
+      ]
+    }
+  ]
 }

@@ -102,6 +102,7 @@
     "sort_usage": "Usage",
     "sort_reset": "Time to Reset",
     "reset_calendar": "Reset Calendar",
+    "short_resets": "5h Resets",
     "sorted_up": "{$name} ↑",
     "sorted_down": "{$name} ↓",
     "exhausted": "Exhausted",

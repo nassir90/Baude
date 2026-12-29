@@ -12,7 +12,10 @@ pub fn shell_word(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
 /// `text` as itself in a pattern of grep -E's.
 fn literal(text: str) -> str {
     let out = ""
-    for i in 0..text.len { if among(text.byte(i), ".[]*^$$+?(){}|\\") { out.push("\\") }; out.push(text[i..i + 1]) }
+    // (cut only before those marks, never within a letter)
+    let from: u64 = 0
+    for i in 0..text.len { if among(text.byte(i), ".[]*^$$+?(){}|\\") { out.push(text[from..i]); out.push("\\"); from = i } }
+    out.push(text[from..text.len])
     out
 }
 

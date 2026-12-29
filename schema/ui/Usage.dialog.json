@@ -19,7 +19,7 @@
   "parts": [
     {
       "name": "Figures",
-      "shows": "Four tiles: Tokens a minute now, This week, This month, This year.",
+      "shows": "Four tiles: Tokens a minute now (the mean of the last four minutes and what there is of this one), This week, This month, This year.",
       "copy": [
         "operators.burn_rate",
         "operators.this_week",
@@ -49,6 +49,16 @@
           "source": [
             {
               "doc": "docs/operators-design.md"
+            }
+          ]
+        },
+        {
+          "said": "tokens a minute seems to be inaccurate because it's always set to zero even when I have agents running",
+          "rule": "A chat's tokens are counted as it uses them, not once its turn is over, and are kept whether or not its host collects telemetry",
+          "decided": "2026-12-29",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
             }
           ]
         }

@@ -7,7 +7,6 @@
     "row_tip": "Meta: Baude's helper, for your chats, hosts, Bots and settings (Ctrl+M)",
     "copied": "Conversation copied",
     "send_tip": "Ask Meta ({$model}) ({$shortcut})\nNew line: Enter\n@: a chat, a file…\nclear or /clear: a new conversation",
-    "with_commands": "{$model}, runs commands",
     "unavailable": "This model is unavailable",
     "too_small": "Window too small for Meta: pick a larger model",
     "found": "{$n} found",

@@ -158,3 +158,33 @@ test "a reply's names are kept once they're all looked up, and again as one's fo
     g.came("\u{1}top\n/home/ada/notes\n")
     assert g.to_keep() is .Some(_)
 }
+
+test "a name with letters of several bytes is looked up whole" {
+    assert literal("D+/B♭") == "D\\+/B♭" && literal("é.♭") == "é\\.♭" && literal("♭") == "♭" && literal("") == ""
+    let wants: Vec<Want> = []
+    for kind in ["file", "commit", "branch", "env", "route", "k8s", "config", "symbol", "pr", "flag"] {
+        for name in ["B♭+", "D+/B♭", "É", "🎵.🎵/🎵", "♭"] { wants.push(Want { surface: name.clone(), kind: kind.clone() }) }
+    }
+    assert script("/srv/notes", wants, true).contains("♭")
+}
+
+test "a reply full of letters of several bytes is read, asked about and shown whole" {
+    let names = ["B♭+", "D+/B♭", "E♭ minor", "♭", "é/ü.py", "src/é.py:12", "♯.ts", "Größe()", "GET /é/ü", "a♭b1234", "MAX_É", "deployment/é", "é.♭.x", "--é", "@é/ü", "“x”", "fix/é♭", "É", "🎵.mp3", "1234567♭", "PR #1♭", "é[0].b", "a.b…", "…/é.py", "{é}", "?é=♭", "$${É}", "refs/heads/é"]
+    let g = begun()
+    let text = ""
+    for n in names { text.push("The `${n}` table → ${n} – “${n}”, on branch `${n}`… file `${n}`é ${n}é é${n}\n- ${n} ♭ tool\n```\n${n} GET /x/${n}\n```\n") }
+    g.read("c1", 1, text, true)
+    let asked: u64 = 0
+    while asked < 400 {
+        let .Some(line) = g.next() else { break }
+        asked += 1
+        let said = "\u{1}top\n/home/ada/notes\n"
+        for i in 0..40 { for part in ["there", "files", "words", "fields", "after", "commit", "branch", "refs"] { said.push("\u{1}${i} ${part}\n"); for n in names { said.push(if part == "there" { "f${n}\n" } else { "${n}\nf${n}\n${n}:4:${n} = ♭${n}é\n" }) } } }
+        g.came(said)
+        let _ = line
+    }
+    for n in names { let _ = state_of(g, "c1", n) }
+    let _ = listing(g.names("c1"), "♭", client.Zone {})
+    for r in g.names("c1") { let _ = r.click(); let _ = r.table() }
+    assert asked < 400
+}

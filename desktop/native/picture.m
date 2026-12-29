@@ -4,6 +4,8 @@
 
 #define EDGE 1568
 #define MOST 3750000
+// (ten of them go in a chat's queue, which hosts hold to 8,000,000 characters: larger, it's a JPEG)
+#define EACH 560000
 #define PDF_MOST (10 << 20)
 #define READ_MOST (64ll << 20)
 #define SMALL 144
@@ -52,7 +54,7 @@ static NSDictionary *preview(CGImageSourceRef from, NSData *any) {
     CGImageRef little = w > 0 && h > 0 ? sized(from, MIN(SMALL, MAX(w, h))) : NULL;
     NSData *data = nil, *small = little ? written(little, CFSTR("public.png"), 1) : nil;
     if (little) CGImageRelease(little);
-    if (small && media && MAX(w, h) <= EDGE && any.length && any.length <= MOST) {
+    if (small && media && MAX(w, h) <= EDGE && any.length && any.length <= ([media isEqual:@"image/gif"] ? MOST : EACH)) {
         data = any;
         // (its size as it's seen: one turned on its side says so beside its pixels)
         if ([about[(id)kCGImagePropertyOrientation] intValue] >= 5) { int x = w; w = h; h = x; }
@@ -63,10 +65,10 @@ static NSDictionary *preview(CGImageSourceRef from, NSData *any) {
             h = (int)CGImageGetHeight(i);
             media = @"image/png";
             data = written(i, CFSTR("public.png"), 1);
-            if (data.length > MOST) {
+            if (data.length > EACH) {
                 media = @"image/jpeg";
                 CGImageRef flat = on_white(i);
-                for (NSNumber *q in @[@0.9, @0.75, @0.6]) if (flat && data.length > MOST) data = written(flat, CFSTR("public.jpeg"), q.doubleValue);
+                for (NSNumber *q in @[@0.9, @0.8, @0.7, @0.55, @0.4]) if (flat && data.length > EACH) data = written(flat, CFSTR("public.jpeg"), q.doubleValue);
                 if (flat) CGImageRelease(flat);
             }
             CGImageRelease(i);

@@ -24,11 +24,11 @@ fn meta_places(s: views.Model) -> Option<client.PlacePicker> {
 /// Meta's settings as the drop-downs of the row under a phone's header.
 pub fn meta_drops(s: views.Model) -> Vec<views.frame.Drop> {
     let drops: Vec<views.frame.Drop> = []
-    if meta_places(s) is .Some(p) { drops.push(views.frame.Drop { what: "meta provider", tip: words.meta_settings.provider_picker(), words: p.face(), live: p.choices.len() > 1, pad: 6.0 }) }
+    if meta_places(s) is .Some(p) { drops.push(views.frame.Drop { what: "meta-provider", tip: words.meta_settings.provider_picker(), words: p.face(), live: p.choices.len() > 1, pad: 6.0 }) }
     let m = meta_model(s) ?? client.Model { value: "", label: "", key: "" }
-    drops.push(views.frame.Drop { what: "meta model", tip: words.common.model(), words: views.frame.first(meta_name(s), 30), icon: look.Icon.named(m.icon()), pad: 6.0 })
+    drops.push(views.frame.Drop { what: "meta-model", tip: words.common.model(), words: views.frame.first(meta_name(s), 30), icon: look.Icon.named(m.icon()), pad: 6.0 })
     let on = meta_effort(s, m)
-    drops.push(views.frame.Drop { what: "meta effort", tip: if m.efforts.len() == 0 { words.meta_settings.no_effort(meta_name(s)) } else { words.meta_settings.effort() }, words: if on == "" { words.meta_settings.effort() } else { client.effort_label(on) }, live: m.efforts.len() > 0, pad: 6.0 })
+    drops.push(views.frame.Drop { what: "meta-effort", tip: if m.efforts.len() == 0 { words.meta_settings.no_effort(meta_name(s)) } else { words.meta_settings.effort() }, words: if on == "" { words.meta_settings.effort() } else { client.effort_label(on) }, live: m.efforts.len() > 0, pad: 6.0 })
     move drops
 }
 
@@ -122,41 +122,15 @@ fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: 
     if !off { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } }; kit.no_stop(mut v) }
 }
 
-/// Meta's rows, each by its name.
-fn meta_row(s: views.Model, at: views.At, w: f32, key: str, mut v: ui.View<views.Msg>) {
-    let name = meta_name(s)
-    if key == "model" { drop(s, at, mut v, w, key, words.common.model(), "", name, false, .None, meta_mark(s, name)) }
-    if key == "effort" {
-        let m = meta_model(s) ?? client.Model { value: "", label: "", key: "" }
-        drop(s, at, mut v, w, key, words.meta_settings.effort(), effort_about(s), effort_said(meta_effort(s, m)), m.efforts.len() == 0)
-    }
-    if key == "commands" {
-        let takes = meta_takes(s)
-        switch(s, at, mut v, w, key, words.meta_settings.run_commands(), commands_about(s), takes && s.app.prefs.flag(.MetaCommands), .MetaCommands, !takes)
-    }
-}
-fn meta_mark(s: views.Model, name: str) -> Option<look.Icon> { let icon = client.model_icon(s.app.prefs.meta_model(), name); if icon == "" { .None } else { .Some(look.Icon.named(icon)) } }
-fn effort_about(s: views.Model) -> str { if meta_model(s) is .Some(m) { if m.efforts.len() > 0 { return "" } }; words.meta_settings.no_effort(meta_name(s)) }
-fn meta_takes(s: views.Model) -> bool { client.runs_on(s.app.prefs.meta_model()) == "claude" }
-fn commands_about(s: views.Model) -> str { if meta_takes(s) { "" } else { words.meta_settings.only_reads(meta_name(s)) } }
-
+/// Meta's settings in one line, as a chat's are over it: where its model runs, the model and its effort.
 fn meta(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    let l = s.look
-    meta_row(s, at, w, "model", mut v)
-    if meta_places(s) is .Some(p) {
-        views.parts.rule(l, mut v, "rule 1")
-        drop(s, at, mut v, w, "provider", words.meta_settings.provider(), "", p.face(), p.choices.len() < 2)
-    }
-    views.parts.rule(l, mut v, "rule 2")
-    meta_row(s, at, w, "effort", mut v)
-    views.parts.rule(l, mut v, "rule 3")
-    meta_row(s, at, w, "commands", mut v)
+    v.row("line", ui.Box { w: .Fixed(w), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 2.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v => views.frame.meta_line(s, at, w - 10.0, mut v) }
 }
 
 /// Whether General has a row for a setting Meta names.
 pub fn has_row(s: views.Model, name: str) -> bool {
     match name {
-        "meta_model" | "meta_effort" | "meta_commands" | "full_width" | "accent" | "text_scale" | "icon_scale" | "global_scale" => true
+        "meta_model" | "meta_effort" | "full_width" | "accent" | "text_scale" | "icon_scale" | "global_scale" => true
         "theme" => themes(s).len() > 1
         "code_font" => has_code_fonts(s)
         _ => false
@@ -166,7 +140,7 @@ pub fn has_row(s: views.Model, name: str) -> bool {
 /// How tall that row is in its card, `w` wide.
 pub fn one_h(s: views.Model, name: str, w: f32) -> f32 {
     let l = s.look
-    let about = match name { "meta_effort" => effort_about(s), "meta_commands" => commands_about(s), "theme" => s.areas.settings.refused.clone(), _ => "" }
+    let about = match name { "theme" => s.areas.settings.refused.clone(), _ => "" }
     // (its words stop short of what's at its end: the narrowest that can be)
     let said = l.line(kit.TEXT) + if about == "" { 0.0 } else { 2.0 + views.parts.tall(l, about, views.parts.ABOUT, std.num.max<f32>(w - 200.0, 40.0)) }
     std.num.max<f32>(views.parts.ROW, said + 16.0) + 2.0
@@ -178,9 +152,7 @@ pub fn one(s: views.Model, at: views.At, name: str, w: f32, mut v: ui.View<views
     views.parts.boxed(s.look, mut v, "setting", w) { mut v =>
         let in_w = w - 2.0
         match name {
-            "meta_model" => meta_row(s, at, in_w, "model", mut v)
-            "meta_effort" => meta_row(s, at, in_w, "effort", mut v)
-            "meta_commands" => meta_row(s, at, in_w, "commands", mut v)
+            "meta_model" | "meta_effort" => meta(s, at, in_w, mut v)
             "full_width" => switch(s, at, mut v, in_w, "full", words.meta_settings.full_width(), "", p.flag(.FullWidth), .FullWidth)
             "accent" => accent_row(s, at, in_w, mut v)
             "theme" => drop(s, at, mut v, in_w, "theme", words.shared_settings.theme(), s.areas.settings.refused, client.theme_label(p.word(.Theme)))

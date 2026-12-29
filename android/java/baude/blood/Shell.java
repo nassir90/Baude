@@ -43,7 +43,7 @@ final class Shell {
     private static final int FRAME = 12;
     private static final int PICKS = 1, SAVES = 2;
     /** What a message can carry of a file at most, and how far across its pictures are. */
-    private static final int MOST = 50_000_000, ACROSS = 1568, SMALL = 144, PICTURE_BYTES = 3_750_000, WORDS = 200_000;
+    private static final int MOST = 50_000_000, ACROSS = 1568, SMALL = 144, PICTURE_BYTES = 560_000, WORDS = 200_000;
     /** A name for a file the app has only by Android's word for it: the app knows by it that there's no path to write. */
     private static final String HELD = "dropped:";
     private final Activity in;
@@ -440,16 +440,18 @@ final class Shell {
             if (longer > ACROSS) d.setTargetSize(Math.max(1, Math.round((float)w * ACROSS / longer)), Math.max(1, Math.round((float)h * ACROSS / longer)));
         });
         byte[] bytes = written(big, photo ? Bitmap.CompressFormat.JPEG : Bitmap.CompressFormat.PNG);
-        if (bytes.length > PICTURE_BYTES && !photo) { photo = true; bytes = written(big, Bitmap.CompressFormat.JPEG); }
+        // (ten of them go in a chat's queue, which hosts hold to 8,000,000 characters)
+        for (int q = 90; bytes.length > PICTURE_BYTES && q >= 40; q -= 10) { photo = true; bytes = written(big, Bitmap.CompressFormat.JPEG, q); }
         float by = Math.min(1f, (float)SMALL / Math.max(big.getWidth(), big.getHeight()));
         Bitmap small = Bitmap.createScaledBitmap(big, Math.max(1, Math.round(big.getWidth() * by)), Math.max(1, Math.round(big.getHeight() * by)), true);
         return it.put(under, Base64.getEncoder().encodeToString(bytes)).put("media", photo ? "image/jpeg" : "image/png")
                 .put("small", Base64.getEncoder().encodeToString(written(small, Bitmap.CompressFormat.PNG))).put("w", big.getWidth()).put("h", big.getHeight());
     }
 
-    private static byte[] written(Bitmap b, Bitmap.CompressFormat as) {
+    private static byte[] written(Bitmap b, Bitmap.CompressFormat as) { return written(b, as, 90); }
+    private static byte[] written(Bitmap b, Bitmap.CompressFormat as, int quality) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        b.compress(as, 90, out);
+        b.compress(as, quality, out);
         return out.toByteArray();
     }
 

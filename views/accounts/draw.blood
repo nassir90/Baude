@@ -6,20 +6,21 @@ const BARS: f32 = 460.0
 
 fn logo_of(name: str) -> look.Icon { match name { "openai" => .ModelsBaudeModelOpenai, "gemini" => .ModelsBaudeModelGemini, _ => .ModelsBaudeModelClaude } }
 
+/// The page's two parts, in the bar over it.
+pub fn tabs(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let on = s.areas.accounts.calendar
+    v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        views.parts.tab(s.look, mut v, "all", .SystemUsers, words.subscriptions.title(), !on, msg(at, .Calendar(false)))
+        views.parts.tab(s.look, mut v, "resets", .XOfficeCalendar, words.subscriptions.reset_calendar(), on, msg(at, .Calendar(true)))
+    }
+}
+
 /// The page, `w` wide, its parts in the container that's open (24 apart).
 pub fn page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
-    let on = s.areas.accounts.calendar
-    let (one, two) = (words.subscriptions.title(), words.subscriptions.reset_calendar())
-    // (the hosts at its end, where there's room: the subscriptions have them beside Add Subscription)
-    let ends = on && views.parts.pill_w(l, one) + views.parts.pill_w(l, two) + 24.0 + views.parts.drop_w(l, picked(s).label(choices(s)), 160.0) <= w
-    v.row("tabs", ui.Box { w: .Fixed(w), h: .Hug, min_h: 34.0, gap: 1.0, align: .Center }) { mut v =>
-        views.parts.pill(l, mut v, "all", one, !on, msg(at, .Calendar(false)))
-        views.parts.pill(l, mut v, "resets", two, on, msg(at, .Calendar(true)))
-        v.space()
-        if ends { views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts")) }
-    }
-    if on { calendar(s, at, w, !ends, mut v); return }
+    // (a phone's has no bar of its own over the page)
+    if s.windows[s.window(at)].narrow() { v.row("parts", ui.Box { w: .Fixed(w), h: .Hug, justify: .Center }) { mut v => tabs(s, at, mut v) } }
+    if s.areas.accounts.calendar { calendar(s, at, w, mut v); return }
     bar(s, at, w, mut v)
     let view = s.app.prefs.word(.SubscriptionView)
     let sections = s.areas.accounts.known.shown()

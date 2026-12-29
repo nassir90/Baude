@@ -82,7 +82,7 @@ priv fn on_queue(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     }
     let added = turns.len() > had
     if added && turns_json(turns).len > daemon.constants.QUEUE_CHARS_MAX.to_u64() {
-        h.reply_line(who, "{\"op\":\"error\",\"error\":\"invalid data type\",\"code\":\"invalid_data_type\"}")
+        h.reply_line(who, "{\"op\":\"error\",\"error\":\"too large to wait in the queue: send it once this turn is over\",\"code\":\"queue_full\"}")  // (untyped: a refusal, as every op's)
         return
     }
     // (only a send-now of what's held is refused: something put behind it still gets there)

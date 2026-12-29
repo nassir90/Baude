@@ -109,6 +109,13 @@ pub fn Spent.burns(p: Spent, now: f64) -> Vec<Burn> {
     out
 }
 
+/// Tokens a minute now: the mean of the last four that are over and what there is of this one, so work that has only begun counts.
+pub fn Spent.rate_now(p: Spent, now: f64) -> i64 {
+    let n: i64 = 0
+    for b in p.burns(now) { for i in MINUTES - 5..MINUTES { n += b.minutes[i] } }
+    (n.to_f64() / (4.0 + now / 60.0 - minute_of(now).to_f64())).to_i64()
+}
+
 /// When a minute of `burns` was.
 pub fn minute_at(now: f64, i: u64) -> f64 { ((minute_of(now) - MINUTES.to_i64() + 1 + i.to_i64()) * 60).to_f64() }
 

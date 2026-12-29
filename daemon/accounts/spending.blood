@@ -1,0 +1,78 @@
+/// The tokens of turns still going: what an agent says it has used as it works, kept in memory till its turn's end says it all.
+/// Without them an hour's work in one turn reads as nothing till it's over.
+namespace daemon.accounts
+
+/// The messages whose counts may still grow: the chat's own, and its subagents'.
+const GROWING: u64 = 24
+
+/// A chat's turn that's going: what each of its last messages has said, and what was used, a part for each minute.
+pub struct Spending { chat: str, top: str = "", said: Vec<Counted> = [], parts: Vec<Turn> = [] }
+struct Counted { id: str, used: [i64; 4] }
+
+priv fn used_in(u: std.json.Cursor) -> [i64; 4] {
+    [count_at(u, "input_tokens"), count_at(u, "cache_creation_input_tokens"), count_at(u, "cache_read_input_tokens"), count_at(u, "output_tokens")]
+}
+
+priv fn numbers(u: Option<std.json.Cursor>) -> Option<[i64; 4]> { if u is .Some(x) { .Some(used_in(x)) } else { .None } }
+
+/// Message `id` has used so much by now: what's more than it had said goes to this minute.
+fn Spending.add(mut p: Spending, id: str, used: [i64; 4], now: f64, model: str, operator: str) {
+    let i = p.said.find_index(|x| x.id == id) ?? p.said.len()
+    if i == p.said.len() {
+        if i >= GROWING { let _ = p.said.try_remove(0); i -= 1 }
+        p.said.push(Counted { id: id.clone(), used: [0, 0, 0, 0] })
+    }
+    let more: [i64; 4] = [0, 0, 0, 0]
+    let any = false
+    for k in 0..4u64 { if used[k] > p.said[i].used[k] { more[k] = used[k] - p.said[i].used[k]; p.said[i].used[k] = used[k]; any = true } }
+    if !any { return }
+    let minute = (now / 60.0).floor()
+    let last = p.parts.len()
+    if last == 0 || (p.parts[last - 1].at / 60.0).floor() != minute || p.parts[last - 1].operator != operator {
+        p.parts.push(Turn { at: now, session: p.chat.clone(), turn: "going ${minute.to_i64()} ${last}", model: model.clone(), operator: operator.clone(), going: true })
+        last += 1
+    }
+    p.parts[last - 1].at = now
+    p.parts[last - 1].input += more[0]
+    p.parts[last - 1].cache_write += more[1]
+    p.parts[last - 1].cache_read += more[2]
+    p.parts[last - 1].output += more[3]
+}
+
+/// A line of a chat's agent, for what it says was used: a message's beginning and end as it streams, a whole one (a subagent's too), and a
+/// Codex thread's count of its turn so far.
+pub fn spending(mut h: daemon.Host, id: str, kind: str, line: str) needs { daemon.Here } {
+    if !(kind is "stream_event" | "assistant" | "system") || !line.contains(if kind == "system" { "\"spent\"" } else { "\"usage\"" }) { return }
+    let c = daemon.cursor(line)
+    let message = ""
+    let used: Option<[i64; 4]> = .None
+    let n = h.accounts.tel.going.find_index(|x| x.chat == id) ?? h.accounts.tel.going.len()
+    if kind == "system" { message = "turn"; used = numbers(daemon.node_at(c, "spent")) }  // (untyped: what the agent prints, not ours)
+    else if kind == "assistant" {
+        if daemon.node_at(c, "message") is .Some(m) { message = daemon.text_at(m, "id"); used = numbers(daemon.node_at(m, "usage")) }  // (untyped: what the agent prints, not ours)
+    } else if daemon.node_at(c, "event") is .Some(e) {  // (untyped: what the agent prints, not ours)
+        match daemon.text_at(e, "type") {  // (untyped: what the agent prints, not ours)
+            "message_start" => { if daemon.node_at(e, "message") is .Some(m) { message = daemon.text_at(m, "id"); used = numbers(daemon.node_at(m, "usage")) } }  // (untyped: what the agent prints, not ours)
+            "message_delta" => { if n < h.accounts.tel.going.len() { message = h.accounts.tel.going[n].top.clone() }; used = numbers(daemon.node_at(e, "usage")) }  // (untyped: what the agent prints, not ours)
+            _ => {}
+        }
+    }
+    let .Some(u) = used else { return }
+    if message == "" { return }
+    let .Some(i) = h.chats.at(id) else { return }
+    let model = h.chats.all[i].meta.model.clone() ?? ""
+    let operator = h.chats.all[i].meta.turn_by.clone()
+    if n == h.accounts.tel.going.len() { h.accounts.tel.going.push(Spending { chat: id.clone() }) }
+    if kind == "stream_event" { h.accounts.tel.going[n].top = message.clone() }
+    h.accounts.tel.going[n].add(message, u, h.now, model, operator)
+}
+
+/// Its turn's over: its end says what it used in all.
+fn no_longer(mut h: daemon.Host, id: str) { h.accounts.tel.going.retain(|x| x.chat != id) }
+
+/// What's been used in turns still going, for the usage that's asked for.
+fn going(h: daemon.Host) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    for x in h.accounts.tel.going { if h.chats.at(x.chat) is .Some(_) { for t in x.parts { let one = t.clone(); one.host = h.id.clone(); out.push(one) } } }
+    out
+}

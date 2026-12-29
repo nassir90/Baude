@@ -64,3 +64,26 @@ test "a turn's row is read back as it was" {
     assert back.at == 12.346
     assert Turn.read("{\"kind\":\"turn_ended\",\"app\":\"baude\",\"host\":\"h\",\"session\":\"s\",\"at\":1}") is .None
 }
+
+test "a turn still going counts by the minute as its messages say, each token once, and is no turn yet" {
+    provide { std.sys.Clock.Live } {
+        let now = 100000.0 * 60.0
+        let p = Spending { chat: "s" }
+        p.add("m1", [100, 20, 5000, 1], now - 180.0, "opus", "ada")
+        p.add("m1", [100, 20, 5000, 80], now - 170.0, "opus", "ada")
+        p.add("m1", [100, 20, 5000, 80], now - 165.0, "opus", "ada")
+        p.add("m2", [50, 0, 5100, 10], now - 60.0, "opus", "ada")
+        assert p.parts.len() == 2 && p.parts[0].output == 80 && p.parts[0].input == 100
+        let c = usage_of([t.clone() for t in p.parts], now)
+        let .Some(days) = daemon.node_at(daemon.cursor(c), "days") else { assert false; return }
+        let it = days
+        let (turns, tokens): (i64, i64) = (0, 0)
+        while daemon.next_of(mut it) is .Some(d) { turns += daemon.int_at(d, "turns"); tokens += daemon.int_at(d, "tokens") }
+        assert turns == 0 && tokens == 10360
+        let .Some(rate) = daemon.node_at(daemon.cursor(c), "rate") else { assert false; return }
+        let sum: i64 = 0
+        let r = rate
+        while daemon.next_of(mut r) is .Some(m) { sum += daemon.int_at(m, "tokens") }
+        assert sum == 260
+    }
+}

@@ -1406,12 +1406,13 @@ def host_off(p):
 
 @check("P943-1", "P946-1", web=True)
 def rows_bare(p):
-    "Settings' rows are a name and what's picked: Meta's is called Model, and no row explains itself under its name"
+    "Settings' rows are a name and what's picked: no row explains itself under its name, and Meta's is its model and effort alone"
     from checks.settings import general
     general(p)
-    p.see("=Model", 3, kind="text")
-    model = p.see("=Model", kind="text").rect
-    lines = sorted((l for l in p.now.lines if l.rect.y > model.y - 4 and l.rect.x > model.x - 4), key=lambda l: l.rect.y)
+    from checks.record_rows import meta_line
+    model = p.until(meta_line, "Meta's line", 4)[0].rect
+    # (a switch that's off says why; a toast isn't a row's)
+    lines = sorted((l for l in p.now.lines if l.rect.y > model.y - 4 and l.rect.x > model.x - 4 and "Restart on binary change instead" not in l.text and "-hour limit" not in l.text), key=lambda l: l.rect.y)
     text = [tidy(l.text) for l in lines]
     expect(not any(len(t.split()) > 7 for t in text), f"it explains: {[t for t in text if len(t.split()) > 7]}")
     expect(all(any(t.startswith(n) for t in text) for n in ("Accent Colour", "Full-width text", "Wrap long lines", "Text Scale")), f"its rows are {text}")
@@ -2880,13 +2881,13 @@ def memory_host_away(p):
 
 @check("P158-1", web=True, own=True, s=80)
 def meta_model_row(p):
-    "Settings' Model of Meta lists what this machine's Claude has, and the Effort under it has the levels of the one picked, or says it has none"
+    "Meta's model in Settings lists what this machine's Claude has, and the effort beside it has the levels of the one picked"
     from checks.settings import general
     general(p)
     p.settle(0.3, 4)
-    card = lambda: p.see("Effort", 4, kind="text").rect
-    was = card()
-    p.press((p.now.size[0] / 2 + 330, was.y - 44))
+    from checks.record_rows import meta_line
+    line = lambda: sorted(p.until(meta_line, "Meta's line", 4), key=lambda c: c.rect.x)
+    p.press(line()[0])
     p.see("Search models", 4)
     p.settle(0.3, 3)
     for name in ("Opus 5.6", "Haiku 4.5"):
@@ -2895,9 +2896,8 @@ def meta_model_row(p):
     p.settle(0.3, 3)
     p.key("enter")
     p.until(lambda f: not f.find("Search models"), "the list away", 3)
-    p.until(lambda f: "has no effort setting" not in f.words(), "Opus's effort", 5)
-    p.settle(0.3, 3)
-    p.press((p.now.size[0] / 2 + 330, card().cy))
+    p.settle(0.5, 3)
+    p.press(line()[-1])
     p.settle(0.4, 3)
     said = {tidy(l.text) for l in p.now.lines if l.seen.h > 4}
     p.shot("meta-effort.png")

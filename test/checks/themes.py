@@ -172,7 +172,7 @@ def theme_dialogs(p, theme):
     general(p)
     p.settle(0.4, 6)
     w, tab = p.now.find("Accent Colour"), p.now.find("Subscriptions")
-    r = box_of(p.now, (w.rect.x - 2, w.rect.cy), (tab.rect.cx, tab.rect.cy))
+    r = box_of(p.now, (w.rect.right, w.rect.cy), (tab.rect.cx, tab.rect.cy))
     # (what Haiku hasn't is off)
     readable(p, f"{theme}-settings", inside=r, under=page, but=("Effort", "Haiku has no effort setting", "Default"))
     edged(p, r, "Settings")

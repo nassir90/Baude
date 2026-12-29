@@ -2,7 +2,7 @@
 /// Every message of schema/copy as it's written, in order of key.
 namespace daemon.copy
 
-pub const MESSAGES: [Message; 2955] = [
+pub const MESSAGES: [Message; 2951] = [
     Message { key: "access.add_operator", text: "Add an Operator" },
     Message { key: "access.apply", text: "Apply" },
     Message { key: "access.asking", text: "Asking {$$host}…" },
@@ -1583,7 +1583,6 @@ pub const MESSAGES: [Message; 2955] = [
     Message { key: "meta.unavailable", text: "This model is unavailable" },
     Message { key: "meta.unpin", text: "Unpin" },
     Message { key: "meta.unpin_tip", text: "Right-click: Unpin" },
-    Message { key: "meta.with_commands", text: "{$$model}, runs commands" },
     Message { key: "meta_actions.added_mlx", text: "MLX: added {$$model}" },
     Message { key: "meta_actions.added_server", text: "Server: added {$$name}" },
     Message { key: "meta_actions.by_meta", text: "Meta: {$$action}" },
@@ -1654,18 +1653,14 @@ pub const MESSAGES: [Message; 2955] = [
     Message { key: "meta_prompt.undid", text: "Undone: {$$action}." },
     Message { key: "meta_prompt.what_baude", text: "the app the user runs their Claude Code chats in, on this machine and the other hosts of their mesh." },
     Message { key: "meta_prompt.which_chat", text: "More than one chat is {$$chat}: {$$ids}. Name it by its whole id." },
-    Message { key: "meta_settings.asks_each", text: "{$$note}: Meta asks before each command" },
     Message { key: "meta_settings.effort", text: "Effort" },
     Message { key: "meta_settings.effort_default", text: "Default" },
     Message { key: "meta_settings.full_width", text: "Full-width text" },
     Message { key: "meta_settings.global_scale", text: "Global Scale" },
     Message { key: "meta_settings.icon_scale", text: "Icon Scale" },
-    Message { key: "meta_settings.no_auto", text: "Claude Code didn't start {$$model} in Auto mode here" },
     Message { key: "meta_settings.no_effort", text: "{$$model} has no effort setting" },
-    Message { key: "meta_settings.only_reads", text: "{$$model} only reads: Claude's models run commands" },
     Message { key: "meta_settings.provider", text: "Provider" },
     Message { key: "meta_settings.provider_picker", text: "Where Meta's model runs" },
-    Message { key: "meta_settings.run_commands", text: "Run commands" },
     Message { key: "meta_settings.text_scale", text: "Text Scale" },
     Message { key: "meta_settings.title", text: "Meta" },
     Message { key: "meta_shell.ask", text: "Ask Meta" },
@@ -2448,6 +2443,7 @@ pub const MESSAGES: [Message; 2955] = [
     Message { key: "subscriptions.resets_in", text: "resets in {$$time}" },
     Message { key: "subscriptions.search_hosts", text: "Search hosts" },
     Message { key: "subscriptions.session_account_gone", text: "The subscription account for this chat is no longer on its host" },
+    Message { key: "subscriptions.short_resets", text: "5h Resets" },
     Message { key: "subscriptions.sign_in_again", text: "Sign In Again" },
     Message { key: "subscriptions.sign_in_heading", text: "Sign in to {$$name} again" },
     Message { key: "subscriptions.sort_by", text: "Sort By" },

@@ -536,9 +536,10 @@
     },
     {
       "name": "Reset Calendar tab",
-      "shows": "The page's second tab, beside Subscriptions at its top: today and the seven days after it as columns of three-hour blocks, a provider's icon in the block each account's limit resets in, for the accounts of every host (one kept on two hosts once). Today's heading has the time now and a line in the accent colour lies at it. A block's tooltip lists each reset in it: the time, the account, the limit. On the phone the list is under the calendar instead; resets later than those days are listed under it everywhere. Where a block has more than fit, its last place says +n, and the tooltip lists them all.",
+      "shows": "The page's second tab, beside Subscriptions in the dialog's top bar (icon and name, as Settings' pages were switched; in a narrow window and on the phone at the page's own top): today and the seven days after it as columns of an hour a block, a provider's icon in the block each account's limit resets in, for the accounts of every host (one kept on two hosts once). Today's heading has the time now and a line in the accent colour lies at it. A block's tooltip lists each reset in it: the time, the account, the limit. On the phone the list is under the calendar instead; resets later than those days are listed under it everywhere. Where a block has more than fit, its last place says +n, and the tooltip lists them all. A block with a weekly reset in it has a full border, one with 5-hour resets alone a dashed one and a fainter ground. A switch, 5h Resets, over it leaves the 5-hour ones out; what's picked is kept.",
       "copy": [
-        "subscriptions.reset_calendar"
+        "subscriptions.reset_calendar",
+        "subscriptions.short_resets"
       ],
       "decisions": [
         {
@@ -550,6 +551,26 @@
           "said": "have reset calendar be like a tab in subscriptions … make sure you're able to handle the case where like five, ten different subs reset on the same day … icons and then like a plus n the same way we do with images",
           "rule": "The calendar is a tab of Subscriptions, not a page of Settings; a block with more resets than fit shows icons, then +n",
           "decided": "2026-12-29"
+        },
+        {
+          "said": "there should be a way of hiding the 5 hour resets on the calendar … have the thing be hour by hour … the 5hr ones have dashed lines and the weekly ones are full",
+          "rule": "The Reset Calendar goes by the hour, draws 5-hour resets dashed and weekly ones full, and can leave the 5-hour ones out",
+          "decided": "2026-12-29",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+            }
+          ]
+        },
+        {
+          "said": "the subscriptions/reset calendar selector looks completely different to how the top bar in settings used to look … keep the sidebar … but in subscriptions you would have a top bar",
+          "rule": "Subscriptions and Reset Calendar are switched in the dialog's top bar, as Settings' pages were; Settings' own pages stay in the sidebar",
+          "decided": "2026-12-29",
+          "source": [
+            {
+              "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+            }
+          ]
         }
       ]
     }

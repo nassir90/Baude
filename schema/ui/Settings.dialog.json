@@ -167,7 +167,7 @@
     },
     {
       "name": "Meta group",
-      "shows": "The first group, Meta's settings (Model, Provider, Effort, Run commands), the same rows Meta's own page has. Described in MetaSettings.dialog.json.",
+      "shows": "The first group, Meta's settings on one line (provider, model, effort), the same as Meta's own page has. Described in MetaSettings.dialog.json.",
       "text": [
         "see MetaSettings.dialog.json"
       ]

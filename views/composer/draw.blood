@@ -40,8 +40,8 @@ fn corner(s: views.Model, at: views.At) -> Corner {
     let works = working(s, c)
     // (a phone has no Enter: with the microphone on, what there is to send or stop is in the ＋'s place, and the text beside them never moves)
     if s.look.touch && (calls || dictates) { return Corner { chip, mic: true, stops: (works || views.voice.stops(s, at)) && bare, send: false, first: dictates || !bare || works || views.voice.stops(s, at) } }
-    // (the button stays under the finger that holds it, its chip beside it)
-    if views.voice.fingered(s) && chip { return Corner { chip, mic: true, stops: false, send: false } }
+    // (the button under the finger is what grows: it's its own chip)
+    if views.voice.swollen(s, at) is .Some(_) { return Corner { chip: false, mic: true, stops: false, send: false } }
     let stops = works && (calls || dictates || bare) || views.voice.stops(s, at)
     let acts = stops || (!dictates && !bare)
     let mic = calls || dictates || (!acts && !chip && s.areas.voice.here)
@@ -243,6 +243,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
                 }
                 let paper = card_paper(l)
                 if hold_fill(s, c) is .Some((fill, grown)) { views.voice.held_chip(l, mut v, paper, .Return, SEND_NOW, fill, grown) }
+                else if views.voice.swollen(s, at) is .Some(_) {}
                 else if views.voice.chip(s, at) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
                 if x.mic {
                     let on = views.voice.calls(s, at) || views.voice.listens(s, at)

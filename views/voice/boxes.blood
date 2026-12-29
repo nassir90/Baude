@@ -114,9 +114,10 @@ pub fn mic(s: views.Model, at: views.At, to: Into, text: ui.Id, ground: ui.Color
     let l = s.on_ground(ground)
     let part = pulse(s, at, to)
     let ink = if receives(s, at, to) { over_on(ground, l.c.accent_bg_color, 1.0) } else { over_on(ground, l.c.window_fg_color, 0.55 * l.c.window_fg_color.a) }
-    let calm: Option<ui.Color> = if plated { .Some(look.mix(ground, ink, 0.14 * part)) } else { .None }
-    v.row("mic", ui.Box { w: .Fixed(SIZE), h: .Fixed(SIZE), align: .Center, justify: .Center, style: v.style(ui.Style { bg: calm, hover_bg: .Some(look.mix(ground, ink, 0.22 * part)), radius: 8.0 }) }) { mut v =>
-        sign(l, mut v, .AudioInputMicrophone, look.mix(ground, ink, part))
+    let big = swollen(s, at, to)
+    let calm: Option<ui.Color> = if big is .Some(_) { .None } else if plated { .Some(look.mix(ground, ink, 0.14 * part)) } else { .None }
+    v.row("mic", ui.Box { w: .Fixed(if big is .Some(b) { SIZE + CHIP * b.2 } else { SIZE }), h: .Fixed(SIZE), align: .Center, justify: .Center, style: v.style(ui.Style { bg: calm, hover_bg: .Some(look.mix(ground, ink, 0.22 * part)), radius: 8.0 }) }) { mut v =>
+        if big is .Some((said, fill, grown)) { held_chip(l, mut v, ground, .AudioInputMicrophone, said, fill, grown) } else { sign(l, mut v, .AudioInputMicrophone, look.mix(ground, ink, part)) }
     }
     v.describe(0u8, tip)
     if to is .Chat { kit.tip(l, s.kit, mut v, tip) }

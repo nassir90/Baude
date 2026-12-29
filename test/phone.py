@@ -3232,15 +3232,18 @@ def microphone(p):
 
 
 def held_microphone(p):
-    "The microphone held in an empty box says Dictate, and dictates once it's let go of: Android asks whether the app may hear. After a no the chat is as it was"
+    "The microphone held in an empty box grows to say Dictate, and dictates once it's let go of: Android asks whether the app may hear. After a no the chat is as it was"
     p.go("Water the seedlings")
     at = p.until(lambda f: f.find("Attach files"), "the box's buttons").rect
     mic = (at.cx + at.w + 4, at.cy)
-    t = threading.Thread(target=p.hold, args=(mic, 2.5))
+    t = threading.Thread(target=p.hold, args=(mic, 6.5))
     t.start()
     try:
         p.until(lambda f: f.see("Dictate", kind="text") if hasattr(f, "see") else "Dictate" in f.all, "Dictate beside the finger", 6)
         p.shot("phone-microphone-held.png")
+        # (the button itself grows, by its word alone: the ＋ beside it moves by that, not by another button's width too)
+        moved = at.x - p.now.find("Attach files").rect.x
+        if not 70 <= moved <= 90: raise Wrong(f"the ＋ moved by {moved:g}, not by the word's 80")
         if "permission" in _front(p).lower(): raise Wrong("Android asked before the finger was lifted")
     finally: t.join()
     end = time.time() + 10 * rigs.longer()

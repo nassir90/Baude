@@ -321,6 +321,11 @@ fn finger(mut s: views.Model, at: views.At, to: Into, picks: bool) -> bool {
     true
 }
 
+/// The microphone a finger holds is its own chip: the button grows, till it's shrunk back after.
+pub fn swollen(s: views.Model, at: views.At, to: Into = .Chat) -> Option<(str, f32, f32)> {
+    if ours(s, at, to) && s.areas.voice.ears.on[0].finger { chip(s, at, to) } else { .None }
+}
+
 /// It's still down there, and nothing's come of it.
 pub fn fingered(s: views.Model) -> bool { let v = s.areas.voice; v.ears.on.len() > 0 && v.ears.on[0].finger && v.ears.on[0].pending() }
 

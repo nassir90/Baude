@@ -171,6 +171,26 @@ def background_told(p):
         expect(raw not in said(p), f"{raw!r} is in the chat")
 
 
+@check("6-80", s=60)
+def waited_for(p):
+    "A command that took a while has what it printed under Output, not its own description again"
+    p.mine()
+    p.press(p.box)
+    p.type("SHELL [told Count the crates] echo $((6*7)) of them")
+    p.key("cmd+enter")
+    p.see("exit 0", 15, inside=p.pane)
+    p.done(15)
+    p.settle(0.4, 4)
+    p.press(p.now.find("=Output", kind="control", inside=p.pane, last=True))
+    p.rest(0.5)
+    p.scroll(p.pane, 3000)
+    p.rest(0.5)
+    p.shot(f"waited-for-{p.name}.png")
+    head = p.now.find("=Output", kind="control", inside=p.pane, last=True)
+    under = [l.text.strip() for l in p.read(inside=p.pane) if l.rect.y > head.rect.bottom]
+    expect(under and under[0] == "42 of them", f"under Output is {under[:3]}")
+
+
 @check("6-81", "1-27", web=True, s=60)
 def error_line(p):
     "An API error is one red line, its 'API Error' bold and its start where a tool card's text starts; tries again are counted in one line"

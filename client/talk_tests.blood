@@ -390,3 +390,15 @@ test "a call with no answer yet is one, till it has it or another message is sen
     t.live("{\"type\":\"user\",\"uuid\":\"d\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"q1\",\"content\":\"It.\"}]}}")
     assert !t.unanswered()
 }
+
+test "a command waited for has its own result, though Claude tells of its end first; one in the background ends as it's told" {
+    let told = "{'type':'system','subtype':'task_notification','uuid':'n','task_id':'b1','tool_use_id':'t','status':'completed','output_file':'','summary':'Count the crates'}"
+    for live in [false, true] {
+        let t = talk([call("a", "t"), told.clone(), result("b", "t", "42 crates")], live)
+        assert t.calls[0].output == "42 crates" && t.calls[0].state.came && !t.calls[0].state.failed && t.calls[0].end is .None
+        let failed = talk([call("a", "t"), told.replace("completed", "failed"), result("b", "t", "Exit code 1").replace("'content':'Exit", "'is_error':true,'content':'Exit")], live)
+        assert failed.calls[0].output == "Exit code 1" && failed.calls[0].state.failed
+        let behind = talk([call("a", "t"), result("b", "t", "Command running in background with ID: b1. Output is being written to: /tmp/b1.output"), told.clone()], live)
+        assert behind.calls[0].output == "Count the crates" && behind.calls[0].end is .Some(_)
+    }
+}

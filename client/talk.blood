@@ -708,6 +708,11 @@ pub fn started(result: str) -> Option<(str, str)> {
     if end == at { .None } else { .Some((t[at..end].clone(), "")) }
 }
 
+fn Talk.in_background(t: Talk, call: str) -> bool {
+    let .Some(i) = t.at(t.called.get_cloned_str(call) ?? 0) else { return false }
+    t.calls[t.pieces[i].n].state.background
+}
+
 /// A background task's end, put on its call. False when its call isn't here.
 fn Talk.task_ended(mut t: Talk, told: Told) -> bool {
     if told.call == "" { return false }
@@ -1044,7 +1049,9 @@ fn Talk.event(mut t: Talk, c: std.json.Cursor, uuid: str, live: bool) {
         let (at, most) = (size_at(c, "attempt"), size_at(c, "max_retries"))
         t.retrying = if at > 0 && most > 0 { words.chat_banner.retrying_attempt(what, "${at}", "${most}") } else { words.chat_banner.retrying(what) }
     } else if event == "task_notification" {
-        let _ = t.task_ended(Told { status: text_at(c, "status"), summary: text_at(c, "summary"), task: text_at(c, "task_id"), call: text_at(c, "tool_use_id"), file: text_at(c, "output_file") })
+        // One waited for is told of too, just ahead of its result, with its description for a summary: the result is what it came to.
+        let told = Told { status: text_at(c, "status"), summary: text_at(c, "summary"), task: text_at(c, "task_id"), call: text_at(c, "tool_use_id"), file: text_at(c, "output_file") }
+        if t.in_background(told.call) { let _ = t.task_ended(told) }
     } else if event == "vcs_state_changed" {
         let kind = text_at(c, "kind")
         if kind == "" { kind = text_at(c, "vcs_kind") }

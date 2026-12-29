@@ -556,8 +556,13 @@ class Fake:
         # (SHELL [timeout 5000] …: with that argument beside the command)
         own = re.match(r"\[timeout (\d+)\] ", command)
         command = command[own.end():] if own else command
-        t = self.call("Bash", {"command": command, **({"timeout": int(own[1])} if own else {})})
+        # (SHELL [told Count them] …: one that took a while. Claude tells of its end just ahead of its result, its description for a summary)
+        told = re.match(r"\[told ([^\]]+)\] ", command)
+        command = command[told.end():] if told else command
+        t = self.call("Bash", {"command": command, **({"timeout": int(own[1])} if own else {}), **({"description": told[1]} if told else {})})
+        if told: self.system("task_started", task_id="b" + t[-6:], tool_use_id=t, task_type="local_bash", description=told[1], is_backgrounded=False)
         ran = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
+        if told: self.system("task_notification", task_id="b" + t[-6:], tool_use_id=t, status="completed", output_file="", summary=told[1])
         self.back(t, ran.stdout + ran.stderr, ran.returncode != 0)
         self.say(f"{ran.stdout}{ran.stderr}(exit {ran.returncode})")
 

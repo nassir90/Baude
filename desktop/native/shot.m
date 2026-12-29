@@ -76,11 +76,13 @@ void screen_shot(uint32_t window, NSString *key, uint32_t on) {
                 NSScreen *there = NSScreen.mainScreen;
                 for (NSScreen *x in NSScreen.screens) if ([x.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == at.displayID) there = x;
                 mark_up(i, there, ^(CGImageRef made) {
+                    card_level();
                     if (!made) return answer(window, key, @{});
                     // (written away from the drawing: a large one takes a while)
                     CGImageRetain(made);
                     AWAY({ given(window, key, made); CGImageRelease(made); });
                 });
+                card_level();
                 CGImageRelease(i);
             });
         }];

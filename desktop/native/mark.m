@@ -46,7 +46,9 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
 @property NSPoint from;
 @property NSRect was;
 @property int pulls;                                    // (which edges a drag has hold of: 1 left, 2 right, 4 top, 8 bottom; 16 all of it; 0 a new one)
+@property bool dragged;
 @property(strong) NSArray<NSButton *> *tools;
+@property(strong) NSButton *whole;
 @property(strong) NSView *bar;
 @property(copy) void (^done)(bool give);
 @end
@@ -86,6 +88,7 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
     return NSMakePoint(MAX(0, MIN(p.x, NSWidth(self.bounds))), MAX(0, MIN(p.y, NSHeight(self.bounds))));
 }
 - (void)mouseDown:(NSEvent *)e {
+    self.dragged = false;
     NSPoint p = self.from = [self inside:e];
     if (self.tool != CROP) {
         self.now = [Stroke new];
@@ -97,6 +100,7 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
     self.pulls = [self holds:p];
 }
 - (void)mouseDragged:(NSEvent *)e {
+    self.dragged = true;
     NSPoint p = [self inside:e];
     if (self.now) {
         if (self.now.tool != PEN && self.now.at.count > 1) [self.now.at removeLastObject];
@@ -116,12 +120,15 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
 - (void)mouseUp:(NSEvent *)e {
     (void)e;
     if (self.now) { if (self.now.at.count > 1) [self.strokes addObject:self.now]; self.now = nil; }
-    // (a click, not a choice: all of it again)
-    else if (NSWidth(self.part) < LEAST || NSHeight(self.part) < LEAST) self.part = NSZeroRect;
-    self.needsDisplay = YES;
+    // (a click beside it, not a choice: all of it again)
+    else if ((!self.pulls && !self.dragged) || NSWidth(self.part) < LEAST || NSHeight(self.part) < LEAST) self.part = NSZeroRect;
+    [self chosen];
 }
 
-- (void)undo { if (self.strokes.count) [self.strokes removeLastObject]; else self.part = NSZeroRect; self.needsDisplay = YES; }
+// All of the screen is a press away once a part is chosen.
+- (void)chosen { self.whole.enabled = !NSIsEmptyRect(self.part); self.needsDisplay = YES; }
+- (void)all { self.part = NSZeroRect; [self chosen]; }
+- (void)undo { if (self.strokes.count) [self.strokes removeLastObject]; else self.part = NSZeroRect; [self chosen]; }
 - (void)takes:(Tool)t {
     self.tool = t;
     for (NSButton *b in self.tools) { b.layer.backgroundColor = b.tag == (int)t ? [NSColor colorWithWhite:1 alpha:0.22].CGColor : nil; b.accessibilityValue = @(b.tag == (int)t); }
@@ -130,6 +137,7 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
 - (void)pressed:(NSButton *)b {
     if (b.tag <= BOX) [self takes:(Tool)b.tag];
     else if (b.tag == 10) [self undo];
+    else if (b.tag == 13) [self all];
     else self.done(b.tag == 12);
     [self.window makeFirstResponder:self];
 }
@@ -138,6 +146,7 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
     if (e.keyCode == 53) return self.done(false);
     if (e.keyCode == 36 || e.keyCode == 76) return self.done(true);
     if (e.modifierFlags & NSEventModifierFlagCommand) return;
+    if ([k isEqual:@"f"]) return [self all];
     NSUInteger n = [@"cpab" rangeOfString:k].location;
     if (k.length == 1 && n != NSNotFound) [self takes:(Tool)n];
 }
@@ -161,10 +170,11 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
 // The tools, over the foot of the screen.
 - (void)tooled {
     NSArray *all = @[
-        [self button:@"crop" tip:@"Select an area (C)" tag:CROP], [self button:@"pencil" tip:@"Draw (P)" tag:PEN], [self button:@"arrow.up.right" tip:@"Arrow (A)" tag:ARROW], [self button:@"rectangle" tip:@"Box (B)" tag:BOX],
+        [self button:@"crop" tip:@"Select an area (C)" tag:CROP], [self button:@"arrow.up.left.and.arrow.down.right" tip:@"Full Screen (F)" tag:13], [self button:@"pencil" tip:@"Draw (P)" tag:PEN], [self button:@"arrow.up.right" tip:@"Arrow (A)" tag:ARROW], [self button:@"rectangle" tip:@"Box (B)" tag:BOX],
         [self button:@"arrow.uturn.backward" tip:@"Undo (⌘Z)" tag:10], [self button:@"xmark" tip:@"Cancel (Esc)" tag:11], [self button:@"checkmark" tip:@"Add (Enter)" tag:12]
     ];
-    self.tools = [all subarrayWithRange:NSMakeRange(0, 4)];
+    self.tools = [all subarrayWithRange:NSMakeRange(0, 5)];
+    self.whole = all[1];
     double x = 8;
     NSView *bar = [NSView new];
     for (NSButton *b in all) {
@@ -183,6 +193,7 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
     bar.frame = NSMakeRect(round((NSWidth(self.bounds) - x) / 2), NSHeight(self.bounds) - 48 - 100, x, 48);
     [self addSubview:self.bar = bar];
     [self takes:CROP];
+    [self chosen];
 }
 
 // What's chosen of `i`, with what's drawn on it, at the picture's own size.
@@ -214,6 +225,8 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX };
 static MarkPanel *g_marks;
 
 bool marking(void) { return g_marks != nil; }
+// Ended from the voice card: given as it is, or left.
+void mark_end(bool give) { if (g_marks) ((Marking *)g_marks.contentView.subviews.lastObject).done(give); }
 
 // `given` has what's chosen, or NULL when it's left.
 void mark_up(CGImageRef picture, NSScreen *on, void (^given)(CGImageRef)) {

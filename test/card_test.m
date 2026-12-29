@@ -11,6 +11,9 @@ NSData *picture_round(NSData *any) { return any; }
 NSWindow *window_of(uint32_t n) { (void)n; return nil; }
 NSString *came_with(NSString *name) { return name; }
 uint32_t app_front(void) { return 0; }
+static bool g_marking, g_given, g_left;
+bool marking(void) { return g_marking; }
+void mark_end(bool give) { g_marking = false; if (give) g_given = true; else g_left = true; }
 
 static int bad;
 static void is(bool ok, NSString *what) { printf("%s %s\n", ok ? "ok  " : "FAIL", what.UTF8String); bad += !ok; }
@@ -55,6 +58,20 @@ int main(void) { @autoreleasepool {
     at(NSEventTypeLeftMouseDown, 189, h - 45);
     at(NSEventTypeLeftMouseUp, 189, h - 45);
     is([g_told isEqual:@"shot"], @"the screenshot's button, just before the one that sends");
+    is(g_card.level == NSFloatingWindowLevel, @"over the apps");
+    g_marking = true; card_level();
+    is(g_card.level > NSPopUpMenuWindowLevel, @"over a screenshot that's being marked too");
+    g_told = @"";
+    at(NSEventTypeLeftMouseDown, 120, h - 18); at(NSEventTypeLeftMouseUp, 120, h - 18);
+    is(g_marking && !g_told.length, @"pressed anywhere but on a button then, Baude stays where it is");
+    at(NSEventTypeLeftMouseDown, 75, h - 45); at(NSEventTypeLeftMouseUp, 75, h - 45);
+    is(g_marking && [g_told isEqual:@"pause"], @"paused, it's still being marked");
+    at(NSEventTypeLeftMouseDown, 220, h - 45); at(NSEventTypeLeftMouseUp, 220, h - 45);
+    is(g_given && !g_left && [g_told isEqual:@"send"], @"sent, the screenshot goes as it is");
+    g_marking = true;
+    at(NSEventTypeLeftMouseDown, 110, h - 45); at(NSEventTypeLeftMouseUp, 110, h - 45);
+    is(g_left && [g_told isEqual:@"end"], @"cancelled, it's left");
+    card_level();
     if (getenv("CARD_PICTURE")) {
         NSMutableDictionary *d = [says(@"why is this button [Image 1] not lit") mutableCopy];
         d[@"colours"] = @{ @"ground": @[@54, @54, @58], @"rule": @[@80, @80, @84], @"ink": @[@255, @255, @255], @"accent": @[@120, @174, @237], @"accent_ground": @[@53, @132, @228], @"accent_ink": @[@255, @255, @255], @"red": @[@255, @123, @99], @"top": @[@200, @120, @60], @"bottom": @[@150, @80, @30], @"letters": @[@255, @255, @255] };

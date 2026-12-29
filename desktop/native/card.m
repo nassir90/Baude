@@ -207,6 +207,11 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
     if (!on || ![[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:on]) return;
     // (anywhere but on a button is on whose it is: Baude comes forward there)
     bool button = on.length && ![on isEqual:@"face"];
+    // (over a screenshot that's being marked: sent, it goes as it is; cancelled, it's left; and Baude would come forward under it)
+    if (marking()) {
+        if (!button) return;
+        if ([on isEqual:@"send"] || [on isEqual:@"end"]) mark_end([on isEqual:@"send"]);
+    }
     if (!button) [NSApp activateIgnoringOtherApps:YES];
     tell(0, @"speech", @{ @"what": @"card", @"press": button ? on : @"open" });
 }
@@ -240,6 +245,9 @@ static void fitted(CardPanel *p, NSRect r) {
     [p setFrame:r display:YES];
 }
 
+// (over a screenshot that's being marked too: the words are still coming in)
+void card_level(void) { g_card.level = marking() ? NSPopUpMenuWindowLevel + 1 : NSFloatingWindowLevel; }
+
 static void show(NSDictionary *d) {
     if (![d[@"on"] boolValue]) { [g_card orderOut:nil]; g_card = nil; return; }
     bool made = !g_card;
@@ -250,7 +258,7 @@ static void show(NSDictionary *d) {
         g_card.backgroundColor = NSColor.clearColor;
         g_card.hasShadow = YES;
         // (over every app, on every desktop, and there when Baude's hidden)
-        g_card.level = NSFloatingWindowLevel;
+        card_level();
         g_card.hidesOnDeactivate = NO;
         g_card.canHide = NO;
         g_card.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;

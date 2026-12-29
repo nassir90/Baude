@@ -154,6 +154,8 @@ pub struct Dictation {
     /// When speech was last heard, or words of it came.
     heard: u64 = 0
     released: Option<Tier> = .None
+    /// The space typed as the key went down is out of the box again: back in if nothing comes of the hold.
+    taken: bool = false
     prefix: str = ""
     rendered: str = ""
     closing: Option<(u64, f32)> = .None
@@ -238,7 +240,12 @@ pub fn Dictation.look(mut d: Dictation, current: str, now: u64, mut out: Vec<Ear
     if d.begun { d.edits(current) }
     else {
         // (the space is typed as the key goes down, and only a hold takes it back)
-        if current != d.prefix && current != "${d.prefix} " { return .Some(.Draft("")) }
+        if current != d.prefix && current != "${d.prefix} " {
+            // (typed on with Space still down: it was a space after all, before what's typed)
+            return .Some(.Draft(if d.taken && current.starts_with(d.prefix) { "${d.prefix} ${current[d.prefix.len..]}" } else { "" }))
+        }
+        if d.taken && d.released is .Some(.Tap) { return .Some(.Draft("${d.prefix} ")) }
+        if d.visible(now) && current != d.prefix { d.taken = true }
         d.rendered = if d.visible(now) { d.prefix.clone() } else { current.clone() }
     }
     if d.closing is .Some((at, from)) {
@@ -411,11 +418,12 @@ pub fn Ears.press(mut e: Ears, text: str, now: u64, hands_free: bool = false, in
     e.on = [Dictation { to: e.last, input_only, hands_free, muted, started: now, prefix: text.clone(), rendered: text.clone(), released: if clicked { .Some(.Dictate) } else { .None } }]
 }
 
-/// Space went down anew with the last one never heard to come up: that's dropped, and does nothing.
-pub fn Ears.drop_stale(mut e: Ears) -> bool {
-    let stale = e.on.len() > 0 && e.on[0].pending()
-    if stale { e.on.clear() }
-    stale
+/// Space went down anew, or the keys went elsewhere, with the last one never heard to come up: that's dropped, and does nothing. What its box,
+/// holding `current`, is to hold: the space it took is back. .None: there was none.
+pub fn Ears.drop_stale(mut e: Ears, current: str) -> Option<str> {
+    if e.on.len() == 0 || !e.on[0].pending() { return .None }
+    let .Some(d) = e.on.try_pop() else { return .None }
+    .Some(if d.taken && current == d.prefix { "${d.prefix} " } else { current.clone() })
 }
 
 /// Space came up. True: it was the hold's, so it's nobody else's.
@@ -429,7 +437,8 @@ pub fn Ears.key_up(mut e: Ears, now: u64) -> bool {
         if since(now, at) >= HOLD_SEND { if at_once { d.now = !d.input_only }; d.send(now, mut e.out) }
     } else if !d.begun {
         d.release(now, mut e.out)
-        if !d.visible(now) { return false }
+        // (looked at late, a short press may have had its space taken: it's put back at the next look)
+        if !d.visible(now) && !d.taken { return false }
     }
     e.on.push(move d)
     true

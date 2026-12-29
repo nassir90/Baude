@@ -71,13 +71,32 @@ test "a key that never came up does nothing, by time or by the next press" {
     assert ear_look(mut e, "", 4000) == .Some(.Draft(""))
     let f = client.Ears {}
     f.press("", 0)
-    assert f.drop_stale() && f.on.len() == 0 && !f.drop_stale()
+    assert f.drop_stale(" ") == .Some(" ") && f.on.len() == 0 && f.drop_stale(" ") is .None
+    // (its space taken for the chip: it's back)
+    f.press("one", 0)
+    assert ear_look(mut f, "one ", 300) == .None && shows(f) == "one"
+    assert f.drop_stale("one") == .Some("one ")
 }
 
 test "typing on while Space is down is typing" {
     let e = client.Ears {}
     e.press("one", 0)
     assert ear_look(mut e, "one t", 100) == .Some(.Draft(""))
+    // (down a little long, the next letter already there: the space it took is put back before it)
+    let f = client.Ears {}
+    f.press("one", 0)
+    assert ear_look(mut f, "one ", 200) == .None && shows(f) == "one"
+    assert ear_look(mut f, "onet", 220) == .Some(.Draft("one t"))
+    assert f.out.len() == 0
+}
+
+test "a short press heard of late is still a space" {
+    let e = client.Ears {}
+    e.press("one", 0)
+    assert ear_look(mut e, "one ", 400) == .None && shows(e) == "one"
+    assert e.key_up(90)
+    assert ear_look(mut e, "one", 410) == .Some(.Draft("one "))
+    assert e.out.len() == 0
 }
 
 test "pauses only put words in the box; a send takes them and it goes on" {

@@ -75,6 +75,26 @@ def space_is_a_space(p):
     box_has(p, text)
 
 
+@check("10-21")
+def a_slow_space_is_kept(p):
+    "Space let go of only after the next letter is typed is a space, however long it was down"
+    p.mine()
+    p.press(p.box)
+    said, n = "slow", len(p.spoken())
+    p.type(said)
+    for s, letter in ((0.12, "a"), (0.21, "b"), (0.25, "c"), (0.35, "d"), (0.6, "e")):
+        p._key("space", 0, True)
+        time.sleep(s)
+        p.type(letter)
+        time.sleep(0.05)
+        p._key("space", 0, False)
+        said += " " + letter
+        box_has(p, said)
+    p.rest(0.5)
+    box_has(p, said)
+    expect(len(p.spoken()) == n, "it began to listen")
+
+
 @check("6-312", "6-313", "5-51", "5-2", "5-1", s=60)
 def says_and_sends(p):
     "What's said goes in the box as it's heard; Enter sends it once, its last words with it, and what's said next is another's"

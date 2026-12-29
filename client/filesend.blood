@@ -148,6 +148,36 @@ fn with_file(was: str, line: str) -> str {
     if was.trim() == "" { line.clone() } else { "${was}${if was.contains("\nAttached file: [") || was.starts_with("Attached file: [") { "\n" } else { "\n\n" }}$line" }
 }
 
+/// A file that went with a message, by what `with_file` wrote of it.
+pub struct SentFile { pub name: str, pub path: str }
+
+/// A message's own words, and the files said after them to have gone with it.
+pub fn without_files(text: str) -> (str, Vec<SentFile>) {
+    let files: Vec<SentFile> = []
+    let end = text.trim_end().len
+    while end > 0 {
+        let from = end
+        while from > 0 && text.byte(from - 1) != 10 { from -= 1 }
+        let .Some(f) = sent_file(text[from..end]) else { break }
+        files.push(move f)
+        end = from
+        while end > 0 && std.text.is_ascii_space(text.byte(end - 1)) { end -= 1 }
+    }
+    if files.is_empty() { return (text.clone(), files) }
+    files.reverse()
+    (text[0..end].clone(), files)
+}
+
+/// `Attached file: [name](<path>) (…)`, the whole line.
+fn sent_file(line: str) -> Option<SentFile> {
+    let head = "Attached file: ["
+    if !line.starts_with(head) { return .None }
+    let .Some(mid) = std.text.find_sub_in(line, head.len, line.len, "](</") else { return .None }
+    let .Some(end) = std.text.find_sub_in(line, mid + 3, line.len, ">)") else { return .None }
+    if end + 2 < line.len && !line.ends_with(")") { return .None }
+    .Some(SentFile { name: line[head.len..mid].clone(), path: line[mid + 3..end].clone() })
+}
+
 /// One's begun, or gone on with: how much of it is there is asked first.
 fn App.file_from(mut a: App, k: u64) {
     a.outbox.goes += 1

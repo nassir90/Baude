@@ -920,6 +920,39 @@ def pages_and_films_in_a_reply(p):
     p.until(lambda f: any(u.endswith("/poster.pdf") for u in p.opened()), "it open in its own app", 4)
 
 
+@check("6-74", ways=(DARK, LIGHT), own=True, s=90)
+def media_it_read(p):
+    "A sound an agent read plays on its Read's card and a film has its tile there, with no Output that says they're binary; the path on a card's line can be selected"
+    if sys.platform != "darwin":
+        return
+    import side as sides
+    from .files import folder
+    at = folder(p, "press-heard")
+    subprocess.run([sides.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=6", str(at / "bell.wav")], check=True)
+    green_then_red(at / "reel.mp4")
+    for name in ("bell.wav", "reel.mp4"):
+        p.mine()
+        p.press(p.box)
+        p.type(f"READFILE {at}/{name}")
+        p.key("cmd+enter")
+        p.done(15)
+        path = p.until(lambda f: next((l.rect for l in f.lines if l.text.strip().endswith(f"/{name}") and "READFILE" not in l.text and l.rect.meets(p.pane)), None), "its card", 6)
+        expect(not p.now.find("=Output", inside=p.pane), "it has an Output that says nothing")
+        if name == "bell.wav":
+            p.press(p.need("Play bell.wav"))
+            p.until(lambda f: any("0:01 / 0:06" in l.text for l in f.lines), "a second of it", 6)
+            p.shot(f"read-sound-{p.name}.png")
+            p.press(p.need("=Pause"))
+        else:
+            p.rest(1.5)
+            p.shot(f"read-film-{p.name}.png")
+        p.drag((path.x + 1, path.cy), (path.right + 4, path.cy))
+        p.key("cmd+c")
+        p.until(lambda f: p.copied().strip() == f"{at}/{name}", f"its path copied, not {p.copied()!r}", 3)
+    p.press((path.x + 60, path.bottom + 70))
+    film_goes(p, "reel.mp4")
+
+
 def green_then_red(at):
     """A film of six seconds, heard too: green for three of them, then red for three, so where it is can be seen."""
     import side as sides

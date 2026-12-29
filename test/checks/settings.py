@@ -1231,6 +1231,31 @@ def crash_told(p):
     h.close()
 
 
+@check("AM", own=True, ways=(DARK,), s=80)
+def opens_after_two_falls(p):
+    "What was open is there after one run that fell, and left closed after two in a row, so a chat that ends the app can't keep it from opening"
+    p.more["BAUDE_KEEP_SAID"] = "1"
+    p.again()
+    p.mine()
+    words = p.fresh("a chat that falls")
+    p.say(words)
+    p.show(words, 8, inside=p.pane)
+    p.done()
+    p.rest(2)
+    said = p.rig.root / "apps" / p.name / "app/said.txt"
+    def fall():
+        p.quit()
+        with open(said, "a") as f: f.write("blood trap: utf8_boundary in client:client.signal.literal at client/signal/finder.blood:15\n")
+        p.start()
+    fall()
+    p.show(words, 15, inside=p.pane)
+    p.rest(2)
+    fall()
+    p.see("New session", 12)
+    p.rest(3)
+    expect(words not in p.now.words(p.pane), "the chat is open again after two falls")
+
+
 @check("P556-1", own=True, ways=(DARK,), s=80)
 def trap_told(p):
     "A run that a trap of Blood's ended is told of by the next one, with where it was and what was on screen; one that was only quit isn't"

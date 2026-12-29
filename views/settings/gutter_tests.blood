@@ -16,7 +16,7 @@ test "phone gutters in settings" {
     for part in "pages/strip/one general/body general/page/meta/card".split("/") { id = id.child(part) }
     let .Some(card) = w.rect_of(id) else { assert false; return }
     assert card.x == look.GAP_INSIDE && card.x + card.w == 360.0 - look.GAP_INSIDE
-    for part in "model/said".split("/") { id = id.child(part) }
+    for part in "line/meta-model".split("/") { id = id.child(part) }
     let .Some(content) = w.rect_of(id) else { assert false; return }
     assert content.x >= card.x && content.x + content.w <= card.x + card.w
 }

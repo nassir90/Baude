@@ -36,6 +36,7 @@ it's sent. Words in capitals are what it does, in order, each with its numbers; 
   APP show_groups {"groups": []}    calls a tool of the app's that started it (Meta's), a line each, by its MCP server
   TOOL mesh hosts {}                a tool of any MCP server it was started with, a line each
   please ask, please limit, please work 20    ASK, LIMIT, WORK 20 as another chat may say them (what it says in capitals isn't minded)
+  READFILE /x/bell.wav          reads a file no model is shown, a line each
   SHELL mcp__mesh__hosts '{}'       a command run in its shell, a line each
   BROWSE 3       its browser's tools: opens a page, then presses and scrolls in it 3 times
   SAY words      answers with the rest of the message, as it is
@@ -728,6 +729,11 @@ class Fake:
         self.shell("make watch", "Watch the build", "completed", n)
         self.say("Watching the build in the background.")
 
+    def do_readfile(self):
+        """The message's next READFILE line's file, none a model is shown: its Read says what it is."""
+        path = self.files.pop(0)
+        self.back(self.call("Read", {"file_path": path}), "Showing binary file of type " + ("audio/wav" if path.endswith(".wav") else "video/mp4"))
+
     def do_shells(self):
         self.shell("cargo test --workspace", "Run the tests", "completed", 3)
         self.shell("npm run build", "Build the site", "failed", 6)
@@ -846,6 +852,7 @@ class Fake:
         self.apps = re.findall(r"^APP (\w+) (\{.*\})$", text, re.M)
         self.tools = re.findall(r"^TOOL (\w+) (\w+) (\{.*\})$", text, re.M)
         self.commands = re.findall(r"^SHELL (.+)$", text, re.M)
+        self.files = re.findall(r"^READFILE (.+)$", text, re.M)
         if "TARDY" in text: time.sleep(1.5)
         # (a prompt somebody else's program started it with says so in the transcript)
         self.keep("user", m["message"], uuid=m.get("uuid"), **({"turnOrigin": "peer"} if text.startswith("FROM OUTSIDE") else {}))

@@ -9,7 +9,7 @@ const UNDER: f32 = 10.0
 /// How it stands: a task that went with its agent isn't left running.
 fn state_of(t: client.Call, x: Around) -> client.CallState { let s = t.state; if x.cut.contains(t.id.clone()) { s.cut = true }; s }
 
-fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
+fn card(host: str, mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
     let s = state_of(t, x)
     let asked: client.WaitsFor = if c.ask == 0 { .None } else if t.name == "AskUserQuestion" { .Question(c.ask - 1) } else { .Permission(c.ask - 1) }
     let red = l.c.error_color
@@ -48,9 +48,13 @@ fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Loo
         diff(mut c, mut r, client.Hunk.of(x.notes[k].old, client.text_at(std.json.Cursor.new(t.input), "new_text")), "", l, x, UNDER)
         return
     }
+    // A film or a sound it read plays there; what it was told of that is no use to anybody.
+    let film = if t.pictures.len() == 0 && !s.failed && !s.running() && !s.interrupted() { media_of(t.file_read()) } else { Option.None<Media> }
+    let plays = film is .Some(m) && m is .Video | .Sound && t.name == "Read"
+    if !c.two && c.about != "" && !(t.name == "Read" && t.pictures.len() > 0) { r.parts.push(kit.page.Part { prose: words_of(c.about, l, c.color), paper: x.paper() }); c.line = r.parts.len() }
     let has_input = !client.input_redundant(t.name, t.input)
     let gives = client.card_buttons(t.name, t.output, s, x.agents.contains(t.id.clone()))
-    if t.name == "Read" && t.pictures.len() > 0 && !s.failed { gives.output = false }
+    if t.name == "Read" && (t.pictures.len() > 0 && !s.failed || plays) { gives.output = false }
     if has_input { c.buttons.push(pill(l, client.input_word(t.name), .Input, c.open && !c.shuts, c.color)) }
     if x.claude && asked is .None && client.movable(t.name, s) {
         let b = pill(l, words.tool_calls.to_background(), .Background, false, c.color)
@@ -70,6 +74,7 @@ fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Loo
         for p in t.pictures { shot(mut c, p); let n = c.shows.len(); c.shows[n - 1].name = file.clone() }
         c.items.push(Item { put: .Pictures, gap: UNDER, count: c.shows.len() })
     }
+    if plays { if film is .Some(m) { c.shows.push(file_shot(host, t.file_read(), m)); c.items.push(Item { put: .Files, gap: UNDER }) } }
 }
 
 /// What Meta's call changed: Keep till it's kept, and Undo, or Redo once undone.

@@ -141,6 +141,8 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
     c.inputs = Span {}
     c.outputs = Span {}
     c.shows.clear()
+    c.files = 0
+    c.line = 0
     c.buttons.clear()
     c.cut = false
     c.face = ""
@@ -149,7 +151,7 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
     // A message that only grew keeps what's laid of it.
     if !(c.kind is .Reply | .Thinking) { r.parts.clear() }
     match c.kind {
-        .Sending | .Queued | .Held => { waiting(mut c, mut r, x, l); return }
+        .Sending | .Queued | .Held => { waiting(host, mut c, mut r, x, l); return }
         .Ask => { lone_ask(mut c, mut r, x, l); return }
         .Post => return
         .Login => { if x.login is .Some(k) { signs_in(mut c, mut r, k, x, l) }; return }
@@ -172,7 +174,7 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
             c.about = ""
             if c.who != "" { from(mut c, x.other(c.who, p.title)) }
             let ground = behind(l, if c.who != "" { theirs(c.color) } else { l.c.accent_bg_color.with_alpha(0.15) })
-            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { p.text.clone() }, false, kit.text.Paper { over: .Some(ground), ..paper })
+            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { brought(mut c, host, p.text) }, false, kit.text.Paper { over: .Some(ground), ..paper })
             if x.reverts && p.uuid != "" && c.who == "" { c.buttons.push(round_button(l, .ViewRefresh, words.chat_turns.revert(), .Revert)) }
         }
         .From => {
@@ -187,7 +189,7 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
         }
         .Start => {
             if i > 0 && t.piece(i - 1).sort is .Pictures { let q = t.piece(i - 1); for k in q.n..q.n + q.count { shot(mut c, t.pictures[k]) } }
-            say(mut r, 0, p.text, false, paper)
+            say(mut r, 0, if x.prose { p.text.clone() } else { brought(mut c, host, p.text) }, false, paper)
         }
         .Reply => say(mut r, 0, client.titled_links(p.text, t.artifacts), i >= t.pieces.len(), paper)
         .Thinking => say(mut r, 0, p.text, i >= t.pieces.len(), kit.text.Paper { fade: 0.62, ..paper })
@@ -204,11 +206,11 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
                 // (each file once, however often it was read)
                 if path != "" { if seen.contains(path) { continue }; seen.push(path.clone()) }
                 if t.calls[m].pictures.len() > 0 { for n in 0..(if path == "" { t.calls[m].pictures.len() } else { 1 }) { shot(mut c, t.calls[m].pictures[n]) } }
-                else if media_of(path) is .Some(sort) && sort is .Video | .Sound && !s.failed && !s.running() && !s.interrupted() { c.shows.push(Shot { key: file_key(host, path), name: views.files.name_of(path), path: move path, sort }) }
+                else if media_of(path) is .Some(sort) && sort is .Video | .Sound && !s.failed && !s.running() && !s.interrupted() { c.shows.push(file_shot(host, path, sort)) }
             }
             c.title = client.run_line(c.many, failed, stopped)
         }
-        .Card => card(mut c, mut r, t.calls[p.n], x, l)
+        .Card => card(host, mut c, mut r, t.calls[p.n], x, l)
         .Session | .Told => meshed(s, host, chat, mut c, mut r, t.calls[p.n], x, l)
         .Compaction => {
             let m = t.marks[p.n]
@@ -257,6 +259,14 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
         .Pictures => { for k in p.n..p.n + p.count { shot(mut c, t.pictures[k]) } }
         _ => {}
     }
+}
+
+/// A message's own words: the files said after them are shown, not read.
+fn brought(mut c: Cell, host: str, text: str) -> str {
+    let (words, files) = client.without_files(text)
+    for f in files { c.shows.push(file_shot(host, f.path, media_of(f.path) ?? .File)) }
+    c.files = files.len()
+    words
 }
 
 /// How much of their colour another operator's bubble has.
@@ -350,7 +360,7 @@ fn answered(mut c: Cell, mut r: kit.page.Row, a: client.Answer, x: Around, l: lo
 }
 
 /// A message on its way, waiting for its turn, or held by its host.
-fn waiting(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
+fn waiting(host: str, mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
     let k = c.piece
     let grey = behind(l, tint(l, 0.07))
     let paper = kit.text.Paper { over: .Some(grey), fade: 0.55, ..x.paper() }
@@ -361,15 +371,15 @@ fn waiting(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
         .Sending => {
             if k >= x.sends.len() { return }
             let s = x.sends[k]
-            say(mut r, 0, s.text, false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
             for p in s.pictures { shot(mut c, p) }
+            say(mut r, 0, brought(mut c, host, s.text), false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
             c.tail = s.unsure.clone()
             if c.tail != "" { c.buttons.push(cancel_button(l)) }
         }
         .Queued => {
             if k >= x.queued.len() { return }
-            say(mut r, 0, x.queued[k].text, false, paper)
             if k < x.shots.len() { for p in x.shots[k] { shot(mut c, p) } }
+            say(mut r, 0, brought(mut c, host, x.queued[k].text), false, paper)
             c.many = bit(x.asleep)
             let q = x.queued[k]
             let said = if q.sender is .Some(w) { if w.kind is .Operator { w.operator.clone() ?? "" } else { "-" } } else if x.sent.contains(q.id) { x.you.clone() } else { "" }

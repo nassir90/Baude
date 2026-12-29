@@ -92,6 +92,8 @@ pub enum Put {
     Code
     /// Pictures: one large, or a grid of small ones.
     Pictures
+    /// Files, each as a reply's are shown: a film's tile, a sound's player.
+    Files
 }
 
 pub struct Item {
@@ -110,7 +112,7 @@ pub struct Item {
 }
 
 /// A picture a row shows.
-/// `path`: the file it is on the chat's host, where a reply names it.
+/// `path`: the file it is on the chat's host, where a reply names it, a call read it or a message brought it; its `w` over its `h` is its shape then.
 pub struct Shot { pub key: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub name: str = "", pub path: str = "", pub sort: Media = .Picture }
 
 pub struct Cell {
@@ -142,6 +144,10 @@ pub struct Cell {
     pub made: u64 = 0
     pub items: Vec<Item> = []
     pub shows: Vec<Shot> = []
+    /// How many of those, the last, are files that went with a message.
+    files: u64 = 0
+    /// The part that's what its line is about, one more than it: words that can be selected. 0 where it's drawn, or a link.
+    line: u64 = 0
     pub bits: Vec<Bit> = []
     /// What its line says, for those that have one.
     pub title: str = ""

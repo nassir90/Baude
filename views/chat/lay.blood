@@ -135,6 +135,7 @@ priv fn laid(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mu
     if c.made != made { make(s, host, chat, mut c, mut r, t, x, l); c.made = made }
     c.bits.clear()
     c.sects.clear()
+    shaped(s, mut c)
     let (left, wide) = column(w, x)
     let line = line_of(l)
     let small = line_of(l, NOTE)
@@ -152,9 +153,10 @@ priv fn laid(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mu
             let y = PY
             let _ = put(mut c, l, words.chat_turns.started_with_prompt(), left, y, small, NOTE, ink(l, 0.6), look.SANS_BOLD)
             y += small
-            let many = c.shows.len()
+            let many = c.shows.len() - c.files
             if many > 0 { y += 6.0 + thumbs(mut c, l, left, y + 6.0, wide, many) + 6.0 }
             if r.parts.len() > 0 { r.parts[0].most = STARTED; r.parts[0].rolls = true; y += fit(mut r, 0, left, y, wide, l, names) }
+            if c.files > 0 { y += BETWEEN; let from = c.bits.len(); let h = set_out(mut c, many, left, wide, l); moved(mut c, from, 0.0, y); y += h }
             y += 6.0
             fill(mut c, ui.Rect.new(left, y, wide, 1.0), l.c.borders, 0.0)
             r.h = y + 1.0 + 6.0 + PY
@@ -276,6 +278,9 @@ fn head(mut c: Cell, l: look.Look, left: f32, y: f32, wide: f32) -> f32 {
     h
 }
 
+/// What's laid from the `from`th bit on, somewhere else.
+fn moved(mut c: Cell, from: u64, x: f32, y: f32) { for k in from..c.bits.len() { c.bits[k].at.x += x; c.bits[k].at.y += y } }
+
 /// From one of a message's round buttons to the next.
 fn round_step(l: look.Look) -> f32 { if l.touch { 36.0 } else { 26.0 } }
 
@@ -292,8 +297,17 @@ fn bubble(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look, 
     let small = line_of(l, NOTE)
     let pad: f32 = 8.0
     // (its pictures over its words, as they are once it's said: nothing moves then)
-    let shown = if c.kind is .Sending | .Queued { c.shows.len() } else { 0 }
+    let shown = if c.kind is .Sending | .Queued { c.shows.len() - c.files } else { 0 }
     let above = if shown > 0 { grid(mut c, l, left, PY, wide, 0, shown) + PY * 2.0 } else { 0.0 }
+    // (and the files that came with it, at the same side)
+    if c.files > 0 {
+        let first = c.bits.len()
+        let h = set_out(mut c, c.shows.len() - c.files, left, wide, l)
+        let right: f32 = 0.0
+        for k in first..c.bits.len() { right = std.num.max<f32>(right, c.bits[k].at.x + c.bits[k].at.w) }
+        moved(mut c, first, left + wide - right, PY + above)
+        above += h + PY * 2.0
+    }
     let y = PY + above + pad
     let mine = c.kind is .Said | .Sending | .Answer
     let grey = c.kind is .Queued | .Held
@@ -310,7 +324,7 @@ fn bubble(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look, 
         inner = r.parts[0].prose.hugged()
     }
     if from { inner = std.num.max<f32>(inner, l.wide(c.about, NOTE) + face + 1.0) }
-    let bare = shown > 0 && inner <= 0.0
+    let bare = above > 0.0 && inner <= 0.0
     inner = std.num.clamp<f32>(std.f32.ceil(inner) + 0.5, 20.0, most)
     let bx = if told { left } else { left + wide - inner - BUBBLE * 2.0 }
     let at = bx + BUBBLE
@@ -506,6 +520,7 @@ fn stack(mut c: Cell, mut r: kit.page.Row, x: f32, y0: f32, wide: f32, l: look.L
                 y += h
             }
             .Pictures => y += grid(mut c, l, at, y, room, i.from, i.count)
+            .Files => { let from = c.bits.len(); let h = set_out(mut c, i.from, at, room, l); moved(mut c, from, 0.0, y); y += h }
             .Code => {
                 let h = std.f32.ceil(line + 10.0)
                 let go = i.buttons[0].clone()
@@ -628,10 +643,19 @@ fn lay_card(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: l
     if c.about != "" {
         let about = c.about.clone()
         let room = end - px - (if tw > 0.0 { tw + 8.0 } else { 0.0 })
-        if room > 24.0 && c.kind is .Card && c.shows.len() > 0 && c.title == "Read" {
+        if room > 24.0 && c.kind is .Card && c.shows.len() > 0 && c.title == "Read" && c.line == 0 {
             // (a picture's file: a link that opens it)
             let link = Bit { what: .Button, at: ui.Rect.zero(), text: about, color: l.c.accent_color, act: .OpenFile, tells: .Lined, tip: words.images.open_with_default_app() }
             px += place_button(mut c, l, link, px, top, line, 0.0, line, room) + 8.0
+        } else if c.line > 0 {
+            // (words to select, on one line)
+            let pattern = c.title == "Grep" || c.title == "Glob"
+            let (size, face) = if pattern { (BODY * 0.92, look.MONO) } else { (BODY, look.SANS) }
+            let said = if room > 24.0 { cut(l, about, size, face, room) } else { "" }
+            let k = c.line - 1
+            if r.parts[k].prose.src != said || pattern { r.parts[k].prose = kit.text.Prose.made(plain(said, size, color, face), body_line()) }
+            let _ = fit(mut r, k, px, top, std.num.max<f32>(room, 0.0) + 1.0, l, names)
+            if said != "" { px += l.wide(said, size, face) + 8.0 }
         } else if room > 24.0 { let pattern = c.title == "Grep" || c.title == "Glob"; px += put(mut c, l, about, px, top, line, if pattern { BODY * 0.92 } else { BODY }, color, if pattern { look.MONO } else { look.SANS }, room) + 8.0 }
     }
     // (what it's about has all the room there is, so how it ended stands at the line's end)

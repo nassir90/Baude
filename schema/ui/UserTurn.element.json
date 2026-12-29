@@ -24,7 +24,7 @@
       "parts": [
         {
           "name": "attachments",
-          "shows": "One right-aligned row, 6px gaps, in the order attached. An image: a 96×96 thumbnail with 6px rounded corners. Anything else (a PDF, a file): its file-type icon and its name (middle-ellipsized past 22 characters); a PDF or video shows the system thumbnail of it in place of the icon (two thirds of 96px) when one exists. Hover tooltip: the file's path, else its name.",
+          "shows": "One right-aligned row, 6px gaps, in the order attached. An image: a 96×96 thumbnail with 6px rounded corners. Anything else (a PDF, a file): its file-type icon and its name (middle-ellipsized past 22 characters); a PDF or video shows the system thumbnail of it in place of the icon (two thirds of 96px) when one exists. Hover tooltip: the file's path, else its name. The lines that tell the agent where a file is (\"Attached file: …\") are never among the message's words; a sound has its player, a film and a PDF their tile (LinkedMedia).",
           "actions": [
             {
               "by": "click an image thumbnail",
@@ -33,6 +33,18 @@
             {
               "by": "right-click an image thumbnail",
               "does": "The image menu: View, Copy image, Open with default app, Open in folder (see ImageViewer)."
+            }
+          ],
+          "decisions": [
+            {
+              "said": "attached file lines should not leak into the message body",
+              "rule": "Every app shows the files that went with a message as files, and never the line its agent is told of them",
+              "decided": "2026-12-29",
+              "source": [
+                {
+                  "session": "af54d6b4-ac8d-4765-a02d-1bd73780b250"
+                }
+              ]
             }
           ]
         },

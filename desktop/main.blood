@@ -142,6 +142,8 @@ struct State {
 
 const BROUGHT: u32 = 0xffffffff
 const WINDOWS: str = "windows.json"
+/// There while the last run was ended by a trap or a fault.
+const FELL: str = "fell.txt"
 /// What windows are opened with again is written down this long after they changed.
 const KEEP_MS: u64 = 1500
 const WIDE: f32 = 1100.0
@@ -446,16 +448,19 @@ priv fn is_browser(s: State, n: u32) -> bool {
 
 priv fn place_said(r: Room) -> str { "\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h},\"full\":${r.full},\"zoomed\":${r.zoomed}" }
 
-/// The windows there were, or one.
-priv fn restore(mut s: State) needs { Native } {
+/// The windows there were, or one. `bare` after two runs in a row that fell: what they had open may be what ends it, so it's left closed
+/// (and kept in windows-before.json).
+priv fn restore(mut s: State, bare: bool) needs { Native } {
     let raw = file(WINDOWS)
+    if bare { Native.keep(bytes("windows-before.json").view_of(), raw.view_of()) }
     let c = std.json.Cursor.new(raw.view_of())
     if raw.len() > 0 && client.node_at(c, "browser") is .Some(b) { s.browser = .Some(room_kept(b, 0)) }
     if raw.len() > 0 && client.node_at(c, "windows") is .Some(found) {
         let all = found
         while client.next_of(mut all) is .Some(w) {
             let n = client.size_at(w, "n").to_u32()
-            if n == 0 { continue }
+            if n == 0 || bare && n != views.FIRST { continue }
+            if bare { s.rooms.push(room_kept(w, n)); continue }
             s.model.add_window(n)
             if client.node_at(w, "page") is .Some(p) { s.model.kept_window(n, p) }
             s.rooms.push(Room { browser: is_browser(s, n), ..room_kept(w, n) })
@@ -937,12 +942,16 @@ pub fn main() -> u8 {
         // (so this computer's host samples it for Telemetry; the others tell it nothing)
         if !is_emission && !is_multiplex { s.model.app.reports.pid = Native.getpid().to_i64(); s.model.app.reports.record = is_record }
         // (the last run ended by a trap or a fault: this one says so)
-        s.model.app.reports.trapped(std.text.from_utf8_lossy(file("said-before.txt").view_of()))
+        let said = std.text.from_utf8_lossy(file("said-before.txt").view_of())
+        s.model.app.reports.trapped(said)
         let fault = file("fault.txt")
+        let fell = fault.len() > 0 || said.contains("blood trap: ")
+        let twice = fell && file(FELL).len() > 0
+        Native.keep(bytes(FELL).view_of(), bytes(if fell && !twice { "1" } else { "" }).view_of())
         if fault.len() > 0 { s.model.app.reports.fell(std.text.from_utf8_lossy(fault.view_of())); Native.keep(bytes("fault.txt").view_of(), []) }
         Native.menus(std.bytes.of_str(menus(if is_record { "Record" } else if is_multiplex { "Multiplex" } else if is_emission { "Emission" } else { "Baude" })).view_of())
         let _ = hear(mut s, mut buf)
-        restore(mut s)
+        restore(mut s, twice)
         // (started by the menu bar's item on a chat: `--session ID`)
         if std.sys.Env.arg(0) is .Some(a) { if a == "--session" { if std.sys.Env.arg(1) is .Some(id) { s.model.show_picked(id) } } }
         if start.asked { s.model.start_terminal(start.cwd, start.title, start.argv.clone()) } else if start.empty { s.model.no_terminal() }

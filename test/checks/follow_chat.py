@@ -284,7 +284,7 @@ def hundred_megabytes(p):
         p.key("cmd+enter")
         p.until(lambda f: any(f"Sending {name}" in l.text for l in f.lines), "how far it's got", 12)
         p.shot(f"hundred-{name[:-4]}-{p.name}.png")
-        p.until(lambda f: any("Attached file:" in l.text and l.rect.y > p.pane.y for l in f.lines) and not any("Sending " in l.text for l in f.lines), "its message, naming it", 90)
+        p.until(lambda f: any(l.text.strip() == name and l.rect.y > p.pane.y for l in f.lines) and not any("Sending " in l.text for l in f.lines), "its message, naming it", 90)
         p.done(20)
         stem, dot = name.rsplit(".", 1)
         there = [f for f in p.rig.root.rglob(f"{stem}*.{dot}") if "attachments" in str(f) or "-files" in str(f)]

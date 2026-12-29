@@ -362,14 +362,14 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
                 }
                 for x in talk.calls[c].pictures { out.push(views.files.Shown { key: x.key.clone(), name: views.files.name_of(path), path: path.clone(), host: away.clone() }) }
             }
-            .Reply | .User => {
+            .Reply | .User | .Start => {
                 if at is .Some(n) {
                     for c in s.seats[n].chat.cells {
-                        if c.piece != talk.first + i || !(c.kind is .Reply) { continue }
+                        if c.piece != talk.first + i || !(c.kind is .Reply | .Said | .Start) { continue }
                         for x in c.shows { if opens_large(s, host, x.sort) && !out.any(|o| o.key == x.key) { out.push(file_shown(s, host, chat, x.key, x.path, x.sort)) } else if x.sort is .Picture && !out.any(|o| o.key == x.key) { out.push(views.files.Shown { key: x.key.clone(), name: x.name.clone(), path: x.path.clone(), host: away.clone() }) } }
                     }
                 }
-                if !p.text.contains("![") { continue }
+                if p.sort is .Start || !p.text.contains("![") { continue }
                 for x in client.images(p.text) {
                     let path = file_meant(x.name, folder, home)
                     if path == "" { continue }

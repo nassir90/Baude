@@ -13,6 +13,9 @@ const NARROWEST: f32 = 0.5
 const WIDEST: f32 = 2.4
 const SOUND_WIDE: f32 = 320.0
 const SOUND_TALL: f32 = 52.0
+/// Any other file's chip, and where its name starts in it.
+const FILE_TALL: f32 = 36.0
+const FILE_NAME: f32 = 34.0
 /// Another host's file is fetched unasked up to this many bytes.
 const LIGHT: i64 = 8388608
 /// Where a sound's line starts and stops in its card.
@@ -20,7 +23,7 @@ const LINE_LEFT: f32 = 48.0
 const LINE_RIGHT: f32 = 12.0
 
 @derive(Copy, Eq)
-pub enum Media { Picture, Video, Sound, Pdf }
+pub enum Media { Picture, Video, Sound, Pdf, File }
 
 fn media_of(path: str) -> Option<Media> {
     if ends_in(path, [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]) { .Some(.Picture) }
@@ -67,7 +70,8 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
         }
         if c.shows.len() > from {
             bits.push((end, c.bits.len()))
-            let h = set_out(s, mut c, from, r.parts[0].x, wide, l)
+            shaped(s, mut c)
+            let h = set_out(mut c, from, r.parts[0].x, wide, l)
             rooms.push((end, h + BETWEEN))
         }
         i = end + 1
@@ -82,20 +86,28 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
     }
 }
 
+/// A file a call read or a message brought, to be shown.
+fn file_shot(host: str, path: str, sort: Media) -> Shot { Shot { key: file_key(host, path), name: views.files.name_of(path), path: path.clone(), sort } }
+
+/// Each file's shape, as far as it's known yet.
+fn shaped(s: views.Model, mut c: Cell) {
+    for k in 0..c.shows.len() {
+        if c.shows[k].path == "" { continue }
+        c.shows[k].w = s.areas.chat.shapes.get(c.shows[k].key) ?? match c.shows[k].sort { .Video => 16.0 / 9.0, .Pdf => 0.77, _ => 4.0 / 3.0 }
+        c.shows[k].h = 1.0
+    }
+}
+
 /// Those from the `from`th on, from the top of their own room; gives back how tall they are.
-fn set_out(s: views.Model, mut c: Cell, from: u64, left: f32, wide: f32, l: look.Look) -> f32 {
+fn set_out(mut c: Cell, from: u64, left: f32, wide: f32, l: look.Look) -> f32 {
     let many: u64 = 0
-    for k in from..c.shows.len() { if !(c.shows[k].sort is .Sound) { many += 1 } }
+    for k in from..c.shows.len() { if !(c.shows[k].sort is .Sound | .File) { many += 1 } }
     let tall = if many == 1 { ALONE } else { TOGETHER }
     let edge = ink(l, 0.1)
     let (x, y, line): (f32, f32, f32) = (0.0, 0.0, 0.0)
     for k in from..c.shows.len() {
-        let shape: f32 = match c.shows[k].sort {
-            .Sound => { continue }
-            .Video => s.areas.chat.shapes.get(c.shows[k].key) ?? 16.0 / 9.0
-            .Pdf => s.areas.chat.shapes.get(c.shows[k].key) ?? 0.77
-            .Picture => s.areas.chat.shapes.get(c.shows[k].key) ?? 4.0 / 3.0
-        }
+        if c.shows[k].sort is .Sound | .File { continue }
+        let shape = c.shows[k].w
         let (w, h) = (std.f32.round(tall * shape), tall)
         if w > wide { w = wide; h = std.f32.round(wide / shape) }
         if x > 0.0 && x + w > wide { x = 0.0; y += line + BETWEEN; line = 0.0 }
@@ -106,10 +118,12 @@ fn set_out(s: views.Model, mut c: Cell, from: u64, left: f32, wide: f32, l: look
     }
     y += line
     for k in from..c.shows.len() {
-        if !(c.shows[k].sort is .Sound) { continue }
+        if !(c.shows[k].sort is .Sound | .File) { continue }
         if y > 0.0 { y += BETWEEN }
-        c.bits.push(Bit { what: .Picture, at: ui.Rect.new(left, y, std.num.min<f32>(wide, SOUND_WIDE), SOUND_TALL), act: .Picture(k), radius: l.control(), border: edge })
-        y += SOUND_TALL
+        let file = c.shows[k].sort is .File
+        let (w, h) = if file { (std.f32.ceil(l.wide(c.shows[k].name, NOTE)) + FILE_NAME + LINE_RIGHT, FILE_TALL) } else { (SOUND_WIDE, SOUND_TALL) }
+        c.bits.push(Bit { what: .Picture, at: ui.Rect.new(left, y, std.num.min<f32>(wide, std.num.min<f32>(w, SOUND_WIDE)), h), act: .Picture(k), radius: l.control(), border: edge })
+        y += h
     }
     y
 }
@@ -129,6 +143,7 @@ fn tile(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, x
     // (in a run's line there's room for what it is and no more)
     let small = h <= SMALL
     if x.sort is .Sound && !small { sound(s, mut v, l, at, x, w, h, b.radius, key, nth, ground, edge); return }
+    if x.sort is .File { chip(s, mut v, l, at, x, w, h, b.radius, key, nth, ground, edge); return }
     let by = v.scope_id().child("file")
     let bg = look.mix(ground, l.c.view_fg_color, 0.06)
     let box = v.style(ui.Style { bg: .Some(bg), radius: b.radius, clip_children: true, border_w: 1.0, border: .Some(edge), caret_ink: kit.shape(.Pointer) })
@@ -149,6 +164,21 @@ fn tile(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, x
         if !small { named_on(mut v, l, w, h, b.radius, x.name, if s.areas.chat.lengths.get_view(x.key) is .Some(long) { clock_said(long) } else if much > 0 { views.files.bytes_said(much) } else { "" }) }
     }
     pressed_file(s, mut v, at, x.path, by, key, nth, opens_large(s, host, x.sort))
+}
+
+/// Any other file: its name, to press.
+fn chip(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, x: Shot, w: f32, h: f32, radius: f32, key: u64, nth: u64, ground: ui.Color, edge: ui.Color) {
+    let by = v.scope_id().child("chip")
+    let bg = look.mix(ground, l.c.view_fg_color, 0.06)
+    let box = v.style(ui.Style { bg: .Some(bg), radius, border_w: 1.0, border: .Some(edge), caret_ink: kit.shape(.Pointer) })
+    v.stack("chip", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
+        v.describe(0, x.name.clone())
+        let line = l.line(NOTE)
+        let room = std.num.max<f32>(w - FILE_NAME - LINE_RIGHT + 1.0, 10.0)
+        write(mut v, l, Bit { what: .Words, at: ui.Rect.zero(), text: cut(l, x.name, NOTE, look.SANS, room), size: NOTE }, ui.Rect.new(FILE_NAME, (h - line) / 2.0, room, line), look.mix(bg, l.c.view_fg_color, 0.9))
+        place(mut v, 0, ui.Rect.new(10.0, (h - 16.0) / 2.0, 16.0, 16.0)) { mut v => kit.icon(l, mut v, "sort", .XOfficeDocument, 16.0, look.mix(bg, l.c.view_fg_color, 0.75)) }
+    }
+    pressed_file(s, mut v, at, x.path, by, key, nth)
 }
 
 /// A file's press and its right press. `large`: it's opened out of there.

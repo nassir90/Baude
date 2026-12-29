@@ -792,3 +792,13 @@ test "a picture stays inline after upload, and when its host cannot take files" 
     let _ = old.send_to("here", "s1", "See", [pic])
     assert last(old).contains("QUJD") && !last(old).contains("dropped:")
 }
+
+test "a message's files aren't among its words" {
+    let line = "Attached file: [room 1.mp4](</h/a (1)/room 1.mp4>) (300 kB, copied from `/films/room.mp4`)"
+    let (words, files) = client.without_files("Watch it\n\n$line\nAttached file: [b.pdf](</h/b.pdf>)")
+    assert words == "Watch it" && files.len() == 2 && files[0].name == "room 1.mp4" && files[0].path == "/h/a (1)/room 1.mp4" && files[1].path == "/h/b.pdf"
+    let (none, one) = client.without_files(line)
+    assert none == "" && one.len() == 1
+    // (what's written about one is words still)
+    for said in ["Attached file: none", "$line\n\nSee that.", "It says Attached file: [b](</b>)"] { let (w, f) = client.without_files(said); assert w == said && f.is_empty() }
+}

@@ -19,7 +19,7 @@ static void at(NSEventType t, double x, double y) {
     NSView *v = g_card.contentView;
     if (t == NSEventTypeLeftMouseDown) [v mouseDown:e]; else if (t == NSEventTypeLeftMouseUp) [v mouseUp:e]; else [v mouseDragged:e];
 }
-static NSDictionary *says(NSString *words) { return @{ @"on": @YES, @"name": @"Harbour", @"initials": @"H", @"caption": words, @"send": @YES, @"size": @12, @"radius": @12, @"colours": @{} }; }
+static NSDictionary *says(NSString *words) { return @{ @"on": @YES, @"name": @"Harbour", @"initials": @"H", @"caption": words, @"send": @YES, @"shot": @YES, @"size": @12, @"radius": @12, @"colours": @{} }; }
 static NSPoint top(void) { return NSMakePoint(NSMinX(g_card.frame), NSMaxY(g_card.frame)); }
 static bool by(NSPoint a, NSPoint b, double x, double y) { return fabs(b.x - a.x - x) < 1 && fabs(b.y - a.y - y) < 1; }
 
@@ -51,6 +51,21 @@ int main(void) { @autoreleasepool {
     at(NSEventTypeLeftMouseDragged, 77, h - 45);
     at(NSEventTypeLeftMouseUp, 77, h - 45);
     is([g_told isEqual:@"pause"], @"a press that trembles is a press");
+    [g_card setFrameOrigin:NSZeroPoint];
+    at(NSEventTypeLeftMouseDown, 189, h - 45);
+    at(NSEventTypeLeftMouseUp, 189, h - 45);
+    is([g_told isEqual:@"shot"], @"the screenshot's button, just before the one that sends");
+    if (getenv("CARD_PICTURE")) {
+        NSMutableDictionary *d = [says(@"why is this button [Image 1] not lit") mutableCopy];
+        d[@"colours"] = @{ @"ground": @[@54, @54, @58], @"rule": @[@80, @80, @84], @"ink": @[@255, @255, @255], @"accent": @[@120, @174, @237], @"accent_ground": @[@53, @132, @228], @"accent_ink": @[@255, @255, @255], @"red": @[@255, @123, @99], @"top": @[@200, @120, @60], @"bottom": @[@150, @80, @30], @"letters": @[@255, @255, @255] };
+        card(d);
+        NSView *v = g_card.contentView;
+        NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:v.bounds.size.width * 3 pixelsHigh:v.bounds.size.height * 3 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        r.size = v.bounds.size;
+        [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+        [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(getenv("CARD_PICTURE")) atomically:YES];
+        card(says(@""));
+    }
     [g_card setFrameOrigin:NSZeroPoint];
     at(NSEventTypeLeftMouseDown, 120, h - 18);
     at(NSEventTypeLeftMouseDragged, 90000, h - 18);

@@ -121,6 +121,53 @@ fn Caption.moves(p: Caption) -> bool { p.shown.len < p.target.len }
 
 fn Caption.unsent(p: Caption) -> bool { p.target.trim() != "" }
 
+// ---- a picture taken in the middle of it
+
+/// After so many of the phrase's words; `text` is "" till the picture's there.
+struct Taken { n: u64, words: u64, text: str = "" }
+
+fn put_after(mut out: str, more: str) {
+    if more == "" { return }
+    if out != "" && std.text.trim_end_view(out).len == out.len { out.push(" ") }
+    out.push(more)
+}
+
+/// A phrase with what was put in it where it was put, and at its end what's past it.
+fn with_marks(said: str, marks: Vec<Taken>) -> str {
+    if !marks.any(|m| m.text != "") { return said.clone() }
+    let out = ""
+    let word = ""
+    let n: u64 = 0
+    for m in marks { if m.words == 0 { put_after(mut out, m.text) } }
+    for c in "${said.trim()} ".chars() {
+        if !std.text.is_whitespace(c) { word.push_char(c); continue }
+        if word == "" { continue }
+        put_after(mut out, word)
+        word = ""
+        n += 1
+        for m in marks { if m.words == n { put_after(mut out, m.text) } }
+    }
+    for m in marks { if m.words > n { put_after(mut out, m.text) } }
+    out
+}
+
+fn words_in(s: str) -> u64 {
+    let (n, inside) = (0u64, false)
+    for c in s.chars() { let on = !std.text.is_whitespace(c); if on && !inside { n += 1 }; inside = on }
+    n
+}
+
+/// What the `n`th picture in a box is called in its words.
+pub fn picture_mark(n: u64) -> str { "[Image ${n}]" }
+
+/// One of `many` pictures taken out of the box: its name is out of the words, and those after it are one less.
+pub fn unmarked(text: str, gone: u64, many: u64) -> str {
+    let name = picture_mark(gone)
+    let out = text.replace(" ${name}", "").replace("${name} ", "").replace(name, "")
+    for n in gone + 1..many + 1 { out = out.replace(picture_mark(n), picture_mark(n - 1)) }
+    out
+}
+
 // ---- one box spoken into
 
 pub struct Dictation {
@@ -160,6 +207,8 @@ pub struct Dictation {
     rendered: str = ""
     closing: Option<(u64, f32)> = .None
     preview: Caption = Caption {}
+    /// What was put among the words being said: a screenshot's name.
+    marks: Vec<Taken> = []
     /// The chip: its words, how full it is, how far it's grown out.
     pub label: str = ""
     pub fill: f32 = 0.0
@@ -205,9 +254,11 @@ fn Dictation.compose(d: Dictation, words: str) -> str {
     if d.edited > 0 {
         // (what's been typed over is the person's: only what's heard after it is added)
         let n: u64 = 0
+        for m in d.marks { put_after(mut out, m.text) }
         for c in words.chars() { if n >= d.edited { out.push_char(c) }; n += 1 }
         return out
     }
+    let words = with_marks(words, d.marks)
     if d.prefix != "" && words != "" && std.text.trim_end_view(d.prefix).len == d.prefix.len { out.push(" ") }
     out.push(words)
     out
@@ -231,8 +282,20 @@ fn Dictation.edits(mut d: Dictation, current: str) {
     }
     d.trailing = ""
     d.edited = std.num.max<u64>(d.edited, std.text.char_count(d.preview.shown))
+    d.marks.retain(|m| m.text == "" || !current.contains(m.text))
     d.prefix = current.clone()
     d.rendered = current.clone()
+}
+
+/// A picture's taken now, the `n`th asked for: it's named here among the words, once it's there.
+pub fn Dictation.mark(mut d: Dictation, n: u64) { d.marks.push(Taken { n, words: if d.preview.unsent() { words_in(d.preview.target) } else { 0 } }) }
+/// It's there, and that's what it's called; "": there's none.
+pub fn Dictation.fill(mut d: Dictation, n: u64, text: str, now: u64) {
+    if text != "" { d.caption = .Some((now, "${d.recent(now)} $text".trim().clone())) }
+    let between = d.phrases == 0 && !d.preview.unsent()
+    if text == "" || between { d.marks.retain(|m| m.n != n) }
+    if text != "" && between { put_after(mut d.prefix, text) }
+    for m in mut d.marks { if m.n == n { m.text = text.clone() } }
 }
 
 /// Everything heard is taken, and the box's text is `rendered` after it. .None: it goes on.
@@ -304,7 +367,11 @@ fn Dictation.said(mut d: Dictation, s: str, now: u64) {
     let text = d.compose(s.trim())
     let over = d.edited > 0
     d.edited = 0
-    if s.trim() == "" || (over && text == d.prefix) {
+    // (one still being taken comes after these words)
+    let marked = d.marks.any(|m| m.text != "")
+    d.marks.retain(|m| m.text == "")
+    for m in mut d.marks { m.words = 0 }
+    if s.trim() == "" && !marked || (over && text == d.prefix) {
         // (a noise, or words typed over: the pause before sending begins again)
         if d.open && d.spoke { d.due = .Some(now + send_after(d.prefix)) }
         return

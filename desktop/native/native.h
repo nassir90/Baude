@@ -84,6 +84,10 @@ void mic_end(void (^then)(void));
 void speak(uint32_t window, NSString *key, NSDictionary *d);
 void update(uint32_t window, NSString *key, NSDictionary *d);
 void card(NSDictionary *d);
+uint32_t card_screen(void);
+void screen_shot(uint32_t window, NSString *key, uint32_t on);
+bool marking(void);
+void mark_up(CGImageRef picture, NSScreen *on, void (^given)(CGImageRef));
 // The speech models on this computer, and getting them: the program's exit code, or -1 when that isn't what it was started for.
 NSArray *models_here(void);
 int models_install(void);

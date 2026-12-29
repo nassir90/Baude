@@ -64,12 +64,14 @@ static void fitted(CardPanel *p, NSRect r);
     double said = MIN(self.captionHeight, self.line * 2);
     return PAD * 2 + MAX(FACE, self.line + 4 + BUTTON) + (said > 0 ? 7 + said : 0);
 }
+// (what stops it at the left, what adds to it or sends it at the right)
 - (NSArray<NSDictionary *> *)buttons {
     double x = PAD + FACE + 10, y = PAD + self.line + 4;
     bool status = [self.d[@"status"] length] > 0;
     NSMutableArray *out = [NSMutableArray array];
     if (!status) { [out addObject:@{ @"do": @"pause", @"x": @(x), @"y": @(y), @"tip": [self.d[@"paused"] boolValue] ? @"Resume transcription" : @"Pause transcription" }]; x += BUTTON + 6; }
     [out addObject:@{ @"do": @"end", @"x": @(x), @"y": @(y), @"tip": status ? @"Dismiss" : @"Cancel transcription" }];
+    if (!status && [self.d[@"shot"] boolValue]) [out addObject:@{ @"do": @"shot", @"x": @(WIDE - PAD - BUTTON - ([self.d[@"send"] boolValue] ? BUTTON + 6 : 0)), @"y": @(y), @"tip": @"Add a screenshot" }];
     if (!status && [self.d[@"send"] boolValue]) [out addObject:@{ @"do": @"send", @"x": @(WIDE - PAD - BUTTON), @"y": @(y), @"tip": @"Send" }];
     return out;
 }
@@ -122,6 +124,21 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
         [[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7] fill];
         if ([what isEqual:@"end"]) [self glyph:d[@"close"] in:r ink:red size:16];
         else if ([what isEqual:@"send"]) [self glyph:d[@"return"] in:r ink:[self ink:@"accent_ink" alpha:1] size:16];
+        else if ([what isEqual:@"shot"]) {
+            // (four corners, as full screen has)
+            NSBezierPath *p = [NSBezierPath bezierPath];
+            for (int i = 0; i < 4; i++) {
+                double sx = i % 2 ? 1 : -1, sy = i / 2 ? 1 : -1, cx = NSMidX(r) + sx * 6, cy = NSMidY(r) + sy * 6;
+                [p moveToPoint:NSMakePoint(cx - sx * 4, cy)];
+                [p lineToPoint:NSMakePoint(cx, cy)];
+                [p lineToPoint:NSMakePoint(cx, cy - sy * 4)];
+            }
+            p.lineWidth = 2;
+            p.lineJoinStyle = NSLineJoinStyleRound;
+            p.lineCapStyle = NSLineCapStyleRound;
+            [accent setStroke];
+            [p stroke];
+        }
         else if ([d[@"paused"] boolValue]) [self glyph:d[@"play"] in:r ink:accent size:16];
         else {
             [accent setFill];
@@ -262,8 +279,10 @@ static void show(NSDictionary *d) {
     if (made) [g_card orderFrontRegardless];
 }
 
+uint32_t card_screen(void) { return [(g_card.screen ?: NSScreen.mainScreen).deviceDescription[@"NSScreenNumber"] unsignedIntValue]; }
+
 void card(NSDictionary *d) {
-    note([NSString stringWithFormat:@"! card %@", [d[@"on"] boolValue] ? [NSString stringWithFormat:@"%@ | %@ | %@%@%@", d[@"name"], [d[@"status"] length] ? d[@"status"] : d[@"caption"], [d[@"paused"] boolValue] ? @"paused " : @"", [d[@"send"] boolValue] ? @"send" : @"", [d[@"picture"] length] ? @" picture" : @""] : @"off"]);
+    note([NSString stringWithFormat:@"! card %@", [d[@"on"] boolValue] ? [NSString stringWithFormat:@"%@ | %@ | %@%@%@", d[@"name"], [d[@"status"] length] ? d[@"status"] : d[@"caption"], [d[@"paused"] boolValue] ? @"paused " : @"", [d[@"send"] boolValue] ? [d[@"shot"] boolValue] ? @"shot send" : @"send" : [d[@"shot"] boolValue] ? @"shot" : @"", [d[@"picture"] length] ? @" picture" : @""] : @"off"]);
     // (a test's is only written down: nothing of ours is ever seen over the person's own apps)
     if (g_headless || g_quiet) return;
     on_main(^{ show(d); });

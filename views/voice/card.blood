@@ -21,8 +21,9 @@ fn float(mut s: views.Model) {
         if s.areas.voice.behind || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, c.caption(), "", named(s.areas.voice.call_to)) }
     } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
         let d = s.areas.voice.ears.on[0]
-        let words = d.recent(now)
-        if s.areas.voice.behind { said = on_card(s, s.areas.voice.host, s.areas.voice.chat, d.muted, !only_heard(s.areas.voice.into), words, "", named(s.areas.voice.into)) }
+        // (why there's no screenshot, for as long as that takes to read)
+        let words = if now < s.areas.voice.shot_till && s.areas.voice.shot_said != "" { s.areas.voice.shot_said.clone() } else { d.recent(now) }
+        if s.areas.voice.behind { said = on_card(s, s.areas.voice.host, s.areas.voice.chat, d.muted, !only_heard(s.areas.voice.into), words, "", named(s.areas.voice.into), shoots(s, s.areas.voice.into)) }
         if words != "" && s.areas.voice.behind { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
     } else if s.areas.voice.missed != "" {
         said = on_card(s, s.areas.voice.host, s.areas.voice.chat, false, false, "", s.areas.voice.missed)
@@ -69,7 +70,7 @@ fn about(s: views.Model, host: str, chat: str, named: str) -> About {
     About { photo: views.sidebar.photo_by(s, at, id), name, who, host: at, id }
 }
 
-fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, caption: str, status: str, named: str = "") -> str {
+fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, caption: str, status: str, named: str = "", shot: bool = false) -> str {
     let l = s.look
     let a = about(s, host, chat, named)
     let who = a.who.clone()
@@ -89,7 +90,7 @@ fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, capti
     w.end_object()
     let rest = w.finish()
     let size = kit.TEXT * l.text
-    "${rest[0..rest.len - 1]},\"on\":true,\"paused\":${paused},\"send\":${send},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
+    "${rest[0..rest.len - 1]},\"on\":true,\"paused\":${paused},\"send\":${send},\"shot\":${shot},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
 }
 
 /// Android's Stop notification. The handler gets fixed labels, never the draft.
@@ -133,6 +134,7 @@ fn come_forward(mut s: views.Model) {
 fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()
     if press == "open" { come_forward(mut s); return }
+    if press == "shot" { shoot(mut s); float(mut s); return }
     if press == "end" {
         if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }
     } else if s.areas.voice.call.len() > 0 {

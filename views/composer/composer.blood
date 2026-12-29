@@ -442,7 +442,14 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Unpin(n) => {
             let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
             let k = held(mut s, host, chat)
-            if s.areas.composer.held[k].files.try_remove(n) is .Some(f) { s.app.file_unwanted(host, chat, f) }
+            let (many, nth) = (pictures_in(s, host, chat), 0u64)
+            for j in 0..s.areas.composer.held[k].files.len() { if j <= n && s.areas.composer.held[k].files[j].media_type.starts_with("image/") { nth += 1 } }
+            if s.areas.composer.held[k].files.try_remove(n) is .Some(f) {
+                let was = s.areas.composer.held[k].draft.text.clone()
+                let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else { was.clone() }
+                if text != was { s.areas.composer.held[k].draft.typed(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0); put_text(mut s, k) }
+                s.app.file_unwanted(host, chat, f)
+            }
             due_in(mut s, 0)
             s.focus(at.window, box_id(at))
         }

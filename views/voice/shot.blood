@@ -1,0 +1,60 @@
+/// The card's screenshot: what's on the screen is attached to the box that's spoken into, and named among the words where it was taken.
+namespace views.voice
+
+/// One that's being taken: which, which words it's among, and the box it's for.
+struct Shot { n: u64, to: u64, at: views.At, into: Into, host: str, chat: str, since: u64 }
+
+/// How long a message waits for one: it may be being drawn on; and for its file to be read.
+const SHOT_DRAWN: u64 = 600000
+const SHOT_WAITS: u64 = 10000
+/// How long it says why there's none.
+const SHOT_SAYS: u64 = 8000
+
+/// Whether that box can have a picture. Meta's has where it is, in quotes, as a file picked for it.
+fn shoots(s: views.Model, to: Into) -> bool { match to { .Chat | .Meta => true, .Note => false, .Reply(key) => views.inbox.takes_pictures(s, key) } }
+
+fn shoot(mut s: views.Model) {
+    let v = s.areas.voice
+    if v.ears.on.len() == 0 || !v.ears.on[0].listening() || !shoots(s, v.into) { return }
+    let (to, at, into, host, chat, since) = (v.ears.on[0].to, v.at, v.into.clone(), v.host.clone(), v.chat.clone(), s.now())
+    s.areas.voice.shots += 1
+    let n = s.areas.voice.shots
+    s.areas.voice.ears.on[0].mark(n)
+    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since })
+    s.areas.voice.shot_said = ""
+    s.app.call(.Voice, "shot ${n}", .Speech, "{\"do\":\"shot\"}")  // (untyped: shell speech commands)
+}
+
+/// A message being sent waits for the picture that belongs to it.
+fn shooting(s: views.Model, now: u64) -> bool {
+    let v = s.areas.voice
+    if v.taking.any(|x| now < x.since + SHOT_DRAWN) { return true }
+    v.shot_at != 0 && now < v.shot_at + SHOT_WAITS && match v.into { .Chat => views.composer.takes_in(s, v.host, v.chat), .Reply(key) => views.inbox.takes_in(s, key), _ => false }
+}
+
+fn shot_came(mut s: views.Model, r: client.Reply) {
+    let .Some(i) = s.areas.voice.taking.find_index(|x| "shot ${x.n}" == r.tag) else { return }
+    let .Some(x) = s.areas.voice.taking.try_remove(i) else { return }
+    let on = s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].to == x.to
+    let now = s.now()
+    let path = client.text_at(std.json.Cursor.new(r.body), "path")  // (untyped: shell speech commands)
+    if r.error != "" || path == "" {
+        if on { s.areas.voice.ears.on[0].fill(x.n, "", now) }
+        // (left without one: that's all)
+        s.areas.voice.shot_said = r.error.clone()
+        s.areas.voice.shot_till = now + SHOT_SAYS
+        if r.error != "" { s.toast(resting(s), r.error) }
+        look(mut s)
+        return
+    }
+    // (a new session's box may have become its chat's meanwhile)
+    let (host, chat) = if on { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) } else { (x.host.clone(), x.chat.clone()) }
+    let said = match x.into {
+        .Chat => { let n = views.composer.pictures_in(s, host, chat) + 1; views.composer.give_picture(mut s, host, chat, path); client.picture_mark(n) }
+        .Reply(key) => { let n = views.inbox.pictures_in(s, key) + 1; views.inbox.give_picture(mut s, x.at, key, path); client.picture_mark(n) }
+        _ => client.quoted(path)
+    }
+    s.areas.voice.shot_at = now
+    if on { s.areas.voice.ears.on[0].fill(x.n, said, now); look(mut s) }
+    else if x.into is .Chat { views.composer.write_in(mut s, host, chat, said) }
+}

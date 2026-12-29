@@ -341,3 +341,62 @@ test "one gone on with is as it was" {
     assert e.out == [client.EarDo.Begin(1), .Mute(true)]
     assert e.on[0].hands_free && e.on[0].muted && shows(e) == "draft"
 }
+
+test "a picture's name goes in where it was taken, in the middle of a phrase, between two, and before one" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("why is this"))
+    assert shown_after(mut e, "", 10) == "why is this"
+    e.on[0].mark(1)
+    e.heard(1, .Partial("why is this button"))
+    let t = shown_after(mut e, "why is this", 20)
+    e.on[0].fill(1, "[Image 1]", 30)
+    assert e.on[0].recent(30).ends_with("[Image 1]")
+    t = shown_after(mut e, t, 40)
+    assert t == "why is this [Image 1] button"
+    says(mut e, "Why is this button grey?")
+    t = shown_after(mut e, t, 50)
+    assert t == "Why is this [Image 1] button grey?"
+    e.on[0].mark(2)
+    e.on[0].fill(2, "[Image 2]", 60)
+    t = shown_after(mut e, t, 70)
+    assert t == "Why is this [Image 1] button grey? [Image 2]"
+    e.on[0].mark(3)
+    e.heard(1, .Onset)
+    t = shown_after(mut e, t, 80)
+    e.on[0].fill(3, "[Image 3]", 90)
+    says(mut e, "And here.")
+    assert shown_after(mut e, t, 100) == "Why is this [Image 1] button grey? [Image 2] [Image 3] And here."
+}
+
+test "one that comes after its phrase is after it, one that never comes is nowhere, and what's typed is kept" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("look here"))
+    let t = shown_after(mut e, "", 10)
+    e.on[0].mark(1)
+    says(mut e, "Look here.")
+    t = shown_after(mut e, t, 20)
+    e.on[0].mark(2)
+    e.on[0].fill(2, "", 25)
+    e.on[0].fill(1, "[Image 1]", 30)
+    t = shown_after(mut e, t, 40)
+    assert t == "Look here. [Image 1]"
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("and there"))
+    e.on[0].mark(3)
+    t = shown_after(mut e, t, 50)
+    e.on[0].fill(3, "[Image 2]", 60)
+    t = shown_after(mut e, t, 70)
+    t = "$t, typed"
+    assert shown_after(mut e, t, 80) == t
+    says(mut e, "And there.")
+    t = shown_after(mut e, t, 90)
+    assert t.contains("[Image 2]") && t.replace("[Image 2]", "").len + 9 == t.len
+}
+
+test "a picture taken out takes its name along, and those after it move up" {
+    assert client.unmarked("See [Image 1] and [Image 2], then [Image 3]", 1, 3) == "See and [Image 1], then [Image 2]"
+    assert client.unmarked("[Image 1] here", 1, 1) == "here"
+    assert client.unmarked("nothing named", 1, 2) == "nothing named"
+}

@@ -80,6 +80,12 @@ pub struct State {
     card: str = ""
     missed: str = ""
     missed_till: u64 = 0
+    /// Screenshots asked for on it, those not here yet, when the last came, and why one didn't, till when.
+    shots: u64 = 0
+    taking: Vec<Shot> = []
+    shot_at: u64 = 0
+    shot_said: str = ""
+    shot_till: u64 = 0
     /// The card that's open over a picture: for which call or dictation, in which window, since when, and what it says.
     panel: u64 = 0
     panel_in: u32 = 0
@@ -437,6 +443,7 @@ fn take(mut s: views.Model, now: u64) {
     let does = s.areas.voice.ears.on[0].look(text, now, mut s.areas.voice.ears.out)
     match does {
         .None => show(mut s, at, text)
+        .Some(.Send(at_once)) if shooting(s, now) => { s.areas.voice.ears.on[0].ask_again(at_once); show(mut s, at, text) }
         .Some(.Send(at_once)) => { show(mut s, at, text); if to is .Meta { views.meta.send(mut s, at) } else { views.composer.send_dictated(mut s, at, at_once) } }
         .Some(.Draft(last)) => {
             s.areas.voice.ears.on.clear()
@@ -493,6 +500,7 @@ fn settled(mut s: views.Model, x: client.Settled) {
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag == "kept" { s.areas.voice.knows = true; if r.error == "" { s.areas.voice.choices = client.voice_choices(client.ShellFile.read(r.body)) }; return }
+    if r.tag.starts_with("shot ") { shot_came(mut s, r); return }
     if r.tag == "call" { if r.error != "" { call_heard(mut s, 0, .Failed(r.error.clone())) }; return }
     if r.tag == CODEX { codex_came(mut s, r); return }
     if r.tag == "voices" || r.tag == "voice" { voices_came(mut s, r); return }

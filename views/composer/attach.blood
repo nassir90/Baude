@@ -18,6 +18,17 @@ fn attach(mut s: views.Model, host: str, chat: str, paths: Vec<str>) {
     }
 }
 
+/// A picture just taken, for that chat's box.
+pub fn give_picture(mut s: views.Model, host: str, chat: str, path: str) { attach(mut s, host, chat, [path.clone()]) }
+/// Files for that box are still being read.
+pub fn takes_in(s: views.Model, host: str, chat: str) -> bool { s.areas.composer.reading.any(|x| x.host == host && x.chat == chat) }
+/// How many pictures that box has, those on their way too.
+pub fn pictures_in(s: views.Model, host: str, chat: str) -> u64 {
+    let n = s.areas.composer.reading.filter(|x| x.host == host && x.chat == chat).len()
+    if s.areas.composer.at(host, chat) is .Some(k) { for f in s.areas.composer.held[k].files { if f.media_type.starts_with("image/") { n += 1 } } }
+    n
+}
+
 fn read_came(mut s: views.Model, r: client.Reply) {
     let n = try { std.num.parse_i64(r.tag[5..r.tag.len])?.to_u64() } catch { _ => 0 }
     let .Some(i) = s.areas.composer.reading.find_index(|x| x.n == n) else { return }
@@ -108,7 +119,7 @@ pub fn show_picture(mut s: views.Model, file: client.Attachment, small: str, w: 
 }
 
 /// Words put where the caret is in a chat's box, or at its draft's end while it isn't shown.
-fn write_in(mut s: views.Model, host: str, chat: str, text: str) {
+pub fn write_in(mut s: views.Model, host: str, chat: str, text: str) {
     let shown = shown_in(s, host, chat)
     if shown.len() > 0 {
         let i = shown[0]

@@ -401,6 +401,16 @@ fn take_all(mut s: views.Model, at: views.At, name: str, list: std.json.Cursor) 
     any
 }
 
+/// A picture just taken, for a reply's box: `key` is that box.
+pub fn give_picture(mut s: views.Model, at: views.At, key: str, path: str) { read_it(mut s, at, key[6..key.len].clone(), path) }
+pub fn takes_pictures(s: views.Model, key: str) -> bool { if key.starts_with("reply ") { if client.live_ask(s.app.hosts, named(key[6..key.len])) is .Some(a) { return a.takes_files() } }; false }
+pub fn takes_in(s: views.Model, key: str) -> bool { s.areas.inbox.reading.any(|x| key == "reply ${x.name}") }
+pub fn pictures_in(s: views.Model, key: str) -> u64 {
+    let n = s.areas.inbox.reading.filter(|x| key == "reply ${x.name}").len()
+    if s.areas.inbox.i.attached(named(key[6..key.len])) is .Some(have) { for i in 0..have.len() { if have[i].media_type.starts_with("image/") { n += 1 } } }
+    n
+}
+
 fn read_it(mut s: views.Model, at: views.At, name: str, path: str) {
     s.areas.inbox.reads += 1
     let n = s.areas.inbox.reads

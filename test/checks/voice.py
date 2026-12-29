@@ -587,6 +587,69 @@ def floats(p):
     quiet(p)
 
 
+@check("10-26", own=True, s=90)
+def card_screenshot(p):
+    "The card's screenshot goes to the box spoken into, named among the words where it was pressed; taken out again its name goes too; sent, it goes with the message; one that can't be taken says why and nothing's named"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    a = p.mine()
+    listen(p)
+    p.verb('shell front {"on":false}')
+    card_has(p, a, "shot send")
+    p.speak("why is this button")
+    box_has(p, "why is this button")
+    on_card(p, "shot")
+    box_has(p, "why is this button [Image 1]")
+    card_has(p, "[Image 1]")
+    p.speak("not lit")
+    box_has(p, "why is this button [Image 1] not lit")
+    on_card(p, "shot")
+    box_has(p, "why is this button [Image 1] not lit [Image 2]")
+    p.verb('shell front {"on":true}')
+    chips = lambda f: [c for c in f.controls if "Remove Screenshot" in (c.value or "")]
+    p.until(lambda f: len(chips(f)) >= 2, "both pictures in the box", 6)
+    p.settle(0.4, 5)
+    p.shot("card-screenshots.png")
+    p.press(min(chips(p.now), key=lambda c: c.rect.x))
+    box_has(p, "why is this button not lit [Image 1]")
+    p.verb('shell front {"on":false}')
+    words = p.fresh("sent with it")
+    p.speak(words)
+    box_has(p, f"why is this button not lit [Image 1] {words}")
+    on_card(p, "shot")
+    on_card(p, "send")
+    p.until(lambda f: p.host_has(words) == 1, "the host to have it", 12)
+    said = next(r["message"]["content"] for r in p.rig.said(p.key_of_chat) if r.get("type") == "user" and words in json.dumps(r["message"]["content"]))
+    expect("button not lit [Image 1]" in json.dumps(said) and "[Image 2]" in json.dumps(said), f"it says {json.dumps(said)[-500:]}")
+    expect(sum(b.get("type") == "image" for b in said) == 2, f"{[b.get('type') for b in said]} went")
+    box_has(p, "")
+    p.more["BAUDE_SHOT_LEFT"] = "1"
+    p.again()
+    p.mine()
+    listen(p)
+    p.verb('shell front {"on":false}')
+    p.speak("left out")
+    box_has(p, "left out")
+    on_card(p, "shot")
+    p.rest(0.5)
+    words = p.fresh("goes without")
+    p.speak(words)
+    on_card(p, "send")
+    p.until(lambda f: p.host_has(words) == 1, "it going without the one that was left", 12)
+    expect("[Image" not in json.dumps(p.rig.said(p.key_of_chat)[-6:]).split("left out")[-1], "one that was left is named")
+    del p.more["BAUDE_SHOT_LEFT"]
+    p.more["BAUDE_NO_SCREEN"] = "1"
+    p.again()
+    p.mine()
+    listen(p)
+    p.verb('shell front {"on":false}')
+    p.speak("nothing here")
+    box_has(p, "nothing here")
+    on_card(p, "shot")
+    card_has(p, "Allow Baude to record the screen")
+    p.rest(1)
+    box_has(p, "nothing here")
+
+
 @check("6-317", "7-94", s=60)
 def floats_a_call(p):
     "A call whose chat isn't in sight is on the card, with its end"

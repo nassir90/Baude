@@ -198,7 +198,9 @@ test "suite uses one engine, waits for busy peers and offers the installed versi
     assert !u.suite_seen(busy, true).restart
     assert u.peers.contains("Multiplex") && !u.quiet
     assert u.tick(90_000, true, true, false).run == ""
+    let said = u.said
     assert u.go().run.contains("suite-engine")
+    assert u.placing() && u.said > said && u.go().run == ""
     assert u.told("place", "{}", "").restart
     let changed = "disk baude-blood 0.2.12\nrequested"
     assert !u.suite_seen("disk baude-blood 0.2.12", true).restart

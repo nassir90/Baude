@@ -152,6 +152,8 @@ pub struct UpdateNext { pub run: str = "", pub ask: Vec<str> = [], pub open: boo
 /// Whether there's anywhere to update from, for a build that can be replaced.
 pub fn Updates.on(u: Updates) -> bool { u.url != "" && u.key != "" && u.mine.bundled && u.mine.code > 0 }
 pub fn Updates.busy(u: Updates) -> bool { !(u.stage is .Idle) }
+/// It was agreed to, and is being fetched and put in place: minutes, for the whole suite.
+pub fn Updates.placing(u: Updates) -> bool { u.stage is .Placing }
 /// Whether it may restart onto a new version by itself: a computer's own build never does, it follows what's built here.
 pub fn Updates.by_itself(u: Updates) -> bool { u.on() && u.mine.release }
 /// The source shown in Settings, without credentials, path or query.
@@ -239,6 +241,7 @@ pub fn Updates.go(mut u: Updates) -> UpdateNext { if u.found is .Ready(_) && !u.
 
 fn Updates.place(mut u: Updates, auto: bool) -> UpdateNext {
     u.stage = .Placing
+    u.said += 1
     let r = u.ready() ?? Release {}
     if u.suite { return UpdateNext { run: u.suite_command(if auto { "auto" } else if u.installed == r.name { "restart" } else { "update" }, r.name) } }
     UpdateNext { ask: [std.json.encode<ShellPlace>(ShellPlace { code: r.code, to: r.label() })] }

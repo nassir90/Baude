@@ -85,7 +85,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .ApartDue => { s.touch(.Composer); s.touch(.Chat) }
         .UpdatesCheck => updates_check(mut s)
         .UpdateAsk => update_ask(mut s, at)
-        .UpdateGo => { let _ = s.shut(at); let next = s.app.updates.go(); updates_next(mut s, move next) }
+        .UpdateGo => update_go(mut s, at)
         .UpdateNotes => if s.app.updates.ready() is .Some(r) { s.app.out.push(client.Out { kind: .Url, data: r.page.clone() }) }
     }
 }

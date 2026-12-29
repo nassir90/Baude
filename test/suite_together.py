@@ -285,6 +285,7 @@ def windows():
             time.sleep(.2)
     try:
         publish('1.0.43')
+        pause.set()
         r.up(small=True,owner=os.getpid())
         for n in names:
             path=home/n
@@ -298,7 +299,8 @@ def windows():
             if n=='Multiplex':
                 lines+=['rest 2000','type lamp=olive; echo alive$((2+3))','enter','show alive5','key cmd+t' if mac else 'key ctrl+shift+t','rest 1200','type tide=low; echo second$((4+3))','enter','show second7']
             if n=='Record': lines+=['rest 2000','list','see Update','press Update','see Restart & Update','rest 22000','press Later']
-            if n=='Multiplex': lines+=['rest 2000','list','see Update','rest 11500','press Update','see Restart & Update','show Record Blood','press Restart & Update']
+            if n=='Multiplex': lines+=['rest 2000','list','see Update','rest 11500','press Update','see Restart & Update','show Record Blood','press Restart & Update','show Updating…','rest 600',
+                    f'shot {path}/updating.png' if mac else 'call Run '+json.dumps(dict(argv=['/usr/bin/touch',str(path/'updating.png')]))]
             lines+=['rest 75000']
             script.write_text('\n'.join(lines))
             e={**r.env(),**env,'BAUDE_QUIET':'1','BAUDE_APP':n.lower(),'BAUDE_DRIVE_FILE':str(script),
@@ -329,6 +331,13 @@ def windows():
             last=f'shot {path}/back.png' if mac else 'call Run '+json.dumps(dict(argv=['/usr/bin/touch',str(path/'restored')]))
             lines+=['rest 500',last,'rest 4000']
             (path/'script').write_text('\n'.join(lines))
+        # Held at a download, the app says it's updating; let go, it finishes.
+        wait(lambda:entered.is_set() and (paths['Multiplex']/'updating.png').exists(),'Updating… while it downloads',60)
+        assert not (base/'restart').exists()
+        if mac:
+            Path('.tmp/shots').mkdir(parents=True,exist_ok=True)
+            shutil.copy(paths['Multiplex']/'updating.png','.tmp/shots/updating.png')
+        proceed.set()
         wait(lambda:(base/'restart').exists() and not (base/'.changing-engine').exists(),'update request')
         assert live['Record'].poll() is None
         check('1.0.43')

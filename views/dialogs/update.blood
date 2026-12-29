@@ -125,9 +125,30 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
     if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings); if s.app.updates.suite { s.touch(.Frame) } }
 }
 
+/// What stands in Update's place from the press on it till the app restarts.
+pub const UPDATING: str = "Updating…"
+
+fn updating_tip(s: views.Model) -> str {
+    let u = s.app.updates
+    let to = if u.ready() is .Some(r) { r.label() } else { "" }
+    "${u.mine.label()} → ${to}\n${s.called()} restarts once it's in place"
+}
+
+/// Restart & Update pressed: it's said at once, for it's a while before anything else is seen of it.
+fn update_go(mut s: views.Model, at: views.At) {
+    let _ = s.shut(at)
+    let next = s.app.updates.go()
+    let to = if s.app.updates.ready() is .Some(r) { r.label() } else { "" }
+    if next.run != "" { s.toast(at, "Updating to ${to}. ${s.called()} restarts once it's in place.") }
+    updates_next(mut s, move next)
+    s.touch(.Sidebar)
+    s.touch(.Settings)
+    s.touch(.Frame)
+}
+
 /// Update pressed: from what, to what, before anything's put in place.
 fn update_ask(mut s: views.Model, at: views.At) {
-    if s.app.updates.ready() is .None { return }
+    if s.app.updates.placing() || s.app.updates.ready() is .None { return }
     let there = views.At { window: at.window }
     if !s.is_open(there, .Dialogs, "update app") { s.open(there, views.Over { area: .Dialogs, kind: .Dialog, what: "update app", w: UPDATE_W }) }
 }
@@ -140,6 +161,17 @@ pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg
     let rule = v.style(ui.Style { bg: .Some(l.c.borders) })
     v.rect("update rule", ui.Box { h: .Fixed(1.0), style: rule })
     if u.fetching() { v.stack("update coming", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: rule }) { mut v => v.rect("part", ui.Box { w: .Fixed(w * u.part.to_f32()), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) }) } }
+    if u.placing() {
+        v.col("update", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+            v.row("bar", ui.Box { w: .Fixed(w - 12.0), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                kit.text(l, mut v, "words", UPDATING, kit.TEXT, kit.dim(l))
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: 4.0 }) })
+                views.beating(mut v)
+            }
+        }
+        kit.tip(l, s.kit, mut v, updating_tip(s))
+        return
+    }
     match u.found {
         .Ready(r) | .Waiting(r) => {
             let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
@@ -227,7 +259,7 @@ fn update_made(l: look.Look, r: client.Release, side: f32, mut v: ui.View<views.
 pub fn suite_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let u = s.app.updates
     if !u.suite || u.found is .UpToDate { return }
-    let label = if u.installed != "" || u.restart_due { words.shared_settings.restart() } else if u.found is .Failed(_) { words.update_bar.retry() } else { words.update_bar.update() }
-    let tip = if u.found is .Failed(why) { why.clone() } else { "" }
-    kit.button(s.head, s.kit, mut v, "suite", kit.Button { label, tip, w: 86.0, small: true, disabled: u.busy() }, to(at, if u.found is .Failed(_) { .UpdatesCheck } else { .UpdateAsk }))
+    let label = if u.placing() { UPDATING } else if u.installed != "" || u.restart_due { words.shared_settings.restart() } else if u.found is .Failed(_) { words.update_bar.retry() } else { words.update_bar.update() }
+    let tip = if u.placing() { updating_tip(s) } else if u.found is .Failed(why) { why.clone() } else { "" }
+    kit.button(s.head, s.kit, mut v, "suite", kit.Button { label, tip, w: if u.placing() { 112.0 } else { 86.0 }, small: true, disabled: u.busy() && !u.placing(), busy: u.placing() }, to(at, if u.found is .Failed(_) { .UpdatesCheck } else { .UpdateAsk }))
 }

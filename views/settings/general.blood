@@ -71,7 +71,7 @@ fn build(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let (name, about, does) = if r is .Some(x) { (words.update_bar.update_to(x.name), x.label(), views.Msg.In(at, .Dialogs(.UpdateAsk))) } else { (words.update_bar.check(), "", views.Msg.In(at, .Dialogs(.UpdatesCheck))) }
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
     let there = r.is_some()
-    views.parts.row(l, mut v, "updates", w, u.status(), about, nothing, { mut _v => {} }, wide, { mut v => update_button(s, mut v, name, there, wide, does.clone()) })
+    views.parts.row(l, mut v, "updates", w, if u.placing() { views.dialogs.UPDATING } else { u.status() }, about, nothing, { mut _v => {} }, if u.placing() { 0.0 } else { wide }, { mut v => if !s.app.updates.placing() { update_button(s, mut v, name, there, wide, does.clone()) } })
 }
 
 fn update_button(s: views.Model, mut v: ui.View<views.Msg>, name: str, there: bool, w: f32, move does: views.Msg) {

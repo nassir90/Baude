@@ -23,12 +23,9 @@ pub struct Shell {
     pub on: u64 = 0
     n: u64 = 0
     pub servers: Vec<Server> = []
-    /// Claude Code's rules: a tool (mcp__s__t), a whole server's (mcp__s, mcp__s__*).
-    pub allowed: Vec<str> = []
-    /// The chat's own denied tools, refused whatever allows them.
+    /// The chat's own denied tools, by Claude Code's rules: a tool (mcp__s__t), a whole server's (mcp__s, mcp__s__*).
     pub denied: Vec<str> = []
-    /// Its agent runs every tool without asking (Bypass), or only plans, so nothing runs.
-    pub all: bool = false
+    /// Its agent only plans, so nothing runs.
     pub plan: bool = false
     pub cwd: str = ""
 }
@@ -52,10 +49,10 @@ fn rule_names(rule: str, tool: str) -> bool {
     tool == r || tool.starts_with("${r}__")
 }
 
-/// Whether a tool's one its chat runs without asking: not denied, not planning, and a rule names it, or its whole server.
+/// Whether a tool runs from its chat's shell: any does, but one denied, or while it plans. The command it's run in is
+/// what the chat's mode judges or asks about, those of ASKED_ABOUT too: an agent with a shell can reach the socket itself.
 fn Shell.lets(s: Shell, tool: str) -> bool {
-    if s.plan || s.denied.any(|r| rule_names(r, tool)) { return false }
-    s.all || s.allowed.any(|r| rule_names(r, tool))
+    !s.plan && !s.denied.any(|r| rule_names(r, tool))
 }
 
 /// A tool's server and its own name: the server named first after mcp__ (the longest, as a server's name may have __ in it).
@@ -119,11 +116,9 @@ pub fn shell_ready(mut h: daemon.Host, chat: str, t: AgentTools) -> Vec<(str, st
     let .Some(i) = h.chats.at(chat) else { return [] }
     let m = h.chats.all[i].meta.clone()
     if t.servers.len() == 0 || local_meta(m) || (m.model ?? "").starts_with("agent/") { return [] }
-    let allowed = t.rules.clone()
-    for r in m.options.allowed_tools { allowed.push(r.clone()) }
     let s = Shell {
-        chat: chat.clone(), dir: "", servers: t.servers.clone(), allowed, denied: m.options.disallowed_tools.clone(),
-        all: (m.mode ?? "") == "bypassPermissions", plan: (m.mode ?? "") == "plan", cwd: m.cwd.clone(),
+        chat: chat.clone(), dir: "", servers: t.servers.clone(), denied: m.options.disallowed_tools.clone(),
+        plan: (m.mode ?? "") == "plan", cwd: m.cwd.clone(),
     }
     if h.tools.shells.find_index(|x| x.chat == chat) is .Some(n) {
         s.dir = h.tools.shells[n].dir.clone()
@@ -248,7 +243,7 @@ fn shell_asked(mut h: daemon.Host, chat: str, to: u64, line: str) needs { daemon
     if help {
         if own_list(server) is .Some(list) { shell_help(mut h, to, server.name, own, daemon.cursor(list)); return }
     } else if !h.tools.shells[i].lets(tool) {
-        shell_failed(mut h, to, "$tool asks for your approval in this chat, so it can't run from the shell: call it as the MCP tool")
+        shell_failed(mut h, to, if h.tools.shells[i].plan { "$tool can't run while this chat only plans" } else { "$tool is denied in this chat" })
         return
     }
     let args = daemon.raw_at(c, "arguments")

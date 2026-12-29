@@ -14,7 +14,10 @@ if [ -d out ] && [ ! -L out ]; then
     rmdir out
 fi
 [ -L out ] || ln -s .tmp/out.noindex out
-./sandboxed-blood build desktop --release -o out/baude
+./sandboxed-blood build desktop --release -o out/baude > .tmp/bundle.out 2>&1 || { cat .tmp/bundle.out; exit 1; }
+cat .tmp/bundle.out
+# (a store that takes another folder for its checkout builds what's in that one, and only says so: 1.0.54 went out without its fix)
+if grep -q "using its checkout root" .tmp/bundle.out; then echo "built from another folder's source"; exit 1; fi
 rm -rf "$NEW"
 R=$NEW/Contents/Resources
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/.tmp" "$R"

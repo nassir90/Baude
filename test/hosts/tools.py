@@ -17,6 +17,8 @@ def _started(side, a="--"):
     argv = json.loads(argv.replace(str(side.exe), "HOST").replace(str(side.exe.resolve()), "HOST"))
     # (ours alone has its tools in Python: `in_python`)
     argv = [re.sub(r" In Python, import them by the same names .*? where it fails\.", "", a) for a in argv]
+    # (every tool runs from the shell on ours: the reference refuses there those that ask)
+    argv = [a.replace("; a tool that asks for approval in this chat only runs as the MCP tool", "") for a in argv]
     # (an option and what it's given on one line, so what differs says which)
     said = []
     for a in argv:
@@ -162,11 +164,11 @@ def called(t):
 
 
 def in_the_shell(t):
-    "its tools as commands in its shell: one that runs, one that's asked about, one that isn't there, help, arguments"
+    "its tools as commands in its shell: one that runs, one that isn't there, help, arguments"
     s = t.id("juniper")
     _call(t, s, "SHELL ls $BAUDE_AGENT_DIR/bin | grep -v mesh__access | xargs echo", what="the commands there are")
     _call(t, s, "SHELL mcp__chat__shared_docs '{\"action\": \"list\"}'", "SHELL mcp__chat__shared_docs --action list", "SHELL mcp__chat__read_ask --help",
-          "SHELL mcp__mesh__run_task --id x", "SHELL mcp__chat__read_ask bare", "SHELL mcp__chat__read_ask --ask nothing")
+          "SHELL mcp__chat__read_ask bare", "SHELL mcp__chat__read_ask --ask nothing")
     # (gone with its agent)
     dirs = [json.loads(json.dumps(x)) for x in ([str(p) for p in (side.root / "run/agents").iterdir()] for side in t.sides)]
     t.eq("its folder", *([re.sub(r".*/", "", d) for d in x] for x in dirs))
@@ -177,7 +179,7 @@ def in_the_shell(t):
 
 
 def in_python(t):
-    "its tools imported in Python: one for each command, JSON parsed, arguments by name or as a dict and longer than a command's can be, a refusal and a failure raised (ours alone: the reference has none)"
+    "its tools imported in Python: one for each command, JSON parsed, arguments by name or as a dict and longer than a command's can be, one that is asked about as the MCP tool, and failures raised (ours alone: the reference has none)"
     c, log = _host(t)
     script = t.sides[1].root / "home/ask.py"
     script.write_text("""import os, baude_tools as b
@@ -188,7 +190,7 @@ def tried(f, *a, **k):
 print("same", sorted(os.listdir(os.environ["BAUDE_AGENT_DIR"] + "/bin")) == [n for n in dir(b) if n.startswith("mcp__")])
 print("hosts", type(mcp__mesh__hosts()).__name__, "name" in mcp__mesh__hosts()[0])
 print("both", mcp__chat__shared_docs(action="list") == mcp__chat__shared_docs({"action": "list"}))
-print("asked", tried(b.mcp__mesh__run_task, id="x"))
+print("asked", "ToolError" not in str(tried(b.mcp__mesh__call_op, op="list_dir", args={"path": os.path.dirname(__file__)})) and "ask.py" in str(tried(b.mcp__mesh__call_op, op="list_dir", args={"path": os.path.dirname(__file__)})), tried(b.mcp__mesh__call_op, op="nothing"))
 print("failed", tried(b.mcp__chat__read_ask, ask="nothing"))
 print("long", tried(b.mcp__chat__read_ask, ask="x" * 300000)[:9])
 print("none", hasattr(b, "mcp__mesh__nothing"))
@@ -198,8 +200,8 @@ print("none", hasattr(b, "mcp__mesh__nothing"))
     said, end = "", time.time() + 40
     while time.time() < end and "(exit" not in said:
         said += json.dumps(c.told(0.5))
-    for want in ("same True", "hosts list True", "both True", "asked ToolError mcp__mesh__run_task asks for your approval", "failed ToolError mcp__chat__read_ask", "long ToolError", "none False", "(exit 0)"):
-        assert want in said, f"{want!r} isn't in what it said: {said[-1500:]}"
+    for want in ("same True", "hosts list True", "both True", "asked True ToolError mcp__mesh__call_op", "failed ToolError mcp__chat__read_ask", "long ToolError", "none False", "(exit 0)"):
+        assert want in said, f"{want!r} isn't in what it said: {re.findall(r'same .{0,1500}', said)[:1] or said[-1500:]}"
 
 
 def held(t):
@@ -454,7 +456,7 @@ def outside(t):
     try:
         t.eq("begun", *(o.got(o.say("initialize", protocolVersion="2025-06-18")) for o in each))
         # (the reference is from before operators: it has no tool to ask who may do what)
-        t.eq("its tools", *([x for x in o.got(o.say("tools/list"))["result"]["tools"] if x["name"] != "access"] for o in each))
+        t.eq("its tools", *([{**x, "description": x["description"].replace(": never through Bash", "")} for x in o.got(o.say("tools/list"))["result"]["tools"] if x["name"] != "access"] for o in each))
         def call(tool, *given):
             got = [o.got(o.say("tools/call", name=tool, arguments=given[k] if len(given) > 1 else given[0])) for k, o in enumerate(each)]
             # (each host makes its own id for an edit)

@@ -690,7 +690,7 @@
  {
   "name": "call_op",
   "title": "Call operation",
-  "description": "Call one of a host's wire operations (schema/types: one no other tool of these covers), with its arguments: never through Bash. Shown as the operation with its arguments as a table. The host judges it as it would any request of yours (its access rules).",
+  "description": "Call one of a host's wire operations (schema/types: one no other tool of these covers), with its arguments. Shown as the operation with its arguments as a table. The host judges it as it would any request of yours (its access rules).",
   "inputSchema": {
    "type": "object",
    "properties": {

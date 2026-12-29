@@ -283,7 +283,8 @@ def same_lines(what, line):
 OTHERWISE = {'Grep {"pattern": "^t.o$", "path": "a.txt"}'}
 
 def without_access(line):
-    """tools/list, but for `access`: the Rust list hasn't it yet."""
+    """tools/list, but for `access`, which the Rust list hasn't, and what it says of call_op and Bash, which ours lets."""
+    line = line.replace(': never through Bash', '') if isinstance(line, str) else line
     try: m = json.loads(line)
     except (ValueError, TypeError): return line
     if 'tools' in (m.get('result') or {}): m['result']['tools'] = [x for x in m['result']['tools'] if x['name'] != 'access']; return json.dumps(m, ensure_ascii=False)

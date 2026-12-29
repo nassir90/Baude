@@ -156,6 +156,20 @@ def signal_links(p):
     plain(p, "clock/face.py")
 
 
+@check("signal", "AM", own=True, s=100)
+def signal_flats(p):
+    "Names with letters of several bytes are looked up, with Signal off and on, and a chat of them opens again after a restart"
+    repository(p.rig)
+    told(p, "The chords `B♭+`, `D+/B♭`, `E♭.♯`, `É.py`, `🎵/♭.mp3` and D+/B♭ go with `clock/face.py` today.", "today")
+    name(p, "clock/face.py")
+    switch(p, "Activate Signal")
+    p.rest(4)
+    p.again()
+    name(p, "clock/face.py", 20)
+    p.rest(3)
+    name(p, "clock/face.py")
+
+
 @check("signal", "B-12", "B-125", "P252-1", own=True, s=180)
 def signal_on(p):
     "Activate Signal looks up a reply's names, says so with a Show that opens the page: how many were found, each by its kind, what's missing; and off it says what it stopped"

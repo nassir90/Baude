@@ -119,33 +119,26 @@ test "the access tool only ever reads and tries" {
     assert !takes(list, "access", "set")
 }
 
-fn a_shell(allowed: Vec<str>) -> Shell {
-    Shell { chat: "c", dir: "/x", servers: [Server { name: "chat", args: [] }, Server { name: "mesh", args: [] }, Server { name: "my__app", args: [] }, Server { name: "my", args: [] }], allowed: allowed.clone() }
+fn a_shell() -> Shell {
+    Shell { chat: "c", dir: "/x", servers: [Server { name: "chat", args: [] }, Server { name: "mesh", args: [] }, Server { name: "my__app", args: [] }, Server { name: "my", args: [] }] }
 }
 
-test "only tools run unasked run from the shell" {
-    let s = a_shell(["mcp__mesh__hosts", "mcp__chat", "mcp__my__app__*"])
-    assert s.lets("mcp__mesh__hosts")
-    assert !s.lets("mcp__mesh__run_task")
-    assert !s.lets("mcp__mesh__hosts_x")
-    assert s.lets("mcp__chat__ask_user")
-    assert !s.lets("mcp__chatter__x")
-    assert s.lets("mcp__my__app__frame")
-    let all = a_shell([])
-    all.all = true
-    assert all.lets("mcp__mesh__run_task")
-    all.denied = ["mcp__chat"]
-    assert !all.lets("mcp__chat__ask_user")
-    s.denied = ["mcp__mesh__hosts"]
-    assert !s.lets("mcp__mesh__hosts")
-    let plan = a_shell(["mcp__mesh__hosts"])
+test "every tool runs from the shell but those denied, and none while planning" {
+    let s = a_shell()
+    assert s.lets("mcp__mesh__hosts") && s.lets("mcp__my__app__frame")
+    for asked in ASKED_ABOUT { assert s.lets("mcp__mesh__$asked") }
+    s.denied = ["mcp__chat", "mcp__mesh__call_op", "mcp__my__app__*"]
+    assert !s.lets("mcp__chat__ask_user") && s.lets("mcp__chatter__x")
+    assert !s.lets("mcp__mesh__call_op") && s.lets("mcp__mesh__call_op_x")
+    assert !s.lets("mcp__my__app__frame")
+    let plan = a_shell()
     plan.plan = true
     assert !plan.lets("mcp__mesh__hosts")
     assert plain_name("hosts") && !plain_name("a/../b") && !plain_name("")
 }
 
 test "a tool is split by its longest server" {
-    let s = a_shell([])
+    let s = a_shell()
     assert s.split("mcp__my__app__frame") == .Some((2, "frame"))
     assert s.split("mcp__mesh__hosts") == .Some((1, "hosts"))
     assert s.split("mcp__mesh__").is_none()

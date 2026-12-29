@@ -62,6 +62,11 @@
           "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"
         }
       ]
+    },
+    {
+      "said": "it seems like we have so much settings on desktop now that it no longer shows the Name tag so we should move the top bar over to the left … a left bar of the options",
+      "rule": "The desktop dialog's page switcher is a list down its left side, every page's icon and name, with the page's title and Close over the page; a window too narrow for the names (under 700) shows the icons alone, each with its name in a tooltip. The phone keeps the bar at its foot.",
+      "decided": "2026-12-29"
     }
   ],
   "parts": [

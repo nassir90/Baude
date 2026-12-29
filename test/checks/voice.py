@@ -1,6 +1,6 @@
 """Speaking into a box. What's said comes from test/speech.py: no microphone, no model, no sound."""
 from checks import *
-import contextlib
+import contextlib, sys
 from voice_host import Provider, Through
 from fake_voice import ASKED
 from checks.composer import picture as png
@@ -93,6 +93,74 @@ def a_slow_space_is_kept(p):
     p.rest(0.5)
     box_has(p, said)
     expect(len(p.spoken()) == n, "it began to listen")
+
+
+@check("10-23", own=True, s=90)
+def mic_comes_back(p):
+    "A microphone that goes quiet under a dictation is opened again by itself, and the words go on; one that never comes back is said, with the words kept"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    p.more["BAUDE_MIC_STOPS"] = "1"
+    p.again()
+    p.mine()
+    listen(p)
+    p.speak("one two")
+    box_has(p, "one two")
+    p.rest(5)
+    p.need(ON)
+    p.speak("and three")
+    box_has(p, "one two and three")
+    p.press(ON)
+    quiet(p)
+    p.rest(0.5)
+    sound = [x for x in p.spoken() if x["do"] == "stop"][-1]["sound"]
+    expect(sound > 32000 * 2.5, f"only {sound / 32000:.1f} s of sound came: it was not opened again")
+    p.more["BAUDE_MIC_STOPS"] = "99"
+    p.again()
+    p.mine()
+    listen(p)
+    p.speak("kept")
+    box_has(p, "kept")
+    p.show("The microphone stopped", 20)
+    quiet(p)
+    box_has(p, "kept")
+
+
+@check("10-23", s=60)
+def off_and_on(p):
+    "Turned off and on again at once, as often as anybody likes, it listens on"
+    p.mine()
+    for n in range(4):
+        listen(p)
+        p.press(ON)
+        listen(p)
+        p.rest(0.4)
+        p.need(ON)
+        p.speak(f"word{n}")
+        p.until(lambda f: f"word{n}" in p.box.value, "what's said the second time", 5)
+        p.press(ON)
+        quiet(p)
+
+
+@check("10-23", own=True, ways=(DARK,), s=120)
+def host_away(p):
+    "The chat's host goes away in the middle of a dictation and comes back: it listens on all the while, and every word is in the box"
+    from checks.proven import attic_lost, attic_back
+    p.go_to("Sweep the attic stairs")
+    listen(p)
+    p.speak("before it went")
+    box_has(p, "before it went")
+    attic_lost(p)
+    p.rest(4)
+    p.need(ON)
+    p.speak("while away")
+    box_has(p, "before it went while away")
+    attic_back(p)
+    p.rest(5)
+    p.need(ON)
+    p.speak("and back")
+    box_has(p, "before it went while away and back")
+    p.press(ON)
+    quiet(p)
 
 
 @check("6-312", "6-313", "5-51", "5-2", "5-1", s=60)

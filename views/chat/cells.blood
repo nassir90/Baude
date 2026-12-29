@@ -57,6 +57,8 @@ pub struct Bit {
     /// Seen only with the pointer over its row.
     pub shy: bool = false
     pub off: bool = false
+    /// Over a picture, which is seen dimmed through it.
+    pub veil: bool = false
     /// What its words do under the pointer.
     pub tells: Tells = .Not
 }

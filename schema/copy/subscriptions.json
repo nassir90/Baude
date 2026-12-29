@@ -101,6 +101,7 @@
     "sort_by": "Sort By",
     "sort_usage": "Usage",
     "sort_reset": "Time to Reset",
+    "reset_calendar": "Reset Calendar",
     "sorted_up": "{$name} ↑",
     "sorted_down": "{$name} ↓",
     "exhausted": "Exhausted",

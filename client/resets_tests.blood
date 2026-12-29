@@ -1,0 +1,24 @@
+namespace client_tests
+
+fn limited(key: str, resets: f64) -> wire.UsageLimit { wire.UsageLimit { name: key.clone(), key: key.clone(), resets, percent: 10.0 } }
+
+test "resets are laid out by the viewer's day and hour, soonest first, an account of two hosts once" {
+    // (Tuesday 29 December 2026, 11:30 UTC; an hour east of it)
+    let now = 1798543800.0
+    let z = client.Zone { shifts: [client.Shift { since: 0, offset: 3600 }], h24: true }
+    let said = wire.AccountsReply { accounts: [wire.Account { id: "a1", name: "Harbour", provider: .Claude }] }
+    said.claude_cli = .Some(false)
+    let one = client.HostAccounts { key: "desk", name: "Workshop", listed: true, said: said.clone() }
+    // 23:30 there today is 00:30 tomorrow here; the week's six days on; one that's past
+    one.said.last_usage = [("a1", wire.UsageReading { usage: [limited("seven_day", now + 6.0 * 86400.0), limited("five_hour", now + 12.0 * 3600.0), limited("other", now - 5.0)] })]
+    let two = client.HostAccounts { key: "attic", name: "Attic", listed: true, said: one.said.clone() }
+    let all = client.resets_ahead([one, two], now, z)
+    assert all.len() == 2
+    assert all[0].day == 1 && all[0].block == 0 && all[0].whose() == "Harbour · 5h"
+    assert all[1].day == 6 && all[1].block == 4 && all[1].whose() == "Harbour · Week"
+    let (block, part) = client.block_now(now, z)
+    assert block == 4 && part > 0.16 && part < 0.17
+    assert client.block_hour(4, z) == "12:00" && client.block_hour(0, client.Zone {}) == "12 AM" && client.block_hour(5, client.Zone {}) == "3 PM"
+    let (day, date) = client.day_ahead(3, now, z)
+    assert day == "Fri" && date == "1 Jan"
+}

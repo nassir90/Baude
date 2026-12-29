@@ -1,5 +1,5 @@
 """Settings' Subscriptions: what's used, the filter, adding, turning off, removing. Pictures of each step go to .tmp/shots."""
-import contextlib
+import contextlib, re
 
 from checks import *
 
@@ -796,3 +796,25 @@ def codex_sign_in(p):
     (p.rig.root / "bin/let-in").touch()
     p.gone("Signing in to Codex", 12)
     p.show("Lanterns", 6)
+
+
+@check("10-24", own=True, s=120)
+def reset_calendar(p):
+    "Subscriptions' Reset Calendar tab has a mark in the block each limit resets in, +n where a block has more than fit, now marked; a pointer on a block lists whose and when, and over a time left it's said in full"
+    for n in range(10): with_folder(p, f"Buoy {n}", {"five_hour": (20, 200), "seven_day": (30, 26)})
+    subscriptions(p)
+    p.show("30%", 20)
+    left = p.see("resets in", 5, kind="text")
+    p.move((left.rect.right - 20, left.rect.cy))     # (its name and its time are one line to a check)
+    p.until(lambda f: re.search(r"day \d+ \w+ 20\d\d, \d", " ".join(l.text for l in f.lines)), "the time in full over the time left", 5)
+    picture(p, "reset-hover")
+    p.press(p.see("=Reset Calendar", 5, role="button"))
+    p.until(lambda f: any(l.text.startswith("Today") for l in f.lines), "today", 5)
+    more = p.until(lambda f: next((t for t in f.texts if re.fullmatch(r"\+\d+", t.text) and t.rect.y > 200), None), "+n where ten reset", 20)
+    p.settle(0.3, 5)
+    picture(p, "calendar")
+    p.move(more.rect)
+    p.until(lambda f: sum(bool(re.search(r"\d:\d\d.*Buoy \d · ", l.text)) for l in f.lines) >= 10, "all ten, with when", 5)
+    picture(p, "calendar-hover")
+    p.press(p.need("=Subscriptions", role="button", last=True))
+    p.show("Add Subscription", 4)

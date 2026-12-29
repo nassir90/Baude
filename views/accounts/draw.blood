@@ -9,6 +9,17 @@ fn logo_of(name: str) -> look.Icon { match name { "openai" => .ModelsBaudeModelO
 /// The page, `w` wide, its parts in the container that's open (24 apart).
 pub fn page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
+    let on = s.areas.accounts.calendar
+    let (one, two) = (words.subscriptions.title(), words.subscriptions.reset_calendar())
+    // (the hosts at its end, where there's room: the subscriptions have them beside Add Subscription)
+    let ends = on && views.parts.pill_w(l, one) + views.parts.pill_w(l, two) + 24.0 + views.parts.drop_w(l, picked(s).label(choices(s)), 160.0) <= w
+    v.row("tabs", ui.Box { w: .Fixed(w), h: .Hug, min_h: 34.0, gap: 1.0, align: .Center }) { mut v =>
+        views.parts.pill(l, mut v, "all", one, !on, msg(at, .Calendar(false)))
+        views.parts.pill(l, mut v, "resets", two, on, msg(at, .Calendar(true)))
+        v.space()
+        if ends { views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts")) }
+    }
+    if on { calendar(s, at, w, !ends, mut v); return }
     bar(s, at, w, mut v)
     let view = s.app.prefs.word(.SubscriptionView)
     let sections = s.areas.accounts.known.shown()
@@ -177,7 +188,7 @@ fn cell(l: look.Look, mut v: ui.View<views.Msg>, n: u64, c: client.LimitCell, w:
     v.col_at("limit", n, ui.Box { w: .Fixed(w), gap: 4.0 }) { mut v =>
         v.row("top", ui.Box { h: .Hug, min_h: kit.lead(l, 12.0), gap: 6.0, align: .Center }) { mut v =>
             kit.line(l, mut v, "name", c.name, 12.0, kit.ink(l), w - if resets > 0.0 { resets + 6.0 } else { 0.0 })
-            if resets > 0.0 { kit.line(l, mut v, "resets", c.resets, 12.0, kit.dim(l), resets) }
+            if resets > 0.0 { kit.line(l, mut v, "resets", c.resets, 12.0, kit.dim(l), resets); kit.tip_of(mut v, c.when) }
         }
         views.parts.meter(l, mut v, "bar", c.fraction, c.percent, w)
     }
@@ -203,12 +214,15 @@ pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w:
         let most = std.num.min<f32>(320.0, w * 0.55)
         let wide = std.num.min<f32>(std.f32.ceil(l.wide(fix, kit.TEXT, look.MONO)), most)
         let copied = if d.r#where is .Host { words.deps.copied() } else { words.deps.copied_restart() }
-        let install = if go is .Some(_) { INSTALL_W + 6.0 } else { 0.0 }
-        views.parts.row(l, mut v, key, w, name, own.why, 0.0, |mut v| {}, install + wide + 6.0 + kit.SHORT, |mut v| {
+        // (where the app installs it, that's at the end, and the command's only there to copy)
+        let can = go is .Some(_)
+        views.parts.row(l, mut v, key, w, name, own.why, 0.0, |mut v| {}, (if can { INSTALL_W } else { wide }) + 6.0 + kit.SHORT, |mut v| {
+            if !can {
+                kit.line(l, mut v, "fix", fix, kit.TEXT, kit.ink(l), wide, look.MONO)
+                if l.wide(fix, kit.TEXT, look.MONO) > most { kit.tip(l, s.kit, mut v, fix) }
+            }
+            kit.button(l, s.kit, mut v, "copy", kit.Button { icon: .EditCopy, kind: .Flat, small: true, tip: if can { words.deps.copy_command() } else { words.common.copy() } }, msg(at, .Copy(fix.clone(), copied.clone())))
             if go.clone() is .Some(m) { kit.answer(l, s.kit, mut v, "install", words.deps.install(), .Plain, INSTALL_W, m) }
-            kit.line(l, mut v, "fix", fix, kit.TEXT, kit.ink(l), wide, look.MONO)
-            if l.wide(fix, kit.TEXT, look.MONO) > most { kit.tip(l, s.kit, mut v, fix) }
-            kit.button(l, s.kit, mut v, "copy", kit.Button { icon: .EditCopy, kind: .Flat, small: true, tip: words.common.copy() }, msg(at, .Copy(fix.clone(), copied.clone())))
         })
         return
     }

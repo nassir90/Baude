@@ -132,7 +132,7 @@ fn empty_lines(mut s: views.Model) {
 /// One of the two lines, or the button after them.
 fn line_id(s: views.Model, at: views.At, i: u64) -> Option<ui.Id> {
     for o in s.windows[s.window(at)].over {
-        let form = views.place_over(o).child("card").child("body dependencies").child("page").child("deciders").child("card").child("add")
+        let form = views.place_over(o).child("card").child("main").child("side").child("body dependencies").child("page").child("deciders").child("card").child("add")
         if o.area is .Settings { return .Some(if i == 2 { form.child("go") } else { form.child("line ${i}").child("text") }) }
     }
     .None

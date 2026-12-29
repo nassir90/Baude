@@ -99,6 +99,8 @@ pub fn limit_tip(l: wire.UsageLimit, now: f64, z: Zone) -> str {
 pub struct LimitCell {
     pub name: str
     pub resets: str
+    /// That time in full, for a pointer resting on it.
+    pub when: str = ""
     pub tip: str
     pub fraction: f64
     pub percent: str
@@ -113,7 +115,7 @@ pub struct LimitLines { pub said: str = "", pub columns: u64 = 2, pub groups: Ve
 
 /// A limit's group, first to last: the whole subscription's; a Claude model's own under its name; Antigravity's kinds of
 /// model; extra usage.
-priv fn group_at(key: str) -> (u64, str) {
+fn group_at(key: str) -> (u64, str) {
     if key.contains("overage") { return (9, words.subscriptions.extra_usage()) }
     if key.starts_with("gemini_") { return (5, words.subscriptions.neon()) }
     if key.starts_with("claude_gpt_") { return (6, words.report.claude()) }
@@ -155,7 +157,7 @@ pub fn limit_lines(read: Option<UsageRead>, columns: u64, now: f64, z: Zone) -> 
         std.text.push_f64_trimmed(mut percent, l.percent, 4)
         let resets: Option<f64> = if l.resets > 0.0 { .Some(l.resets) } else { .None }
         out.groups[last - 1].cells.push(LimitCell {
-            name: limit_name(l), resets: resets_in(resets, now), tip: limit_tip(l, now, z)
+            name: limit_name(l), resets: resets_in(resets, now), when: if l.resets > now { in_full(l.resets, z) } else { "" }, tip: limit_tip(l, now, z)
             fraction: std.num.max<f64>(0.0, std.num.min<f64>(1.0, l.percent / 100.0)), percent: words.subscriptions.usage_percent(percent)
         })
     }
@@ -239,7 +241,7 @@ pub fn HostAccounts.has_cli(h: HostAccounts, provider: str) -> bool {
 }
 
 /// Every subscription there: its provider, and its account's place (.None: the program's own sign-in, first).
-priv fn HostAccounts.each(h: HostAccounts) -> Vec<(str, Option<u64>)> {
+fn HostAccounts.each(h: HostAccounts) -> Vec<(str, Option<u64>)> {
     let out: Vec<(str, Option<u64>)> = []
     for p in PROVIDERS {
         if h.has_cli(p) { out.push((p.clone(), .None)) }

@@ -104,6 +104,13 @@ static NSMutableData *g_heard;
 static void (^g_given)(NSData *pcm);
 static dispatch_source_t g_pretend;
 static _Atomic uint64_t g_wanted;
+// When it last gave sound, or was opened. It gives some always, silence too: none for so long, and it's opened again. One just opened has longer:
+// earphones take a few seconds to become a headset.
+static double g_sounded, g_opened;
+static bool g_gives;
+#define DEAF (g_gives ? 1.5 : 4)
+#define TRIES 4
+static double sound_now(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC; }
 
 static void mic_stop(void) {
     if (g_pretend) { dispatch_source_cancel(g_pretend); g_pretend = nil; }
@@ -117,6 +124,8 @@ static void mic_stop(void) {
 
 static void mic_start(uint32_t window, NSString *key, double rate, bool echo, void (^ready)(NSString *why)) {
     mic_stop();
+    g_sounded = g_opened = sound_now();
+    g_gives = false;
     AVAudioEngine *e = [AVAudioEngine new];
     NSError *err = nil;
     if (echo) [e.inputNode setVoiceProcessingEnabled:YES error:nil];
@@ -146,7 +155,9 @@ static void mic_start(uint32_t window, NSString *key, double rate, bool echo, vo
         }];
         NSData *pcm = [NSData dataWithBytes:out.int16ChannelData[0] length:out.frameLength * 2];
         dispatch_async(sounds(), ^{
-            if (!g_heard) return;
+            if (!g_heard || g_mic != e) return;
+            g_sounded = sound_now();
+            g_gives = true;
             [g_heard appendData:pcm];
             while (g_heard.length >= chunk) {
                 NSData *one = [g_heard subdataWithRange:NSMakeRange(0, chunk)];
@@ -164,7 +175,8 @@ static void mic_start(uint32_t window, NSString *key, double rate, bool echo, vo
         (void)n;
         dispatch_async(sounds(), ^{
             [NSNotificationCenter.defaultCenter removeObserver:watch];
-            if (g_mic == e) mic_start(window, @"", rate, echo, ^(NSString *why) { (void)why; });
+            // (its own keeper opens it again, if this can't yet)
+            if (g_mic == e) mic_start(window, @"", rate, echo, ^(NSString *why) { if (why) note([@"! microphone " stringByAppendingString:why]); });
         });
     }];
     ready(nil);
@@ -177,9 +189,15 @@ static void mic_allowed(void (^then)(NSString *why)) {
     }];
 }
 
-// A test's microphone, never the Mac's: the 16-bit sound in the file BAUDE_MIC names, then silence, as fast as it would be said.
+// A test's microphone, never the Mac's: the 16-bit sound in the file BAUDE_MIC names, then silence, as fast as it would be said. BAUDE_MIC_STOPS: so
+// many of its openings, from the first on, go quiet after half a second.
 static void mic_pretend(double rate) {
+    static int opened;
+    const char *stops = getenv("BAUDE_MIC_STOPS");
+    bool short_lived = opened++ < (stops ? atoi(stops) : 0);
     mic_stop();
+    g_sounded = g_opened = sound_now();
+    g_gives = false;
     size_t chunk = (size_t)(rate * 0.04) * 2;
     const char *from = getenv("BAUDE_MIC");
     NSData *pcm = from && *from ? [NSData dataWithContentsOfFile:@(from)] : nil;
@@ -187,6 +205,9 @@ static void mic_pretend(double rate) {
     g_pretend = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, sounds());
     dispatch_source_set_timer(g_pretend, DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC, NSEC_PER_MSEC);
     dispatch_source_set_event_handler(g_pretend, ^{
+        if (short_lived && at >= chunk * 12) return;
+        g_sounded = sound_now();
+        g_gives = true;
         NSMutableData *one = [NSMutableData dataWithLength:chunk];
         if (at < pcm.length) memcpy(one.mutableBytes, (const uint8_t *)pcm.bytes + at, MIN(chunk, pcm.length - at));
         at += chunk;
@@ -195,15 +216,38 @@ static void mic_pretend(double rate) {
     dispatch_resume(g_pretend);
 }
 
+// Looked at while it's wanted for `nth`: gone quiet altogether, it's opened again, and `lost` says why once that has been tried enough.
+static void mic_keep(uint64_t nth, int tried, void (^again)(void (^)(NSString *)), void (^lost)(NSString *why)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), sounds(), ^{
+        if (nth != atomic_load(&g_wanted)) return;
+        if (sound_now() - g_sounded < DEAF) return mic_keep(nth, g_gives && sound_now() - g_opened > 5 ? 0 : tried, again, lost);
+        if (tried >= TRIES) { atomic_fetch_add(&g_wanted, 1); mic_stop(); g_given = nil; return lost(@"The microphone stopped"); }
+        note([NSString stringWithFormat:@"! microphone again %d", tried + 1]);
+        again(^(NSString *why) { if (why) note([@"! microphone " stringByAppendingString:why]); });
+        mic_keep(nth, tried + 1, again, lost);
+    });
+}
+
 void mic_give(double rate, bool echo, void (^sound)(NSData *pcm), void (^ready)(NSString *why)) {
     uint64_t nth = atomic_fetch_add(&g_wanted, 1) + 1;
-    if (g_headless || g_quiet) { dispatch_async(sounds(), ^{ g_given = sound; mic_pretend(rate); ready(nil); }); return; }
+    if (g_headless || g_quiet) {
+        dispatch_async(sounds(), ^{
+            g_given = sound;
+            mic_pretend(rate);
+            ready(nil);
+            mic_keep(nth, 0, ^(void (^then)(NSString *)) { mic_pretend(rate); then(nil); }, ready);
+        });
+        return;
+    }
     mic_allowed(^(NSString *why) {
         // (stopped while the person was being asked)
         if (nth != atomic_load(&g_wanted)) return;
         if (why) return ready(why);
         g_given = sound;
-        mic_start(0, @"", rate, echo, ready);
+        mic_start(0, @"", rate, echo, ^(NSString *no) {
+            ready(no);
+            if (!no) mic_keep(nth, 0, ^(void (^then)(NSString *)) { mic_start(0, @"", rate, echo, then); }, ready);
+        });
     });
 }
 

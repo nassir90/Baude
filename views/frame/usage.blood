@@ -204,7 +204,7 @@ fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
                 if x.groups[g].heading != "" { v.col_at("head", g, ui.Box { h: .Fixed(l.line(kit.TEXT)) }) { mut v => kit.text(l, mut v, "name", x.groups[g].heading, kit.TEXT, kit.ink(l), look.SANS_BOLD) } }
                 for i in 0..(cells.len() + x.columns - 1) / x.columns {
                     v.row_at("line", g * 100 + i, ui.Box { h: .Hug, gap: LIMIT_APART }) { mut v =>
-                        for j in i * x.columns..std.num.min<u64>((i + 1) * x.columns, cells.len()) { limit(l, j, cells[j].name, cells[j].resets, .Some((cells[j].fraction, cells[j].percent.clone())), if cells[j].lone { wide } else { each }, x.columns > 1, mut v) }
+                        for j in i * x.columns..std.num.min<u64>((i + 1) * x.columns, cells.len()) { limit(l, j, cells[j].name, cells[j].resets, cells[j].when, .Some((cells[j].fraction, cells[j].percent.clone())), if cells[j].lone { wide } else { each }, x.columns > 1, mut v) }
                     }
                 }
             }
@@ -213,7 +213,7 @@ fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
     }
 }
 
-priv fn limit(l: look.Look, i: u64, called: str, resets: str, full: Option<(f64, str)>, wide: f32, half: bool, mut v: ui.View<views.Msg>) {
+priv fn limit(l: look.Look, i: u64, called: str, resets: str, when: str, full: Option<(f64, str)>, wide: f32, half: bool, mut v: ui.View<views.Msg>) {
     // (in half the room its time's smaller, for the name's sake)
     let small = if half { kit.SMALL } else { kit.TEXT }
     let gap: f32 = if half { 4.0 } else { 6.0 }
@@ -222,7 +222,7 @@ priv fn limit(l: look.Look, i: u64, called: str, resets: str, full: Option<(f64,
             let name = kit.cut(l, mut v, called, kit.TEXT, wide - (if resets != "" { l.wide(resets, small) + gap } else { 0.0 }))
             kit.text(l, mut v, "limit", name, kit.TEXT, kit.ink(l))
             v.space()
-            if resets != "" { kit.text(l, mut v, "resets", resets, small, kit.dim(l)) }
+            if resets != "" { kit.text(l, mut v, "resets", resets, small, kit.dim(l)); if when != "" { kit.tip_of(mut v, when) } }
         }
         meter(l, full, wide, mut v)
     }

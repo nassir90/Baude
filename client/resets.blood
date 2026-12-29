@@ -1,0 +1,64 @@
+/// When every subscription's limits reset, laid out by day and hour: the Reset Calendar's.
+namespace client
+
+/// Days across, today the first: a week's limit that was just begun is still on it.
+pub const RESET_DAYS: u64 = 8
+/// Hours in one block, and blocks in a day.
+pub const RESET_HOURS: u64 = 3
+pub const RESET_BLOCKS: u64 = 8
+
+/// One limit's reset. `day` counts from today on the viewer's clock.
+pub struct Reset { pub at: f64, pub provider: str, pub name: str, pub limit: str, pub host: str, pub day: u64, pub block: u64 }
+
+/// Every reset still to come, soonest first. An account that several hosts have is there once.
+pub fn resets_ahead(hosts: Vec<HostAccounts>, now: f64, z: Zone) -> Vec<Reset> {
+    let out: Vec<Reset> = []
+    let seen = Set.new<str>()
+    let today = z.moment(now).day
+    for h in hosts {
+        for x in h.each() {
+            let id = if x.1 is .Some(i) { h.said.accounts[i].id.clone() } else { "" }
+            let (read, _) = h.shown(x.0, usage_key(x.0, id))
+            let .Some(u) = read else { continue }
+            for l in u.limits {
+                if l.resets <= now { continue }
+                // (each host's own sign-in is another's, whatever it's called)
+                let whose = if id == "" { "${x.0}\n${h.key}\n${l.key}" } else { "${x.0} ${id}\n${l.key}" }
+                if seen.contains(whose) { continue }
+                let _ = seen.insert(whose)
+                let m = z.moment(l.resets)
+                let (_, heading) = group_at(l.key)
+                out.push(Reset {
+                    at: l.resets, provider: x.0.clone(), name: if x.1 is .Some(i) { h.said.accounts[i].name.clone() } else { words.subscriptions.cli_default() }
+                    limit: if heading == "" { limit_name(l) } else { "${heading} · ${limit_name(l)}" }, host: if id == "" && hosts.len() > 1 { h.name.clone() } else { "" }
+                    day: (m.day - today).to_u64(), block: m.hour.to_u64() / RESET_HOURS
+                })
+            }
+        }
+    }
+    out.sort_by(|a, b| if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { a.name.cmp(b.name) })
+    out
+}
+
+/// Whose it is: the account, its host where that isn't plain, and which limit.
+pub fn Reset.whose(r: Reset) -> str { "${r.name}${if r.host == "" { "" } else { " · ${r.host}" }} · ${r.limit}" }
+
+/// Where now is: its block, and how far through that.
+pub fn block_now(now: f64, z: Zone) -> (u64, f64) {
+    let m = z.moment(now)
+    let b = m.hour.to_u64() / RESET_HOURS
+    (b, ((m.hour.to_u64() - b * RESET_HOURS).to_f64() * 60.0 + m.minute.to_f64()) / (RESET_HOURS * 60).to_f64())
+}
+
+/// A day's heading, so many days from today: its weekday, and its date ("30 Dec").
+pub fn day_ahead(day: u64, now: f64, z: Zone) -> (str, str) {
+    let d = std.time.civil_from_days(z.moment(now).day + day.to_i64())
+    (std.time.weekday_short(std.time.weekday(d)), "${d.day.to_u64()} ${std.time.month_short(d.month)}")
+}
+
+/// A block's first hour, on the viewer's clock.
+pub fn block_hour(block: u64, z: Zone) -> str {
+    let hour = block * RESET_HOURS
+    if z.h24 { return "${two(hour.to_i64())}:00" }
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }} ${if hour < 12 { "AM" } else { "PM" }}"
+}

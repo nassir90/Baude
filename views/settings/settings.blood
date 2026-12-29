@@ -101,7 +101,10 @@ pub struct Seat { pub none: bool = false }
 fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Settings(move m)) }
 
 const PAGES: [str; 8] = ["general", "operator", "access", "usage", "subscriptions", "dependencies", "telemetry", "suite"]
-const WIDE: f32 = 820.0
+/// The page keeps the room it had: its names are beside it.
+const WIDE: f32 = 1010.0
+/// The window is narrower than their names and a page: only their icons are.
+const NAMED: f32 = 700.0
 
 fn page_icon(page: str) -> look.Icon { match page { "suite" => .ViewGrid, "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
 fn page_title(page: str) -> str {
@@ -315,8 +318,24 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
     if s.windows[s.window(at)].narrow() { filled(s, at, room, page, mut v); return }
     let side: f32 = if w < 560.0 { 14.0 } else { 31.0 }
     views.parts.dialog(l, mut v, words.window.settings_title(), w, h) { mut v =>
-        head(s, at, mut v, w - 2.0, page)
-        body(s, at, mut v, page, w - 2.0, h - 49.0, side)
+        both(s, at, mut v, page, w, h, side)
+    }
+}
+
+/// Their list, and the page beside it.
+fn both(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w: f32, h: f32, side: f32) {
+    let l = s.look
+    let named = w >= NAMED
+    let list = places_w(l, named)
+    let room = w - 3.0 - list
+    let edge = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) })
+    v.row("main", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(h - 2.0) }) { mut v =>
+        places(s, at, mut v, list, h - 2.0, page, named)
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fixed(h - 2.0), style: edge })
+        v.col("side", ui.Box { w: .Fixed(room), h: .Fixed(h - 2.0) }) { mut v =>
+            head(s, at, mut v, room, page, side)
+            body(s, at, mut v, page, room, h - 49.0, side)
+        }
     }
 }
 
@@ -335,30 +354,40 @@ fn inside(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w:
     if page == "operator" || page == "access" || page == "usage" { views.access.page(s, at, page, w, mut v) }
 }
 
-/// The pages by name, or by icon alone where the window's too narrow for their names.
-fn head(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, page: str) {
+/// The page's name, and what closes it all.
+fn head(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, page: str, side: f32) {
     let l = s.look
-    let icon = kit.icon_size(l, 16.0)
-    let all: f32 = 0.0
-    for p in PAGES { all += icon + 6.0 + std.f32.ceil(l.wide(page_title(p), kit.TEXT, look.SANS_BOLD)) + 2.0 }
-    // (12 beside each, as Rust's, and down to 7 where there are too many for that)
-    let beside = std.num.clamp<f32>(std.f32.floor((w - all - 2.0 * (kit.SHORT + 8.0)) / (2.0 * PAGES.len().to_f32())), 0.0, 12.0)
-    let named = beside >= 7.0
-    v.row("head", ui.Box { h: .Fixed(47.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        v.spacer("start", .Fixed(kit.SHORT), .Fixed(1.0))
-        v.space()
-        v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v => for p in PAGES { tab(l, at, mut v, p, p == page, named, if named { beside } else { 12.0 }) } }
+    v.row("head", ui.Box { h: .Fixed(47.0), align: .Center, pad: ui.Insets { left: side, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        kit.line(l, mut v, "title", page_title(page), 18.0, kit.ink(l), w - side - 6.0 - kit.SHORT, look.SANS_BOLD)
         v.space()
         kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, msg(at, .Close))
     }
 }
 
-fn tab(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, p: str, on: bool, named: bool, beside: f32) {
+/// How wide the pages' list is: the longest name's.
+fn places_w(l: look.Look, named: bool) -> f32 {
+    let icon = kit.icon_size(l, 16.0)
+    if !named { return icon + 20.0 + 12.0 }
+    let most: f32 = 0.0
+    for p in PAGES { most = std.num.max<f32>(most, std.f32.ceil(l.wide(page_title(p), kit.TEXT, look.SANS_BOLD))) }
+    icon + 10.0 + most + 24.0 + 16.0
+}
+
+/// The pages down the left, by name, or by icon alone where the window's too narrow for both.
+fn places(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, h: f32, page: str, named: bool) {
+    let l = s.look
+    let beside: f32 = if named { 8.0 } else { 6.0 }
+    v.scroll("places", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.col("pages", ui.Box { w: .Fixed(w), gap: 2.0, pad: ui.Insets.xy(beside, 10.0) }) { mut v => for p in PAGES { tab(l, at, mut v, p, p == page, named, w - beside * 2.0) } }
+    }
+}
+
+fn tab(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, p: str, on: bool, named: bool, w: f32) {
     let ink = l.c.window_fg_color
     let ground = v.style(ui.Style { bg: if on { .Some(kit.glaze(l, ink, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, ink, if on { 0.1 } else { 0.07 })), radius: l.control() })
-    v.row("page ${p}", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(beside, 6.0), style: ground }) { mut v =>
+    v.row("page ${p}", ui.Box { w: .Fixed(w), h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(if named { 12.0 } else { 10.0 }, 7.0), style: ground }) { mut v =>
         kit.icon(l, mut v, "icon", page_icon(p), 16.0, kit.ink(l))
-        if named { kit.text(l, mut v, "name", page_title(p), kit.TEXT, kit.ink(l), look.SANS_BOLD) }
+        if named { kit.text(l, mut v, "name", page_title(p), kit.TEXT, kit.ink(l), if on { look.SANS_BOLD } else { look.SANS }) }
     }
     v.on_click(msg(at, .Turn(p.clone())))
     v.describe(if on { ui.SELECTED } else { 0u8 }, page_title(p))
@@ -389,7 +418,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if page.what != "settings" || !s.areas.settings.to_voice { return false }
     for o in s.windows[s.window(at)].over {
         if !(o.area is .Settings) { continue }
-        let body = views.place_over(o).child("card").child("body dependencies")
+        let body = views.place_over(o).child("card").child("main").child("side").child("body dependencies")
         let (.Some(view), .Some(all)) = (w.rect_of(body), w.rect_of(body.child("page"))) else { return false }
         let .Some(group) = w.rect_of(body.child("page").child("group ${client.HERE} deps.voice")) else { return false }
         s.areas.settings.to_voice = false

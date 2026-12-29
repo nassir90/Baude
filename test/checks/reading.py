@@ -1439,9 +1439,9 @@ def answer_kept(p):
     p.lack("It went out at three.", 1, inside=p.pane)
 
 
-@check("B-5", ways=BOTH, own=True, web=True)
+@check("B-5", "10-25", ways=BOTH, own=True, web=True)
 def what_a_run_read(p):
-    "A folded run of calls has the pictures, films and sounds it read at its line's right end, each file once: three at most, and +N, which opens the first of the rest large"
+    "A folded run of calls has the pictures, films and sounds it read at its line's right end, each file once: four at most, the last dimmed under +N where there are more, which opens it large"
     p.mine()
     p.say("SHELF")
     p.done()

@@ -533,6 +533,25 @@
         "common.cancel",
         "subscriptions.session_account_gone"
       ]
+    },
+    {
+      "name": "Reset Calendar tab",
+      "shows": "The page's second tab, beside Subscriptions at its top: today and the seven days after it as columns of three-hour blocks, a provider's icon in the block each account's limit resets in, for the accounts of every host (one kept on two hosts once). Today's heading has the time now and a line in the accent colour lies at it. A block's tooltip lists each reset in it: the time, the account, the limit. On the phone the list is under the calendar instead; resets later than those days are listed under it everywhere. Where a block has more than fit, its last place says +n, and the tooltip lists them all.",
+      "copy": [
+        "subscriptions.reset_calendar"
+      ],
+      "decisions": [
+        {
+          "said": "I need a Subscriptions calendar where I can see the date and time that my user is going to reset … some indication of my current time on that. And when I hover over certain points in the reset calendar, I can see what's resetting in that time block … something with icons showing … When I hover over something like resets in one day, I should be able to see the absolute timestamp",
+          "rule": "Subscriptions has a calendar of every subscription limit's reset, with icons, now marked and a block's resets shown on hover; and every time a limit is said to reset in (Subscriptions, the usage popover) shows the exact date and time on hover",
+          "decided": "2026-12-29"
+        },
+        {
+          "said": "have reset calendar be like a tab in subscriptions … make sure you're able to handle the case where like five, ten different subs reset on the same day … icons and then like a plus n the same way we do with images",
+          "rule": "The calendar is a tab of Subscriptions, not a page of Settings; a block with more resets than fit shows icons, then +n",
+          "decided": "2026-12-29"
+        }
+      ]
     }
   ],
   "states": [

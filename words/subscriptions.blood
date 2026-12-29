@@ -202,6 +202,8 @@ pub fn sort_usage() -> str { "Usage" }
 
 pub fn sort_reset() -> str { "Time to Reset" }
 
+pub fn reset_calendar() -> str { "Reset Calendar" }
+
 pub fn sorted_up(name: str) -> str { "${name} ↑" }
 
 pub fn sorted_down(name: str) -> str { "${name} ↓" }

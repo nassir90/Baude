@@ -2,7 +2,7 @@
 /// Every message of schema/copy as it's written, in order of key.
 namespace daemon.copy
 
-pub const MESSAGES: [Message; 2953] = [
+pub const MESSAGES: [Message; 2955] = [
     Message { key: "access.add_operator", text: "Add an Operator" },
     Message { key: "access.apply", text: "Apply" },
     Message { key: "access.asking", text: "Asking {$$host}…" },
@@ -570,6 +570,7 @@ pub const MESSAGES: [Message; 2953] = [
     Message { key: "deps.copied", text: "Copied: run it in a terminal" },
     Message { key: "deps.copied_restart", text: "Copied: run it in a terminal, then Restart" },
     Message { key: "deps.copied_try_again", text: "Copied: run it in a terminal, then Try Again" },
+    Message { key: "deps.copy_command", text: "Copy Command" },
     Message { key: "deps.git_github", text: "Git and GitHub" },
     Message { key: "deps.install", text: "Install" },
     Message { key: "deps.install_page", text: "Install Page" },
@@ -2443,6 +2444,7 @@ pub const MESSAGES: [Message; 2953] = [
     Message { key: "subscriptions.replace_heading", text: "Replace the token for {$$name}" },
     Message { key: "subscriptions.replace_token", text: "Replace Token" },
     Message { key: "subscriptions.requesting_code", text: "Requesting a device code…" },
+    Message { key: "subscriptions.reset_calendar", text: "Reset Calendar" },
     Message { key: "subscriptions.resets_in", text: "resets in {$$time}" },
     Message { key: "subscriptions.search_hosts", text: "Search hosts" },
     Message { key: "subscriptions.session_account_gone", text: "The subscription account for this chat is no longer on its host" },

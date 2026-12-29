@@ -1102,8 +1102,9 @@ SETTINGS_PAGES = ("General", "Operator", "Access", "Usage", "Subscriptions", "De
 
 
 def page_down(f):
-    """How far down the open page of Settings is: it's in the middle of the window, and what's behind it scrolls too."""
-    return next((s[5] for s in f.raw["scroll"] if abs(s[0] + s[2] / 2 - f.size[0] / 2) < 3), None)
+    """How far down the open page of Settings is: it's under its Close, and what's behind it scrolls too."""
+    shut = f.find("Close", kind="control")
+    return next((s[5] for s in reversed(f.raw["scroll"]) if shut and s[1] >= shut.rect.bottom - 2 and s[0] < f.size[0] / 2 < s[0] + s[2] and 0 <= shut.rect.right - s[0] - s[2] + 8 < 60), None)
 
 
 def pages_of(p):

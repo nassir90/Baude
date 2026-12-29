@@ -16,6 +16,10 @@ static int g_in = -1;
 // Which start of it is meant: what an ended one still had to say is nobody's.
 static uint64_t g_nth, g_rest;
 static bool g_on, g_open, g_muted, g_given;
+// A stop that waits for the microphone's last sound: said before anything new is begun, and never of that.
+static NSData *g_stops;
+static bool give(char kind, NSData *d);
+static void stops_now(void) { NSData *d = g_stops; g_stops = nil; if (d) give('J', d); }
 // A call: what's read aloud in it, whose turn it is (one more each time the person speaks over it, or stops it), and till when there's sound.
 static bool g_call, g_saying, g_speaking;
 static int64_t g_turn;
@@ -178,6 +182,7 @@ static void chime(void) {
 
 static void ended(uint64_t nth, NSString *why) {
     if (nth != g_nth) return;
+    g_stops = nil;
     if (g_in >= 0) close(g_in);
     g_in = -1;
     g_pid = 0;
@@ -297,6 +302,7 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
         } else if ([what isEqual:@"hush"]) { if (g_call) hush(); }
         else if ([what isEqual:@"dictate"] || [what isEqual:@"call"]) {
             g_rest++;
+            stops_now();
             NSString *why = start();
             if (why) return refuse(window, key, why);
             g_on = true;
@@ -311,6 +317,7 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
         } else if ([what isEqual:@"codex"]) {
             Opus *o = opus_new();
             if (!o) return refuse(window, key, @"This Mac has no Opus");
+            stops_now();
             opus_end(g_opus);
             g_opus = o;
             g_part = [NSMutableData data];
@@ -330,7 +337,8 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
             g_call = false;
             if (g_opus) { opus_end(g_opus); g_opus = NULL; g_on = g_open = false; mic_end(nil); return answer(window, key, nil); }
             // (what the microphone has given is heard, then no more)
-            mic_end(^{ dispatch_async(speech(), ^{ g_on = g_open = false; give('J', raw); rest(); }); });
+            g_stops = raw;
+            mic_end(^{ dispatch_async(speech(), ^{ if (g_stops != raw) return; g_on = g_open = false; stops_now(); rest(); }); });
         } else if ([what isEqual:@"mute"]) g_muted = [d[@"on"] boolValue];
         else give('J', raw);
         answer(window, key, nil);

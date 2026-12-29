@@ -13,6 +13,8 @@ pub enum Msg {
     View(str)
     Sort(str)
     Do(str, str, client.AccountDo)
+    /// The page's tabs: the subscriptions, or when they reset.
+    Calendar(bool)
     /// The Hosts filter: one picked, alone or with the others.
     Pick(str, bool)
     Add
@@ -41,6 +43,8 @@ pub enum Msg {
 /// What the app keeps once: what hosts said, by host and chat.
 pub struct State {
     pub known: client.AccountsState = client.AccountsState {}
+    /// The Reset Calendar is the tab in sight.
+    calendar: bool = false
     boxes: Vec<kit.Edit> = []
     /// The page is in sight, and the next look at it is on its way.
     shown: bool = false
@@ -187,6 +191,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     match m {
         .View(v) => { let to = client.next_view(s.app.prefs.word(.SubscriptionView), v); s.app.prefs.set_word(.SubscriptionView, to); s.app.keep_prefs() }
         .Sort(v) => { let to = client.next_sort(s.app.prefs.word(.SubscriptionSort), v); s.app.prefs.set_word(.SubscriptionSort, to); s.app.keep_prefs() }
+        .Calendar(on) => { s.areas.accounts.calendar = on; s.touch(.Settings) }
         .Do(host, key, what) => {
             let .Some(c) = card_of(s, host, key) else { return }
             if what is .Remove { s.areas.accounts.leaving = .Some(move c); show(mut s, at, "remove", .None); return }

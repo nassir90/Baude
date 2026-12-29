@@ -10,6 +10,7 @@
     "installed": "Installed",
     "install_page": "Install Page",
     "install": "Install",
+    "copy_command": "Copy Command",
     "installing": "Installing {$percent}%",
     "copied": "Copied: run it in a terminal",
     "copied_restart": "Copied: run it in a terminal, then Restart",

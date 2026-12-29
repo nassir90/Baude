@@ -164,12 +164,19 @@ final class Speech {
         if (!hears()) throw new IOException(NONE);
         if (ears != null) done(heard);
         // (on the phone itself wherever it can be: what's said is sent nowhere)
-        ears = near() ? SpeechRecognizer.createOnDeviceSpeechRecognizer(in) : SpeechRecognizer.createSpeechRecognizer(in);
-        ears.setRecognitionListener(new Heard());
+        anew();
         heard = to;
         stopping = muted = begun = false;
         busy = 0;
         listen();
+    }
+
+    /** Another recogniser, in the place of one that failed. */
+    private void anew() {
+        SpeechRecognizer old = ears;
+        ears = near() ? SpeechRecognizer.createOnDeviceSpeechRecognizer(in) : SpeechRecognizer.createSpeechRecognizer(in);
+        ears.setRecognitionListener(new Heard());
+        if (old != null) old.destroy();
     }
 
     /** What's said from here on is another's; the phrase being said stays with the one it began for. */
@@ -233,13 +240,14 @@ final class Speech {
             return all == null || all.isEmpty() || all.get(0) == null ? "" : all.get(0).trim();
         }
         private void began() { if (!begun) { begun = true; says(heard, "onset", ""); } }
-        @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) { busy = 0; turns("receiving", true); } }
+        @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) turns("receiving", true); }
         @Override public void onBeginningOfSpeech() { if (ears == owner) began(); }
         @Override public void onPartialResults(Bundle b) {
             String s = words(b);
             if (ears != owner || s.isEmpty()) return;
             began();
             last = s;
+            busy = 0;
             says(heard, "partial", s);
         }
         @Override public void onResults(Bundle b) {
@@ -255,8 +263,9 @@ final class Speech {
             if (begun) { says(heard, "said", last); begun = false; }
             last = "";
             if (stopping) { done(heard); return; }
-            if (e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_NO_MATCH) { listenIn(200); return; }
-            if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && ++busy < 3) { listenIn(600); return; }
+            if (e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_NO_MATCH) { busy = 0; listenIn(200); return; }
+            // (what passes: its service was cut off or still at the last phrase, the network or the microphone away for a moment)
+            if (e >= SpeechRecognizer.ERROR_NETWORK_TIMEOUT && e != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && e <= 11 && ++busy <= 6) { anew(); listenIn(300L * busy); return; }
             fail(e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? notice.optString("denied") : "Android speech recognition failed (" + e + ")");
         }
         @Override public void onRmsChanged(float v) {}

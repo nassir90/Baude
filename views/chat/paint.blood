@@ -191,9 +191,9 @@ fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, 
     let off = b.off || b.act is .CodeGo && s.seats[s.seat(at)].chat.code.trim() == ""
     // One with no words of its own is over what it's for, and lets it through.
     let bare = b.text == ""
-    let fill = if b.fill.a > 0.0 { look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) } else { ui.Color.clear() }
-    let over = if hover.a <= 0.0 { fill } else if bare { kit.glaze_on(l, ground, hover.with_alpha(1.0), hover.a) } else { look.mix(ground, hover.with_alpha(1.0), hover.a) }
-    let ink = look.mix(ground, b.color.with_alpha(1.0), b.color.a)
+    let fill = if b.veil { b.fill } else if b.fill.a > 0.0 { look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) } else { ui.Color.clear() }
+    let over = if b.veil { hover } else if hover.a <= 0.0 { fill } else if bare { kit.glaze_on(l, ground, hover.with_alpha(1.0), hover.a) } else { look.mix(ground, hover.with_alpha(1.0), hover.a) }
+    let ink = if b.veil { b.color } else { look.mix(ground, b.color.with_alpha(1.0), b.color.a) }
     place(mut v, k, b.at) { mut v =>
         let box = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if off { fill } else { over }), radius: if b.radius > 0.0 && b.radius < 12.0 { l.control(b.radius) } else { b.radius }, border_w: if b.border.a > 0.0 { 1.0 } else { 0.0 }, border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a)), opacity: if off { kit.faded(l, 0.5) } else { there }, caret_ink: if off { kit.shape(.Default) } else { .None } })
         v.stack("button", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h), style: box }) { mut v =>

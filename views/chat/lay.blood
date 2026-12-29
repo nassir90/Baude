@@ -234,23 +234,25 @@ priv fn laid(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mu
 fn lay_run(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look) {
     let y = PY + 2.0
     let h = line_of(l) + 4.0
-    let thumbs = std.num.min<u64>(c.shows.len(), 3)
-    let title = cut(l, c.title, BODY, look.SANS, wide - 32.0 - (if c.spins { 28.0 } else { 0.0 }) - (if c.open { 0.0 } else { std.num.min<u64>(c.shows.len(), 4).to_f32() * 40.0 }))
+    let tiles = std.num.min<u64>(c.shows.len(), 4)
+    let title = cut(l, c.title, BODY, look.SANS, wide - 32.0 - (if c.spins { 28.0 } else { 0.0 }) - (if c.open { 0.0 } else { tiles.to_f32() * 40.0 }))
     let said = l.wide(title, BODY)
     // (open too, though nothing small's shown then: its line stays where it was pressed)
-    if thumbs > 0 { h = std.num.max<f32>(h, SMALL) }
+    if tiles > 0 { h = std.num.max<f32>(h, SMALL) }
     c.bits.push(Bit { what: .Button, at: ui.Rect.new(left, y, 26.0 + said + 6.0, h), act: .Fold, radius: l.control(), tip: c.title.clone() })
     icon(mut c, l, if c.open { .PanDown } else { .PanEnd }, left + 4.0, y, h, 16.0, ink(l, 0.6))
     let _ = put(mut c, l, title, left + 26.0, y, h, BODY, ink(l, 0.8))
     if c.spins { c.bits.push(Bit { what: .Spin, at: ui.Rect.new(left + 26.0 + said + 14.0, y + (h - 14.0) / 2.0, 14.0, 14.0), color: ink(l, 0.55) }) }
-    if !c.open && thumbs > 0 {
+    if !c.open && tiles > 0 {
         // What it read, small at the line's end.
-        let more = c.shows.len() - thumbs
-        let at = left + wide - (thumbs + (if more > 0 { 1 } else { 0 })).to_f32() * 40.0 + 4.0
-        if more > 0 {
-            c.bits.push(Bit { what: .Button, at: ui.Rect.new(left + wide - SMALL, y + (h - SMALL) / 2.0, SMALL, SMALL), text: words.linked_media.more("${more}"), size: NOTE, color: ink(l, 0.9), fill: ink(l, 0.08), hover: ink(l, 0.14), radius: 5.0, act: .Picture(thumbs), tip: words.linked_media.more_tip("${more}") })
+        let at = left + wide - tiles.to_f32() * 40.0 + 4.0
+        for k in 0..tiles { c.bits.push(Bit { what: .Picture, at: ui.Rect.new(at + k.to_f32() * 40.0, y + (h - SMALL) / 2.0, SMALL, SMALL), act: .Picture(k), radius: 5.0, border: l.c.borders }) }
+        // (the last of them is seen under how many there are from it on)
+        if c.shows.len() > tiles {
+            let more = c.shows.len() - tiles + 1
+            let black = ui.Color.from_rgb(0x000000, 1.0)
+            c.bits.push(Bit { what: .Button, at: ui.Rect.new(left + wide - SMALL, y + (h - SMALL) / 2.0, SMALL, SMALL), text: words.linked_media.more("${more}"), size: NOTE, color: ui.Color.from_rgb(0xffffff, 1.0), fill: black.with_alpha(0.6), hover: black.with_alpha(0.45), radius: 5.0, veil: true, act: .Picture(tiles - 1), tip: words.linked_media.more_tip("${more}") })
         }
-        for k in 0..thumbs { c.bits.push(Bit { what: .Picture, at: ui.Rect.new(at + k.to_f32() * 40.0, y + (h - SMALL) / 2.0, SMALL, SMALL), act: .Picture(k), radius: 5.0, border: l.c.borders }) }
     }
     r.h = y + h + (if c.open { 0.0 } else { 2.0 + PY })
 }

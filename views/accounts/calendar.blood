@@ -1,10 +1,12 @@
-/// The Reset Calendar: today and the week after it, hour by hour, each with the marks of what resets in it: a week's limit in a full line, a
-/// five hours' in a dashed one.
+/// The Reset Calendar: today and the week after it, hour by hour, each with the marks of what resets in it: a week's limit on a plain ground, a
+/// five hours' on a striped one. Neither has an edge: that's how something picked looks.
 namespace views.accounts
 
 const TALL: f32 = 24.0
 const GAP: f32 = 2.0
 const MARK: f32 = 16.0
+/// A stripe across, and as much between it and the next.
+const STRIPE: f32 = 6.0
 
 fn calendar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
@@ -84,8 +86,7 @@ fn slot(s: views.Model, mut v: ui.View<views.Msg>, day: u64, here: Vec<client.Re
 }
 
 /// Those of one kind, `w` wide: as many logos as fit, and how many more there are.
-fn marks(l: look.Look, mut v: ui.View<views.Msg>, key: str, of: Vec<client.Reset>, w: f32, dashed: bool) {
-    let ink = l.c.accent_color
+fn marks(l: look.Look, mut v: ui.View<views.Msg>, key: str, of: Vec<client.Reset>, w: f32, striped: bool) {
     let mark = kit.icon_size(l, MARK)
     let room = w - 6.0
     let fits = std.num.max<u64>(((room + 2.0) / (mark + 2.0)).to_u64(), 1)
@@ -94,15 +95,18 @@ fn marks(l: look.Look, mut v: ui.View<views.Msg>, key: str, of: Vec<client.Reset
         let more = std.f32.ceil(l.wide("+${of.len()}", kit.SMALL)) + 2.0
         drawn = std.num.min<u64>(((std.num.max<f32>(room - more, 0.0) + 2.0) / (mark + 2.0)).to_u64(), of.len() - 1)
     }
-    let face = v.style(ui.Style { bg: .Some(l.c.accent_bg_color.with_alpha(if dashed { 0.07 } else { 0.28 })), radius: 5.0, border_w: if dashed { 0.0 } else { 1.0 }, border: if dashed { .None } else { .Some(ink) } })
+    let face = v.style(ui.Style { bg: .Some(l.c.accent_bg_color.with_alpha(if striped { 0.12 } else { 0.32 })), radius: 5.0, clip_children: true })
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TALL), style: face }) { mut v =>
-        if dashed { v.canvas_static("edge", ui.Size { w, h: TALL }) { mut c =>
-            let st = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_DASH, dash_period: 5.0, dash_duty: 0.6 }
-            let (x, y) = (w - 0.5, TALL - 0.5)
-            c.line(ui.canvas.Pt.new(3.0, 0.5), ui.canvas.Pt.new(x - 2.5, 0.5), st)
-            c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(x - 2.5, y), st)
-            c.line(ui.canvas.Pt.new(0.5, 3.0), ui.canvas.Pt.new(0.5, y - 2.5), st)
-            c.line(ui.canvas.Pt.new(x, 3.0), ui.canvas.Pt.new(x, y - 2.5), st)
+        if striped { v.canvas_static("stripes", ui.Size { w, h: TALL }) { mut c =>
+            let ink = l.c.accent_bg_color.with_alpha(0.16)
+            let x = -TALL
+            while x < w {
+                let (a, b) = (ui.canvas.Pt.new(x, TALL), ui.canvas.Pt.new(x + STRIPE, TALL))
+                let (d, e) = (ui.canvas.Pt.new(x + TALL, 0.0), ui.canvas.Pt.new(x + TALL + STRIPE, 0.0))
+                c.tri_solid(a, b, e, ink, 0)
+                c.tri_solid(a, e, d, ink, 0)
+                x += STRIPE * 2.0
+            }
         } }
         v.row("logos", ui.Box { w: .Fixed(w), h: .Fixed(TALL), gap: 2.0, align: .Center, justify: .Center }) { mut v =>
             for k in 0..drawn { v.col_ix(k, ui.Box { w: .Hug, h: .Hug }) { mut v => kit.icon(l, mut v, "logo", logo_of(client.provider_logo(of[k].provider)), MARK, kit.ink(l)) } }

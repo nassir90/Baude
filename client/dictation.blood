@@ -7,6 +7,8 @@ pub const HOLD_DICTATE: u64 = 190
 pub const HOLD_CALL: u64 = 850
 pub const HOLD_CONFIGURE: u64 = 1650
 const HOLD_ABANDON: u64 = 4000
+/// A finger's press runs longer than a key's: each of these so many times as long (dictation.hold.touch-scale).
+const FINGER: u64 = 2
 /// Space held while dictating: from here on, letting it go sends.
 pub const HOLD_SEND: u64 = 450
 /// The silence that ends a phrase, waited out before its words come.
@@ -178,6 +180,10 @@ pub struct Dictation {
     /// Sends by itself after a pause.
     pub hands_free: bool = false
     pub started: u64
+    /// Held by a finger on the microphone; and what holding it on has to offer there: a call, and something to choose.
+    pub finger: bool = false
+    calls: bool = true
+    picks: bool = true
     /// Its recogniser's asked for; the microphone's still for it; and has given something.
     begun: bool = false
     open: bool = false
@@ -244,10 +250,16 @@ pub fn Dictation.pending(d: Dictation) -> bool { !d.begun && d.released is .None
 /// Only what was heard, never what's typed; gone four seconds after.
 pub fn Dictation.recent(d: Dictation, now: u64) -> str { if d.caption is .Some((at, text)) { if since(now, at) < CAPTION_STAYS { return text.clone() } }; "" }
 
-fn Dictation.level(d: Dictation, ms: u64) -> Tier { let t = tier_of(ms); if t is .Call && d.input_only { .Configure } else { t } }
+fn Dictation.level(d: Dictation, ms: u64) -> Tier {
+    let t = tier_of(ms)
+    if t is .Call && (d.input_only || !d.calls) { t = .Configure }
+    if t is .Configure && !d.picks { .Dictate } else { t }
+}
+/// How long it's been held, as a key's.
+fn Dictation.down(d: Dictation, now: u64) -> u64 { since(now, d.started) / if d.finger { FINGER } else { 1 } }
 
 /// It's more than a space that was pressed: a chip's up, or it's heard.
-pub fn Dictation.visible(d: Dictation, now: u64) -> bool { d.begun || !((d.released ?? d.level(since(now, d.started))) is .Tap) }
+pub fn Dictation.visible(d: Dictation, now: u64) -> bool { d.begun || !((d.released ?? d.level(d.down(now))) is .Tap) }
 
 fn Dictation.compose(d: Dictation, words: str) -> str {
     let out = d.prefix.clone()
@@ -383,7 +395,7 @@ fn Dictation.said(mut d: Dictation, s: str, now: u64) {
 
 /// Space is down, or was let go, and nothing's being heard yet.
 fn Dictation.held(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<SpaceDo> {
-    let ms = since(now, d.started)
+    let ms = d.down(now)
     d.fill = 0.0
     if d.released is .Some(at) {
         return match at {
@@ -398,6 +410,8 @@ fn Dictation.held(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<Spa
     if ms >= HOLD_ABANDON { d.released = .Some(.Tap); d.label = ""; d.grown = 0.0; return .Some(.Draft("")) }
     let ms_f = ms.to_f32()
     d.fill = match at {
+        // (with nothing after it, it fills towards nothing)
+        .Dictate if d.level(HOLD_CONFIGURE) is .Dictate => 0.0
         .Dictate => (ms_f - HOLD_DICTATE.to_f32()) / (HOLD_CALL - HOLD_DICTATE).to_f32()
         .Call => (ms_f - HOLD_CALL.to_f32()) / (HOLD_CONFIGURE - HOLD_CALL).to_f32()
         _ => 0.0
@@ -411,7 +425,7 @@ fn Dictation.held(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<Spa
 /// The microphone's off for it and the words stay; before it was on, Space is let go of.
 pub fn Dictation.release(mut d: Dictation, now: u64, mut out: Vec<EarDo>) {
     if d.open { d.open = false; d.drain = .Some(now); out.push(.Stop) }
-    else if !d.begun && d.released is .None { d.released = .Some(d.level(since(now, d.started))); d.closing = .Some((now, d.grown)) }
+    else if !d.begun && d.released is .None { d.released = .Some(d.level(d.down(now))); d.closing = .Some((now, d.grown)) }
 }
 
 /// What's in the box goes, and it's listened on for the next. Where there's nobody to send to it only stops.
@@ -483,6 +497,14 @@ pub struct Settled { pub id: str, pub text: str, pub over: bool, pub why: str = 
 pub fn Ears.press(mut e: Ears, text: str, now: u64, hands_free: bool = false, input_only: bool = false, clicked: bool = false, muted: bool = false) {
     e.last += 1
     e.on = [Dictation { to: e.last, input_only, hands_free, muted, started: now, prefix: text.clone(), rendered: text.clone(), released: if clicked { .Some(.Dictate) } else { .None } }]
+}
+
+/// A finger's down on the microphone: held on, it's what a held Space is, but for what that box hasn't.
+pub fn Ears.press_finger(mut e: Ears, text: str, now: u64, input_only: bool, calls: bool, picks: bool) {
+    e.press(text, now, false, input_only)
+    e.on[0].finger = true
+    e.on[0].calls = calls
+    e.on[0].picks = picks
 }
 
 /// Space went down anew, or the keys went elsewhere, with the last one never heard to come up: that's dropped, and does nothing. What its box,

@@ -1,4 +1,4 @@
-/// The voice card: over the app that's in front while this one listens, saying whose chat it's for and what's heard, with a pause, an end
+/// The voice card: over the app that's in front while this one listens, or over what covers the box here (Settings, any dialog), saying whose chat it's for and what's heard, with a pause, an end
 /// and ↵. The shell draws it (desktop/native/card.m); here's what's on it, and when.
 namespace views.voice
 
@@ -7,6 +7,33 @@ const CARD: str = "card"
 const MISSED: u64 = 12000
 const SHORT: str = "Sent without its last words."
 const NOT_SENT: str = "Not sent. No words heard."
+
+/// A dialog or a page of the whole window is over the box that's spoken into: neither it nor its microphone can be reached. (A large picture
+/// has a card of its own: over_picture.blood.)
+fn covered(s: views.Model) -> bool {
+    if s.look.touch { return false }
+    let v = s.areas.voice
+    let (at, to) = if v.call.len() > 0 { (v.call_at, v.call_to.clone()) } else { (v.at, v.into.clone()) }
+    let .Some(i) = s.windows.find_index(|w| w.id == at.window) else { return false }
+    let over = false
+    for o in s.windows[i].over {
+        // (what the box is itself in doesn't cover it)
+        let own = match to { .Chat => false, .Meta => o.area is .Meta, .Note => o.area is .Feedback, .Reply(_) => o.area is .Inbox }
+        if own { over = false }
+        else if o.kind is .Dialog | .Full && !o.going && !(o.area is .Files && o.what == "large") { over = true }
+    }
+    over
+}
+
+/// It can't be seen here what's heard: another app's in front, or something of this one's.
+fn unseen(s: views.Model) -> bool { s.areas.voice.behind || covered(s) }
+
+/// Something was opened or closed, perhaps.
+pub fn looked_over(mut s: views.Model) {
+    if s.areas.voice.call.len() == 0 && s.areas.voice.ears.on.len() == 0 { return }
+    let now = covered(s)
+    if now != s.areas.voice.under { s.areas.voice.under = now; float(mut s) }
+}
 
 /// The app's behind another, or the call's chat isn't in sight: it's said on the card what goes on.
 fn float(mut s: views.Model) {
@@ -18,13 +45,13 @@ fn float(mut s: views.Model) {
     if s.areas.voice.call.len() > 0 {
         let c = s.areas.voice.call[0]
         let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
-        if s.areas.voice.behind || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, c.caption(), "", named(s.areas.voice.call_to)) }
+        if unseen(s) || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, c.caption(), "", named(s.areas.voice.call_to)) }
     } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
         let d = s.areas.voice.ears.on[0]
         // (why there's no screenshot, for as long as that takes to read)
         let words = if now < s.areas.voice.shot_till && s.areas.voice.shot_said != "" { s.areas.voice.shot_said.clone() } else { d.recent(now) }
-        if s.areas.voice.behind { said = on_card(s, s.areas.voice.host, s.areas.voice.chat, d.muted, !only_heard(s.areas.voice.into), words, "", named(s.areas.voice.into), shoots(s, s.areas.voice.into)) }
-        if words != "" && s.areas.voice.behind { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
+        if unseen(s) { said = on_card(s, s.areas.voice.host, s.areas.voice.chat, d.muted, !only_heard(s.areas.voice.into), words, "", named(s.areas.voice.into), shoots(s, s.areas.voice.into)) }
+        if words != "" && unseen(s) { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
     } else if s.areas.voice.missed != "" {
         said = on_card(s, s.areas.voice.host, s.areas.voice.chat, false, false, "", s.areas.voice.missed)
         let at = resting(s)
@@ -44,7 +71,7 @@ fn panel_drawn(mut s: views.Model) {
 
 /// A message went without its last words, or didn't go: said over the other app too.
 fn missed(mut s: views.Model, nothing: bool) {
-    if !s.areas.voice.behind || s.areas.voice.call.len() > 0 { return }
+    if !unseen(s) || s.areas.voice.call.len() > 0 { return }
     s.areas.voice.missed = if nothing { NOT_SENT } else { SHORT }
     s.areas.voice.missed_till = s.now() + MISSED
 }

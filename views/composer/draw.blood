@@ -40,6 +40,8 @@ fn corner(s: views.Model, at: views.At) -> Corner {
     let works = working(s, c)
     // (a phone has no Enter: with the microphone on, what there is to send or stop is in the ＋'s place, and the text beside them never moves)
     if s.look.touch && (calls || dictates) { return Corner { chip, mic: true, stops: (works || views.voice.stops(s, at)) && bare, send: false, first: dictates || !bare || works || views.voice.stops(s, at) } }
+    // (the button stays under the finger that holds it, its chip beside it)
+    if views.voice.fingered(s) && chip { return Corner { chip, mic: true, stops: false, send: false } }
     let stops = works && (calls || dictates || bare) || views.voice.stops(s, at)
     let acts = stops || (!dictates && !bare)
     let mic = calls || dictates || (!acts && !chip && s.areas.voice.here)

@@ -400,3 +400,21 @@ test "a picture taken out takes its name along, and those after it move up" {
     assert client.unmarked("[Image 1] here", 1, 1) == "here"
     assert client.unmarked("nothing named", 1, 2) == "nothing named"
 }
+
+test "a finger on the microphone is offered what a held key is, at twice the time, but for what the box hasn't" {
+    // (a call and a picker, a picker alone, neither)
+    for x in [(true, true, "Call", "Configure"), (false, true, "Configure", "Configure"), (false, false, "Dictate", "Dictate")] {
+        for y in [(379u64, ""), (380, "Dictate"), (1699, "Dictate"), (1700, x.2.clone()), (3299, x.2.clone()), (3300, x.3.clone()), (7999, x.3.clone()), (8000, "")] {
+            let e = client.Ears {}
+            e.press_finger("", 1000, false, x.0, x.1)
+            let _ = ear_look(mut e, "", 1000 + y.0)
+            assert chip(e) == y.1
+            assert e.on[0].fill == 0.0 || x.1
+        }
+    }
+    let e = client.Ears {}
+    e.press_finger("", 1000, false, false, false)
+    assert e.key_up(4000)
+    let _ = ear_look(mut e, "", 4010)
+    assert e.on[0].listening()
+}

@@ -7,6 +7,7 @@ from checks.composer import picture as png
 from checks.inbox import box_of, inbox, raise_, until_host
 from checks.feedback import opened
 from checks.meta import open_meta, shell
+from checks.settings import general
 
 ON = "Turn microphone off"
 
@@ -1198,3 +1199,37 @@ def in_a_window_of_its_own(p):
     p.window(here[0])
     expect(p.box.value == "" and p.host_has(words, chat="clock") == 0, "it went to the other window's chat too")
 
+
+
+@check("10-20", s=90)
+def shows_over_settings(p):
+    "With Settings open over the box that's spoken into, the card shows what's heard, pauses it and sends it; it's gone once the box is back. A menu brings none"
+    a = p.mine()
+    listen(p)
+    p.press(p.any("open-menu", "=Menu"))
+    p.until(lambda f: f.find("Settings") or f.find("Docker") or f.find("Changelog"), "the menu's rows", 8)
+    p.settle(0.3, 3)
+    expect(card(p) == "", "a card over a menu")
+    p.key("esc")
+    general(p)
+    card_has(p, a, "shot send")
+    p.speak("the rows here are too narrow")
+    card_has(p, "the rows here are too narrow")
+    p.shot("voice-over-settings.png")
+    on_card(p, "pause")
+    card_has(p, "paused")
+    on_card(p, "pause")
+    p.until(lambda f: "paused" not in card(p), "it going on")
+    words = p.fresh("from over settings")
+    p.speak(words)
+    card_has(p, words)
+    on_card(p, "send")
+    p.until(lambda f: p.host_has(words) == 1, "the host to have it", 8)
+    p.key("esc")
+    p.until(lambda f: card(p) == "", "the card gone, the box in sight", 5)
+    p.need(ON, 3)
+    p.press(ON)
+    quiet(p)
+    general(p)
+    p.settle(0.3, 3)
+    expect(card(p) == "", "a card with nobody listened to")

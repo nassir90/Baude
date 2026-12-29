@@ -325,6 +325,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .In(at, m) => area_on(mut s, at, move m, mut cmds)
     }
     settle(mut s)
+    views.voice.looked_over(mut s)
     s.keep_for(window, was, mut cmds)
     move cmds
 }

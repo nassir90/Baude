@@ -78,6 +78,8 @@ pub struct State {
     missing: str = ""
     /// What the card over other apps shows, "" while there's none; and that words were lost, till when.
     card: str = ""
+    /// Something in front of the box was, as last looked.
+    under: bool = false
     missed: str = ""
     missed_till: u64 = 0
     /// Screenshots asked for on it, those not here yet, when the last came, and why one didn't, till when.
@@ -128,11 +130,24 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             let on = calls(s, at, m.to) || listens(s, at, m.to)
             // (with nothing to pick from, a long press is a press)
             let picks = !only_dictates(s, at, m.to) || on_codex(s, at, m.to)
+            if s.look.touch && m.to is .Chat && !on && finger(mut s, at, m.to, picks) { s.areas.voice.spot = .Some(move m); return }
             s.areas.voice.spot = .Some(move m)
             if !on && picks { cmds.after(std.time.millis(MIC_HOLD), .In(at, .Voice(.Held(s.areas.voice.presses)))) }
         }
         .Up(m, on) => {
             s.areas.voice.presses += 1
+            // (its chip grew under the finger: wherever that is by now, what the chip says is what's done)
+            if fingered(s) {
+                let now = s.now()
+                if !s.areas.voice.ears.on[0].visible(now) { s.areas.voice.ears.on.clear(); look(mut s) }
+                else {
+                    let configures = s.areas.voice.ears.on[0].label == "Configure"
+                    let _ = s.areas.voice.ears.key_up(now)
+                    look(mut s)
+                    if configures { cmds.after(std.time.millis(CHIP_GONE), .In(at, .Voice(.Picker(move m)))) }
+                    return
+                }
+            }
             if std.mem.replace(mut s.areas.voice.held, false) || !on { return }
             if s.areas.voice.ears.on.len() > 0 { if listens(s, at, m.to) { off(mut s) } }
             else if only_heard(m.to) || only_dictates(s, at, m.to) { if s.areas.voice.call.len() == 0 { begin(mut s, at, m.to, false, true); look(mut s) } }
@@ -233,7 +248,8 @@ pub fn key(mut s: views.Model, at: views.At, ev: ui.InputEvent, to: Into = .Chat
         .Blur => {
             s.areas.voice.enter = false
             s.areas.voice.space = false
-            if ours(s, at, to) { let _ = drop_stale(mut s) }
+            // (a finger's on the button, not in the box)
+            if ours(s, at, to) && !fingered(s) { let _ = drop_stale(mut s) }
             false
         }
         _ => false
@@ -292,6 +308,21 @@ fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: 
     s.areas.voice.run += 1
     s.areas.voice.ears.press(text, now, hands_free, only_heard(to), clicked, muted)
 }
+
+/// A finger went down on a phone's microphone: what a held Space offers is offered there, but for what that chat hasn't.
+fn finger(mut s: views.Model, at: views.At, to: Into, picks: bool) -> bool {
+    if s.areas.voice.ears.on.len() > 0 || s.areas.voice.call.len() > 0 { return false }
+    let (host, chat) = views.composer.whose(s, at)
+    if views.composer.read_only(s, host, chat) { return false }
+    begin(mut s, at, to, false, false)
+    let (text, now, calls) = (text_in(s, at, to), s.now(), !only_dictates(s, at, to))
+    s.areas.voice.ears.press_finger(text, now, false, calls, picks)
+    look(mut s)
+    true
+}
+
+/// It's still down there, and nothing's come of it.
+pub fn fingered(s: views.Model) -> bool { let v = s.areas.voice; v.ears.on.len() > 0 && v.ears.on[0].finger && v.ears.on[0].pending() }
 
 /// Its button, or Escape: the microphone's off and the words stay.
 fn off(mut s: views.Model) {
@@ -439,7 +470,8 @@ fn take(mut s: views.Model, now: u64) {
     let at = s.areas.voice.at
     let to = s.areas.voice.into.clone()
     let text = text_in(s, at, to)
-    let hands_free = s.areas.voice.ears.on[0].hands_free
+    // (a call by the button's sends by its pauses, tapped or held: a phone has no Enter)
+    let hands_free = s.areas.voice.ears.on[0].hands_free || s.areas.voice.ears.on[0].finger
     let does = s.areas.voice.ears.on[0].look(text, now, mut s.areas.voice.ears.out)
     match does {
         .None => show(mut s, at, text)

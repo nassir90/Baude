@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -3231,6 +3231,28 @@ def microphone(p):
         raise Wrong("the microphone brings the keyboard")
 
 
+def held_microphone(p):
+    "The microphone held in an empty box says Dictate, and dictates once it's let go of: Android asks whether the app may hear. After a no the chat is as it was"
+    p.go("Water the seedlings")
+    at = p.until(lambda f: f.find("Attach files"), "the box's buttons").rect
+    mic = (at.cx + at.w + 4, at.cy)
+    t = threading.Thread(target=p.hold, args=(mic, 2.5))
+    t.start()
+    try:
+        p.until(lambda f: f.see("Dictate", kind="text") if hasattr(f, "see") else "Dictate" in f.all, "Dictate beside the finger", 6)
+        p.shot("phone-microphone-held.png")
+        if "permission" in _front(p).lower(): raise Wrong("Android asked before the finger was lifted")
+    finally: t.join()
+    end = time.time() + 10 * rigs.longer()
+    while "permission" not in _front(p).lower():
+        if time.time() > end:
+            p.shot("phone-microphone-held-after.png")
+            raise Wrong("Android never asked about the microphone: " + p.now.all[-300:])
+        time.sleep(0.3)
+    p.press(p.until(lambda f: next((c for c in f.controls if tidy(c.name).replace("\u2019", "'").startswith("Don't allow")), None), "Android's no"))
+    p.until(lambda f: f.find("Attach files"), "the chat again", 10)
+
+
 def _chat_id(p, h, title): return next(i for i, c in h.chats().items() if c.get("title") == title)
 
 
@@ -3647,7 +3669,7 @@ def accounts(p):
 PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, film_speed, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
-PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap])
+PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
 PARTS.append(terminal_keys)
 
 

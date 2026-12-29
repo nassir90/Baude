@@ -594,6 +594,12 @@ pub fn Edit.paste(mut e: Edit, text: str) -> Did {
         let end = s.from + put.len
         return e.make(kit.edit.Change { from: s.from, to: s.to, put: move put, anchor: end, caret: end }, .Other)
     }
+    // (pasted into a quote, all of it is the quote's)
+    if e.rules.markdown && t.contains("\n") {
+        let lines = kit.edit.read(e.text, .Some(e.caret))
+        let l = lines[kit.edit.line_at(lines, s.from)]
+        if l.look is .Quote && s.from > l.from { t = std.text.replace(t, "\n", "\n> ") }
+    }
     e.joined = false
     e.put(move t, .Other)
     e.joined = false

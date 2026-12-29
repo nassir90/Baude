@@ -1589,3 +1589,28 @@ def plan_in_card(p):
     p.shot(f"plan-ready-{p.name}.png")
     p.press("=Allow", inside=p.pane)
     p.see("Starting on it.", 10, inside=p.pane)
+
+
+@check("6-74", own=True, s=90)
+def filed_sounds(p):
+    "Sounds a reply links by their file:// addresses, in a list, have a player each under it, on this computer and on another host, there from a folder that isn't the chat's"
+    import side as sides
+    for title, home in ((None, f"{p.rig.root}/home"), ("Tall ones upstairs", f"{p.rig.root}/attic/home")):
+        at = pathlib.Path(home) / "sound covers"
+        at.mkdir(exist_ok=True)
+        names = ("01_waltz.mp3", "02_lullaby.mp3")
+        for n in names:
+            subprocess.run([sides.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=6", str(at / n)], check=True)
+        if title: p.go_to(title)
+        else: p.mine()
+        link = lambda n: f"[{n}](file://{str(at).replace(' ', '%20')}/{n})"
+        p.press(p.box)
+        p.type(f"SAY Two of them: {link(names[0])} and {link(names[1])}, by hand.")
+        p.key("cmd+enter")
+        p.done(20)
+        for n in names: p.need(f"Play {n}", 10, inside=p.pane)
+        p.press(p.need(f"Play {names[1]}", inside=p.pane))
+        p.until(lambda f: any("0:01 / 0:06" in l.text for l in f.lines), "a second of it", 10)
+        p.settle(0.2, 3)
+        p.shot(f"filed-sounds-{'far' if title else 'here'}.png")
+        p.press(p.need("=Pause"))

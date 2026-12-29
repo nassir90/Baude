@@ -119,8 +119,8 @@ fn files_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) {
                 if n < c.cells.len() && c.cells[n].kind is .Reply { for p in r.parts { replies.push((r.key, p.prose.src.clone())) } }
                 for p in r.parts {
                     for w in p.prose.paths() { said.push(w.clone()) }
-                    // (a file linked by other words: is it there to be shown?)
-                    for u in p.prose.links { if !u.picture && !u.url.contains("://") && media_of(u.url) is .Some(_) { said.push(u.url.clone()) } }
+                    // (a file linked by other words, as a path or a file:// address: is it there to be shown?)
+                    for u in p.prose.links { if !u.picture && (client.file_named(u.url) != "" || !u.url.contains("://")) && media_of(u.url) is .Some(_) { said.push(u.url.clone()) } }
                 }
             }
             n += 1

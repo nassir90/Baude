@@ -738,6 +738,22 @@ test "links between pages, on pages only" {
     assert c.link_at(8) is .None
 }
 
+test "what's pasted into a quote is quoted, every line of it, and one undo takes it back" {
+    for x in [(">|", ">one\n> \n> two|"), ("> |", "> one\n> \n> two|"), ("> a |b", "> a one\n> \n> two|b")] {
+        let e = box(x.0, CHAT)
+        let _ = e.paste("one\r\n\r\ntwo")
+        assert show(e) == x.1
+        let _ = press(mut e, "cmd+z")
+        assert show(e) == x.0
+    }
+    // (before the quote's sign, under it, in code, and in a box without Markdown it's as it was)
+    for x in [("|> a", "one\ntwo|> a"), ("> a\n|", "> a\none\ntwo|"), ("```\n> |\n```", "```\n> one\ntwo|\n```")] {
+        let e = box(x.0, CHAT)
+        let _ = e.paste("one\ntwo")
+        assert show(e) == x.1
+    }
+}
+
 test "one undo takes a pasted list back whole, and redo puts it back with its bullets" {
     let e = box("abc |", CHAT)
     let _ = e.paste("- one\n- two\n- three")

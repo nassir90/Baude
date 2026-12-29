@@ -1606,3 +1606,19 @@ def names_below(p):
         row = p.see("=Juniper", 6, kind="control", inside=p.box.rect)
         p.shot(f"short-{more}-{p.name}.png")
         expect(row.rect.y >= p.box.rect.y + 24, f"list at {row.rect.y}, box at {p.box.rect.y}")
+
+
+@check("6-21", web=True)
+def pasted_in_a_quote(p):
+    "Pasted after a quote's >, every line is in the quote; one undo takes it back"
+    p.mine()
+    p.clips(text="Rendered by hand.\n\n1. Stillwell\n  - Harp, Piano\n2. Quiet Quay")
+    p.rest(0.3)
+    p.press(p.box)
+    p.type(">")
+    p.key("cmd+v")
+    reads(p, ">Rendered by hand.\n> \n> 1. Stillwell\n>   - Harp, Piano\n> 2. Quiet Quay")
+    p.settle(0.3, 3)
+    p.shot("pasted-in-a-quote.png")
+    p.key("cmd+z")
+    reads(p, ">")

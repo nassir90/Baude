@@ -1,5 +1,5 @@
 /// The phone's power button held, with Baude its digital assistant: Meta's shell comes up over whatever's in front, listening.
-/// `meta_listens` is the one way in, for whatever asks for it (hf-wake's "Hey Meta" too); held again, or Back, it goes as it came.
+/// `meta_listens` is the one way in, for whatever asks for it; held again, or Back, it goes as it came.
 namespace views.voice
 
 /// Android's assist came (MainActivity, once the phone's unlocked): Meta listens. Or it's left: while Meta's microphone is on, however it

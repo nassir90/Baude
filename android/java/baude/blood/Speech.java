@@ -17,7 +17,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -46,11 +45,7 @@ final class Speech {
     private JSONObject notice;
     private boolean closed;
 
-    Speech(Activity in, Wire wire) {
-        this.in = in;
-        this.wire = wire;
-        Wake.told = news -> wire.says("speech", news);
-    }
+    Speech(Activity in, Wire wire) { this.in = in; this.wire = wire; }
 
     /** All of it on the main thread, which Android's recogniser wants. */
     void does(String tag, String data) {
@@ -82,12 +77,6 @@ final class Speech {
                         break;
                     case "stop": stop(); break;
                     case "leave": MainActivity.leave(); break;
-                    // ("Hey Meta": the switch in Settings, with its notification's words; without `on`, only how it is; `over`, Android's page for Draw over other apps)
-                    case "wake":
-                        if (d.has("on") && in instanceof MainActivity) Wake.set((MainActivity) in, d.getBoolean("on"), d.optJSONObject("notice"));
-                        else Wake.say(in);
-                        break;
-                    case "wake_over": if (in instanceof MainActivity) Wake.allowOver((MainActivity) in); break;
                     case "check": says(0, "checked", hears() ? "" : NONE); break;
                     case "models": wire.answer(tag, new JSONObject().put("rows", new org.json.JSONArray())); return;
                     case "call": { long to = d.getLong("to"); JSONObject n = d.optJSONObject("notice"); allowed(tag, n != null ? n : new JSONObject(), () -> talk(to)); return; }
@@ -138,7 +127,6 @@ final class Speech {
         Call c = call;
         call = null;
         if (c != null) c.end();
-        if (c != null && ears == null) giveBack();
         VoiceService.drop(in, this);
         muted = false;
         if (ears == null || stopping) return;
@@ -218,22 +206,10 @@ final class Speech {
         if (ears == null || stopping || muted || saying > 0) return;
         last = "";
         try {
-            Intent asked = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            // ("Hey Meta"'s microphone, where it's listening: one microphone, and what was said straight after the words first)
-            // (our copy of the last one's end is let go of here: the recogniser has had it, startListening passes it on later)
-            closeLent();
-            lent = !ownMic && Build.VERSION.SDK_INT >= 33 ? Wake.lend() : null;
-            if (lent != null) {
-                asked.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, lent)
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Wake.RATE);
-                ready = false;
-            } else if (!ownMic && !pausedWake) { Wake.pause(); pausedWake = true; }
-            ears.startListening(asked);
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
         } catch (RuntimeException failed) {
             fail(failed instanceof SecurityException ? notice.optString("denied") : String.valueOf(failed.getMessage()));
         }
@@ -243,7 +219,6 @@ final class Speech {
 
     private void fail(String why) {
         VoiceService.drop(in, this);
-        giveBack();
         SpeechRecognizer old = ears;
         ears = null;
         old.destroy();
@@ -254,7 +229,6 @@ final class Speech {
     private void done(long to) {
         if (ears == null) return;
         VoiceService.drop(in, this);
-        giveBack();
         SpeechRecognizer old = ears;
         ears = null;
         old.destroy();
@@ -269,23 +243,6 @@ final class Speech {
     /** The phrase so far. */
     private String last = "";
 
-    /** Lent by "Hey Meta" for this phrase; whether the recogniser has said it's ready with it; whether it can't take sound from us (its own
-     * microphone then, with "Hey Meta"'s let go meanwhile). */
-    private ParcelFileDescriptor lent;
-    private boolean ready, ownMic, pausedWake;
-
-    private void closeLent() {
-        if (lent == null) return;
-        try { lent.close(); } catch (IOException e) { }
-        lent = null;
-    }
-
-    private void giveBack() {
-        closeLent();
-        Wake.back();
-        if (pausedWake) { pausedWake = false; Wake.unpause(); }
-    }
-
     private final class Heard implements RecognitionListener {
         private final SpeechRecognizer owner = ears;
         private String words(Bundle b) {
@@ -293,7 +250,7 @@ final class Speech {
             return all == null || all.isEmpty() || all.get(0) == null ? "" : all.get(0).trim();
         }
         private void began() { if (!begun) { begun = true; turn++; says(heard, "onset", ""); } }
-        @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) { ready = true; turns("receiving", true); } }
+        @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) turns("receiving", true); }
         @Override public void onBeginningOfSpeech() { if (ears == owner) began(); }
         @Override public void onPartialResults(Bundle b) {
             String s = words(b);
@@ -309,23 +266,10 @@ final class Speech {
             if (begun || !s.isEmpty()) { began(); says(heard, "said", s.isEmpty() ? last : s); }
             begun = false;
             last = "";
-            // (back to listening for "Hey Meta" between phrases: Meta may answer aloud before it listens again, a while)
-            closeLent();
-            Wake.back();
             if (stopping) done(heard); else listen();
         }
         @Override public void onError(int e) {
             if (ears != owner) return;
-            // (a recogniser that won't take sound it's given: its own microphone from now on)
-            if (lent != null && !ready && !begun && !ownMic && e != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                android.util.Log.w("Baude", "the recogniser won't take Hey Meta's sound (" + e + ")");
-                ownMic = true;
-                closeLent();
-                Wake.back();
-                anew();
-                listen();
-                return;
-            }
             if (begun) { says(heard, "said", last); begun = false; }
             last = "";
             if (stopping) { done(heard); return; }
@@ -445,7 +389,6 @@ final class Speech {
         if (call != null) call.end();
         muted = false;
         call = new Call();
-        if (!pausedWake) { Wake.pause(); pausedWake = true; }
         call.begin();
     }
 

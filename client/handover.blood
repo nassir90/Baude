@@ -1,0 +1,26 @@
+/// Which conversation a chat carries on from: a line at the end of the message that has its agent read that one, so the chat can show it
+/// and lead back to it.
+namespace client
+
+pub struct HandedFrom { pub chat: str = "", pub title: str = "", pub model: str = "" }
+
+priv fn said_attr(name: str, value: str) -> str {
+    let one_line = std.text.join(value.split_whitespace(), " ")
+    " ${name}=\"${one_line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")}\""
+}
+
+/// The message with that line. `model` is as it's called in the model menu.
+pub fn HandedFrom.said(h: HandedFrom, text: str) -> str { "${text}\n\n<baude-handover${said_attr("session", h.chat)}${said_attr("title", h.title)}${said_attr("model", h.model)}></baude-handover>" }
+
+/// What's read of it again, and the message without it.
+pub fn handed_from(text: str) -> Option<(HandedFrom, str)> {
+    let whole = text.trim_end()
+    if !whole.ends_with("></baude-handover>") { return .None }
+    let at = std.text.find_sub_in(whole, 0, whole.len, "\n\n<baude-handover ")?
+    let tag = whole[at + 2..whole.len]
+    let chat = attr_of(tag, "session")?
+    .Some((HandedFrom { chat, title: attr_of(tag, "title") ?? "", model: attr_of(tag, "model") ?? "" }, whole[0..at].clone()))
+}
+
+/// "Carries on from “Mend the clock”, which was with Gemini 4 Neon"
+pub fn HandedFrom.line(h: HandedFrom) -> str { if h.model == "" { words.handover.from(h.title) } else { words.handover.from_with(h.title, h.model) } }

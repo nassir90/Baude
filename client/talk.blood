@@ -114,6 +114,8 @@ pub struct Beside {
     pub trust: str = ""
     pub config: str = ""
     pub rules: u64 = 0
+    /// The conversation this one carries on from.
+    pub chat: str = ""
     pub url: str = ""
 }
 
@@ -510,6 +512,12 @@ fn Talk.message(mut t: Talk, raw: str) -> bool {
     if ci_event(text) is .Some(e) { t.add(Piece { sort: .Fold, title: e.0.clone(), text: e.1.clone() }); return false }
     let clean = typed(unsent)
     if clean == "" { return false }
+    if handed_from(clean) is .Some((h, rest)) {
+        // (nobody typed it, and it's long: folded, so where it's from is what's seen)
+        t.note(h.line(), Beside { chat: h.chat.clone() })
+        t.add(Piece { sort: .Fold, title: words.handover.told(), text: rest.clone() })
+        return true
+    }
     if by is .Some(x) && x.0.kind == "operator" && x.0.operator != "" { t.add(Piece { sort: .User, text: clean, by: x.0.operator.clone(), title: x.0.name.clone() }) }
     else if by is .Some(x) {
         t.senders.push(x.0.clone())

@@ -2,23 +2,24 @@
 /// one's transcript is. The old agent isn't asked for anything: it's often one whose subscription has run out.
 namespace views.frame
 
-/// Whether that model is another program's than the chat's, which has been written in. (A Bot is begun afresh on it instead, in its place.)
+/// Whether that model is another program's than the chat's, which has been written in. (A Bot stays where it is: rotated onto it, and told the same.)
 fn another(s: views.Model, at: views.At, to: str) -> bool {
     let .Some((i, j)) = chat_of(s, at) else { return false }
     let c = s.app.hosts[i].sessions[j]
-    !c.draft && c.bot is .None && client.runs_on(to) != client.runs_on(runs(s, at).model)
+    !c.draft && (c.bot is .None || c.transcript != "") && client.runs_on(to) != client.runs_on(runs(s, at).model)
 }
 
 /// The new chat, in the old one's folder and group. It isn't under the old one: that would be told of its turns, and wake to them.
 fn hand_over(mut s: views.Model, at: views.At, i: u64, j: u64, to: str) {
     if barred(s, at, to) is .Some(why) { s.toast(at, why); return }
     let c = s.app.hosts[i].sessions[j]
+    if c.bot is .Some(_) { let (host, id) = (s.app.hosts[i].key.clone(), c.id.clone()); bot_onto(mut s, at, host, id, to); return }
     let host = s.app.hosts[i].key.clone()
     // (Bypass was allowed for that agent, not for this one)
     let mode = if c.mode == "bypassPermissions" { "auto" } else { c.mode.clone() }
     if held(s, at) && !client.mode_held(mode) { mode = "default" }
     let start = wire.Start {
-        prompt: .Some(words.handover.first(c.transcript)), title: .Some(client.chat_title(c)), group: c.group.clone()
+        prompt: .Some(client.HandedFrom { chat: c.id.clone(), title: client.chat_title(c), model: model_called(s, host, c.model) }.said(words.handover.first(c.transcript))), title: .Some(client.chat_title(c)), group: c.group.clone()
         cwd: if c.cwd == "" { .None } else { .Some(c.cwd.clone()) }, model: .Some(to.clone()), mode: if mode == "" { .None } else { .Some(move mode) }
         bot_of: if c.bot_of is .Some(o) { .Some(wire.StartBotOf { id: o.id.clone(), name: .Some(o.name.clone()), host: .Some(if o.host != "" { o.host.clone() } else { s.app.hosts[i].id.clone() }) }) } else { .None }
         start_key: .Some(s.app.uuid())
@@ -29,7 +30,30 @@ fn hand_over(mut s: views.Model, at: views.At, i: u64, j: u64, to: str) {
 /// It's been made: opened, unless they've gone to another chat meanwhile.
 fn handed_over(mut s: views.Model, at: views.At, from: str, r: client.Reply) {
     if r.error != "" || r.op == "lost" { s.toast(at, words.handover.failed(if r.error != "" { r.error.clone() } else { words.sidebar.no_connection() })); return }
+    if from.starts_with("bot ") { told_of_last(mut s, r.host, from[4..from.len].clone(), r.body); return }
     let page = s.here(at)
     if page.host != r.host || page.id != from { return }
     s.show(at, views.Page.chat(r.host, wire.Started.read(std.json.Cursor.new(r.body)).session.id))
+}
+
+/// A Bot's conversation kept as a past one of its own, and the Bot carried on in a new one, on that model.
+fn bot_onto(mut s: views.Model, at: views.At, host: str, id: str, to: str) {
+    let _ = s.app.ask(host, .Frame, at.tag("hand over bot ${id}"), wire.Rotate { session: id.clone(), model: .Some(to.clone()) }.write())
+}
+
+/// A Bot's been rotated, to be handed over: its new conversation's agent is told where the last one is. `rotated` is its host's answer.
+pub fn told_of_last(mut s: views.Model, host: str, bot: str, rotated: str) {
+    let .Some(t) = wire.Rotated.read(std.json.Cursor.new(rotated)).thread else { return }
+    // (it's called "<the Bot> / <what it was about>")
+    let title = client.chat_title(t)
+    if std.text.find_sub_in(title, 0, title.len, " / ") is .Some(k) { title = title[k + 3..title.len].clone() }
+    let from = client.HandedFrom { chat: t.id.clone(), title, model: model_called(s, host, t.model) }
+    // (its id is in its transcript's name, if its host doesn't say where that is)
+    let _ = s.app.send_to(host, bot, from.said(words.handover.bot_first(if t.transcript != "" { t.transcript.clone() } else { t.id.clone() })), [])
+}
+
+/// A model as the model menu calls it.
+fn model_called(s: views.Model, host: str, model: str) -> str {
+    let all = models_of(s, host)
+    if all.find(model) is .Some(k) { all.list[k].label.clone() } else { model.clone() }
 }

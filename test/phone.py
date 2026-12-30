@@ -3106,142 +3106,6 @@ def _menu(p, name, low=True):
     p.press(name)
 
 
-# ------------------------------------------------------------------------------------------------------------- Hey Meta --
-WAKE_SAID = HERE.parent / ".tmp/wake-said"      # (test/wake/said.py's: macOS's voices under road noise made by ffmpeg)
-WAKE_DIR = "/sdcard/Android/data/baude.blood/files/wake"
-
-
-def _wake_on(p):
-    return "isForeground=true foregroundId=7 types=0x00000080" in p.sh("dumpsys activity services baude.blood/.Wake")
-
-
-def _wake_say(p, wav):
-    """The rig build's microphone (WAKE_RIG=1): this file is what it hears next."""
-    p.adb("push", str(wav), WAKE_DIR + "/say.tmp")
-    p.sh(f"mv {WAKE_DIR}/say.tmp {WAKE_DIR}/say.wav")
-
-
-def _back_till_quiet(p):
-    """Back, as many times as it takes (the keyboard may be up over Meta's box first), till Meta has stopped listening."""
-    for _ in range(3):
-        p.key("back")
-        try:
-            return _till(lambda: not _mic_on(p), "", 5)
-        except Wrong:
-            pass
-    raise Wrong("Meta still listening after Back")
-
-
-def _wake_heard(p):
-    return p.adb("logcat", "-d", "-s", "Baude:I").decode(errors="replace").count("Hey Meta heard")
-
-
-def _wake_row(p):
-    _menu(p, "Settings")
-    p.until(lambda f: f.find("Subscriptions"), "Settings")
-    p.press("General")
-    time.sleep(1)
-    for _ in range(8):
-        f = p.until(lambda f: f.all and f, "Settings")
-        if any(c.name == "Hey Meta" and c.role not in ("", "text", "label") for c in f.controls):
-            return
-        p.sh(f"input swipe {p.px(200, 600)} {p.px(200, 300)} 500")
-        time.sleep(1)
-    raise Wrong("no Hey Meta row in Settings")
-
-
-def hey_meta(p):
-    "Hey Meta: Settings' switch asks for the microphone and notifications and listens, shown in use; heard with another app in front, Baude comes up over it with Meta listening, which hears what was said straight after it; with the screen off, the screen comes on and the same; talk without it wakes nothing; after an update one tap on a notification has it listening again; the notification's Turn Off ends it"
-    if not (HERE.parent / "android/out/Wake.java").exists():
-        raise Wrong("needs the rig build: WAKE_RIG=1 OWNER=0 sh android/build.sh")
-    subprocess.run([sys.executable, "-I", str(HERE / "wake/said.py"), str(WAKE_SAID)], check=True)
-    app = p.app
-    p.sh(f"pm revoke {app} android.permission.RECORD_AUDIO; pm revoke {app} android.permission.POST_NOTIFICATIONS; appops set {app} SYSTEM_ALERT_WINDOW default")
-    p.again()
-    _wake_row(p)
-    p.shot("phone-hey-meta-off.png")
-    switch = lambda f: next((c for c in f.controls if c.name == "Hey Meta" and c.role not in ("", "text", "label")), None)
-    p.press(p.until(switch, "Hey Meta's switch"))
-    # (Android asks for each, there and then)
-    for _ in range(2):
-        allow = p.until(lambda f: next((c for c in f.controls if (c.name or "").replace("’", "'") in ("While using the app", "Allow")), None), "Android asking for the microphone, then notifications")
-        p.press(allow)
-        time.sleep(1)
-    _till(lambda: _wake_on(p), "no microphone service with its notification", 20)
-    note = p.sh("dumpsys notification --noredact | grep -A3 'pkg=baude.blood .*id=7 '")
-    if "channel=wake" not in note:
-        raise Wrong("no Hey Meta notification: " + note[:300])
-    p.until(lambda f: f.find("Display over other apps", kind="text"), "the row asking for Display over other apps")
-    p.sh(f"input swipe {p.px(200, 600)} {p.px(200, 350)} 500")
-    time.sleep(1)
-    p.shot("phone-hey-meta-on.png")
-    p.press("=Allow")
-    p.until(lambda f: "Display over other apps" in f.all and app not in _front(p), "Android's page for Display over other apps", 10)
-    p.sh(f"appops set {app} SYSTEM_ALERT_WINDOW allow")
-    p.key("back")
-    p.until(lambda f: f.find("Hey Meta") and not f.find("Display over other apps", kind="text"), "the row once it's allowed", 15)
-    p.key("back")
-    p.until(lambda f: f.find("Inbox"), "the list, Settings closed")
-    # (another app in front: Android's Settings)
-    p.adb("logcat", "-c")
-    p.sh("am start -W -a android.settings.SETTINGS")
-    _till(lambda: app not in _front(p), "Android's settings in front")
-    _wake_say(p, WAKE_SAID / "hey-meta-garden-road.wav")
-    _till(lambda: _wake_heard(p) == 1, "Hey Meta not heard", 15)
-    _till(lambda: app in _front(p), "Baude not brought up over the other app", 10)
-    p.shot("phone-hey-meta-up.png")
-    # (Meta listening, the power button's way in; what was said straight after the words is the first it hears)
-    _till(lambda: _mic_on(p), "Meta isn't listening", 10)
-    p.until(lambda f: "bring me to the" in f.all.lower(), "what was said after Hey Meta heard by Meta, from its first word", 15)
-    p.shot("phone-hey-meta-after.png")
-    p.until(lambda f: "garden chat" in f.all.lower(), "all of what was said after Hey Meta, with Meta", 30)
-    _back_till_quiet(p)
-    # (the screen off, Baude behind: it comes on, with Meta listening; this emulator has no lock but the swipe)
-    p.key("home")
-    p.sh("input keyevent KEYCODE_SLEEP")
-    _till(lambda: "mWakefulness=Asleep" in p.sh("dumpsys power"), "the screen didn't go off", 10)
-    time.sleep(3)
-    _wake_say(p, WAKE_SAID / "hey-meta-garden-road.wav")
-    _till(lambda: _wake_heard(p) == 2, "Hey Meta not heard with the screen off", 15)
-    _till(lambda: "mWakefulness=Awake" in p.sh("dumpsys power"), "the screen stayed off", 10)
-    _till(lambda: _mic_on(p) and app in _front(p), "Meta not listening once the screen came on", 15)
-    p.shot("phone-hey-meta-dark.png")
-    _back_till_quiet(p)
-    # (talk without it, under road noise: nothing)
-    p.key("home")
-    pid = p.sh(f"pidof {app}").strip()
-    ticks = lambda: sum(int(x) for x in p.sh(f"cat /proc/{pid}/stat").split(")")[1].split()[11:13])
-    t0, c0 = time.time(), ticks()
-    _wake_say(p, WAKE_SAID / "talk-road.wav")
-    time.sleep(float(os.environ.get("WAKE_TALK", "300")))
-    used = (ticks() - c0) / 100 / (time.time() - t0)
-    print(f"          Hey Meta waiting: {100 * used:.1f}% of a core on this emulator, {_wake_heard(p) - 2} heard in talk", flush=True)
-    if _wake_heard(p) != 2:
-        raise Wrong("woken by talk without the phrase")
-    # (Baude updated: Android doesn't let it start listening again by itself, so one tap on a notification does)
-    p.sh(f"cp {p.sh(f'pm path {app}').strip().split(':', 1)[1]} /data/local/tmp/wake-again.apk")
-    if "Success" not in p.sh("pm install -r /data/local/tmp/wake-again.apk"):
-        raise Wrong("couldn't install Baude again")
-    p.sh("rm /data/local/tmp/wake-again.apk")
-    p.sh("cmd statusbar expand-notifications")
-    p.until(lambda f: f.find("Tap to listen") or _wake_on(p), "neither listening nor a notification to listen again after an update", 20)
-    if not _wake_on(p):
-        p.shot("phone-hey-meta-again.png")
-        p.press(p.now.find("Tap to listen"))
-        _till(lambda: _wake_on(p), "not listening after the tap", 15)
-    p.sh("cmd statusbar collapse")
-    time.sleep(1)
-    # (its notification's Turn Off)
-    p.sh("cmd statusbar expand-notifications")
-    p.see("Listening for “Hey Meta”")
-    if "Turn Off" not in p.now.all:
-        row = p.now.find("Listening for").rect
-        p.press((p.wide - 38, row.cy + 4))
-    p.shot("phone-hey-meta-notification.png")
-    p.press(p.until(lambda f: next((c for c in f.controls if (c.name or "").lower() == "turn off"), None), "Turn Off"))
-    _till(lambda: not _wake_on(p), "still listening after Turn Off", 10)
-    p.sh("cmd statusbar collapse")
-
 
 def terminal_keys(p):
     "Terminal keeps its keys with large text, brings the keyboard back on tap and takes a command after rotation"
@@ -4450,7 +4314,7 @@ def main(argv):
             print(f"failed    {step}: {str(e)[:700]}", flush=True)
             kept(serial)
             return 1
-        for part in PARTS + [hey_meta, hourly_tap, upgrade, chat_apk, composition, ssh_four, ssh_password, scroll_rate, drag_rows, drag_thumb, butterbench, motion] if want else PARTS:
+        for part in PARTS + [hourly_tap, upgrade, chat_apk, composition, ssh_four, ssh_password, scroll_rate, drag_rows, drag_thumb, butterbench, motion] if want else PARTS:
             if want and part.__name__ not in want:
                 continue
             at = time.time()
@@ -4566,9 +4430,12 @@ def handed_over(p):
     row = p.until(lambda f: f.find("=GPT 5.4"), "Codex's models")
     p.shot("phone-handover-list.png")
     p.press((row.rect.cx, row.rect.cy))
-    p.until(lambda f: "taking this conversation over" in f.all, "the new chat", 20)
+    p.see("Carries on from", 20)
     time.sleep(2)
+    p.see("Carries on from", 1)
     p.shot("phone-handover.png")
+    p.press(p.see("What its agent was told", 3))
+    p.until(lambda f: "taking this conversation over" in f.all, "what it was told", 5)
     f = p.until(lambda f: f, "a look")
     if p.rig.ids["scratch"] not in f.all.replace("\n", "").replace(" ", ""):
         raise Wrong(f"it isn't told where the transcript is: {f.all[:600]}")

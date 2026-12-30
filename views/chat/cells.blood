@@ -26,6 +26,8 @@ pub enum Act {
     /// A picture's file it read, in its own app.
     OpenFile
     Git, Trust
+    /// The conversation this one carries on from.
+    Before
     Revert
     Drop, SendNow, TakeBack
     /// What Meta's call changed: accepted, put back, done again.

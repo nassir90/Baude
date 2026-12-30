@@ -270,6 +270,11 @@ fn set(mut s: views.Model, at: views.At, move pick: client.Setting) {
     if pick is .Model(to) {
         s.areas.frame.moves.retain(|m| !(m.host == page.host && m.chat == page.id))
         if to == was { return }
+        if another(s, at, to) && busy && s.app.hosts[i].sessions[j].bot is .Some(_) {
+            // (a Bot's handed over once its turn's over)
+            s.areas.frame.moves.push(Move { host: page.host.clone(), chat: page.id.clone(), was, to: to.clone() })
+            return
+        }
         if another(s, at, to) { hand_over(mut s, at, i, j, to); return }
         // One that starts its agent again would stop the reply: once the turn's over.
         let bot = s.app.hosts[i].sessions[j].bot is .Some(_)
@@ -372,7 +377,11 @@ fn listed(mut s: views.Model, host: str) {
         if m.host != host { later.push(move m); continue }
         let .Some(j) = s.app.hosts[i].sessions.find_index(|c| c.id == m.chat) else { continue }
         if s.app.hosts[i].sessions[j].state is .Working | .Waiting { later.push(move m); continue }
-        if s.app.hosts[i].sessions[j].model == m.was || s.app.hosts[i].sessions[j].model == "" { send_setting(mut s, m.host, m.chat, .Model(m.to.clone())) }
+        if s.app.hosts[i].sessions[j].model == m.was || s.app.hosts[i].sessions[j].model == "" {
+            let c = s.app.hosts[i].sessions[j]
+            let over = c.bot is .Some(_) && c.transcript != "" && client.runs_on(m.to) != client.runs_on(c.model) && s.windows.len() > 0
+            if over { let at = views.At { window: s.windows[0].id }; bot_onto(mut s, at, m.host, m.chat, m.to) } else { send_setting(mut s, m.host, m.chat, .Model(m.to.clone())) }
+        }
     }
     s.areas.frame.moves = move later
 }
@@ -513,7 +522,7 @@ fn barred(s: views.Model, at: views.At, to: str) -> Option<str> {
     if another(s, at, to) {
         let (i, j) = chat_of(s, at)?
         let c = s.app.hosts[i].sessions[j]
-        if c.state is .Working | .Waiting { return .Some(words.handover.working()) }
+        if c.state is .Working | .Waiting && c.bot is .None { return .Some(words.handover.working()) }
         if c.transcript == "" { return .Some(words.host_errors.other_model()) }
     }
     if held(s, at) { client.model_barred(to) } else { .None }

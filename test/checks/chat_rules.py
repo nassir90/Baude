@@ -739,7 +739,7 @@ def models_by_name(p):
 
 @check("3-50", own=True, web=True, s=70)
 def bot_to_codex(p):
-    "A Claude Bot put on a Codex model carries on empty on it, with its name and place in the list, its conversation kept, no second chat and no refusal"
+    "A Claude Bot put on a Codex model carries on on it, told to read its last conversation and showing where that is, with its name, its conversation kept, no second chat and no refusal"
     p.go("Bracken")
     p.until(lambda f: len(f.words(p.pane)) > 60, "its conversation", 5)
     h = p.rig.host("workshop")
@@ -749,13 +749,8 @@ def bot_to_codex(p):
         p.rest(0.3)
     bots = lambda: sorted(c["bot"]["name"] for c in h.chats().values() if c.get("bot") and not c.get("archived"))
 
-    def above():
-        """The Bot right above it in the list."""
-        y, near = p.row("Bracken").rect.y, [p.now.find("=" + n, kind="text", inside=p.side) for n in ("Juniper", "Willow", "Sorrel")]
-        return max(((c.rect.y, c.text) for c in near if c and c.rect.y < y), default=(0, ""))[1]
-
     p.see("Willow", 10, inside=p.side)          # (the other host's have come)
-    was, over = bots(), above()
+    was = bots()
     p.press(p.any("Opus", "Sonnet", "Haiku", "Default", inside=HEAD(p)))
     p.rest(0.4)
     p.type("codex")
@@ -767,14 +762,42 @@ def bot_to_codex(p):
     if sure:
         p.press(sure)
     p.until(lambda f: f.find("Codex", inside=HEAD(p)), "a Codex model in the header", 8)
-    p.until(lambda f: len(f.words(p.pane)) < 60, "its chat empty", 8)
+    p.see("Carries on from", 10, inside=p.pane)
+    p.see("What its agent was told", 4, inside=p.pane)
     p.rest(0.6)
+    p.shot(f"bot-carries-on-{p.name}.png")
+    # (the stand-in agent says what it was told back, that line too)
+    expect(p.now.words(p.pane).count("<baude-handover") <= 1, "the line that says where it's from is shown as written")
     expect(bots() == was, f"the Bots were {was} and are {bots()}")
-    expect(above() == over, f"it was under {over}, it's under {above()}")
     words = p.fresh("carry on")
     p.say(words)
     p.show("Done:", 20, inside=p.pane)
     expect("ouldn't" not in p.now.words(p.pane), "it was refused")
+    here = p.now.page
+    p.scroll((p.pane.x + 40, p.pane.y + 60), -100000)
+    p.press(p.see("=Open It", 5, inside=p.pane))
+    p.until(lambda f: f.page not in ("", here), "the earlier conversation open", 5)
+
+
+@check("3-50", own=True, ways=(DARK,), s=70)
+def busy_bot_to_codex(p):
+    "A Bot put on another program's model while it's working finishes its turn, then carries on there from that conversation"
+    p.spare()
+    me = p.rig.ids[p.key_of_chat]
+    name = f"Plover {me[:6]}"
+    p.rig.host().ask("bot", session=me, bot={"name": name})
+    p.go_to(name)
+    p.say("SLOW 60")
+    p.until(p.is_working, "it working")
+    p.press(p.any("Opus", "Sonnet", "Haiku", "Default", "Fable", inside=HEAD(p)))
+    p.rest(0.4)
+    p.type("codex")
+    p.rest(0.3)
+    p.key("enter")
+    p.rest(1)
+    expect(p.is_working(), "its turn was stopped")
+    p.see("Carries on from", 25, inside=p.pane)
+    p.until(lambda f: f.find("Codex", inside=HEAD(p)), "a Codex model in the header", 8)
 
 
 @check("3-53", own=True, web=True, s=90)
@@ -1133,7 +1156,10 @@ def handed_over(p):
     p.done(25)
     pick()
     p.until(lambda f: f.find("Codex", inside=HEAD(p)), "a Codex model in the header", 10)
-    p.see("taking this conversation over", 8, inside=p.pane)
+    p.see("Carries on from", 8, inside=p.pane)
+    p.press(p.see("What its agent was told", 5, inside=p.pane))
+    p.see("taking this conversation over", 3, inside=p.pane)
+    p.need("=Open It")
     p.rest(1)
     p.shot(f"handover-{p.name}.png")
     with contextlib.closing(p.rig.host("workshop")) as h: after = h.chats()

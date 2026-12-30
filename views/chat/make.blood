@@ -246,8 +246,11 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
         .Stopped => { r.parts.push(kit.page.Part { prose: kit.text.Prose.made(plain(words.chat_notes.interrupted(), NOTE, ink(l, 0.6)), note_line()), paper }) }
         .Note => {
             let b = t.notes[p.n]
-            r.parts.push(kit.page.Part { prose: kit.text.Prose.made(plain(p.text, NOTE, ink(l, 0.6)), note_line()), paper })
+            // (a chat that carries on from another isn't a blank one: said as large as what's said in it)
+            let before = b.chat != ""
+            r.parts.push(kit.page.Part { prose: kit.text.Prose.made(plain(p.text, if before { BODY } else { NOTE }, ink(l, if before { 1.0 } else { 0.6 })), if before { body_line() } else { note_line() }), paper })
             if SHOWS_IN_GIT && b.git { c.buttons.push(small_button(l, words.signal.show_in_git(), .Git, words.signal.show_in_git_tip())) }
+            if b.chat != "" { let k = small_button(l, words.handover.open(), .Before, words.handover.open_tip()); k.size = BODY; k.color = l.c.accent_color; c.buttons.push(move k) }
             if b.trust != "" {
                 match x.trusted.lookup(b.trust) {
                     .Some(true) => c.tail = words.chat_notes.trusted_next()
@@ -268,6 +271,9 @@ fn brought(mut c: Cell, host: str, text: str) -> str {
     c.files = files.len()
     words
 }
+
+/// One that has a chat carry on from another, before its transcript has it: which that is, as the note there will say.
+fn unmarked(text: str) -> str { if client.handed_from(text) is .Some((h, _)) { h.line() } else { text.clone() } }
 
 /// How much of their colour another operator's bubble has.
 fn theirs(colour: ui.Color) -> ui.Color { colour.with_alpha(0.15) }
@@ -372,14 +378,14 @@ fn waiting(host: str, mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look)
             if k >= x.sends.len() { return }
             let s = x.sends[k]
             for p in s.pictures { shot(mut c, p) }
-            say(mut r, 0, brought(mut c, host, s.text), false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
+            say(mut r, 0, brought(mut c, host, unmarked(s.text)), false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
             c.tail = s.unsure.clone()
             if c.tail != "" { c.buttons.push(cancel_button(l)) }
         }
         .Queued => {
             if k >= x.queued.len() { return }
             if k < x.shots.len() { for p in x.shots[k] { shot(mut c, p) } }
-            say(mut r, 0, brought(mut c, host, x.queued[k].text), false, paper)
+            say(mut r, 0, brought(mut c, host, unmarked(x.queued[k].text)), false, paper)
             c.many = bit(x.asleep)
             let q = x.queued[k]
             let said = if q.sender is .Some(w) { if w.kind is .Operator { w.operator.clone() ?? "" } else { "-" } } else if x.sent.contains(q.id) { x.you.clone() } else { "" }

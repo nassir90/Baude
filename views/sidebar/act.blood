@@ -347,9 +347,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         return
     }
     if over {
-        // (the thread's id is its agent's own name for it, if its host doesn't say where it is)
-        let t = wire.Rotated.read(std.json.Cursor.new(r.body)).thread
-        if t is .Some(t) { let _ = s.app.send_to(r.host, chat, words.handover.bot_first(if t.transcript != "" { t.transcript.clone() } else { t.id.clone() }), []) }
+        views.frame.told_of_last(mut s, r.host, chat, r.body)
         return
     }
     if op == "start" { begun(mut s, at, r.host, chat, wire.Started.read(std.json.Cursor.new(r.body)).session.id) }

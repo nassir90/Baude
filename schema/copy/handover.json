@@ -3,6 +3,12 @@
   "messages": {
     "first": "You're taking this conversation over from another agent, which can't go on with it. All of it is in {$path} (JSON lines, the newest last; its subagents' are in the folder of the same name beside it).\n\nRead it to learn what I asked for and decided, what's done and what was still under way. Files may have changed since, so check them before relying on what it says. Tell me in a few lines where things stand, then carry on with the same goals.",
     "item": "Hand Over",
+    "from": "Carries on from “{$title}”",
+    "from_with": "Carries on from “{$title}”, which was with {$model}",
+    "told": "What its agent was told",
+    "open": "Open It",
+    "open_tip": "The earlier conversation, as it was",
+    "bot_tip": "Carries on in a new conversation, which reads this one first",
     "bot_first": "You're taking over from the agent that was here before you. All of its conversation with me is in {$path} (JSON lines, the newest last; its subagents' are in the folder of the same name beside it).\n\nRead it to learn what I asked for and decided, what's done and what was still under way. Files may have changed since, so check them before relying on what it says. Tell me in a few lines where things stand, then carry on with the same goals.",
     "anyway": "Hand Over Anyway",
     "anyway_body": "It's listed as running: {$what}. Handing over stops it, and anything long since finished that's still listed.",

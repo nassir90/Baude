@@ -169,9 +169,11 @@ priv fn turn_ended(mut h: daemon.Host, id: str, s: Said, line: str) -> str needs
     f.raw("size", if end is .Some(e) { "${e.size}" } else { "null" })
     f.opt_text("result", s.result_str())
     f.flag("is_error", s.errs)
-    f.raw("cost", daemon.raw_at(s.all, "total_cost_usd"))
-    f.raw("turns", daemon.raw_at(s.all, "num_turns"))
-    f.raw("duration_ms", daemon.raw_at(s.all, "duration_ms"))
+    // (Codex says no cost)
+    for (key, said) in [("cost", "total_cost_usd"), ("turns", "num_turns"), ("duration_ms", "duration_ms")] {
+        let v = daemon.raw_at(s.all, said)
+        f.raw(key, if v == "" { "null" } else { move v })
+    }
     let line = f.finish()
     let archived = h.chats.all[i].meta.archived
     let to = [c.id for c in h.conns if c.subscribed && (c.archived || !archived)]

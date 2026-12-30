@@ -108,8 +108,6 @@ pub struct State {
     replies: Vec<Late> = []
     /// What was chosen has been read.
     knows: bool = false
-    /// "Hey Meta" on this phone (wake.blood).
-    pub wake: Wake = Wake {}
     /// The app's to start again, and what's to go on then (views/voice/again.blood).
     going: Option<Going> = .None
     resumes: Option<Resumes> = .None
@@ -569,7 +567,6 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.op != "speech" { return }
     let c = std.json.Cursor.new(h.body)
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
-    if client.text_at(c, "what") == "wake" { wake_heard(mut s, h.body); return }  // (untyped: the shell's speech news, which it is; read whole by WakeNews)
     if client.text_at(c, "what") == "note" { noting(mut s, client.flag_at(c, "on")); return }  // (untyped: the shell's speech news, one field wanted)
     let (what, to, text) = (client.text_at(c, "what"), client.size_at(c, "to"), client.text_at(c, "text"))
     if what == "checked" { s.areas.voice.missing = if text == "" { "" } else if text.contains(" / ") || text == DETECTOR { words.speech.model_missing(text) } else { text }; s.touch(.Frame); return }

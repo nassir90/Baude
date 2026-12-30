@@ -455,6 +455,11 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
             let _ = s.app.ask(host, .Chat, at.tag("resume ${chat}"), wire.ResumeCancel { session: chat.clone() }.write())
         }
         .Git => { if note_of(s, at, key) is .Some(b) { let (rev, folder) = (b.branch.clone(), b.folder.clone()); views.git.show_in_git(mut s, at, rev, "", folder) } }
+        .Before => {
+            let .Some(b) = note_of(s, at, key) else { return }
+            if s.app.session(host, b.chat) is .None { s.toast(at, words.mesh_card.not_listed()); return }
+            s.show(at, views.Page.chat(host, b.chat))
+        }
         .Trust => {
             let .Some(b) = note_of(s, at, key) else { return }
             if s.areas.chat.asks.trusts(host, b.trust) is .Some(_) { return }

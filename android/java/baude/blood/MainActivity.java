@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        HeyMetaGone.forget(this);
         now = this;
         Fell.begin(this);
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -85,8 +86,6 @@ public final class MainActivity extends Activity {
         if (assisting != null) { boolean brought = assisting; assisting = null; assist(brought); }
         clock.removeCallbacks(tick);
         clock.post(tick);
-        // ("Hey Meta" listened for again, where it's on: Android lets the microphone be opened in the background only from here)
-        Wake.resumed(this);
     }
 
     private static MainActivity now;
@@ -102,7 +101,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    /** Why an assist was asked for, in its intent: "power" (Android's own, which has none), "wake" for a heard "Hey Meta". */
+    /** Why an assist was asked for, in its intent: "power" (Android's own, which has none). */
     static final String WHY = "baude.blood.why";
 
     /** The one way in to Meta listening, for the power button and anything else on this phone that asks for it: Baude in front, over
@@ -128,7 +127,6 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int which, String[] of, int[] given) {
         if (which == Speech.ASKED) shell.speech.answered(given.length > 0 && given[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
-        if (which == Wake.ASKED) Wake.answered(this);
     }
 
     @Override public void onWindowFocusChanged(boolean on) {

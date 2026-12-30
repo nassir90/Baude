@@ -1,0 +1,8 @@
+namespace client_tests
+
+test "a handed-over chat's message says where it's from, and is shown without that" {
+    let h = client.HandedFrom { chat: "c-1", title: "Mend \"the\" <clock>\n& bell", model: "Neon" }
+    let .Some((back, text)) = client.handed_from(h.said("Read it.\n\nThen go on.")) else { return assert false }
+    assert back.chat == "c-1" && back.title == "Mend \"the\" <clock> & bell" && back.model == "Neon" && text == "Read it.\n\nThen go on."
+    assert client.handed_from("Read it.") is .None && client.handed_from("<baude-handover> what's this?") is .None
+}

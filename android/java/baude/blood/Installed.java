@@ -28,7 +28,7 @@ public final class Installed extends BroadcastReceiver {
     /** This is the new one. Where it was Update that put it there, that's said: what it was for is taken by the app as it starts (Updates.mine). */
     private static void replaced(Context in) {
         Hourly.takeBack(in);
-        Wake.restart(in);
+        HeyMetaGone.forget(in);
         SharedPreferences kept = in.getSharedPreferences(Updates.KEPT, Context.MODE_PRIVATE);
         if (System.currentTimeMillis() - kept.getLong("at", 0) > 600_000) return;
         Updates.empty(in);

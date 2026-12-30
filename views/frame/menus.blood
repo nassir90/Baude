@@ -97,7 +97,7 @@ priv fn models(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
             let why = barred(s, at, x.r#value)
             let off = why is .Some(_)
             let slug = if x.slug() != x.label { x.slug() } else if x.label.len > 40 { x.label.clone() } else { "" }
-            if why is .None && another(s, at, x.r#value) { why = .Some(words.handover.tip()) }
+            if why is .None && another(s, at, x.r#value) { why = .Some(if s.app.session(s.here(at).host, s.here(at).id) is .Some(c) && c.bot is .Some(_) { words.handover.bot_tip() } else { words.handover.tip() }) }
             if why is .Some(w) { slug = if slug == "" { w.clone() } else { "${slug}\n${w}" } }
             m.add(kit.Item<views.Msg> {
                 label: first(x.label, 40), icon: look.Icon.named(x.icon()), words: "${x.label} ${x.r#value} ${g.heading}"

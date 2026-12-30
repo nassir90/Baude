@@ -19,10 +19,6 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- The hourly look for one goes on after the phone's been off. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- "Hey Meta" (Wake.java): the screen on when it's heard, and Baude up over the app in front once the person has allowed it. -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Plain http is for a server on your own network: Wire.address refuses it for any other. -->
     <application android:label="Baude" android:roundIcon="@mipmap/ic_launcher" android:icon="@mipmap/ic_launcher" android:theme="@style/App" android:usesCleartextTraffic="true"
         android:allowBackup="false" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="true">
@@ -54,10 +50,6 @@
         <activity android:name=".BrowserActivity" android:exported="false" android:process=":browser" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender" />
         <service android:name=".VoiceService" android:exported="false" android:foregroundServiceType="microphone" />
-        <service android:name=".Wake" android:exported="false" android:foregroundServiceType="microphone" />
-        <receiver android:name=".WakeAgain" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
-        </receiver>
         <service android:name=".BrowserService" android:exported="false" android:process=":browser" android:foregroundServiceType="remoteMessaging" />
         <service android:name=".Seen" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".Hourly" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />

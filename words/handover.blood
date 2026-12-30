@@ -6,6 +6,18 @@ pub fn first(path: str) -> str { "You're taking this conversation over from anot
 
 pub fn item() -> str { "Hand Over" }
 
+pub fn r#from(title: str) -> str { "Carries on from “${title}”" }
+
+pub fn from_with(title: str, model: str) -> str { "Carries on from “${title}”, which was with ${model}" }
+
+pub fn told() -> str { "What its agent was told" }
+
+pub fn open() -> str { "Open It" }
+
+pub fn open_tip() -> str { "The earlier conversation, as it was" }
+
+pub fn bot_tip() -> str { "Carries on in a new conversation, which reads this one first" }
+
 pub fn bot_first(path: str) -> str { "You're taking over from the agent that was here before you. All of its conversation with me is in ${path} (JSON lines, the newest last; its subagents' are in the folder of the same name beside it).\n\nRead it to learn what I asked for and decided, what's done and what was still under way. Files may have changed since, so check them before relying on what it says. Tell me in a few lines where things stand, then carry on with the same goals." }
 
 pub fn anyway() -> str { "Hand Over Anyway" }

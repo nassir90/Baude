@@ -9,19 +9,29 @@ pub struct Shared { pub text: str = "", pub files: str = "" }
 const SHEET: u64 = 15
 
 /// {text, files: [{path, name, size}], to?: {host, id}}: what was shared, and the chat it was given to.
-pub fn Model.share_in(mut s: Model, c: std.json.Cursor) {
+/// True where it's in its box already (a photo taken for it), and nothing waits for a chat to be opened.
+pub fn Model.share_in(mut s: Model, c: std.json.Cursor) -> bool {
+    // A photo or video taken for a box as Android ended the app: it's in that box, which is shown; nothing's asked.
+    if client.node_at(c, "to") is .Some(to) { if client.flag_at(to, "taken") {  // (untyped: the shell's own)
+        let (host, id) = (client.text_at(to, "host"), client.text_at(to, "id")) // (untyped: what Shell.java says with a share)
+        let files = if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "[]" }
+        views.composer.give(mut s, host, id, "", files)
+        if id != "" { s.open_from(FIRST, "", host, id) } else { s.show(At { window: FIRST }, Page.chat(s.app.new_host, "")) }
+        return true
+    } }
     s.shared = .Some(Shared { text: client.text_at(c, "text"), files: if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "" } })  // (untyped: from before the rule)
     s.touch(.Sidebar)
     s.kit.dropped()
     if client.node_at(c, "to") is .Some(to) {
         let id = client.text_at(to, "id")  // (untyped: from before the rule)
-        if id != "" { s.open_from(FIRST, "", client.text_at(to, "host"), id); return }  // (untyped: from before the rule)
+        if id != "" { s.open_from(FIRST, "", client.text_at(to, "host"), id); return false }  // (untyped: from before the rule)
     }
     // (it goes to a chat opened from here on, not to the one that happens to be open)
     let before = s.sight(0)
     s.windows[0].in_side = false
     s.windows[0].at_home = true
     s.seen_after(0, before)
+    false
 }
 
 /// A chat's in front: what's waiting is in its box, after what's there.

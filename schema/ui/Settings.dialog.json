@@ -378,6 +378,38 @@
           ]
         },
         {
+          "name": "Digital assistant",
+          "apps": [
+            "phone"
+          ],
+          "shows": "Under Meta's line, a row titled \"Digital assistant\" saying whether Baude is the phone's digital assistant, with Set up (it isn't) or Change (it is) at its end. It says so again as the person comes back from Android's settings.",
+          "copy": [
+            "phone_settings.assistant",
+            "phone_settings.assistant_is",
+            "phone_settings.assistant_not",
+            "phone_settings.assistant_set",
+            "phone_settings.assistant_change"
+          ],
+          "actions": [
+            {
+              "by": "press Set up or Change",
+              "does": "opens Android's page where the digital assistant app is chosen (Settings, Apps, Default apps, Digital assistant app); Android doesn't let an app make itself the assistant"
+            }
+          ],
+          "decisions": [
+            {
+              "said": "Hold the power button and Baude comes up [...] with Meta listening straight away. That's probably the core thing that we're interested in (dictated, 30 Dec 2026)",
+              "rule": "With Baude the phone's digital assistant, holding the power button (or the assist key) brings Baude up over whatever is in front with Meta's shell open and its microphone on, from cold or from the background, keeping the chat in front and every draft; holding it again, or Back, turns the microphone off with what was heard kept in Meta's box, shuts the shell and goes back to the app that was in front. On a locked phone Android asks to unlock first, and nothing of Baude shows or listens till it's unlocked; cancelled, nothing happens",
+              "decided": "2026-12-30",
+              "source": [
+                {
+                  "issue": "hands-free brief, hf-power"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "name": "Show in launcher",
           "decisions": [
             {

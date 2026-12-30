@@ -189,6 +189,8 @@ pub struct Talk {
     stopped: bool = false
     prompted: bool = false
     pictures_open: bool = false
+    /// A frame the host took of a video for its agent comes next: none of it is the person's to see.
+    frame_next: bool = false
     /// Quiet lines that a host says again to a client that comes back.
     errs: Vec<str> = []
     old_errs: Vec<str> = []
@@ -525,7 +527,7 @@ pub fn Talk.whose(t: Talk, p: Piece) -> str {
 /// What was typed, without what a client or Claude Code put round it. Empty when nobody typed it.
 priv fn typed(text: str) -> str {
     let start = text.trim_start()
-    if start == "" || stops(start) || scale_notes(start) || start.starts_with("<baude-original>") && start.ends_with("</baude-original>") { return "" }
+    if start == "" || stops(start) || scale_notes(start) || start.starts_with("<baude-original>") && start.ends_with("</baude-original>") || start.starts_with("<baude-film") || start.starts_with("<baude-frame>") { return "" }
     for p in ["<system-reminder", "<local-command", "Caveat:"] { if start.starts_with(p) { return "" } }
     let body = text.clone()
     if start.starts_with("<command-name>") && start.contains("</command-name>") {
@@ -563,7 +565,7 @@ priv fn content_said(c: std.json.Cursor) -> str {
     let items = c
     while next_of(mut items) is .Some(part) {
         if !(node_at(part, "text") is .Some(_)) { continue }
-        if text_at(part, "text").starts_with("<baude-original>") { continue }  // (untyped: agent content block)
+        if text_at(part, "text").starts_with("<baude-original>") || text_at(part, "text").starts_with("<baude-film") || text_at(part, "text").starts_with("<baude-frame>") { continue }  // (untyped: agent content block)
         if any { out.push("\n") }
         out.push(text_at(part, "text"))
         any = true
@@ -774,6 +776,9 @@ fn Talk.part(mut t: Talk, part: std.json.Cursor, user: bool, uuid: str) {
     if kind == "text" {
         let text = text_at(part, "text")
         if text == "" { return }
+        // (what a host put in of a video for its agent: the person sees the video itself)
+        if user && text.starts_with("<baude-film") { return }
+        if user && text.starts_with("<baude-frame>") { t.frame_next = true; return }
         if user && text.starts_with("<baude-original>") && text.ends_with("</baude-original>") {
             let path = told_tag(text, "path")
             if !text.starts_with("<baude-original>The PDF") && t.pictures_open && t.pictures.len() > 0 && path.starts_with("/") && !path.contains("/../") && (path.contains("/attachments/") || path.contains("-files/")) {
@@ -788,6 +793,7 @@ fn Talk.part(mut t: Talk, part: std.json.Cursor, user: bool, uuid: str) {
         if text != "" { t.add(Piece { sort: .Thinking, text }) }
     } else if kind == "tool_use" && !user { t.start_call(part) }
     else if kind == "tool_result" && user { t.finish_call(part) }
+    else if kind == "image" && user && t.frame_next { t.frame_next = false }
     else if kind == "image" && user { if node_at(part, "source") is .Some(s) { t.picture(s, uuid, text_at(part, "original")) } }  // (untyped: image content block)
 }
 

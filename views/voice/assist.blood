@@ -1,0 +1,50 @@
+/// The phone's power button held, with Baude its digital assistant: Meta's shell comes up over whatever's in front, listening.
+/// `meta_listens` is the one way in, for whatever asks for it (hf-wake's "Hey Meta" too); held again, or Back, it goes as it came.
+namespace views.voice
+
+/// Android's assist came (MainActivity, once the phone's unlocked): Meta listens. Or it's left: while Meta's microphone is on, however it
+/// was turned on (a call with Meta goes on after Meta has done something and shut its shell), or while the shell the last one opened is
+/// still there with it off (refused, or stopped).
+/// `brought`: the app was behind another app, or not running, and goes back there as it's left.
+fn assist(mut s: views.Model, brought: bool) {
+    if s.windows.len() == 0 { return }
+    let at = views.At { window: s.windows[0].id }
+    if listens(s, at, .Meta) || calls(s, at, .Meta) || s.areas.voice.assisted && s.windows[0].asking { leave(mut s, at); return }
+    s.areas.voice.brought = brought
+    meta_listens(mut s, at)
+    s.areas.voice.assisted = true
+}
+
+/// Meta's box in front, with its keys and no keyboard, and its microphone on as a press of its button would: dictation, or a call where
+/// Meta's model is Codex's. A microphone on a chat's box goes along to Meta's; a call with a chat ends.
+pub fn meta_listens(mut s: views.Model, at: views.At) {
+    let place = views.At { window: at.window }
+    views.frame.open_shell(mut s, place, false)
+    if listens(s, place, .Meta) || calls(s, place, .Meta) { return }
+    if s.areas.voice.ears.on.len() > 0 { comes(mut s, place, .Meta) }
+    if listens(s, place, .Meta) { return }
+    if s.areas.voice.ears.on.len() > 0 { let _ = s.areas.voice.ears.stop(""); look(mut s) }
+    hang_up(mut s)
+    if only_dictates(s, place, .Meta) { begin(mut s, place, .Meta, false, true); look(mut s) } else { call(mut s, place, .Meta, false) }
+}
+
+/// Back while the shell the button opened is there: as held again. False: it wasn't the button's.
+pub fn meta_leaves(mut s: views.Model) -> bool {
+    if !s.areas.voice.assisted || s.windows.len() == 0 { return false }
+    let at = views.At { window: s.windows[0].id }
+    leave(mut s, at)
+    true
+}
+
+/// The microphone's off with what was heard kept in Meta's box, the shell's gone, and an app that was in front before the button
+/// brought Baude up is again.
+fn leave(mut s: views.Model, at: views.At) {
+    let back = s.areas.voice.brought
+    s.areas.voice.assisted = false
+    s.areas.voice.brought = false
+    if calls(s, at, .Meta) { hang_up(mut s) }
+    let _ = escape(mut s, at, .Meta)
+    views.frame.shut_shell(mut s, at)
+    if back { s.app.call(.Voice, "leave", .Speech, "{\"do\":\"leave\"}") }  // (untyped: our own shell's message, MainActivity/Phone.java)
+    s.touch(.Frame)
+}

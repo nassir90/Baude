@@ -136,7 +136,7 @@ fn mic_notice(s: views.Model, voice: bool) -> str {
     let note = MicNotice {
         channel: words.deps.voice(), denied: words.voice.microphone_denied(),
         title: if voice { words.voice.on_title(a.name) } else { a.name.clone() },
-        body: if voice { words.voice.on_body(host) } else { words.speech.dictating() },
+        body: if voice && !is_codex(s) { words.voice.widget_listening() } else if voice { words.voice.on_body(host) } else { words.speech.dictating() },
         paused: if voice { "" } else { words.speech.paused() },
         stop: if voice { words.voice.stop_tip() } else { words.speech.stop() }
     }

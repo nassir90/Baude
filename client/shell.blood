@@ -19,6 +19,8 @@ pub enum Do {
     /// no files, made ready as `Read`'s `attach` does.
     Paste
     /// Asks for files. data: {title, many, folders, types: [extension], at}. answer: {files: [{path, name, size, data?: base64}]}, empty if cancelled; data where there's no path to read.
+    /// A phone's also: {from: "gallery" (its photos and videos), "photo" or "video" (taken now by its camera), host, chat: the box it's for}. One taken
+    /// after Android ended the app meanwhile comes as `shared` does, {files, to: {host, id}}, for that box.
     Pick
     /// Asks where to save, and saves. data: {name, text? | data?: base64}. answer: {path}, "" if cancelled.
     Save
@@ -83,7 +85,8 @@ pub enum Do {
     /// Hears speech on this computer. data: {do, …}: dictate {to: a number, input: which model, "" for its own choice}: the microphone's on and its
     /// words are for `to`, route {to}: from here on they're for that one, mute {on}, stop. What's heard comes through `speech`.
     /// call {to, input, voice}: the same, and what's to be said is read aloud: say {turn, text}, hush. `turn` counts from 0, one more at each onset
-    /// and each hush: what's to be said in one that's gone isn't. check {input, voice}: whether their models are there.
+    /// and each hush: what's to be said in one that's gone isn't. check {input, voice}: whether their models are there. cue {what, sound}: a sound
+    /// that says how a call with Meta is, a WAV (client/turns.blood). Android's call is its own recogniser and speech engine, for Meta.
     /// codex {to}: a call whose hearing and speaking are a host's (views/voice/codex.blood): the microphone comes as `opus` news, 20 ms each, and
     /// opus {data} is played; chime, once it's connected; hush, mute and stop as in a call.
     /// models → {rows: [{dep, name, fix: the command that gets it, present, path}]}. card {on, name, …}: the small card over other apps

@@ -14,6 +14,8 @@ pub enum Msg {
     /// A picture attached, large.
     Look(u64)
     Attach
+    /// The phone's + menu: "gallery", "photo", "video", or "" for files.
+    From(str)
     /// The long paste is a file, or stays where it is; and what's done where one's named and edited.
     PasteFile
     PasteKept
@@ -385,9 +387,10 @@ fn kept_came(mut s: views.Model, body: str) {
             s.areas.composer.held[k].draft.restore(move old, s.now().to_f64() / 1000.0)
             due_in(mut s, 0)
             put_text(mut s, k)
-            if s.areas.composer.held[k].files.len() != 0 { continue }
             if client.node_at(x, "files") is .Some(f) {
-                s.areas.composer.held[k].files = client.files_in(client.raw_of(f), true)
+                // (one given it before this came, a photo taken as the app started again, goes after those it had)
+                let had = std.mem.replace(mut s.areas.composer.held[k].files, client.files_in(client.raw_of(f), true))
+                for g in had { if !s.areas.composer.held[k].files.any(|e| e.id == g.id && e.data == g.data) { s.areas.composer.held[k].files.push(g.clone()) } }
                 show_all(mut s, k)
             }
         }
@@ -439,10 +442,11 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Send => { send(mut s, at, false); s.focus(at.window, box_id(at)) }
         .Stop => { stop(mut s, at); s.focus(at.window, box_id(at)) }
         .Attach => pick_files(mut s, at)
+        .From(from) => pick_from(mut s, at, from)
         .PasteFile => paste_file(mut s, at)
         .PasteKept => { let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone()); let k = held(mut s, host, chat); s.areas.composer.held[k].long = ""; s.focus(at.window, box_id(at)) }
         .Paper(x) => paper_on(mut s, at, x.clone(), mut cmds)
-        .Look(n) if n < files_of(s, at).len() && files_of(s, at)[n].is_paste() => open_paper(mut s, at, files_of(s, at)[n])
+        .Look(n) if n < files_of(s, at).len() && files_of(s, at)[n].edits() => open_paper(mut s, at, files_of(s, at)[n])
         .Look(n) => { s.seats[i].composer.look = .Some(n); s.focus(at.window, box_id(at)); s.touch(.Composer) }
         .Over(x, y) => list_over(mut s, i, x, y)
         .Take(key) => { if s.seats[i].composer.list is .Some(l) { if l.rows.find_index(|r| r.key() == key) is .Some(n) { pick(mut s, i, n) } }; s.focus(at.window, box_id(at)) }
@@ -789,6 +793,7 @@ fn does(at: views.At, what: kit.edit.Act) -> Option<views.Msg> { .Some(.In(at, .
 /// What's in a menu it named with `views.menu(at, .Composer, what, id)`: put in as it's drawn, and once more for the item picked.
 pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
     let _ = id.len
+    if what == "attach" { sources(mut m, |from: str| -> views.Msg { .In(at, .Composer(.From(from.clone()))) }); return }
     if what != "text" { return }
     let e = s.seats[s.seat(at)].composer.edit
     let (writes, picked) = (!e.rules.read_only, e.anchor != e.caret)

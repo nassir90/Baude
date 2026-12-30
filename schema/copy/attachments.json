@@ -12,7 +12,6 @@
     "paste_named": "File name",
     "paste_text": "The file's text",
     "paste_long": "{$n} characters",
-    "too_many": "At most {$most} attachments go with one message",
     "no_room": "{$host} has {$free} free, and {$name} is {$size}: {$floor} has to stay free there",
     "disk_full": "{$name} couldn't be sent: the disk is full on {$host}",
     "changed": "{$name} changed while it was being sent: send it again",
@@ -24,6 +23,12 @@
     "host_old": "Baude on {$host} has to be updated before it can take files like {$name}",
     "sending": "Sending {$name}: {$done} of {$size}",
     "file_unread": "That file couldn't be read",
-    "unread_named": "{$name} couldn't be read"
+    "unread_named": "{$name} couldn't be read",
+    "gallery": "Gallery",
+    "photo": "Photo",
+    "video": "Video",
+    "file": "File",
+    "from_phone": "Attach: Gallery, Photo, Video or File",
+    "no_camera": "There's no camera app on this phone"
   }
 }

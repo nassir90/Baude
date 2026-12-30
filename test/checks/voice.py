@@ -1283,3 +1283,90 @@ def shows_over_settings(p):
     general(p)
     p.settle(0.3, 3)
     expect(card(p) == "", "a card with nobody listened to")
+
+
+def meta_heard(p, words, within=False):
+    """How many of the person's messages to Meta have these words, and whether each went with the note that it was spoken. `within`:
+    those taken into a turn at work too."""
+    n, noted = 0, 0
+    for at in (p.rig.root / "claude/projects").glob("*/*.jsonl"):
+        for line in at.read_text(errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                r = json.loads(line)
+                # (one taken into a turn at work is kept as that turn's, the way Claude Code keeps it)
+                into = r.get("type") == "attachment" and r.get("attachment", {}).get("type") == "queued_command"
+                if r.get("type") != "user" and not (into and within): continue
+                c = r["attachment"]["prompt"] if into else r["message"]["content"]
+                text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+                if words in text:
+                    n += 1
+                    noted += "Spoken aloud, hands free" in text
+    return n, noted
+
+
+def cues(p, n=0):
+    return [x["what"] for x in p.spoken()[n:] if x["do"] == "cue"]
+
+
+@check("10-91", own=True, s=90)
+def meta_kept_quiet(p):
+    "Meta's answer to what's said is only shown: nothing's read aloud unless Settings has it speak"
+    open_meta(p)
+    n = len(p.spoken())
+    p.press("audio-input-microphone")
+    p.need(ON, 5)
+    p.speak("tell me of the tower")
+    p.until(lambda f: meta_heard(p, "tell me of the tower")[0] == 1, "it sent", 15)
+    p.until(lambda f: "short answer is" in f.all, "Meta's answer on screen", 20)
+    p.rest(2)
+    expect(aloud(p, n) == "", f"it was read aloud: {aloud(p, n)!r}")
+    p.press(ON)
+    quiet(p)
+    p.key("cmd+,")
+    p.need("General", 5)
+    p.press("General")
+    p.need("Read Meta's Answers Aloud", 5)
+    p.rest(0.5)
+    p.shot("settings-meta-speaks.png")
+
+
+@check("10-70", "10-71", "10-72", own=True, s=150, settings={"meta_speaks": True})
+def talks_hands_free_with_meta(p):
+    "Talking with Meta needs no hands: a whole request goes by itself about a second after its last word, once; a thought stopped in the middle is waited for, with a soft sound, and joined to what comes next; Meta's \"…\" isn't read aloud; what's said while Meta's at the last goes into that turn; a sound says it's listening, sent, waiting"
+    open_meta(p)
+    n = len(p.spoken())
+    p.press("audio-input-microphone")
+    p.need(ON, 5)
+    p.until(lambda f: any(x["do"] == "call" for x in p.spoken()[n:]), "a call begun", 8)
+    p.until(lambda f: cues(p, n)[:1] == ["listen"], "the sound that it's listening", 4)
+    # (stopped in the middle: not sent, a soft sound, then joined to what comes next)
+    p.speak("open the scratch pad and")
+    p.rest(3.5)
+    expect(meta_heard(p, "open the scratch pad")[0] == 0, "a thought stopped in the middle was sent")
+    expect("waiting" in cues(p, n), f"no soft sound while it waited: {cues(p, n)}")
+    p.shot("voice-meta-waits.png")
+    p.speak("tell me of the tower")
+    said = time.time()
+    while "sent" not in cues(p, n) and time.time() - said < 10: time.sleep(0.02)
+    took = time.time() - said
+    # (the stand-in closes a phrase 0.72 s after it; the rest of 0.9 s after that. The sound that it's gone comes as it goes)
+    expect(took < 2.0, f"a whole request took {took:.1f} s to go")
+    p.until(lambda f: meta_heard(p, "open the scratch pad and tell me of the tower") == (1, 1), "the two joined, sent once, as spoken", 15)
+    p.until(lambda f: "short answer is" in aloud(p, n), "Meta's answer read aloud", 20)
+    # (Meta's "…": nothing's read aloud, and it listens on)
+    m = len(p.spoken())
+    p.speak("hmm SAY \u2026")
+    p.until(lambda f: meta_heard(p, "hmm SAY")[0] == 1, "the musing sent", 10)
+    p.rest(3)
+    expect("\u2026" not in aloud(p, m) and "..." not in aloud(p, m), f"its \u2026 was read aloud: {aloud(p, m)!r}")
+    # (said while Meta's at the last: into that turn, never twice)
+    p.speak("SLOW 60 describe the clock")
+    p.until(lambda f: meta_heard(p, "SLOW 60 describe the clock")[0] == 1, "the request sent", 10)
+    p.speak("and the bell too")
+    p.until(lambda f: meta_heard(p, "and the bell too", True)[0] == 1, "the addition taken into the turn at work", 10)
+    p.rest(4)
+    expect(meta_heard(p, "SLOW 60 describe the clock")[0] == 1 and meta_heard(p, "and the bell too", True)[0] == 1, "something was sent twice")
+    expect(meta_heard(p, "and the bell too")[0] == 0, "the addition went as a request of its own, after the turn")
+    p.press(ON)
+    p.until(lambda f: p.spoken()[-1]["do"] == "stop", "the microphone off", 3)
+    quiet(p)

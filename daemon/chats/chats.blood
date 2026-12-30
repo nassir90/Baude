@@ -132,7 +132,13 @@ pub fn work(move w: Work) -> Got needs { daemon.Away, std.tasks.Tasks } {
     match move w {
         .Prepare { n, to } => .Prepared { n, got: look_ahead(to) }
         .Measure { id, to } => .Measured { id, got: measure(to) }
-        .See { id, to } => .Seen { id, sight: see(to) }
+        .See { id, to } => {
+            let (root, host, chat, msg, home, path) = (to.root.clone(), to.host.clone(), to.chat.clone(), to.msg.clone(), to.home.clone(), to.path.clone())
+            let sight = see(to)
+            // (videos sent with it: frames of them for its agent, taken here, off the loop)
+            if msg != "" && sight.unkept == "" { sight.msg = films_as_frames(root, host, chat, if sight.msg != "" { sight.msg.clone() } else { msg }, home, path) }
+            .Seen { id, sight }
+        }
         .Unrotate { dir, bot, thread } => { undo_rotation(dir, bot, thread); .None }
         .Look { chats, was, named, path, home, mac } => {
             let out: Vec<(str, Transcript)> = []

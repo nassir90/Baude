@@ -28,3 +28,27 @@ test "a pasted file is kept with its message, and is what was pasted" {
     assert back.len() == 1 && back[0].is_paste() && back[0].name == "a.txt" && back[0].id == "p1" && back[0].size == 11
     assert back[0].paste_text() == "one\n♭ two"
 }
+
+fn shot(n: u64, long: u64, path: str) -> client.Attachment {
+    client.Attachment { name: "s$n.png", media_type: "image/png", data: std.enc.base64_str(Vec.filled<u8>(long, 7).view_of(), .Standard), id: if path == "" { "" } else { "f$n" }, path: path.clone(), size: if path == "" { 0 } else { long } }
+}
+
+test "however many pictures are attached all go: what a message can't hold goes as files, by which picture each is" {
+    let few = [shot(n, 1000, "") for n in 0..30]
+    client.spill(mut few, "m")
+    assert few.len() == 30 && few.all(|f| f.data != "" && f.path == "")
+    let many = [shot(n, 900000, if n % 2 == 0 { "" } else { "/p/s$n.png" }) for n in 0..12]
+    client.spill(mut many, "m")
+    let first = many.filter(|f| f.media_type != "").len()
+    assert many.len() == 12 && first == 6
+    // (one on no disk goes from here, one that's a file from there)
+    assert many[6].is_paste() && many[6].size == 900000 && many[6].name == "image-7-s6.png" && !many[6].edits()
+    assert many[7].path == "/p/s7.png" && many[7].data == "" && many[7].name == "image-8-s7.png"
+    // (looked at again, nothing's another)
+    let again = many.clone()
+    client.spill(mut again, "m")
+    assert [f.name.clone() for f in again] == [f.name.clone() for f in many]
+    let hundred = [shot(n, 10, "") for n in 0..100]
+    client.spill(mut hundred, "m")
+    assert hundred.filter(|f| f.media_type != "").len() == 50 && hundred.filter(|f| f.is_paste()).len() == 50
+}

@@ -1,0 +1,228 @@
+namespace client_tests
+
+test "how the words end: whole, either, or stopped in the middle" {
+    for t in ["open the scratch pad", "bring me to the release chat", "what's running on the macbook air", "yes", "Open the scratch pad.", "put this on screen please", "how many chats are waiting for me", "can you show me the inbox", "that's it", "thank you"] {
+        assert client.turn_sounds(t) == .Done
+    }
+    for t in ["open the scratch pad and", "bring me to", "um", "so", "send it to the inbox and then", "the one that does the", "open the terminal, no, actually", "I think, um.", "hmm what was the name of that bot", "i'm thinking we should maybe split it", "the car makes a rattling noise", ""] {
+        assert !(client.turn_sounds(t) is .Done)
+    }
+    for t in ["open the scratch pad and", "bring me to", "um", "I think, um.", "write it down because"] { assert client.turn_sounds(t) == .Going }
+}
+
+fn meta_call(input: client.VoiceIn = .Streaming) -> client.Spoken {
+    let c = client.spoken_call(1, client.VoiceChoice { output: .Pocket, input }, false, 0, true)
+    assert c.meta && c.out == [client.CallDo.Begin(1), client.CallDo.Cue(.Listen)]
+    c.out.clear()
+    c
+}
+
+test "with Meta a whole request goes after a short pause, once, with a tick" {
+    let c = meta_call()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("open the scratch pad"))
+    assert c.look(1000, false, "").len() == 0
+    assert c.look(1480, false, "") == [client.CallSays.Said("open the scratch pad", false)]
+    assert c.out == [client.CallDo.Cue(.Sent)]
+    assert c.look(9000, false, "").len() == 0
+}
+
+test "with Meta a thought stopped in the middle is waited for, with a soft sound, and joined to what comes after" {
+    let c = meta_call()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("open the scratch pad and"))
+    assert c.look(0, false, "").len() == 0 && c.out.len() == 0
+    for t in 1..60 { let _ = c.look(t * 16, false, "") }
+    assert c.wake(1000) == 1380
+    assert c.look(1400, false, "").len() == 0
+    assert c.out == [client.CallDo.Cue(.Waiting)] && c.waiting()
+    c.out.clear()
+    c.heard(1, .Onset)
+    assert c.look(1500, false, "").len() == 0 && !c.waiting()
+    c.heard(1, .Said("put milk under shopping"))
+    assert c.look(5000, false, "").len() == 0
+    assert c.look(5480, false, "") == [client.CallSays.Said("open the scratch pad and put milk under shopping", false)]
+}
+
+test "Meta's \"…\" isn't read aloud: it listens on, and gives the next pause longer" { provide { std.sys.SystemStdio } {
+    let c = meta_call()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("hmm what was the name of that bot"))
+    assert c.look(0, false, "").len() == 0
+    assert c.look(2000, false, "").len() == 0
+    assert c.look(2580, false, "") == [client.CallSays.Said("hmm what was the name of that bot", false)]
+    c.out.clear()
+    c.reply("\u{2026}", false)
+    c.reply("\u{2026}", true)
+    assert c.out == [client.CallDo.Cue(.Waiting)]
+    c.out.clear()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("bring it up"))
+    assert c.look(10000, false, "").len() == 0
+    // (a whole request, given 1.5 s more after Meta said it wasn't finished)
+    assert c.look(11000, false, "").len() == 0
+    assert c.look(11980, false, "") == [client.CallSays.Said("bring it up", false)]
+    c.resume()
+    c.reply("Here it is.", true)
+    assert c.out == [client.CallDo.Cue(.Sent), client.CallDo.Say(2, "Here it is.")]
+} }
+
+test "with Meta, words written into something are cut only by a long pause" {
+    let c = meta_call()
+    c.taking = true
+    c.heard(1, .Onset)
+    c.heard(1, .Said("open the scratch pad"))
+    assert c.look(0, false, "").len() == 0
+    assert c.look(2000, false, "").len() == 0
+    assert c.look(2580, false, "") == [client.CallSays.Said("open the scratch pad", false)]
+}
+
+test "a call with a chat keeps its own pauses, and makes no sounds" {
+    let c = client.spoken_call(1, client.VoiceChoice { output: .Pocket }, false, 0)
+    c.out.clear()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("open the scratch pad"))
+    assert c.look(0, false, "").len() == 0
+    assert c.look(2000, false, "").len() == 0
+    assert c.look(7580, false, "") == [client.CallSays.Said("open the scratch pad", false)]
+    assert c.out.len() == 0
+}
+
+// ---- measured: made-up things said, with their pauses
+
+/// What's said, phrase by phrase, each with the silence after it in ms; and what kind of thing it is.
+struct Said { kind: str, parts: Vec<(str, u64)> }
+
+fn corpus() -> Vec<Said> {
+    [
+        Said { kind: "command", parts: [("open the scratch pad", 0)] }
+        Said { kind: "command", parts: [("bring me to the harbour deploy chat", 0)] }
+        Said { kind: "command", parts: [("take the browser off the screen", 0)] }
+        Said { kind: "command", parts: [("start a new session on lighthouse and ask it to run the tests", 0)] }
+        Said { kind: "command", parts: [("put this on screen please", 0)] }
+        Said { kind: "command", parts: [("summarize the last reply", 0)] }
+        Said { kind: "command", parts: [("Open the scratch pad.", 0)] }
+        Said { kind: "question", parts: [("what's running on the macbook air", 0)] }
+        Said { kind: "question", parts: [("how many chats are waiting for me", 0)] }
+        Said { kind: "question", parts: [("is the build finished", 0)] }
+        Said { kind: "question", parts: [("where did i put the notes about the screw", 0)] }
+        Said { kind: "answer", parts: [("yes", 0)] }
+        Said { kind: "answer", parts: [("no", 0)] }
+        Said { kind: "paused command", parts: [("open the", 1500), ("terminal on the mac mini", 0)] }
+        Said { kind: "paused command", parts: [("bring me to", 1200), ("um", 1400), ("the chat about the car", 0)] }
+        Said { kind: "paused command", parts: [("can you", 1300), ("show me the inbox", 0)] }
+        Said { kind: "paused command", parts: [("so", 1500), ("i want to see the release chat", 0)] }
+        Said { kind: "thinking aloud", parts: [("i'm thinking we should", 2000), ("maybe split the memory work into two tasks", 1800), ("one for the desktop and one for android", 0)] }
+        Said { kind: "thinking aloud", parts: [("hmm what was the name of that bot", 2500), ("the one that does the builds", 700), ("bring it up", 0)] }
+        Said { kind: "thinking aloud", parts: [("let me think", 2200), ("okay open the git panel", 0)] }
+        Said { kind: "thinking aloud", parts: [("okay so", 1600), ("the thing is the app crashes when i open the hey chat", 2200), ("can you find out why", 0)] }
+        Said { kind: "thinking aloud", parts: [("I think, um.", 1800), ("Show me the inbox.", 0)] }
+        Said { kind: "trailing and", parts: [("open the scratch pad and", 2500), ("put milk and eggs under shopping", 0)] }
+        Said { kind: "trailing and", parts: [("send it to the inbox and then", 3000), ("archive the chat", 0)] }
+        Said { kind: "trailing and", parts: [("dispatch a task to fix the build because", 2500), ("the linux one keeps failing", 0)] }
+        Said { kind: "correction", parts: [("open the terminal", 800), ("no wait", 900), ("the browser", 0)] }
+        Said { kind: "correction", parts: [("go to the release chat", 1000), ("actually the one from yesterday", 0)] }
+        Said { kind: "correction", parts: [("rename this chat to car noises", 1100), ("sorry car rattle", 0)] }
+        Said { kind: "correction", parts: [("search for chats about the camera", 900), ("from this week", 0)] }
+        Said { kind: "dictation", parts: [("write a message to the release chat saying", 1500), ("the phone build is ready for testing", 1600), ("and the desktop one follows tomorrow morning", 1400), ("thanks everyone", 0)] }
+        Said { kind: "dictation", parts: [("take a note", 1200), ("the car makes a rattling noise at around sixty", 1800), ("it gets worse on bumpy roads", 2000), ("and it started after the tyre change", 0)] }
+    ]
+}
+
+/// Written after the heuristic was tuned on `corpus`, and never tuned on.
+fn held_out() -> Vec<Said> {
+    [
+        Said { kind: "command", parts: [("show me what the build bot is doing", 0)] }
+        Said { kind: "command", parts: [("turn on dark mode", 0)] }
+        Said { kind: "question", parts: [("what time is it in lagos", 0)] }
+        Said { kind: "command", parts: [("archive all the chats from last week that are done", 0)] }
+        Said { kind: "paused command", parts: [("could you", 1400), ("read me the last message from the car chat", 0)] }
+        Said { kind: "paused command", parts: [("uh", 1200), ("where's the scratch pad", 0)] }
+        Said { kind: "thinking aloud", parts: [("i was thinking", 2400), ("we could ask meta to tidy the inbox", 2600), ("yeah do that", 0)] }
+        Said { kind: "thinking aloud", parts: [("the thing is", 2000), ("the phone keeps losing the host", 2400), ("can you check the mesh", 0)] }
+        Said { kind: "trailing and", parts: [("put that under", 2000), ("ideas", 0)] }
+        Said { kind: "trailing and", parts: [("open the browser on the mac mini and", 2200), ("go to the harbour staging site", 0)] }
+        Said { kind: "correction", parts: [("no", 700), ("not that one", 900), ("the other chat", 0)] }
+        Said { kind: "correction", parts: [("close the terminal", 1200), ("and the browser too", 0)] }
+        Said { kind: "dictation", parts: [("remind me to", 1800), ("call the garage at five", 0)] }
+        Said { kind: "dictation", parts: [("message the release chat saying", 1500), ("builds are green", 1700), ("shipping at noon", 0)] }
+    ]
+}
+
+/// How it went for one: sent before the end, when after the end the first send went, and how many sends.
+struct Went { early: u64 = 0, delay: Option<u64> = .None, sends: u64 = 0, first_early: str = "" }
+
+/// Each word takes 400 ms; the recogniser gives a phrase `pause` ms after its last word.
+fn run(x: Said, input: client.VoiceIn) -> Went {
+    let pause: u64 = if input is .Streaming { 420 } else { 720 }
+    let c = meta_call(input)
+    let went = Went {}
+    let t: u64 = 100
+    let end: u64 = 0
+    // (when each phrase's words come, and when the next phrase begins)
+    let events: Vec<(u64, u64, str)> = []
+    for p in x.parts {
+        let n = p.0.split(" ").len()
+        let done = t + 400 * n
+        events.push((t, done + pause, p.0.clone()))
+        end = done
+        t = done + p.1
+    }
+    let k: u64 = 0
+    let now: u64 = 0
+    while now < end + 15000 {
+        for e in events {
+            if e.0 == now { c.heard(1, .Onset) }
+            if e.1 == now { c.heard(1, .Said(e.2.clone())) }
+        }
+        for s in c.look(now, false, "") {
+            if s is .Said(text, _) {
+                went.sends += 1
+                if now < end { went.early += 1; if went.first_early == "" { went.first_early = text.clone() } }
+                else if went.delay is .None { went.delay = .Some(now - end) }
+            }
+        }
+        c.out.clear()
+        now += 10
+        k += 1
+    }
+    went
+}
+
+test "measured: how often a turn with Meta goes too early, too late or right, and how long after a whole request" {
+    provide { std.sys.SystemStdio } { for (input, set, name) in [(client.VoiceIn.Streaming, corpus(), "tuned on"), (client.VoiceIn.ParakeetV3, corpus(), "tuned on"), (client.VoiceIn.Streaming, held_out(), "held out")] {
+        let (right, early, late) = (0u64, 0u64, 0u64)
+        let delays: Vec<u64> = []
+        let lines = ""
+        for x in set {
+            let w = run(x, input)
+            let d = w.delay ?? 99999
+            // (late: a request waited on for more than 2.5 s; something long, told or thought aloud, 4 s)
+            let most: u64 = if x.kind == "thinking aloud" || x.kind == "dictation" { 4000 } else { 2500 }
+            let verdict = if w.early > 0 { early += 1; "EARLY" } else if d > most { late += 1; "LATE" } else { right += 1; "right" }
+            if x.kind == "command" || x.kind == "question" || x.kind == "answer" { delays.push(d) }
+            lines.push("  ${verdict} ${d}ms ${x.kind}: ${x.parts[0].0}${if w.first_early != "" { "  (sent early: \"${w.first_early}\")" } else { "" }}\n")
+        }
+        delays.sort()
+        let median = delays[delays.len() / 2]
+        std.sys.Stdio.eprintln("${input.key()}, ${name}: ${set.len()} said; right ${right}, early ${early}, late ${late}; after a whole request: median ${median} ms, most ${delays[delays.len() - 1]} ms\n${lines}")
+        if name == "tuned on" { assert late == 0 && early <= 3 && delays[delays.len() - 1] <= 1500 }
+    } }
+}
+
+test "with Meta kept quiet an answer is only shown, and turned off in the middle of one it stops" {
+    let c = meta_call()
+    c.out.clear()
+    c.hushed(true)
+    c.reply("Here it is.", true)
+    assert c.out.len() == 0
+    c.hushed(false)
+    c.resume()
+    c.reply("Here it is.", true)
+    assert c.out.len() == 1
+    c.speaking = true
+    c.out.clear()
+    c.hushed(true)
+    assert c.out == [client.CallDo.Hush] && !c.speaking
+    assert !client.spoken_note(false).contains("read aloud") && client.spoken_note().contains("read aloud")
+}

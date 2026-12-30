@@ -172,7 +172,8 @@ pub fn App.meta_over_box(a: App) -> (str, bool) {
 }
 
 /// What's said to it, its chat started with it the first time. False when it can't be now: `meta.note` says why.
-pub fn App.meta_say(mut a: App, text: str) -> bool {
+/// `spoken`: said aloud in a call, and it's told so (turns.blood); `now`: into the turn it's at, not after it.
+pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = false, aloud: bool = true) -> bool {
     let said = text.trim()
     if said == "" || a.meta_gone() { return false }
     let going = a.meta.from == "" && a.meta_goes_on()
@@ -194,17 +195,21 @@ pub fn App.meta_say(mut a: App, text: str) -> bool {
     if going {
         a.meta.journal.turn += 1
         let told = std.mem.replace(mut a.meta.journal.told, [])
-        let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), [])
+        if spoken { told.push(spoken_note(aloud)) }
+        let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), [], now)
         return true
     }
     let told = std.mem.replace(mut a.meta.journal.told, [])
+    if spoken { told.push(spoken_note(aloud)) }
     a.meta_drop()
     a.meta.host = host.clone()
     a.meta.from = "meta ${a.token()}"
     a.meta.commands = a.meta_commands()
     a.meta.journal.turn += 1
     let start = a.meta_start(host, a.meta.commands)
-    let first = if a.meta.role is .Some(_) { with_told(said, told) } else { with_told(said, if fits(said, a.meta_index(), a.meta.window) { [a.meta_index()] } else { [] }) }
+    let given: Vec<str> = if a.meta.role is .Some(_) { told } else if fits(said, a.meta_index(), a.meta.window) { [a.meta_index()] } else { [] }
+    if spoken && a.meta.role is .None { given.push(spoken_note(aloud)) }
+    let first = with_told(said, given)
     let _ = a.start_chat(host, a.meta.from.clone(), move start, first, [])
     true
 }

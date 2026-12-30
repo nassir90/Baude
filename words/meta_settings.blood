@@ -21,3 +21,7 @@ pub fn global_scale() -> str { "Global Scale" }
 pub fn full_width() -> str { "Full-width text" }
 
 pub fn title() -> str { "Meta" }
+
+pub fn speaks() -> str { "Read Meta's Answers Aloud" }
+
+pub fn speaks_about() -> str { "When you talk to Meta. Off, answers are only shown. A GPT realtime voice always speaks." }

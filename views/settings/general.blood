@@ -45,7 +45,14 @@ fn has_fonts(s: views.Model) -> bool { s.app.signed is .NotNeeded }
 fn has_code_fonts(s: views.Model) -> bool { has_fonts(s) || s.app.phone.here }
 
 fn general(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    group(s, mut v, "meta", words.meta_settings.title(), w) { mut v => meta(s, at, w - 2.0, mut v) }
+    group(s, mut v, "meta", words.meta_settings.title(), w) { mut v =>
+        meta(s, at, w - 2.0, mut v)
+        if s.areas.voice.here {
+            views.parts.rule(s.look, mut v, "rule speaks")
+            switch(s, at, mut v, w - 2.0, "speaks", words.meta_settings.speaks(), words.meta_settings.speaks_about(), s.app.prefs.flag(.MetaSpeaks), .MetaSpeaks)
+        }
+        if s.app.phone.here && s.areas.settings.assistant is .Some(on) { views.parts.rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, on, mut v) }
+    }
     group(s, mut v, "looks", "", w) { mut v => looks(s, at, w - 2.0, mut v) }
     if s.record { group(s, mut v, "record", "", w) { mut v => views.record.last_rows(s, at, w - 2.0, mut v) } } else if s.app.updates.here { group(s, mut v, "build", "", w) { mut v => build(s, at, w - 2.0, mut v) } }
     group(s, mut v, "size", words.window.size(), w) { mut v =>
@@ -72,6 +79,17 @@ fn build(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
     let there = r.is_some()
     views.parts.row(l, mut v, "updates", w, if u.placing() { u.placing_said() } else { u.status() }, about, nothing, { mut _v => {} }, if u.placing() { 0.0 } else { wide }, { mut v => if !s.app.updates.placing() { update_button(s, mut v, name, there, wide, does.clone()) } })
+}
+
+/// Whether Baude is the phone's digital assistant, and the way to Android's page where that's chosen: an app can't choose itself.
+fn assistant(s: views.Model, at: views.At, w: f32, on: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let name = if on { words.phone_settings.assistant_change() } else { words.phone_settings.assistant_set() }
+    let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
+    let about = if on { words.phone_settings.assistant_is() } else { words.phone_settings.assistant_not() }
+    views.parts.row(l, mut v, "assistant", w, words.phone_settings.assistant(), about, 0.0, { mut _v => {} }, wide, { mut v =>
+        kit.answer(l, s.kit, mut v, "go", name, if on { .Plain } else { .Suggested }, wide, msg(at, .Assistant))
+    })
 }
 
 fn update_button(s: views.Model, mut v: ui.View<views.Msg>, name: str, there: bool, w: f32, move does: views.Msg) {

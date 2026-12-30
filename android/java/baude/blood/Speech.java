@@ -20,6 +20,8 @@ import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -63,7 +65,9 @@ final class Speech {
                     case "codex": allowed(tag, d.getJSONObject("notice"), this::call); return;
                     case "opus": if (call != null) call.plays(Base64.getDecoder().decode(d.getString("data"))); break;
                     case "chime": if (call != null) call.chime(); break;
-                    case "hush": if (call != null) call.hush(); break;
+                    case "hush": if (call != null) call.hush(); else if (talking) hush(); break;
+                    case "say": if (talking) say(d.optLong("turn"), d.optString("text")); break;
+                    case "cue": cue(d.optString("what"), d.optString("sound")); break;
                     case "mute":
                         muted = d.getBoolean("on");
                         if (ears != null && !stopping) {
@@ -72,9 +76,10 @@ final class Speech {
                         }
                         break;
                     case "stop": stop(); break;
+                    case "leave": MainActivity.leave(); break;
                     case "check": says(0, "checked", hears() ? "" : NONE); break;
                     case "models": wire.answer(tag, new JSONObject().put("rows", new org.json.JSONArray())); return;
-                    case "call": wire.refuse(tag, "Calls on a phone go through Codex"); return;
+                    case "call": { long to = d.getLong("to"); JSONObject n = d.optJSONObject("notice"); allowed(tag, n != null ? n : new JSONObject(), () -> talk(to)); return; }
                     default: break;
                 }
                 wire.answer(tag, new JSONObject());
@@ -117,6 +122,8 @@ final class Speech {
 
     void stop() {
         whenAllowed = whenNot = null;
+        quiet();
+        talking = false;
         Call c = call;
         call = null;
         if (c != null) c.end();
@@ -145,6 +152,7 @@ final class Speech {
     void close() {
         closed = true;
         stop();
+        if (voice != null) { voice.shutdown(); voice = null; voiceReady = false; }
         if (ears != null) done(heard);
     }
 
@@ -163,6 +171,8 @@ final class Speech {
     private void dictate(long to) throws IOException {
         if (!hears()) throw new IOException(NONE);
         if (ears != null) done(heard);
+        quiet();
+        talking = false;
         // (on the phone itself wherever it can be: what's said is sent nowhere)
         anew();
         heard = to;
@@ -193,7 +203,7 @@ final class Speech {
     }
 
     private void listen() {
-        if (ears == null || stopping || muted) return;
+        if (ears == null || stopping || muted || saying > 0) return;
         last = "";
         try {
             ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -239,7 +249,7 @@ final class Speech {
             ArrayList<String> all = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             return all == null || all.isEmpty() || all.get(0) == null ? "" : all.get(0).trim();
         }
-        private void began() { if (!begun) { begun = true; says(heard, "onset", ""); } }
+        private void began() { if (!begun) { begun = true; turn++; says(heard, "onset", ""); } }
         @Override public void onReadyForSpeech(Bundle b) { if (ears == owner) turns("receiving", true); }
         @Override public void onBeginningOfSpeech() { if (ears == owner) began(); }
         @Override public void onPartialResults(Bundle b) {
@@ -272,6 +282,102 @@ final class Speech {
         @Override public void onBufferReceived(byte[] b) {}
         @Override public void onEndOfSpeech() {}
         @Override public void onEvent(int e, Bundle b) {}
+    }
+
+    // ---- talking with Meta in the phone's own voice: its recogniser hears, its speech engine reads the replies. While it reads
+    // nothing's heard (it would hear itself), so it can't be spoken over; it listens again once it's done.
+
+    /** What a test reads of it in the log: no words of what's said. */
+    private static final String TALK = "BaudeTalk";
+    private TextToSpeech voice;
+    private boolean voiceReady, talking;
+    /** One more at each onset and each hush: what's to be said in a turn that's gone isn't. */
+    private long turn;
+    /** Sentences given to the engine and not yet said. */
+    private int saying;
+    private final ArrayList<String[]> waiting = new ArrayList<>();
+    private int said;
+
+    private void talk(long to) throws IOException {
+        dictate(to);
+        talking = true;
+        android.util.Log.i(TALK, "call");
+        turn = 0;
+        if (voice == null) {
+            voice = new TextToSpeech(in, status -> main.post(() -> {
+                voiceReady = status == TextToSpeech.SUCCESS;
+                android.util.Log.i(TALK, voiceReady ? "voice ready" : "no voice: " + status);
+                if (!voiceReady) { waiting.clear(); return; }
+                voice.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                voice.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {}
+                    @Override public void onDone(String id) { main.post(() -> spoke()); }
+                    @Override public void onError(String id) { main.post(() -> spoke()); }
+                    @Override public void onStop(String id, boolean interrupted) {}
+                });
+                for (String[] w : waiting) speak(w[1]);
+                waiting.clear();
+            }));
+        }
+    }
+
+    /** A sound that says how the call is: a WAV of plain 16-bit sound, one channel (client/turns.blood). */
+    private void cue(String what, String wav) {
+        android.util.Log.i(TALK, "cue " + what);
+        if (wav.isEmpty()) return;
+        byte[] all = Base64.getDecoder().decode(wav);
+        if (all.length <= 44) return;
+        ByteBuffer head = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN);
+        int rate = head.getInt(24);
+        AudioTrack t = new AudioTrack.Builder()
+            .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(all.length - 44).build();
+        t.write(all, 44, all.length - 44);
+        t.play();
+        main.postDelayed(t::release, (all.length - 44) * 1000L / (rate * 2) + 300);
+    }
+
+    private void say(long of, String text) {
+        if (of != turn || text.isEmpty()) return;
+        if (!voiceReady) { waiting.add(new String[] { String.valueOf(of), text }); return; }
+        speak(text);
+    }
+
+    private void speak(String text) {
+        if (voice == null || !talking) return;
+        android.util.Log.i(TALK, "speaks " + text.length());
+        if (saying++ == 0) {
+            // (it would hear itself)
+            if (ears != null) { ears.cancel(); if (begun && !last.isEmpty()) says(heard, "said", last); begun = false; last = ""; }
+            turns("speaking", true);
+        }
+        voice.speak(text, TextToSpeech.QUEUE_ADD, null, "say" + (++said));
+    }
+
+    private void spoke() {
+        if (saying == 0) return;
+        if (--saying > 0) return;
+        android.util.Log.i(TALK, "spoke; listens");
+        turns("speaking", false);
+        listen();
+    }
+
+    private void hush() {
+        turn++;
+        waiting.clear();
+        if (saying == 0) return;
+        quiet();
+        listen();
+    }
+
+    /** Nothing more's read aloud. */
+    private void quiet() {
+        boolean was = saying > 0;
+        saying = 0;
+        waiting.clear();
+        if (voice != null) voice.stop();
+        if (was) turns("speaking", false);
     }
 
     // ---- a call

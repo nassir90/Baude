@@ -1,0 +1,211 @@
+/// When a turn spoken to Meta is over, with no hands: a silence only proposes it, and how long a silence it takes goes by how the
+/// words so far end. Meta has the last word, told with each spoken turn that it may answer "…" to a thought that isn't finished:
+/// nothing's done then, and what's said next follows it. Saying more before Meta has answered goes with what was sent. Told the time
+/// and the words, as `Spoken` is: no clock, sound or model of its own.
+namespace client
+
+/// How the words so far sound where they stop.
+@derive(Copy, Eq, Show)
+pub enum Sounds {
+    /// A whole request, question or answer.
+    Done
+    /// It could be either: it goes after a longer pause, and Meta judges.
+    Maybe
+    /// Stopped in the middle of something: it's waited for much longer, and a soft sound says it's still listening.
+    Going
+}
+
+/// Silence after the last word, in ms, before what's been said goes (the recogniser's own pause is part of it).
+const QUIET_DONE: u64 = 900
+const QUIET_MAYBE: u64 = 2000
+const QUIET_GOING: u64 = 6000
+/// The same in something long, told or thought aloud, where a sentence's end is less often the turn's.
+const QUIET_DONE_LONG: u64 = 1500
+const QUIET_MAYBE_LONG: u64 = 3000
+/// Meta answered that the thought wasn't finished: the next pause is given this much longer.
+const QUIET_PATIENT: u64 = 1500
+/// Words being written into something, not said to Meta: a pause this long ends a piece of them.
+pub const QUIET_TAKING: u64 = 3000
+/// So far into a long pause, a soft sound says it's still listening.
+pub const STILL_CUE: u64 = 1800
+
+/// Meta's answer to words that aren't a whole request yet.
+pub const STILL_GOING: str = "…"
+
+/// What Meta's told with each turn spoken to it, where only it reads it (`<app_index>`).
+pub fn spoken_note(aloud: bool = true) -> str {
+    let how = if aloud { "Your reply is read aloud: a sentence or two, no lists, code or links." } else { "Your reply is only shown, on a screen they may just glance at: keep it short." }
+    "(Spoken aloud, hands free, and cut where they paused: this may be only the start of what they mean. $how First decide whether they've finished. If they haven't yet asked or told you something to do or answer, because they're thinking aloud, setting something up, or trailing off, reply with just \u{2026} and nothing else: they're still talking, and what they say next follows. A message straight after one of yours that you haven't finished acting on adds to the same request: never do a thing twice.)"
+}
+
+/// Meta answered "…": it waits for more.
+pub fn still_going(reply: str) -> bool { let t = reply.trim(); t == STILL_GOING || t == "..." || t == "(\u{2026})" }
+
+/// Words a request is begun with.
+const ASKING: str = " open close show bring take put go start stop send make read find search look create add remove delete archive unarchive rename move switch run tell give call play pause resume raise hide dispatch write set turn change check list scroll reply answer approve deny cancel undo redo summarize summarise explain help clear rotate mute unmute email text message remind schedule pull push land release build test fix update restart split focus zoom copy paste save "
+const QUESTION: str = " what what's where where's when who who's why how how's which is are was were do does did can could would will should have has shall "
+/// Words of where, that DANGLING hasn't: "put that under".
+const PLACES: str = " under over below above after before between behind beside near inside outside through across against toward towards beneath "
+/// Whole by themselves.
+const ANSWERS: str = " yes no yeah yep nope okay ok sure right correct cancel done thanks stop never fine good great perfect exactly "
+/// A turn ending on these is over: "…please", "…thank you".
+const CLOSERS: str = " please thanks now "
+/// A thought said aloud as it's had: what's begun so is never a whole request by its words alone.
+const MUSING: [str; 16] = ["i think", "i'm thinking", "i am thinking", "let me think", "hmm", "maybe", "i wonder", "not sure", "i don't know", "so basically", "the thing is", "what if", "i guess", "i was thinking", "okay so", "ok so"]
+/// What's begun so is long: words to be written, said, or taken down.
+const TELLING: [str; 12] = ["take a note", "take down", "write", "note that", "note down", "remind me", "make a note", "send a message", "tell", "message", "dictate", "put down"]
+/// Ending on these, what's to be written or said is still to come.
+const TOLD: [str; 9] = ["a note", "this down", "it down", "the following", "a message", "saying", "says", "called", "named"]
+/// Ending on these, more's coming even where a sentence seems to end: a correction or an addition begun.
+const ADDING: str = " actually wait sorry rather also then plus anyway well hmm erm "
+
+fn turn_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = ""
+    for c in std.text.lower(text.replace("\u{2019}", "'")).chars() {
+        if c == '\'' || std.text.is_alphanumeric(c) { w.push_char(c) } else if w != "" { out.push(std.mem.replace(mut w, "")) }
+    }
+    if w != "" { out.push(w) }
+    out
+}
+
+fn turn_letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 39 }
+
+fn in_set(set: str, w: str) -> bool { w != "" && set.contains(" ${w} ") }
+
+/// The last sentence of what's said, as far as its marks show one.
+fn last_sentence(text: str) -> str {
+    let t = text.trim()
+    let end = t.len
+    // (its own mark at its end isn't where it begins)
+    while end > 0 && (t.byte(end - 1) == 46 || t.byte(end - 1) == 33 || t.byte(end - 1) == 63) { end -= 1 }
+    let from: u64 = 0
+    for i in 0..end { let b = t.byte(i); if (b == 46 || b == 33 || b == 63) && i + 1 < end && t.byte(i + 1) == 32 { from = i + 2 } }
+    t[from..t.len].clone()
+}
+
+/// How the words so far sound where they stop.
+pub fn turn_sounds(said: str) -> Sounds {
+    let text = said.trim().replace("\u{2019}", "'")
+    if text == "" { return .Going }
+    if text.ends_with("...") || ["\u{2026}", ",", ";", ":", "-", "\u{2013}", "\u{2014}"].any(|e| text.ends_with(e)) { return .Going }
+    let all = turn_words(text)
+    if all.len() == 0 { return .Going }
+    let last = all[all.len() - 1].clone()
+    let two = if all.len() >= 2 { "${all[all.len() - 2]} ${last}" } else { "" }
+    if two == "thank you" || two == "that's it" || two == "that's all" { return .Done }
+    if in_set(ADDING, last) || (in_set(DANGLING, last) && !in_set(ANSWERS, last) && !in_set(CLOSERS, last)) { return .Going }
+    if two == "and then" || two == "for example" || two == "such as" || two == "or something" && all.len() < 4 { return .Going }
+    if TOLD.any(|t| two == t || last == t) || in_set(PLACES, last) { return .Going }
+    let sentence = last_sentence(text)
+    let words = turn_words(sentence)
+    if words.len() == 0 { return .Going }
+    let begun = std.text.lower(sentence)
+    let musing = MUSING.any(|m| begun.starts_with(m) && (begun.len == m.len || !turn_letter(begun.byte(m.len))))
+    // ("let me think", and nothing yet of what's thought)
+    if musing { return if MUSING.any(|m| begun.trim() == m || begun.trim() == "${m}.") { .Going } else { .Maybe } }
+    if text.ends_with("?") { return .Done }
+    let first = words[0].clone()
+    // (a sentence that's only filler, "Um.", says nothing of the end)
+    if words.len() == 1 { return if in_set(ANSWERS, first) || in_set(ASKING, first) { .Done } else { .Maybe } }
+    if in_set(CLOSERS, last) { return .Done }
+    let lead = if (first == "please" || first == "can" || first == "could" || first == "would") && words.len() > 2 { words[if first == "please" { 1 } else { 2 }].clone() } else { first.clone() }
+    if in_set(ASKING, lead) { return .Done }
+    if in_set(QUESTION, first) && words.len() >= 3 { return .Done }
+    if text.ends_with(".") || text.ends_with("!") { return if words.len() >= 3 { .Done } else { .Maybe } }
+    .Maybe
+}
+
+fn turn_begins(text: str, with: str) -> bool { text.starts_with(with) && (text.len == with.len || !turn_letter(text.byte(with.len))) }
+
+fn closed(said: str) -> bool {
+    let t = said.trim()
+    if t.ends_with(".") || t.ends_with("?") || t.ends_with("!") { return true }
+    let all = turn_words(t)
+    if all.len() == 0 { return false }
+    let last = all[all.len() - 1].clone()
+    let two = if all.len() >= 2 { "${all[all.len() - 2]} ${last}" } else { "" }
+    in_set(CLOSERS, last) || two == "thank you" || two == "that's it" || two == "that's all"
+}
+
+/// Something long, told or thought aloud: its sentences end more often than it does.
+pub fn turn_long(said: str) -> bool {
+    let t = std.text.lower(said.trim().replace("\u{2019}", "'"))
+    MUSING.any(|m| turn_begins(t, m)) || TELLING.any(|m| turn_begins(t, m)) || turn_words(t).len() >= 30
+}
+
+/// How long a silence after the last word sends what's been said. `patient`: Meta said "…" to the last of it.
+pub fn turn_quiet(said: str, patient: bool) -> u64 {
+    let long = turn_long(said)
+    let sounds = turn_sounds(said)
+    // (in something long, only its marks, or a word that closes it, end it: not a sentence begun with a request)
+    if long && sounds is .Done && !closed(said) { sounds = .Maybe }
+    let base = match sounds { .Done => if long { QUIET_DONE_LONG } else { QUIET_DONE }, .Maybe => if long { QUIET_MAYBE_LONG } else { QUIET_MAYBE }, .Going => QUIET_GOING }
+    if patient && base < QUIET_GOING { base + QUIET_PATIENT } else { base }
+}
+
+// ---- the sounds it makes, heard without looking
+
+@derive(Copy, Eq, Show)
+pub enum Cue {
+    /// The microphone's on for the next turn: two notes up.
+    Listen
+    /// What was said has gone: one short tick.
+    Sent
+    /// It's waiting for the rest, a long pause in: one soft low note.
+    Waiting
+    /// It couldn't: two notes down.
+    Failed
+}
+
+pub fn Cue.key(c: Cue) -> str { match c { .Listen => "listen", .Sent => "sent", .Waiting => "waiting", .Failed => "failed" } }
+
+const CUE_RATE: u64 = 22050
+
+fn put4(mut b: Vec<u8>, n: u64) { b.push((n & 255).to_u8()); b.push((n >> 8 & 255).to_u8()); b.push((n >> 16 & 255).to_u8()); b.push((n >> 24 & 255).to_u8()) }
+
+/// The cue as a WAV file, base64, for the shell's Play.
+pub fn cue_wav(c: Cue) -> str {
+    // (each note: its pitch in Hz, when it begins and how long it lasts in ms, how loud)
+    let notes: Vec<(f32, f32, f32, f32)> = match c {
+        .Listen => [(660.0, 0.0, 90.0, 0.16), (990.0, 70.0, 120.0, 0.16)]
+        .Sent => [(1320.0, 0.0, 45.0, 0.12)]
+        .Waiting => [(440.0, 0.0, 160.0, 0.07)]
+        .Failed => [(520.0, 0.0, 120.0, 0.17), (330.0, 110.0, 200.0, 0.17)]
+    }
+    let ms: f32 = 0.0
+    for n in notes { ms = std.num.max<f32>(ms, n.1 + n.2) }
+    let count = (ms * CUE_RATE.to_f32() / 1000.0).to_u64() + 1
+    let pcm: Vec<u8> = []
+    for i in 0..count {
+        let t = i.to_f32() * 1000.0 / CUE_RATE.to_f32()
+        let sum: f32 = 0.0
+        for n in notes {
+            let (hz, at, long, loud) = n
+            if t < at || t > at + long { continue }
+            let x = (t - at) / 1000.0
+            // (in at once, gone smoothly: no click at either end)
+            let rise = std.num.min<f32>(x * 400.0, 1.0)
+            let fall = std.num.min<f32>((at + long - t) / 1000.0 * 120.0, 1.0)
+            sum += loud * rise * fall * std.f32.cos(6.2831855 * hz * x - 1.5707964)
+        }
+        let v = (std.num.clamp<f32>(sum, -1.0, 1.0) * 32767.0).to_i64()
+        let u = if v < 0 { (v + 65536).to_u64() } else { v.to_u64() }
+        pcm.push((u & 255).to_u8())
+        pcm.push((u >> 8 & 255).to_u8())
+    }
+    let wav: Vec<u8> = []
+    for b in std.bytes.of_str("RIFF") { wav.push(b) }
+    put4(mut wav, 36 + pcm.len())
+    for b in std.bytes.of_str("WAVEfmt ") { wav.push(b) }
+    put4(mut wav, 16)
+    // (plain PCM, one channel; then the rate, bytes a second, bytes a frame and bits a sample)
+    for b in [1u8, 0u8, 1u8, 0u8] { wav.push(b) }
+    put4(mut wav, CUE_RATE)
+    put4(mut wav, CUE_RATE * 2)
+    for b in [2u8, 0u8, 16u8, 0u8] { wav.push(b) }
+    for b in std.bytes.of_str("data") { wav.push(b) }
+    put4(mut wav, pcm.len())
+    for b in pcm { wav.push(b) }
+    std.enc.base64_str(wav.view_of(), .Standard)
+}

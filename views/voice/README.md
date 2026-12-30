@@ -8,6 +8,7 @@ What `rust/voice` and the Rust app's use of it do, in the order the owner meets 
 |---|---|
 | `client/dictation.blood` | What a held Space means, how heard words go into a box, when they're sent, the last words following a message out. No clock, sound or window of its own: told the time and what was heard, so its tests need neither. |
 | `client/call.blood` | Talking with a chat: when a turn's sent, what of a reply is read aloud, being spoken over, which models were chosen. |
+| `client/turns.blood` | Talking with Meta with no hands: when a spoken turn is over by how its words end (a silence only proposes it), what Meta's told with each spoken turn (answer short; "…" for a thought that isn't finished), and the sounds that say it's listening, sent, waiting or failed. Measured in `turns_tests.blood`. |
 | `views/voice/` | The keys, the microphone button, the card, the picker; which box is dictated into. |
 | `views/voice/boxes.blood` | Which boxes can be spoken into, and what each says of itself: a box is an `Into`, and offers its events to `typed`; the microphone, the held key's chip and the corner they're in. |
 | `views/voice/again.blood` | The microphone back on after the app starts itself again, what of a dictation an automatic restart waits for, and what's said when a model isn't here. |
@@ -31,7 +32,7 @@ What `rust/voice` and the Rust app's use of it do, in the order the owner meets 
 5. **Away from the box.** The floating card, the pill over another chat's box, the waves in the list, the microphone over a picture.
 6. **Other boxes.** Inbox replies, Feedback, Meta.
 7. **Getting the models.** The rows in Settings → Dependencies, and the download with its progress, only when asked for.
-8. **Web and Android.** Rust's web app has no voice. Android's goes through a host's Codex.
+8. **Web and Android.** Rust's web app has no voice. Android's goes through a host's Codex, but for Meta: the phone's own recogniser hears and its own speech engine reads the replies (`Speech.java`, `call`), listening paused while it reads.
 
 
 
@@ -49,6 +50,7 @@ In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit
 | `{do: "say", turn, text}` | Read this aloud, unless `turn` is past: one more each time the person speaks, or stops it. |
 | `{do: "hush", turn}` | Quiet; it's this turn now. |
 | `{do: "check", input, voice}` | Whether these models are on this computer. |
+| `{do: "cue", what}` | A sound that says how a call with Meta is (`listen`, `sent`, `waiting`, `failed`): the shell plays its `sound` (a WAV, base64) and gives the helper only its name, which a test's writes down. |
 
 | out | |
 |---|---|

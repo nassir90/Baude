@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
+    <queries><intent><action android:name="android.speech.RecognitionService" /></intent><intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent><intent><action android:name="android.media.action.VIDEO_CAPTURE" /></intent></queries>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -27,6 +27,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The phone's digital assistant, when the person has chosen Baude in Android's settings: holding the power button brings it up
+                 with Meta listening (MainActivity.assisted). An activity, not a VoiceInteractionService: that would make our recogniser the phone's. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -51,5 +57,7 @@
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
         <provider android:name=".Copied" android:authorities="baude.blood.copied" android:exported="false" android:grantUriPermissions="true" />
+        <!-- What the camera takes for a message is written here: no camera permission of ours. -->
+        <provider android:name=".Taken" android:authorities="baude.blood.taken" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

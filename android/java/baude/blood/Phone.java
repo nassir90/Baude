@@ -36,12 +36,28 @@ final class Phone {
     private String name() { String n = kept.getString("name", ""); return n.isEmpty() ? device() : n; }
 
     /** The app's in front, or was put away. */
-    void front(boolean on) { host.telemetry.front(on); }
+    void front(boolean on) { host.telemetry.front(on); if (on) assistant(); }
+
+    /** Whether Baude is the phone's digital assistant: said each time the app's in front, as one may have come back from Android's page. */
+    void assistant() {
+        android.app.role.RoleManager roles = in.getSystemService(android.app.role.RoleManager.class);
+        boolean on = roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) && roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT);
+        try { wire.says("assistant", new JSONObject().put("on", on)); } catch (JSONException never) { }
+    }
+
+    /** Android's page where the digital assistant is chosen: the assistant role can't be asked for (its `requestable` is false). */
+    private void assistantPage() {
+        for (String page : new String[] { Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, Settings.ACTION_SETTINGS }) {
+            try { in.startActivity(new Intent(page).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; }
+            catch (android.content.ActivityNotFoundException none) { }
+        }
+    }
 
     JSONObject take(JSONObject asked) throws JSONException, java.io.IOException {
         switch (asked.getString("do")) {
             case "used": in.getSystemService(android.content.pm.ShortcutManager.class).reportShortcutUsed(asked.getString("session")); break;
             case "read": read(); break;
+            case "assistant": assistantPage(); break;
             case "share":
                 if (!line.isEmpty()) {
                     Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line);

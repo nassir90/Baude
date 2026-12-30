@@ -236,11 +236,14 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
                 if x.first { send_button(s, at, x.stops, !x.stops && (!can_send(s, at) || exhausted(s, at) || model_gone(s, at) || c.edit.empty() && files.len() == 0), mut v) }
                 else {
                 v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(on_card(l, l.c.window_fg_color, 0.1)), radius: l.control(8.0) }) }) { mut v =>
-                    v.on_click(.In(at, .Composer(.Attach)))
+                    if !s.app.phone.here { v.on_click(.In(at, .Composer(.Attach))) }
                     glyph(l, mut v, .ListAdd, ink)
                 }
-                kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
-                v.describe(0u8, words.attachments.attach_tip())
+                // (on a phone it offers the gallery, the camera and files, as a menu in reach of the thumb)
+                if s.app.phone.here { v.on_click(views.Msg.Kit(.Wake)); kit.opens(s.kit, mut v, views.menu(at, .Composer, "attach"), .Button) }
+                let tip = if s.app.phone.here { words.attachments.from_phone() } else { words.attachments.attach_tip() }
+                kit.tip(l, s.kit, mut v, tip)
+                v.describe(0u8, tip)
                 }
                 let paper = card_paper(l)
                 if hold_fill(s, c) is .Some((fill, grown)) { views.voice.held_chip(l, mut v, paper, .Return, SEND_NOW, fill, grown) }

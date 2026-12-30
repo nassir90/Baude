@@ -500,11 +500,9 @@ fn ask_under(s: views.Model, k: u64, x: f32, y: f32) -> Option<client.Item> {
 }
 
 fn attach(mut s: views.Model, at: views.At, item: client.Item, move a: client.Ready) {
-    let many = chips(s, item) >= client.ATTACHED_MOST
     let client.Ready { file, small, w, h } = move a
     views.composer.show_picture(mut s, file, small, w, h)
     let _ = s.areas.inbox.i.attach(item, move file)
-    if many { s.toast(at, words.attachments.too_many("${client.ATTACHED_MOST}")) }
     let k = s.seat(at)
     lines(mut s, k)
     let _ = fit(mut s, k)

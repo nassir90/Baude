@@ -637,7 +637,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         if s.model.inside() {
             if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; again = true; if id != "" { s.model.open_from(views.FIRST, area, host, id) } }
-            if s.given.clone() is .Some(g) { s.given = .None; s.sharing = true; again = true; s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) }
+            if s.given.clone() is .Some(g) { s.given = .None; again = true; if s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) { s.shared = .Some(0) } else { s.sharing = true } }
             if s.bots_at != s.model.app.listings || s.bot_photos != s.model.areas.sidebar.photo_revision {
                 s.bot_photos = s.model.areas.sidebar.photo_revision
                 s.bots_at = s.model.app.listings

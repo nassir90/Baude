@@ -872,7 +872,7 @@ class Fake:
         if not cues and "search the web" in text.lower():
             cues = [("web", [])]
         if " SAY " in f" {text}":
-            self.say(text.split("SAY ", 1)[1], 0)
+            self.say(text.split("SAY ", 1)[1].split("\n\n<app_index>", 1)[0], 0)
             self.ended("done")
             return
         try:

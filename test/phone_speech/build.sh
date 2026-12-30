@@ -12,4 +12,6 @@ export PATH="$JAVA_HOME/bin:$PATH"
 javac --release 17 -cp "$jar" -d "$d/classes" test/phone_speech/Words.java
 "$bt/d8" --min-api 29 --lib "$jar" --output "$d" "$d/classes/test/speech/Words.class"
 (cd "$d" && zip -q unsigned.apk classes.dex)
-"$bt/apksigner" sign --ks android/debug.keystore --ks-key-alias debug --ks-pass pass:android --out "$d/words.apk" "$d/unsigned.apk"
+# (the owner's key where it's there, else the trial one a test build was signed with)
+ks=android/debug.keystore; [ -f "$ks" ] || ks=.tmp/trial.keystore
+"$bt/apksigner" sign --ks "$ks" --ks-key-alias debug --ks-pass pass:android --out "$d/words.apk" "$d/unsigned.apk"

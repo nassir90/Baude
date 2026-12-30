@@ -573,8 +573,7 @@ pub fn AskRef.proposed(a: AskRef) -> Option<Proposed> {
 /// With a `path`, it's a file of this computer's for the chat's host (filesend.blood), known there by its `id`: no `data` then.
 pub struct Attachment { pub original: str = "", pub name: str, pub media_type: str, pub data: str, pub id: str = "", pub path: str = "", pub size: u64 = 0 }
 
-/// At most this many go with one message, each at most this many bytes.
-pub const ATTACHED_MOST: u64 = 10
+/// A picture or PDF in the message itself is at most this many bytes. (Any number are attached: `spill`.)
 pub const ATTACHED_BYTES: u64 = 10485760
 
 /// A kind an ask's box takes.
@@ -1743,10 +1742,9 @@ pub fn InboxState.typed(mut s: InboxState, hosts: Vec<Host>, item: Item, move te
 /// What's attached in its box.
 pub fn InboxState.attached(s: InboxState, item: Item) -> Option<view Vec<Attachment>> { s.files.get_view(item) }
 
-/// Attached; false for a kind it doesn't take, or one too many.
+/// Attached; false for a kind it doesn't take.
 pub fn InboxState.attach(mut s: InboxState, item: Item, move file: Attachment) -> bool {
     if !file.given() && !Attachment.taken(file.media_type) || file.data.len / 4 * 3 > ATTACHED_BYTES + 3 { return false }
-    if s.files.get_view(item) is .Some(have) { if have.len() >= ATTACHED_MOST { return false } }
     s.files.push_entry(item.clone(), move file)
     true
 }
@@ -1814,6 +1812,7 @@ fn InboxState.pump(mut s: InboxState, hosts: Vec<Host>, ask: Item, now: f64) -> 
     if s.said[i].stage is .Going || joined(hosts, ask.host) is .None { return Did.none() }
     s.said[i].stage = .Going
     s.said[i].at = now
+    if hosts.any(|h| h.key == ask.host && h.info.takes_files) { spill(mut s.said[i].files, s.said[i].id) }
     let m = s.said[i]
     // (its files are for the chat that asked, whose agent reads the reply: they're there first)
     if m.files.find_index(|f| f.given()) is .Some(k) {

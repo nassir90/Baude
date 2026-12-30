@@ -93,7 +93,6 @@ fn give_file(mut s: views.Model, host: str, chat: str, path: str, size: u64, fol
     let k = held(mut s, host, chat)
     let why = if folder { words.attachments.folder(name_of(path), name) } else if s.app.there(to) && !s.app.takes_files(to) { words.attachments.host_old(name, name_of(path)) } else { "" }
     if why != "" { s.areas.composer.held[k].failed = move why; return }
-    if s.areas.composer.held[k].files.len() >= client.ATTACHED_MOST { s.areas.composer.held[k].failed = words.attachments.too_many("${client.ATTACHED_MOST}"); return }
     s.areas.composer.held[k].files.push(client.Attachment { name: name_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size })
     s.areas.composer.held[k].failed = ""
     due_in(mut s, 0)
@@ -102,7 +101,6 @@ fn give_file(mut s: views.Model, host: str, chat: str, path: str, size: u64, fol
 /// One more in a chat's box.
 fn pin(mut s: views.Model, host: str, chat: str, move a: client.Ready) {
     let k = held(mut s, host, chat)
-    if s.areas.composer.held[k].files.len() >= client.ATTACHED_MOST { s.areas.composer.held[k].failed = words.attachments.too_many("${client.ATTACHED_MOST}"); return }
     let client.Ready { file, small, w, h } = move a
     show_picture(mut s, file, small, w, h)
     s.areas.composer.held[k].files.push(move file)
@@ -138,15 +136,33 @@ pub fn write_in(mut s: views.Model, host: str, chat: str, text: str) {
 }
 
 /// + was pressed: the platform asks for files.
-fn pick_files(mut s: views.Model, at: views.At) {
+fn pick_files(mut s: views.Model, at: views.At) { pick_from(mut s, at, "") }
+
+/// The phone's + menu, whichever box it's of: the gallery, a photo or a video taken now, or any file. `from` says which.
+pub fn sources(mut m: kit.Menu<views.Msg>, said: |str| -> views.Msg) {
+    m.add(kit.Item<views.Msg> { label: words.attachments.gallery(), icon: .ImageXGeneric, msg: .Some(said("gallery")) })
+    m.add(kit.Item<views.Msg> { label: words.attachments.photo(), icon: .CameraPhoto, msg: .Some(said("photo")) })
+    m.add(kit.Item<views.Msg> { label: words.attachments.video(), icon: .VideoXGeneric, msg: .Some(said("video")) })
+    m.add(kit.Item<views.Msg> { label: words.attachments.file(), icon: .XOfficeDocument, msg: .Some(said("")) })
+}
+
+/// What a box asks the platform for: its files, the gallery's, or the camera's. Where it's for (`host`, `chat`) goes with it, so
+/// a picture taken still finds its box after Android ended the app meanwhile.
+pub fn asked_for(from: str, host: str, chat: str) -> str {
+    let more = if from == "" { "" } else { ",\"from\":${client.quoted(from)},\"host\":${client.quoted(host)},\"chat\":${client.quoted(chat)}" }  // (untyped: the shell's own)
+    "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true$more}" // (untyped: Android's picker arguments, read by Shell.java)
+}
+
+fn pick_from(mut s: views.Model, at: views.At, from: str) {
     let c = s.seats[s.seat(at)].composer
-    s.app.call(.Composer, "pick:${c.host}\n${c.chat}", .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}")
+    s.app.call(.Composer, "pick:${c.host}\n${c.chat}", .Pick, asked_for(from, c.host, c.chat))
 }
 
 fn picked(mut s: views.Model, r: client.Reply) {
     let to = r.tag[5..r.tag.len]
     let cut = std.text.find_byte_in(to, 0, to.len, 10)
     let (host, chat) = (to[0..cut].clone(), to[std.num.min<u64>(cut + 1, to.len)..to.len].clone())
+    if r.error != "" { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = r.error.clone(); s.touch(.Composer); return }
     take_files(mut s, host, chat, std.json.Cursor.new(r.body))
     for i in shown_in(s, host, chat) { let at = s.seats[i].at; s.focus(at.window, box_id(at)) }
 }
@@ -265,7 +281,12 @@ priv fn strip_rows(s: views.Model, files: Vec<client.Attachment>, width: f32) ->
     out
 }
 
-pub fn strip_h(s: views.Model, files: Vec<client.Attachment>, width: f32) -> f32 {
+/// More than this of them is scrolled to, so the box stays in sight however many there are.
+const STRIP_MOST: f32 = 190.0
+
+pub fn strip_h(s: views.Model, files: Vec<client.Attachment>, width: f32) -> f32 { std.num.min<f32>(strip_all(s, files, width), STRIP_MOST) }
+
+fn strip_all(s: views.Model, files: Vec<client.Attachment>, width: f32) -> f32 {
     if files.len() == 0 { return 0.0 }
     let h: f32 = 0.0
     for r in strip_rows(s, files, width) { h += r.2 + GAP }
@@ -274,6 +295,11 @@ pub fn strip_h(s: views.Model, files: Vec<client.Attachment>, width: f32) -> f32
 
 /// What's attached to a message or an ask's reply, `left` in: `look` opens the nth large, `off` takes it off.
 pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f32, look_at: |u64| -> views.Msg, off: |u64| -> views.Msg, mut v: ui.View<views.Msg>) {
+    if strip_all(s, files, width) <= STRIP_MOST { strip_in(s, files, width, left, look_at, off, mut v); return }
+    v.scroll("strips", ui.Box { h: .Fixed(STRIP_MOST) }) { mut v => strip_in(s, files, width, left, look_at, off, mut v) }
+}
+
+fn strip_in(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f32, look_at: |u64| -> views.Msg, off: |u64| -> views.Msg, mut v: ui.View<views.Msg>) {
     let l = s.look
     let ink = l.c.window_fg_color
     let plate = v.style(ui.Style { bg: .Some(faded(l, 0.06)), radius: look.RADIUS_CARD })
@@ -293,7 +319,7 @@ pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f3
                         v.describe(0u8, f.name)
                     } else {
                         glyph(l, mut v, .XOfficeDocument, on_view(l, ink))
-                        if f.is_paste() {
+                        if f.edits() {
                             v.row("open", ui.Box { w: .Hug, h: .Fixed(CROSS), align: .Center }) { mut v =>
                                 v.on_click(look_at(i))
                                 words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0)
@@ -309,7 +335,7 @@ pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f3
                     kit.tip(l, s.kit, mut v, words.common.remove())
                     v.describe(0u8, "${words.common.remove()} ${f.name}")
                 }
-                if !picture && !f.is_paste() { kit.tip(l, s.kit, mut v, f.name) }
+                if !picture && !f.edits() { kit.tip(l, s.kit, mut v, f.name) }
             }
         }
     }
@@ -332,7 +358,9 @@ fn look_at(mut s: views.Model, at: views.At, n: u64, w: ui.Scene<views.Msg>) {
     let first: u64 = 0
     let room = card_w(s.seats[s.seat(at)].composer.room.w)
     for r in strip_rows(s, files, room) { if n >= r.0 && n < r.1 { first = r.0 } }
-    let by = views.place(at, .Chat).child("composer").child("strip${first}").child("chip${n}").child("thumb")
+    let over = views.place(at, .Chat).child("composer")
+    if strip_all(s, files, room) > STRIP_MOST { over = over.child("strips") }
+    let by = over.child("strip${first}").child("chip${n}").child("thumb")
     let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     views.files.view_large(mut s, at, move items, nth, by, w.rect_of(by) ?? none)
 }

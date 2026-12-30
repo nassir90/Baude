@@ -113,7 +113,7 @@ fn see(t: ToSee) -> Sight needs { daemon.Starting } {
 
 /// The message in what's asked of a chat, if it has documents its program only takes as files: "" if not.
 fn with_documents(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) -> str {
-    if m.op != "input" || !m.line.contains("\"image\"") && !m.line.contains("\"document\"") { return "" }
+    if m.op != "input" || !m.line.contains("\"image\"") && !m.line.contains("\"document\"") && !names_film(m.line) { return "" }
     let msg = daemon.raw_at(m.at(), "msg") // (untyped: Claude's own)
     if h.chats.all[i].meta.knows(daemon.text_at(daemon.cursor(msg), "uuid")) || writer_of(h, who.conn).lacks(h, h.chats.all[i].meta.id, false) != .None { return "" } // (untyped: Claude's own)
     msg

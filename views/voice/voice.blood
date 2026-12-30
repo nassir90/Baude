@@ -111,6 +111,9 @@ pub struct State {
     /// The app's to start again, and what's to go on then (views/voice/again.blood).
     going: Option<Going> = .None
     resumes: Option<Resumes> = .None
+    /// Meta's listening because the phone's power button was held (views/voice/assist.blood); and the app was behind another then.
+    assisted: bool = false
+    brought: bool = false
 }
 
 /// What waits for its last words: from an ask's own box, `chat` being that ask; from a chat's that's replying to one; or Meta's.
@@ -132,7 +135,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             s.areas.voice.held = false
             let on = calls(s, at, m.to) || listens(s, at, m.to)
             // (with nothing to pick from, a long press is a press)
-            let picks = !only_dictates(s, at, m.to) || on_codex(s, at, m.to)
+            let picks = !only_dictates(s, at, m.to) && !phone_talks(s, at, m.to) || on_codex(s, at, m.to)
             if s.look.touch && m.to is .Chat && !on && finger(mut s, at, m.to, picks) { s.areas.voice.spot = .Some(move m); return }
             s.areas.voice.spot = .Some(move m)
             if !on && picks { cmds.after(std.time.millis(MIC_HOLD), .In(at, .Voice(.Held(s.areas.voice.presses)))) }
@@ -463,6 +466,7 @@ pub fn comes(mut s: views.Model, at: views.At, to: Into) {
 
 /// Meta's shell goes: a microphone that came to it from a chat's box is back there, any other's off.
 pub fn shell_goes(mut s: views.Model) {
+    s.areas.voice.assisted = false
     if s.areas.voice.came is .Some(at) { if s.seated(at) && s.areas.voice.into is .Meta { comes(mut s, at, .Chat) } }
     let_go(mut s, .Meta)
 }
@@ -559,6 +563,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
         float(mut s)
         return
     }
+    if h.op == "assist" { assist(mut s, client.flag_at(std.json.Cursor.new(h.body), "brought")); return }  // (untyped: our own shell's message, MainActivity/Phone.java)
     if h.op != "speech" { return }
     let c = std.json.Cursor.new(h.body)
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
@@ -570,7 +575,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     if what == "opus" { codex_hears(mut s, text); return }
     if s.areas.voice.call.len() > 0 {
         if what == "receiving" { s.areas.voice.call[0].receiving = client.flag_at(c, "on"); s.touch(.Composer); return }
-        if what == "speaking" { s.areas.voice.call[0].speaking = client.flag_at(c, "on"); talk(mut s); return }
+        if what == "speaking" { let was = s.areas.voice.call[0].speaking; s.areas.voice.call[0].speaking = client.flag_at(c, "on"); s.areas.voice.call[0].spoke(was); talk(mut s); return }      // (untyped: the shell's speech news)
         if what == "gone" { call_heard(mut s, 0, .Failed(if text == "" { GONE } else { text })); return }
     }
     if what == "receiving" { if s.areas.voice.ears.receives(client.flag_at(c, "on")) { seen(mut s) }; return }

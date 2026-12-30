@@ -1,0 +1,50 @@
+namespace daemon.chats
+
+test "frames are taken evenly, a scene's change in place of the nearest, and no more than so many" {
+    let short = frame_times(4.0, [])
+    assert short.len() == 3 && short.all(|x| !x.1) && short[0].0 > 0.0 && short[2].0 < 4.0
+    let long = frame_times(600.0, [])
+    assert long.len() == FRAMES_EVEN
+    let cut = frame_times(10.0, [3.1])
+    assert cut.any(|x| x.0 == 3.1 && x.1) && cut.len() == 7
+    let many = frame_times(30.0, [1.0, 1.2, 1.4, 1.6, 9.0, 9.5, 10.0, 11.0, 12.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0])
+    assert many.len() <= FRAMES_MOST
+    for i in 1..many.len() { assert many[i - 1].0 <= many[i].0 }
+    assert frame_times(0.0, []).len() == 1
+}
+
+test "a time is said in minutes and seconds" {
+    assert time_said(0.0) == "0:00.0" && time_said(5.24) == "0:05.2" && time_said(62.0) == "1:02.0" && time_said(3723.0) == "1:02:03.0"
+}
+
+test "the videos a message names are those of its chat's own folder" {
+    let text = "the wheel\n\nAttached file: [video-1.mp4](</r/tea/video-1.mp4>) (4 MB)\nAttached file: [notes.txt](</r/tea/notes.txt>) (1 kB)\nAttached file: [x.mov](</elsewhere/x.mov>) (1 kB)"
+    let got = films_in(text, "/r", "tea")
+    assert got.len() == 1 && got[0].name == "video-1.mp4" && got[0].path == "/r/tea/video-1.mp4"
+    assert names_film(text) && !names_film("Attached file: [notes.txt](</r/tea/notes.txt>)")
+    assert of_film("<baude-film path=\"/r\">x</baude-film>") && of_film("<baude-frame>0:01.0</baude-frame>") && !of_film("the wheel")
+}
+
+test "a video sent with a message is given its agent as frames with their times, and where it is" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let path = std.sys.Env.var("PATH") ?? ""
+        
+        let .Some(ff) = film_tool("ffmpeg", path) else { assert false; return }
+        std.sys.Fs.make_dir_all(".tmp/films-tests")?
+        let root = daemon.join(daemon.real(".tmp/films-tests"), daemon.new_id())
+        std.sys.Fs.make_dir_all("$root/tea")?
+        let film = "$root/tea/clip.mp4"
+        // (two scenes, one second of each, with a tone under them)
+        let made = daemon.run(daemon.Run { argv: [ff.clone(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=1", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2:a", "-shortest", "-pix_fmt", "yuv420p", film.clone()], seconds: 60 })?
+        assert made.code == 0
+        let msg = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"what's this\\n\\nAttached file: [clip.mp4](<$film>) (12 kB)\"}}"
+        let got = films_as_frames(root, "desk", "tea", msg, "/nowhere", path)
+        assert got.contains("<baude-film path=") && got.contains("what's this") && got.contains("The video itself is at $film")
+        assert got.contains("\"type\":\"image\"") && got.contains("<baude-frame>0:0")
+        assert got.contains("the scene changes") && got.contains("320×240") && got.contains("no transcriber")
+        assert films_as_frames(root, "desk", "tea", got, "/nowhere", path) == got
+        let none = films_as_frames(root, "desk", "tea", msg, "/nowhere", "/nowhere-at-all")
+        assert none.contains("<baude-film") || none.contains("no ffmpeg")
+    }
+}

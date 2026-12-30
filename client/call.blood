@@ -156,6 +156,8 @@ pub enum CallDo {
     Hush
     Mute(bool)
     Stop
+    /// A sound that says how it is, heard without looking (turns.blood).
+    Cue(Cue)
 }
 
 @derive(Eq, Show)
@@ -172,6 +174,14 @@ pub struct Spoken {
     pub input: VoiceIn
     /// Call, not Call →: a turn goes when Space or Enter sends it, never by itself.
     pub manual: bool = false
+    /// With Meta: a turn's over by what its words mean, not only by a pause (turns.blood).
+    pub meta: bool = false
+    /// What's heard goes into something being written, not to Meta: only a long pause ends a piece of it.
+    pub taking: bool = false
+    /// Its replies are only shown: with Meta, unless Settings has it speak.
+    pub quiet: bool = false
+    /// How long a pause the recogniser waits out before it gives a phrase, where it's its own (Android's): 0 for the chosen model's.
+    pub heard_after: u64 = 0
     pub muted: bool = false
     pub out: Vec<CallDo> = []
     /// How often it's been spoken over or stopped: what was to be said before is not said after.
@@ -202,9 +212,29 @@ pub struct Spoken {
     /// The caption is a turn that's gone, and since when.
     gone: Option<u64> = .None
     steady: u64 = 0
+    /// Meta answered "…" to the last turn: the next pause is given longer.
+    patient: bool = false
+    /// The last words came then, after so much of the recogniser's own pause; and the soft sound for a long pause has been made.
+    ended: u64 = 0
+    pause: u64 = 0
+    waits: bool = false
 }
 
-pub fn spoken_call(to: u64, choice: VoiceChoice, manual: bool, now: u64) -> Spoken { Spoken { to, output: choice.output, input: choice.input, manual, steady: now, out: [.Begin(to)] } }
+pub fn spoken_call(to: u64, choice: VoiceChoice, manual: bool, now: u64, meta: bool = false) -> Spoken {
+    let c = Spoken { to, output: choice.output, input: choice.input, manual, steady: now, out: [.Begin(to)] }
+    // (it's listening: heard, not seen)
+    if meta && !manual && !(choice.output is .Codex) { c.meta = true; c.out.push(.Cue(.Listen)) }
+    c
+}
+
+/// A pause that's waited out long enough to be told of, and isn't yet.
+fn Spoken.long_pause(c: Spoken) -> bool {
+    let .Some(at) = c.due else { return false }
+    !c.waits && c.text != "" && at + c.pause > c.ended + STILL_CUE + 1000
+}
+
+/// Waiting out a long pause for the rest of what's being said: shown, and heard once as a soft sound.
+pub fn Spoken.waiting(c: Spoken) -> bool { c.waits && c.text != "" }
 
 /// Only a call that takes turns here has its turns sent by a key.
 pub fn Spoken.by_hand(c: Spoken) -> bool { c.manual && !(c.output is .Codex) }
@@ -229,17 +259,20 @@ pub fn Spoken.look(mut c: Spoken, now: u64, busy: bool, request: str) -> Vec<Cal
                 c.steady = now
                 c.decoding += 1
                 c.due = .None
+                c.waits = false
             }
             .Partial(t) => { c.decoding = std.num.max<u64>(c.decoding, 1); c.captioned(joined_said(c.text, t)) }
             .Said(t) => { c.hearing = false; c.finished(t, now) }
-            .Failed(why) => { out.push(.Failed(why)); return out }
+            .Failed(why) => { if c.meta { c.out.push(.Cue(.Failed)) }; out.push(.Failed(why)); return out }
             .Cut => {}
-            .Done => { out.push(.Failed("Voice disconnected. Restart voice to reconnect.")); return out }
+            .Done => { if c.meta { c.out.push(.Cue(.Failed)) }; out.push(.Failed("Voice disconnected. Restart voice to reconnect.")); return out }
         }
     }
     c.caption.tick()
     if c.gone is .Some(at) { if since(now, at) > 3000 { c.caption = Caption {}; c.gone = .None } }
     if busy || c.decoding > 0 { return out }
+    // (a long pause in the middle of something: it's still listening, and says so once)
+    if c.meta && c.long_pause() && now + c.pause >= c.ended + STILL_CUE { c.waits = true; c.out.push(.Cue(.Waiting)) }
     if c.due is .Some(at) {
         if now >= at {
             c.due = .None
@@ -250,6 +283,7 @@ pub fn Spoken.look(mut c: Spoken, now: u64, busy: bool, request: str) -> Vec<Cal
             // (an answer to something else than what's asked now is nobody's)
             if spoken_decision(text) is .Some(_) { if asked != .Some(request.clone()) { return out } }
             c.cancelled = false
+            if c.meta { c.patient = false; c.waits = false; c.out.push(.Cue(.Sent)) }
             out.push(.Said(text, std.mem.replace(mut c.at_once, false)))
         }
     }
@@ -267,6 +301,14 @@ fn Spoken.finished(mut c: Spoken, piece: str, now: u64) {
         if c.decoding == 0 { c.sending = false; c.asked = .None }
         c.due = .None
     } else if c.by_hand() { c.due = if c.sending { .Some(now) } else { .None } }
+    else if c.meta {
+        // (the recogniser waited out a pause of its own before these words came)
+        c.pause = if c.heard_after > 0 { c.heard_after } else if c.input is .Streaming { FAST_PAUSE } else { PAUSE }
+        c.ended = now
+        c.waits = false
+        let quiet = if c.taking { QUIET_TAKING } else { turn_quiet(c.text, c.patient) }
+        c.due = .Some(now + quiet - std.num.min<u64>(quiet, c.pause))
+    }
     else { c.due = .Some(now + send_after(c.text, if c.input is .Streaming { FAST_PAUSE } else { PAUSE })) }
 }
 /// The silence that ends a phrase in a call where words come as they're said.
@@ -295,7 +337,12 @@ pub fn Spoken.chip(c: Spoken, now: u64) -> Option<(str, f32, f32)> {
 }
 
 /// What's being said, as far as it's drawn, and all of it that isn't sent.
-pub fn Spoken.caption(c: Spoken) -> str { if c.output is .Codex { let state = c.codex.says(); if state != "" { return state } }; c.caption.shown.clone() }
+pub fn Spoken.caption(c: Spoken) -> str {
+    if c.output is .Codex { let state = c.codex.says(); if state != "" { return state } }
+    // (waiting out a long pause for the rest: it's still listening)
+    if c.waiting() && c.caption.shown != "" { return "${c.caption.shown} \u{2026}" }
+    c.caption.shown.clone()
+}
 pub fn Spoken.unsent(c: Spoken) -> str { if c.gone is .Some(_) { "" } else { c.caption.target.trim() } }
 
 /// The microphone's strength in its button: it breathes while somebody's speaking.
@@ -306,15 +353,36 @@ pub fn Spoken.pulse(c: Spoken, now: u64) -> f32 {
 
 // ---- what's said back
 
-pub fn Spoken.say(mut c: Spoken, text: str) { if !c.silent { c.out.push(.Say(c.turn, text.clone())) } }
+/// Whether its replies are read aloud from here on: one that's being read stops.
+pub fn Spoken.hushed(mut c: Spoken, quiet: bool) {
+    if quiet && !c.quiet && c.speaking { c.turn += 1; c.speaking = false; c.out.push(.Hush) }
+    c.quiet = quiet
+}
+
+pub fn Spoken.say(mut c: Spoken, text: str) { if !c.silent && !c.quiet { c.out.push(.Say(c.turn, text.clone())) } }
 
 /// The chat's reply so far, or `settled`.
 pub fn Spoken.reply(mut c: Spoken, text: str, settled: bool) {
     // (Codex's own voice is given whole replies)
     if c.output is .Codex { if !settled || c.already(text) { return } }
+    // (Meta's "…": the thought wasn't finished, and the rest is waited for)
+    if c.meta && still_going(text) { if settled { c.narration = Narration {}; c.heard_more() }; return }
     if c.narration.next(text, settled, c.turn) is .Some(part) { c.say(part) }
 }
 pub fn Spoken.join_reply(mut c: Spoken, text: str) { c.narration.join(text) }
+
+/// Meta waits for the rest: the next pause is given longer, and it's heard to be listening.
+fn Spoken.heard_more(mut c: Spoken) {
+    if c.patient { return }
+    c.patient = true
+    c.out.push(.Cue(.Waiting))
+}
+
+/// What was said couldn't go: heard as it's seen.
+pub fn Spoken.not_sent(mut c: Spoken) { if c.meta { c.out.push(.Cue(.Failed)) } }
+
+/// What was read aloud has all been heard: it's listening again.
+pub fn Spoken.spoke(mut c: Spoken, was: bool) { if c.meta && was && !c.speaking && !c.hearing { c.out.push(.Cue(.Listen)) } }
 
 /// The person's turn has begun in the chat: its answer is to be heard.
 pub fn Spoken.resume(mut c: Spoken) { c.silent = false; c.narration = Narration {} }
@@ -345,5 +413,6 @@ pub fn Spoken.wake(c: Spoken, now: u64) -> u64 {
     // (while the last turn hasn't gone it's asked again, not at every frame)
     if c.due is .Some(t) { if c.decoding == 0 { at = first_of(at, std.num.max<u64>(t, now + 50)) } }
     if c.gone is .Some(t) { at = first_of(at, t + 3001) }
+    if c.meta && c.long_pause() { at = first_of(at, std.num.max<u64>(c.ended + STILL_CUE - std.num.min<u64>(c.ended + STILL_CUE, c.pause), now + 50)) }
     at
 }

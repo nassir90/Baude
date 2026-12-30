@@ -13,6 +13,9 @@ pub fn Attachment.of_paste(id: str, name: str, text: str) -> Attachment {
 
 pub fn Attachment.is_paste(x: Attachment) -> bool { x.path.starts_with(PASTED) }
 
+/// One of words, to be named and edited; a picture may be on no disk either.
+pub fn Attachment.edits(x: Attachment) -> bool { x.is_paste() && x.media_type == "text/plain" }
+
 pub fn Attachment.paste_text(x: Attachment) -> str { std.text.from_utf8_lossy(from_base64(x.data).view_of()) }
 
 pub fn how_long(text: str) -> u64 { let n: u64 = 0; let b: [u8] = text; for c in b { if c & 192 != 128 { n += 1 } }; n }

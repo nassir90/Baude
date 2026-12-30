@@ -7,6 +7,8 @@
     python3 -I test/phone_speech/check.py interrupt
     python3 -I test/phone_speech/check.py recents
     python3 -I test/phone_speech/check.py permission
+    python3 -I test/phone_speech/check.py assist       the power button held, with Baude the digital assistant (hf-power)
+    python3 -I test/phone_speech/check.py meta
 """
 import contextlib, fcntl, os, pathlib, sys, threading, time
 
@@ -35,8 +37,13 @@ class Speaking(Provider):
             self.voice.sendall(line + b"\n")
 
 
+def plus(f):
+    """A chat's + has a menu; Meta's opens the files."""
+    return f.find("Attach: Gallery, Photo, Video or File") or f.find("Attach files")
+
+
 def microphone(p):
-    at = p.until(lambda f: f.find("Attach files"), "message box").rect
+    at = p.until(plus, "message box").rect
     p.press((at.cx + at.w + 4, at.cy))
 
 
@@ -77,11 +84,17 @@ def run(rig, serial, mode):
     p = phone.Phone(rig, serial, sign_in=False)
     p.sh("wm size 1080x2400; wm density 420")
     p = phone.Phone(rig, serial, sign_in=False)
-    for apk in (ROOT / "android/baude.apk", ROOT / ".tmp/recognizer/words.apk"):
+    for apk, pkg in ((ROOT / "android/baude.apk", p.app), (ROOT / ".tmp/recognizer/words.apk", "test.speech")):
         result = p.adb("install", "--no-incremental", "-r", str(apk))
+        # (signed with another key than the one there: this emulator's own, so it's put there afresh)
+        if b"Success" not in result:
+            p.adb("uninstall", pkg)
+            result = p.adb("install", "--no-incremental", str(apk))
         assert b"Success" in result, result
     p.sh(f"am force-stop {p.app}; pm clear {p.app}; cmd uimode night " + ("no" if mode in ("permission", "recents") else "yes"))
     p.sh("pm grant test.speech android.permission.RECORD_AUDIO")
+    if mode == "assist":
+        return assist(p)
     if mode in ("call", "interrupt", "recents"):
         p.sh(f"pm grant {p.app} android.permission.RECORD_AUDIO; pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
         with contextlib.closing(Speaking(rig.d["sockets"]["workshop"])) as by:
@@ -142,7 +155,46 @@ def run(rig, serial, mode):
     with phone._sshd(p) as (port, keys, fingerprint, _):
         phone._by_ssh(p, port, keys, fingerprint, fresh=True)
         p.see("Juniper", 50)
-        dictate(p, mode)
+        if mode == "meta": talks_with_meta(p)
+        else: dictate(p, mode)
+
+
+def talked(p):
+    """What Speech.java has said of a call with Meta, in order (no words of what's said)."""
+    return [l.split("BaudeTalk: ", 1)[1].strip() for l in p.adb("logcat", "-d", "-s", "BaudeTalk:I").decode(errors="replace").splitlines() if "BaudeTalk: " in l]
+
+
+def talks_with_meta(p):
+    """10-73: Meta's microphone on the phone talks: each canned phrase goes to Meta by itself, its answer is only shown, not read in the phone's own
+    voice where it has one, and it listens again; a chat's box still only dictates."""
+    p.adb("logcat", "-c")
+    p.press(p.until(lambda f: f.find("=Meta"), "Meta on Home"))
+    p.until(lambda f: f.find("=Rotate"), "Meta's page")
+    microphone(p)
+    phone._till(lambda: "call" in talked(p), "no call with Meta: " + repr(talked(p)), 10)
+    phone._till(lambda: "cue listen" in talked(p), "no sound that it listens: " + repr(talked(p)), 10)
+    # (Lantern 1 is heard 1.2 s in: it goes by itself, never into the box)
+    p.until(lambda f: f.find("Lantern 1", kind="text") and not phone._in_box(f, "Lantern"), "Lantern 1 sent to Meta by itself", 20)
+    phone._till(lambda: "cue sent" in talked(p), "no sound that it went: " + repr(talked(p)), 5)
+    p.until(lambda f: "short answer" in f.all, "Meta's answer", 40)
+    p.shot("voice-meta-phone.png")
+    # (its answer is only shown, unless Settings has it speak)
+    assert not any(x.startswith("speaks") for x in talked(p)), "the answer was read aloud: " + repr(talked(p))
+    # (listening again: the next phrase goes too, as a turn of its own)
+    p.until(lambda f: f.find("Lantern 2", kind="text") and not phone._in_box(f, "Lantern"), "Lantern 2 sent to Meta by itself", 40)
+    assert active(p) and note(p)
+    print("told:", talked(p)[:14])
+    p.shot("voice-meta-phone-again.png")
+    # (a chat's box only dictates, and sends nothing by itself)
+    microphone_off = p.until(plus, "Meta's box").rect
+    p.press((microphone_off.cx + microphone_off.w + 4, microphone_off.cy))
+    stopped(p)
+    p.key("back")
+    p.go("Water the seedlings")
+    microphone(p)
+    p.until(lambda f: phone._in_box(f, "Lantern"), "dictation into the chat's box")
+    time.sleep(8)
+    assert phone._in_box(p.now, "Lantern"), "the chat's dictation was sent by itself"
 
 
 def dictate(p, mode):
@@ -175,8 +227,115 @@ def dictate(p, mode):
     p.shot("voice-draft.png")
 
 
+def focus(p): return p.sh("dumpsys window | grep mCurrentFocus")
+
+
+def meta_hears(p, what, s=20):
+    """Baude's in front with the microphone on and shown, and the rig's recogniser has given it a phrase (Lantern n) since the last press:
+    in Meta's box where it's dictated, sent to Meta by itself where it's a call (hf-talk's)."""
+    heard = lambda: "RigWords" in p.adb("logcat", "-d", "-s", "RigWords:I").decode(errors="replace")
+    phone._till(lambda: p.app in focus(p) and active(p) and note(p) and heard(), lambda: f"{what}: in front {focus(p).strip()}, microphone {active(p)}, shown {bool(note(p))}, heard {heard()}", s)
+
+
+def held(p):
+    p.adb("logcat", "-c")
+    p.sh("input keyevent --longpress KEYCODE_POWER")
+
+
+def locked(p):
+    p.sh("input keyevent SLEEP"); time.sleep(1); p.sh("input keyevent WAKEUP"); time.sleep(2)
+    assert "isKeyguardShowing=true" in p.sh("dumpsys window | grep isKeyguardShowing")
+
+
+def assist(p):
+    """The power button held with Baude the digital assistant: first use asks for the microphone; cold, warm, from another app, locked."""
+    p.sh(f"cmd role add-role-holder android.app.role.ASSISTANT {p.app} 0; settings put global power_button_long_press 5")
+    assert p.app in p.sh("cmd role get-role-holders android.app.role.ASSISTANT")
+    p = phone.Phone(p.rig, p.serial)            # (signed in over the rig's server)
+    phone.sign_in(p)
+    p.sh(f"pm grant {p.app} android.permission.POST_NOTIFICATIONS")
+    # First use, from the home screen: Android asks, and once allowed Meta hears at once. Held again: off, and the home screen's back.
+    p.key("home")
+    held(p)
+    phone._till(lambda: "permission" in focus(p).lower(), lambda: "no question about the microphone: " + focus(p), 10)
+    for _ in range(3):                          # (pressed as the dialog was still coming in, it's pressed again)
+        p.press(p.until(lambda f: next((c for c in f.controls if c.name.startswith("While using")), None), "allow the microphone"))
+        time.sleep(2)
+        if "permission" not in focus(p).lower(): break
+        print("          the microphone's question is still there: pressed again", flush=True)
+    meta_hears(p, "Meta hearing after the microphone was allowed")
+    p.shot("assist-first.png")
+    held(p)
+    phone._till(lambda: "Launcher" in focus(p), lambda: "held again, the home screen isn't back: " + focus(p), 8)
+    stopped(p)
+    # Warm, over a chat with a draft: Back shuts it, the microphone's off, the chat and its draft are as they were.
+    p.sh(f"am start -W -n {p.app}/.MainActivity")
+    p.go("Water the seedlings")
+    p.press(p.box)
+    p.type("half a thought")
+    p.key("back")
+    held(p)
+    meta_hears(p, "Meta hearing over the chat")
+    p.shot("assist-warm.png")
+    p.key("back")
+    f = p.until(lambda f: not any(c.role == "field" and ("Lantern" in (c.value or "") or "Ask Meta" in (c.name or "")) for c in f.controls) and f, "Meta's shell gone after Back", 8)
+    stopped(p)
+    assert p.app in focus(p), "Back over Meta left the app: " + focus(p)
+    assert "Water the seedlings" in f.all and phone._in_box(f, "half a thought"), f.all[:400]
+    # From another app: it comes over it, and held again that app's back.
+    p.sh("am start -W -a android.settings.SETTINGS")
+    held(p)
+    meta_hears(p, "Meta hearing over Android's Settings")
+    held(p)
+    phone._till(lambda: "com.android.settings" in focus(p), lambda: "Settings isn't back: " + focus(p), 8)
+    stopped(p)
+    # The assist key goes the same way.
+    p.adb("logcat", "-c")
+    p.sh("input keyevent KEYCODE_ASSIST")
+    meta_hears(p, "Meta hearing by the assist key")
+    p.sh("input keyevent KEYCODE_ASSIST")
+    phone._till(lambda: "com.android.settings" in focus(p), lambda: "Settings isn't back after the assist key: " + focus(p), 8)
+    stopped(p)
+    # Cold: the microphone's on in a few seconds of the press, however long the emulator takes to start an app.
+    p.sh(f"am force-stop {p.app}"); p.key("home"); time.sleep(1)
+    began = time.time()
+    held(p)
+    phone._till(lambda: active(p), "cold, the microphone never came on", 15)
+    took = time.time() - began
+    meta_hears(p, "Meta hearing from cold")
+    print(f"          cold: the microphone on {took:.1f} s after the press (the press itself is held half a second)", flush=True)
+    assert took < 4 * phone.rigs.longer(), took
+    held(p)
+    phone._till(lambda: "Launcher" in focus(p), "held again from cold, the home screen isn't back", 8)
+    stopped(p)
+    # Locked: Android's unlock first, nothing of Baude and no microphone till then; cancelled, nothing at all.
+    p.sh("locksettings set-pin 1234")
+    try:
+        locked(p)
+        held(p)
+        time.sleep(3)
+        assert p.app not in focus(p) and not active(p), focus(p)
+        p.shot("assist-locked.png")
+        p.adb("logcat", "-c")
+        p.sh("input text 1234; input keyevent ENTER")
+        meta_hears(p, "Meta hearing once unlocked")
+        held(p)
+        phone._till(lambda: "Launcher" in focus(p), "held again after unlocking, the home screen isn't back", 8)
+        stopped(p)
+        locked(p)
+        held(p)
+        time.sleep(3)
+        p.key("back")
+        time.sleep(2)
+        assert not active(p)
+        p.sh("wm dismiss-keyguard"); time.sleep(1); p.sh("input text 1234; input keyevent ENTER"); time.sleep(3)
+        assert "Launcher" in focus(p) and not active(p), "after a cancelled unlock: " + focus(p)
+    finally:
+        p.sh("locksettings clear --old 1234")
+
+
 def main(mode):
-    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents")
+    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents", "meta", "assist")
     work = ROOT.parent.parent / "baude-blood/.work"
     with open(work / "scroll-turn") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)

@@ -141,12 +141,12 @@ fn shots_of(mut s: views.Model, q: wire.QueuedMessage) -> Vec<client.Picture> {
     let out: Vec<client.Picture> = []
     if !q.content.starts_with("[") { return out }
     let known = false
-    for n in 0..client.ATTACHED_MOST { let key = sent_key(q.id, n); if s.kit.pictures.has(key) || s.kit.pictures.failed(key) { known = true; break } }
+    for n in 0..client.INLINE_MOST { let key = sent_key(q.id, n); if s.kit.pictures.has(key) || s.kit.pictures.failed(key) { known = true; break } }
     if !known && q.content.contains("\"image\"") {
         let files = client.files_in(q.content)
         for n in 0..files.len() { if files[n].media_type.starts_with("image/") { s.kit.pictures.put_base64(sent_key(q.id, n), files[n].data) } }
     }
-    for n in 0..client.ATTACHED_MOST {
+    for n in 0..client.INLINE_MOST {
         let key = sent_key(q.id, n)
         if !s.kit.pictures.has(key) { continue }
         let z = s.kit.pictures.size(key) ?? ui.Size { w: 0.0, h: 0.0 }

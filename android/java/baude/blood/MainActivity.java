@@ -16,8 +16,10 @@ public final class MainActivity extends Activity {
     private BloodView view;
     private Wire wire;
     private Shell shell;
-    private long left;
+    private long left, started;
     private boolean away, looked;
+    /** An assist that came while the phone was locked, or before the app was in front: said once it's in front. */
+    private Boolean assisting;
     private android.content.Intent pressed, share;
     /** Its connections are made again at once as there's a network again, or another one. */
     private final android.net.ConnectivityManager.NetworkCallback net = new android.net.ConnectivityManager.NetworkCallback() {
@@ -65,6 +67,7 @@ public final class MainActivity extends Activity {
         setContentView(view);
         // (a share that hadn't found its chat as Android ended the app is asked for again; anything else was seen to)
         pressed = state == null ? getIntent() : state.getParcelable("share");
+        cold = pressed != null;
         wire.onShared(() -> share = null, () -> { share = null; moveTaskToBack(true); });
         ((android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(net);
     }
@@ -78,11 +81,15 @@ public final class MainActivity extends Activity {
         says("seen", "on", true);
         // (what it had open may have died unheard while it was out of sight, or been closed by Android)
         if (left != 0) wire.says("woke", new org.json.JSONObject());
+        started = android.os.SystemClock.elapsedRealtime();
+        if (assisting != null) { boolean brought = assisting; assisting = null; assist(brought); }
         clock.removeCallbacks(tick);
         clock.post(tick);
     }
 
     private static MainActivity now;
+    /** Its first intent is still to be seen to: whatever it asks for, the app wasn't in front before. */
+    private boolean cold;
 
     static boolean inFront() { return now != null && !now.away; }
 
@@ -114,6 +121,8 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean on) {
         super.onWindowFocusChanged(on);
         says("front", "on", on);
+        // (back from Android's page where the digital assistant is chosen, which may not have stopped the app)
+        if (on) shell.assistant();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -132,6 +141,37 @@ public final class MainActivity extends Activity {
         opened(with);
     }
 
+    /** Why an assist was asked for, in its intent: "power" (Android's own, which has none), "wake" for a heard "Hey Meta". */
+    static final String WHY = "baude.blood.why";
+
+    /** The one way in to Meta listening, for the power button and anything else on this phone that asks for it: Baude in front, over
+     * whatever was, its shell open and its microphone on (views/voice/assist.blood). Again while that's so, it goes as it came. */
+    static void assist(android.content.Context from, String why) {
+        from.startActivity(new android.content.Intent(from, MainActivity.class).setAction(android.content.Intent.ACTION_ASSIST).putExtra(WHY, why)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    /** Android's assist (the power button held, the assist key, `cmd voiceinteraction show`, or `assist` above). On a locked phone it's
+     * unlocked first, by Android's own way: nothing of Baude shows over the lock, and it isn't listened to before. Cancelled, it's as it was. */
+    private void assisted(boolean brought) {
+        android.app.KeyguardManager lock = getSystemService(android.app.KeyguardManager.class);
+        if (lock == null || !lock.isKeyguardLocked()) { assist(brought); return; }
+        lock.requestDismissKeyguard(this, new android.app.KeyguardManager.KeyguardDismissCallback() {
+            @Override public void onDismissSucceeded() { assist(brought); }
+            @Override public void onDismissCancelled() { if (brought) moveTaskToBack(true); }
+            @Override public void onDismissError() { if (brought) moveTaskToBack(true); }
+        });
+    }
+
+    private void assist(boolean brought) {
+        // (the microphone's only for an app in front: once it's there)
+        if (away) { assisting = brought; return; }
+        try { wire.says("assist", new org.json.JSONObject().put("brought", brought)); } catch (org.json.JSONException never) { }
+    }
+
+    /** What the power button brought up is left: the app that was in front before is again. */
+    static void leave() { if (now != null && !now.away) now.moveTaskToBack(true); }
+
     /** What an earlier run told of and is up still: the app takes it back once it's seen, as if it had told of it itself. */
     private void stillUp() {
         org.json.JSONArray all = new org.json.JSONArray();
@@ -141,7 +181,15 @@ public final class MainActivity extends Activity {
 
     /** A notification was pressed: the app shows what it's about, once it's signed in. */
     private void opened(android.content.Intent with) {
+        boolean first = cold;
+        cold = false;
         if (Bots.isShare(with)) { share = with; shell.shared(with); return; }
+        if (android.content.Intent.ACTION_ASSIST.equals(with.getAction())) {
+            // (from Recents it's the app opened again, not the button held; brought: it isn't in front, behind the lock say, or wasn't a moment ago)
+            if ((with.getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+                assisted(first || away || android.os.SystemClock.elapsedRealtime() - started < 1500);
+            return;
+        }
         // Android can deliver onNewIntent while restoring a killed activity, before
         // BloodView has its worker. Post the verified press to the attached view.
         if (Hourly.pressed(this, with)) { view.post(shell.updates::go); return; }

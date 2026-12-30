@@ -10,6 +10,7 @@ const LISTENS: u64 = 60
 /// A dictation's number is never a call's.
 const CALLS: u64 = 1000000000
 const GONE: str = "Voice disconnected. Restart voice to reconnect."
+const PHONE_PAUSE: u64 = 1000
 
 /// The call is with the chat of that place's box.
 pub fn calls(s: views.Model, at: views.At, to: Into = .Chat) -> bool {
@@ -82,7 +83,9 @@ fn call(mut s: views.Model, at: views.At, to: Into, manual: bool) {
     let choice = chosen(s, at, to)
     let now = s.now()
     s.areas.voice.calls += 1
-    s.areas.voice.call = [client.spoken_call(CALLS + s.areas.voice.calls, choice, manual, now)]
+    s.areas.voice.call = [client.spoken_call(CALLS + s.areas.voice.calls, choice, manual, now, to is .Meta)]
+    // (Android's recogniser gives a phrase once it's heard about a second of silence)
+    if phone_talks(s, at, to) { s.areas.voice.call[0].heard_after = PHONE_PAUSE }
     s.areas.voice.call_at = at
     s.areas.voice.call_to = to.clone()
     s.areas.voice.call_host = ""
@@ -179,9 +182,11 @@ fn talk(mut s: views.Model) {
         if why != "" { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
     }
     let request = asks(mut s, host, chat)
+    s.areas.voice.call[0].taking = meta && taking(s)
+    s.areas.voice.call[0].hushed(meta && !aloud(s))
     for x in s.areas.voice.call[0].look(now, s.areas.voice.starting != "", request) {
         match x {
-            .Failed(why) => { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
+            .Failed(why) => { tell_call(mut s); let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
             .Said(text, at_once) => said(mut s, host, chat, text, at_once)
         }
     }
@@ -240,7 +245,12 @@ fn said(mut s: views.Model, host: str, chat: str, text: str, at_once: bool) {
     if waits && seen is .None { s.toast(at, "Review the request in the voice chat"); return }
     if waits && !busy { s.toast(at, "Review the pending request first"); return }
     if !busy { s.areas.voice.call[0].resume() }
-    if s.areas.voice.call_to is .Meta { let at = s.areas.voice.call_at; views.meta.say_heard(mut s, at, text) }
+    if s.areas.voice.call_to is .Meta {
+        let at = s.areas.voice.call_at
+        if taking(s) { took(mut s, text); return }
+        // (said before Meta's done with the last: it goes into that turn, not after it)
+        if !views.meta.say_spoken(mut s, at, text, busy, aloud(s)) { s.areas.voice.call[0].not_sent() }
+    }
     else if chat == "" { s.areas.voice.starting = views.composer.start_said(mut s, s.areas.voice.call_at, text) } else { let _ = s.app.send_to(host, chat, text, [], busy && at_once) }
 }
 
@@ -270,6 +280,14 @@ fn read_on(mut s: views.Model, host: str, chat: str) {
     s.areas.voice.call[0].reply(text, false)
 }
 
+/// Whether Meta's answers are heard: a voice that talks by itself always is, the others where Settings says so.
+fn aloud(s: views.Model) -> bool { is_codex(s) || s.app.prefs.flag(.MetaSpeaks) }
+
+/// Whether what's heard is being written into something, not said to Meta: the scratch pad open to be written in.
+fn taking(s: views.Model) -> bool { false }
+/// Heard words for what's being written.
+fn took(mut s: views.Model, text: str) { let at = s.areas.voice.call_at; let _ = views.meta.say_spoken(mut s, at, text, false, aloud(s)) }
+
 /// What the call wants of the shell.
 fn tell_call(mut s: views.Model) {
     let choice = chosen(s, s.areas.voice.call_at, s.areas.voice.call_to)
@@ -280,11 +298,13 @@ fn tell_call(mut s: views.Model) {
             if x is .Say(turn, text) { s.areas.voice.through.says.push((turn, text.clone())); continue }
         }
         let data = match x {
-            .Begin(to) => "{\"do\":\"call\",\"to\":${to},\"input\":\"${choice.input.key()}\",\"voice\":\"${choice.voice}\"}"
+            .Begin(to) => "{\"do\":\"call\",\"to\":${to},\"input\":\"${choice.input.key()}\",\"voice\":\"${choice.voice}\"${mic_notice(s, true)}}"      // (untyped: the shell's speech line, views/voice/README.md)
             .Say(turn, text) => "{\"do\":\"say\",\"turn\":${turn},\"text\":${client.quoted(text)}}"
             .Hush => "{\"do\":\"hush\"}"
             .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
             .Stop => "{\"do\":\"stop\"}"
+            // (a sound that says how it is, heard without looking: played by the shell)
+            .Cue(c) => "{\"do\":\"cue\",\"what\":\"${c.key()}\",\"sound\":\"${client.cue_wav(c)}\"}"      // (untyped: the shell's speech line, views/voice/README.md)
         }
         s.app.call(.Voice, "call", .Speech, data)
     }

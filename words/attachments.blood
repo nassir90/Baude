@@ -24,8 +24,6 @@ pub fn paste_text() -> str { "The file's text" }
 
 pub fn paste_long(n: str) -> str { "${n} characters" }
 
-pub fn too_many(most: str) -> str { "At most ${most} attachments go with one message" }
-
 pub fn no_room(host: str, free: str, name: str, size: str, floor: str) -> str { "${host} has ${free} free, and ${name} is ${size}: ${floor} has to stay free there" }
 
 pub fn disk_full(name: str, host: str) -> str { "${name} couldn't be sent: the disk is full on ${host}" }
@@ -49,3 +47,15 @@ pub fn sending(name: str, done: str, size: str) -> str { "Sending ${name}: ${don
 pub fn file_unread() -> str { "That file couldn't be read" }
 
 pub fn unread_named(name: str) -> str { "${name} couldn't be read" }
+
+pub fn gallery() -> str { "Gallery" }
+
+pub fn photo() -> str { "Photo" }
+
+pub fn video() -> str { "Video" }
+
+pub fn file() -> str { "File" }
+
+pub fn from_phone() -> str { "Attach: Gallery, Photo, Video or File" }
+
+pub fn no_camera() -> str { "There's no camera app on this phone" }

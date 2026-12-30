@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -762,7 +762,7 @@ def _push(p, **files):
 
 def _attach(p, *names):
     for name in names:
-        p.press("Attach files")
+        _plus(p, "File")
         p.until(lambda f: p.app not in _front(p), "Android's picker")
         try:
             p.until(lambda f: f.find(name), name, 6)
@@ -833,6 +833,142 @@ def attach(p):
         _hers(p)
 
 
+PLUS = "Attach: Gallery, Photo, Video or File"   # (the box's + on a phone)
+
+
+def _plus(p, which):
+    """The box's + on a phone, and one of its menu: Gallery, Photo, Video or File."""
+    p.press(PLUS)
+    p.until(lambda f: f.find("Gallery") and f.find("Photo") and f.find("Video") and f.find("File"), "the + menu")
+    p.shot("phone-plus-menu.png")
+    p.press(which)
+
+
+def _camera_up(p):
+    p.until(lambda f: p.app not in _front(p) and (f.find("Shutter") or f.find("Shutter button")), "the camera, in front", 30)
+
+
+def _shutter(p):
+    p.press(next(n for n in ("Shutter", "Shutter button") if p.now.find(n)))
+
+
+def _camera_done(p):
+    p.until(lambda f: f.find("Done") or f.find("OK"), "the camera's review", 20)
+    p.shot("phone-camera-review.png")
+    p.press("Done" if p.now.find("Done") else "OK")
+
+
+def camera(p):
+    "+ on the phone offers Gallery, Photo, Video and File; a photo and a video taken by the phone's camera go in the box they were taken for, and with the message"
+    p.go("Repaint the hands")
+    p.press(p.box)
+    p.type("screw loose")
+    _plus(p, "Photo")
+    _camera_up(p)
+    p.shot("phone-camera.png")
+    _shutter(p)
+    _camera_done(p)
+    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box", 20)
+    p.until(lambda f: _in_box(f, "screw loose"), "the words still in the box")
+    p.shot("phone-camera-photo.png")
+    _plus(p, "Video")
+    _camera_up(p)
+    _shutter(p)
+    time.sleep(3)
+    _shutter(p)
+    _camera_done(p)
+    p.until(lambda f: p.app in _front(p) and re.search(r"video-\d{8}-\d{6}\.mp4", f.all), "the video on the box", 20)
+    p.shot("phone-camera-video.png")
+    _press_send(p)
+    _on_host(p, "screw loose", "user", 60, "the message with its photo and video")
+    row = next(json.dumps(r) for r in p.rig.said("scratch") if "screw loose" in json.dumps(r) and r.get("type") == "user")
+    if "image/jpeg" not in row:
+        raise Wrong(f"the photo didn't go as a picture: {row[:300]}")
+    video = re.search(r"Attached file: \[(video-[\d-]+\.mp4)\]\(<([^>]+)>\)", row)
+    if not video or not pathlib.Path(video[2]).is_file() or pathlib.Path(video[2]).stat().st_size < 10000:
+        raise Wrong(f"the video isn't on the host: {[b.get('text', b.get('type')) for b in json.loads(row)['message']['content']]}"[:1500])
+    print("          video on the host,", pathlib.Path(video[2]).stat().st_size, "bytes")
+    if os.getenv("BAUDE_DAEMON"):
+        blocks = json.loads(row)["message"]["content"]
+        film = next((b["text"] for b in blocks if b.get("type") == "text" and b["text"].startswith("<baude-film")), "")
+        frames = sum(b.get("type") == "image" for b in blocks) - 1
+        if not film or frames < 2 or video[2] not in film or "<baude-frame>0:0" not in row:
+            raise Wrong(f"the agent didn't get frames of the video with their times and its path: {film[:400]!r}, {frames} frames")
+        print("          the agent got", frames, "frames:", film.splitlines()[1][:160])
+        p.until(lambda f: "screw loose" in f.all and not _in_box(f, "screw loose"), "the message in the chat")
+        time.sleep(3)
+        p.shot("phone-camera-sent.png")
+        if "<baude-f" in p.now.all:
+            raise Wrong("what the agent got of the video shows in the chat")
+
+
+def camera_killed(p):
+    "Android ends the app while the camera's in front: the photo still comes to the box it was taken for, and what was written there stays"
+    p.go("Repaint the hands")
+    p.press(p.box)
+    p.type("the left wheel")
+    time.sleep(3)                               # (the draft's kept on the disk)
+    _plus(p, "Photo")
+    _camera_up(p)
+    time.sleep(4)                               # (the app is stopped and its state kept, as it is long before Android wants its memory)
+    p.adb("root")                               # (as Android's own does when it wants the memory: the app's activity is kept, its process isn't)
+    p.adb("wait-for-device")
+    p.sh(f"kill -9 $(pidof {p.app})")
+    _till(lambda: not p.sh(f"pidof {p.app}").strip(), "Android ending the app behind the camera", 10)
+    p.shot("phone-camera-killed-before.png")
+    print("          tasks:", tidy(p.sh("dumpsys activity activities | grep -E 'Task\\{|ActivityRecord' | head -12"))[:900])
+    p.sh("logcat -c")
+    _shutter(p)
+    _camera_done(p)
+    time.sleep(3)
+    print("          after:", tidy(p.sh("logcat -d | grep -E 'ActivityTaskManager|ActivityManager' | grep -iE 'baude|camera2|remov|Start proc|died' | tail -15"))[:1500])
+    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box after the app was ended", 40)
+    p.until(lambda f: _in_box(f, "the left wheel") and "Repaint the hands" in f.all, "the chat it was taken for, with its words", 20)
+    p.shot("phone-camera-killed.png")
+
+
+def gallery(p):
+    "Gallery opens Android's photo picker, a dozen photos and videos are taken from it at once, with no leave to read storage asked for"
+    _push(p, **{f"bolt_{n}__png": rigs.png(800 + n, 600, (30, 160, 10 * n)) for n in range(12)})
+    p.go("Repaint the hands")
+    p.press(p.box)
+    p.type("a dozen photos")
+    _plus(p, "Gallery")
+    p.until(lambda f: p.app not in _front(p) and (f.find("Photos") or f.find("Albums")), "Android's photo picker", 20)
+    p.shot("phone-gallery.png")
+    pics = [c for c in p.now.controls if re.search(r"^Photo taken", c.name or "")]
+    if len(pics) < 12:
+        raise Wrong(f"the picker hasn't the dozen photos: {p.now.all[:400]}")
+    for c in pics[:9]:
+        p.press((c.rect.cx, c.rect.cy))
+    # (the picker's own bar lies over the row after those)
+    w, h = p.now.size
+    p.shot("phone-gallery-nine.png")
+    x, y = pics[4].rect.cx, pics[4].rect.cy
+    p.sh(f"input swipe {p.px(x, y)} {p.px(x, max(y - 300, 60))} 700")
+    p.rest(1.5)
+    p.shot("phone-gallery-more.png")
+    tiles = lambda f: [c for c in f.controls if re.search(r"^Photo taken", c.name or "")]
+    add = p.until(lambda f: f.find("Add (9)"), "nine chosen").rect
+    pics = p.until(lambda f: len(tiles(f)) >= 12 and tiles(f)[-1].rect.cy < add.y and tiles(f), "the last photos over the picker's bar")
+    for c in pics[-3:]:
+        p.press((c.rect.cx, c.rect.cy))
+    add = p.until(lambda f: next((n for n in ("Add (12)", "Add") if f.find(n)), None), "the picker's Add")
+    p.press(add)
+    # (the picker names what it gives by its number, not as it was called)
+    p.until(lambda f: p.app in _front(p) and len(set(re.findall(r"Remove \S+\.png", f.all))) >= 9, "the photos on the box", 40)
+    p.rest(2)
+    p.shot("phone-gallery-attached.png")
+    _press_send(p)
+    _on_host(p, "a dozen photos", "user", 60, "the message with its photos")
+    row = next(r for r in p.rig.said("scratch") if "a dozen photos" in json.dumps(r) and r.get("type") == "user")
+    went = sum(x.get("type") == "image" for x in row["message"]["content"])
+    if went != 12:
+        raise Wrong(f"{went} of 12 photos went")
+    if "android.permission.READ_MEDIA_IMAGES" in p.sh(f"dumpsys package {p.app} | grep -i permission"):
+        raise Wrong("the app asks for leave to read the phone's photos")
+
+
 def restart_send(p):
     "Both Android kills during a pictured draft, a lost session start and after delivery leave one session and one message"
     import signal
@@ -852,7 +988,7 @@ def restart_send(p):
 
     def launch():
         p.sh(f"am start -W -n {p.app}/.MainActivity")
-        p.until(lambda f: f.find("Inbox") or f.find("New session") or f.find("Attach files"), "the app back", 30)
+        p.until(lambda f: f.find("Inbox") or f.find("New session") or f.find(PLUS), "the app back", 30)
 
     def rows(sid):
         return [r for r in p.rig.said(sid) if r.get("type") == "user" and words in json.dumps(r)]
@@ -3237,7 +3373,7 @@ def over(p):
 def microphone(p):
     "The microphone in an empty box dictates on a chat no phone can call: Android asks whether the app may hear, and after a no the chat is as it was, with no keyboard"
     p.go("Water the seedlings")
-    at = p.until(lambda f: f.find("Attach files"), "the box's buttons").rect
+    at = p.until(lambda f: f.find(PLUS), "the box's buttons").rect
     # (the microphone is beside it; it isn't among what a reader can press)
     p.press((at.cx + at.w + 4, at.cy))
     end = time.time() + 10 * rigs.longer()
@@ -3247,7 +3383,7 @@ def microphone(p):
             raise Wrong("Android never asked about the microphone: " + p.now.all[-300:])
         time.sleep(0.3)
     p.press(p.until(lambda f: next((c for c in f.controls if tidy(c.name).replace("\u2019", "'").startswith("Don't allow")), None), "Android's no"))
-    p.until(lambda f: f.find("Attach files"), "the chat again", 10)
+    p.until(lambda f: f.find(PLUS), "the chat again", 10)
     time.sleep(2)
     if _up(p):
         raise Wrong("the microphone brings the keyboard")
@@ -3256,7 +3392,7 @@ def microphone(p):
 def held_microphone(p):
     "The microphone held in an empty box grows to say Dictate, and dictates once it's let go of: Android asks whether the app may hear. After a no the chat is as it was"
     p.go("Water the seedlings")
-    at = p.until(lambda f: f.find("Attach files"), "the box's buttons").rect
+    at = p.until(lambda f: f.find(PLUS), "the box's buttons").rect
     mic = (at.cx + at.w + 4, at.cy)
     t = threading.Thread(target=p.hold, args=(mic, 6.5))
     t.start()
@@ -3264,7 +3400,7 @@ def held_microphone(p):
         p.until(lambda f: f.see("Dictate", kind="text") if hasattr(f, "see") else "Dictate" in f.all, "Dictate beside the finger", 6)
         p.shot("phone-microphone-held.png")
         # (the button itself grows, by its word alone: the ＋ beside it moves by that, not by another button's width too)
-        moved = at.x - p.now.find("Attach files").rect.x
+        moved = at.x - p.now.find(PLUS).rect.x
         if not 70 <= moved <= 90: raise Wrong(f"the ＋ moved by {moved:g}, not by the word's 80")
         if "permission" in _front(p).lower(): raise Wrong("Android asked before the finger was lifted")
     finally: t.join()
@@ -3275,7 +3411,7 @@ def held_microphone(p):
             raise Wrong("Android never asked about the microphone: " + p.now.all[-300:])
         time.sleep(0.3)
     p.press(p.until(lambda f: next((c for c in f.controls if tidy(c.name).replace("\u2019", "'").startswith("Don't allow")), None), "Android's no"))
-    p.until(lambda f: f.find("Attach files"), "the chat again", 10)
+    p.until(lambda f: f.find(PLUS), "the chat again", 10)
 
 
 def _chat_id(p, h, title): return next(i for i, c in h.chats().items() if c.get("title") == title)
@@ -3696,6 +3832,7 @@ PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
 PARTS.append(terminal_keys)
+PARTS.extend([camera, camera_killed, gallery])
 
 
 def put_away(p):
@@ -3857,6 +3994,58 @@ def cold_starts(p):
             p.shot(f"phone-failed-start-{n}.png")
     print(f"{20 - len(failed)}/20 cold starts passed, failed {failed}", flush=True)
     return int(bool(failed))
+
+
+ASSISTANT = "android.app.role.ASSISTANT"
+
+
+def _held_power(p):
+    """The power button held, as Android's own long press; it goes to the digital assistant (power_button_long_press 5)."""
+    p.sh("input keyevent --longpress KEYCODE_POWER")
+
+
+def _mic_on(p): return "isForeground=true" in p.sh(f"dumpsys activity services {p.app}/.VoiceService")
+
+
+def assistant(p):
+    "Settings says whether Baude is the digital assistant and opens Android's page for it; then the power button held brings Meta up over the home screen, Android asks for the microphone, and after a no Meta's shell is there with nothing heard; held again it's left"
+    before = p.sh(f"cmd role get-role-holders {ASSISTANT}").strip()
+    long_press = p.sh("settings get global power_button_long_press").strip()
+    try:
+        p.sh(f"cmd role remove-role-holder {ASSISTANT} {p.app} 0; pm revoke {p.app} android.permission.RECORD_AUDIO")
+        p.again()
+        _setting(p, "Digital assistant")
+        p.until(lambda f: "Set up" in f.all and "Make Baude the phone's digital assistant" in f.all, "the row saying Baude isn't the assistant, and Set up")
+        p.shot("phone-assistant-row.png")
+        p.press("Set up")
+        _till(lambda: "ManageAssist" in _front(p) or "DefaultApp" in _front(p) or "role" in _front(p).lower(), lambda: "Set up didn't open Android's digital assistant page: " + _front(p), 10)
+        p.key("back")
+        said = p.sh(f"cmd role add-role-holder {ASSISTANT} {p.app} 0 2>&1; settings put global power_button_long_press 5")
+        if p.app not in (holders := p.sh(f"cmd role get-role-holders {ASSISTANT}")): raise Wrong(f"Android didn't make Baude the assistant: {said} {holders}")
+        p.key("home")
+        _till(lambda: "Launcher" in _front(p), "the home screen")
+        p.sh(f"am start -W -n {p.app}/.MainActivity")
+        p.until(lambda f: "Baude. Hold the power button and Meta listens" in f.all and "Change" in f.all, "the row saying Baude is the assistant, once back", 10)
+        p.key("back")
+        p.key("home")
+        _till(lambda: "Launcher" in _front(p), "the home screen")
+        _held_power(p)
+        _till(lambda: "permission" in _front(p).lower(), lambda: "holding power didn't bring Baude up asking for the microphone: " + _front(p), 10)
+        p.shot("phone-assistant-asks.png")
+        p.press(p.until(lambda f: next((c for c in f.controls if tidy(c.name).replace("\u2019", "'").startswith("Don't allow")), None), "Android's no"))
+        f = p.until(lambda f: p.app in _front(p) and any(c.role == "field" and "Ask Meta" in (c.name or "") for c in f.controls) and f, "Meta's shell, its box empty", 10)
+        if _mic_on(p): raise Wrong("the microphone is on after it was refused")
+        if _up(p): raise Wrong("the keyboard came up with Meta's shell")
+        p.shot("phone-assistant-refused.png")
+        _held_power(p)
+        _till(lambda: "Launcher" in _front(p), lambda: "held again, the home screen isn't back: " + _front(p), 10)
+        p.sh(f"am start -W -n {p.app}/.MainActivity")
+        p.until(lambda f: f.find("Inbox") and not any(c.role == "field" and "Ask Meta" in (c.name or "") for c in f.controls), "the list, Meta's shell gone", 10)
+    finally:
+        p.sh(f"settings put global power_button_long_press {long_press if long_press.isdigit() else 1}")
+        for holder in before.split():
+            p.sh(f"cmd role add-role-holder {ASSISTANT} {holder} 0")
+        if not before: p.sh(f"cmd role remove-role-holder {ASSISTANT} {p.app} 0")
 
 
 def main(argv):
@@ -4034,7 +4223,7 @@ def reads_back(p):
     p.see(f"Line {before} of", 10)
 
 
-PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back])
+PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back, assistant])
 
 
 if __name__ == "__main__":

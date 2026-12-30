@@ -199,7 +199,7 @@ priv fn text_of(content: str, between: str) -> str {
     let out: Vec<str> = []
     if daemon.kind_of(c) is .Array {
         let it = c
-        while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") { out.push(daemon.text_at(b, "text")) } }
+        while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") && !of_film(daemon.text_at(b, "text")) { out.push(daemon.text_at(b, "text")) } } // (untyped: an agent's content block)
     }
     std.text.join(out, between)
 }

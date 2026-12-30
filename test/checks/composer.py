@@ -824,20 +824,36 @@ def new_in_folder(p):
         h.close()
 
 
-@check("6-22", ways=(DARK,))
-def too_many_files(p):
-    "Ten files go with a message at most: the eleventh stays out, which is said, and those there are kept"
+@check("10-90", s=150)
+def any_number_of_pictures(p):
+    "Sixty pictures go with one message, none left out: what doesn't fit in it goes as files its agent's told of, each whole"
+    if not os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host that takes files (BAUDE_DAEMON)")
     p.mine()
+    own = p.key_of_chat
+    many = [rough(f"heavy-{n}.png", 1500, 1000) for n in range(18)] + [picture(f"many-{n}.png", 40 + n, 40) for n in range(42)]
     p.press(p.box)
-    p.type("a lot")
-    many = [picture(f"many-{n}.png", 40, 40) for n in range(11)]
+    words = p.fresh("all sixty")
+    p.type(words)
     p.verb("dropfiles Message <- " + " | ".join(map(str, many)))
-    p.need("Remove many-9.png", 6)
-    p.show("At most 10")
-    expect(not p.now.find("Remove many-10.png"), "an eleventh is there")
-    p.press(p.need("Remove many-0.png"))
-    p.until(lambda f: not f.find("Remove many-0.png"), "it gone", 2)
-    reads(p, "a lot")
+    p.need("Remove heavy-17.png", 60)
+    p.rest(3)
+    expect(p.box.rect.bottom < p.now.size[1] and p.box.value == words, "the pictures pushed the box out of sight")
+    p.shot("composer-sixty.png")
+    p.key("cmd+enter")
+    p.until(lambda f: not f.find("Remove heavy-0.png"), "the chips gone", 5)
+    has = lambda: [r for r in p.rig.said(own) if words in json.dumps(r.get("message", "")) and r["type"] == "user"]
+    p.until(lambda f: has(), "the host to have it", 60)
+    p.rest(1)
+    said = has()[0]["message"]["content"]
+    shown = sum(x.get("type") == "image" for x in said)
+    told = [t.split(">)")[0] for t in "".join(x.get("text", "") for x in said).split("](<")[1:]]
+    files = [t for t in told if "/image-" in t]
+    expect(shown >= 10 and files and shown + len(files) == 60, f"{shown} pictures and {len(files)} files of 60")
+    for t in files:
+        n = int(t.split("/image-")[1].split("-")[0])
+        expect(pathlib.Path(t).read_bytes() == many[n - 1].read_bytes(), f"{t} isn't picture {n}")
+    p.shot("composer-sixty-sent.png")
 
 
 def any_files():

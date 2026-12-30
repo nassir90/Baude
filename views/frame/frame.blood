@@ -430,7 +430,7 @@ fn tapped(mut s: views.Model, at: views.At, k: Tap, mut cmds: ui.Cmds<views.Msg>
             }
             s.seen_after(w, before)
         }
-        .Escape => { if views.resources.took(mut s, at, .Escape) || s.shut(at) || views.chat.paused(mut s, at) { return }; if s.windows[w].asking { if !views.voice.escape(mut s, views.At { window: at.window }, .Meta) { shut_shell(mut s, at) }; return }; let _ = s.press(at, .Escape) }
+        .Escape => { if views.resources.took(mut s, at, .Escape) || s.shut(at) || views.chat.paused(mut s, at) { return }; if s.windows[w].asking { if views.voice.meta_leaves(mut s) { return }; if !views.voice.escape(mut s, views.At { window: at.window }, .Meta) { shut_shell(mut s, at) }; return }; let _ = s.press(at, .Escape) }
         .Shut => {
             if s.shut(at) || s.press(at, .Shut) { return }
             // With nothing left to close in it, a window beside others goes; the only one stays.
@@ -478,16 +478,29 @@ fn new_chat(mut s: views.Model, at: views.At) {
 
 /// Meta's box in a line under the main area, or put back.
 priv fn shell(mut s: views.Model, at: views.At) {
+    if s.windows[s.window(at)].asking && !metas_in_front(s, at) { shut_shell(mut s, at); return }
+    open_shell(mut s, at, true)
+}
+
+/// Meta's page is in front, or beside: its box is there already.
+fn metas_in_front(s: views.Model, at: views.At) -> bool {
+    let w = s.window(at)
+    s.windows[w].page_at(s.windows[w].now()).area is .Meta || s.windows[w].right.shown && s.side_page(at).area is .Meta
+}
+
+/// Meta's box has the keys: its page's where that's in sight, else its shell, opened. A phone's keyboard comes up with it only when
+/// `keyboard`: not for what's to be said into it.
+pub fn open_shell(mut s: views.Model, at: views.At, keyboard: bool) {
     let w = s.window(at)
     let place = views.At { window: at.window }
     let page = views.Page.of(.Meta, "shell")
     if s.windows[w].page_at(s.windows[w].now()).area is .Meta { s.keys_to_page(at.window); return }
     if s.windows[w].right.shown && s.side_page(at).area is .Meta { let beside = s.side_page(at); views.give_keys(mut s, place, beside); return }
-    if s.windows[w].asking { shut_shell(mut s, at); return }
+    if s.windows[w].asking { return }
     s.windows[w].asking = true
     s.windows[w].back = s.windows[w].focused
     views.tell_shown(mut s, place, page, true)
-    if s.app.phone.here { s.focus(at.window, views.meta.box_id(s, place), true) } else { views.meta.focused(mut s, place, page) }
+    if s.app.phone.here { s.focus(at.window, views.meta.box_id(s, place), keyboard) } else { views.meta.focused(mut s, place, page) }
     s.touch(.Frame)
 }
 

@@ -145,7 +145,16 @@ pub fn send(mut s: views.Model, at: views.At) {
 }
 
 /// Said to Meta, in Record with what's been quoted. False: it can't go now.
-fn tell(mut s: views.Model, at: views.At, text: str) -> bool {
+/// Said aloud in a call with Meta: it's told so, and `now`, said before it's done with the last, it goes into that turn. False: it
+/// couldn't go, and it's in the box.
+pub fn say_spoken(mut s: views.Model, at: views.At, text: str, now: bool, aloud: bool) -> bool {
+    let went = tell(mut s, at, text, true, now, aloud)
+    if !went { put_back(mut s, text) }
+    looks_other(mut s)
+    went
+}
+
+fn tell(mut s: views.Model, at: views.At, text: str, spoken: bool = false, now: bool = false, aloud: bool = true) -> bool {
     if text.trim().lower() is "clear" | "/clear" {
         s.app.meta_rotate()
         if s.record { views.record.untold(mut s) }
@@ -154,7 +163,7 @@ fn tell(mut s: views.Model, at: views.At, text: str) -> bool {
     let all = text.clone()
     if s.record { views.record.telling(mut s); all = views.record.asked_with(mut s, text) }
     s.app.meta.window = window_of(s)
-    let went = s.app.meta_say(all)
+    let went = s.app.meta_say(all, spoken, now, aloud)
     if s.record { views.record.told(mut s, went) }
     if !went { return false }
     s.areas.meta.all = false

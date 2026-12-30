@@ -1,11 +1,16 @@
 {
-  "description": "Settings rows only the phone has: whether it's light or dark (Appearance), and the size rows' buttons.",
+  "description": "Settings rows only the phone has: whether it's light or dark (Appearance), the size rows' buttons, and whether Baude is the phone's digital assistant.",
   "messages": {
     "appearance": "Appearance",
     "follow_system": "Follow System",
     "light": "Light",
     "dark": "Dark",
     "smaller": "Smaller",
-    "larger": "Larger"
+    "larger": "Larger",
+    "assistant": "Digital assistant",
+    "assistant_is": "Baude. Hold the power button and Meta listens",
+    "assistant_not": "Make Baude the phone's digital assistant, and holding the power button opens Meta, listening",
+    "assistant_set": "Set up",
+    "assistant_change": "Change"
   }
 }

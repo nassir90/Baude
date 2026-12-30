@@ -10,6 +10,8 @@
     "icon_scale": "Icon Scale",
     "global_scale": "Global Scale",
     "full_width": "Full-width text",
-    "title": "Meta"
+    "title": "Meta",
+    "speaks": "Read Meta's Answers Aloud",
+    "speaks_about": "When you talk to Meta. Off, answers are only shown. A GPT realtime voice always speaks."
   }
 }

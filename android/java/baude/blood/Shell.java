@@ -14,6 +14,7 @@ import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import java.io.ByteArrayOutputStream;
@@ -41,7 +42,7 @@ import org.json.JSONObject;
 final class Shell {
     private static final int URL = 0, COPY = 1, PASTE = 2, PICK = 3, SAVE = 4, READ = 5, KEPT = 7, NOTIFY = 8, UNNOTIFY = 9, BADGE = 12, WEB = 16, LOOK = 17, PLAY = 14, CLIP = 18, SHOT = 19, SPEECH = 22, QUIT = 23, UPDATE = 25, PHONE = 26, BROWSER = 27;
     private static final int FRAME = 12;
-    private static final int PICKS = 1, SAVES = 2;
+    private static final int PICKS = 1, SAVES = 2, SHOOTS = 3;
     /** What a message can carry of a file at most, and how far across its pictures are. */
     private static final int MOST = 50_000_000, ACROSS = 1568, SMALL = 144, PICTURE_BYTES = 560_000, WORDS = 200_000;
     /** A name for a file the app has only by Android's word for it: the app knows by it that there's no path to write. */
@@ -83,7 +84,10 @@ final class Shell {
     void signedIn() { main.post(told::signedIn); }
 
     /** The phone as it is, said to the app as it opens. */
-    void open() { work.execute(phone::read); }
+    void open() { work.execute(() -> { phone.read(); phone.assistant(); }); }
+
+    /** Whether Baude is the phone's digital assistant, said again. */
+    void assistant() { work.execute(phone::assistant); }
 
     /** The app as it's on the screen now. */
     private void shot(String tag) {
@@ -236,6 +240,8 @@ final class Shell {
 
     private JSONObject hold(Uri at) throws JSONException {
         String name = nameOf(at), path = HELD + java.util.UUID.randomUUID() + "/" + name;
+        java.util.List<String> parts = at.getPathSegments();
+        if ((in.getPackageName() + ".taken").equals(at.getAuthority()) && parts.size() == 2) path = HELD + parts.get(0) + "/" + parts.get(1);
         held.put(path, at);
         return new JSONObject().put("path", path).put("name", name).put("size", sizeOf(at)).put("folder", false);
     }
@@ -283,6 +289,9 @@ final class Shell {
             // (one at a time: an earlier one that never came back is over)
             if (picking != null) wire.answer(picking, new JSONObject().put("files", new JSONArray()));
             picking = tag;
+            String from = asked.optString("from");
+            if (from.equals("photo") || from.equals("video")) { shoot(tag, asked, from.equals("video")); return; }
+            if (from.equals("gallery")) { in.startActivityForResult(gallery(), PICKS); return; }
             Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, asked.optBoolean("many"));
             JSONArray types = asked.optJSONArray("types");
@@ -294,6 +303,60 @@ final class Shell {
             if (!kinds.isEmpty()) open.putExtra(Intent.EXTRA_MIME_TYPES, kinds.toArray(new String[0]));
             in.startActivityForResult(open, PICKS);
         } catch (JSONException | ActivityNotFoundException e) { picking = null; wire.refuse(tag, "There's nothing here to pick files with"); }
+    }
+
+    /** Android's photo picker: photos and videos, several at once, and no leave to read the phone's storage asked for. Before Android 13
+     *  (and its update of the picker) the system's own chooser of them. */
+    private Intent gallery() {
+        boolean picker = android.os.Build.VERSION.SDK_INT >= 33 || android.os.Build.VERSION.SDK_INT >= 30 && android.os.ext.SdkExtensions.getExtensionVersion(android.os.Build.VERSION_CODES.R) >= 2;
+        if (picker) return new Intent("android.provider.action.PICK_IMAGES").putExtra("android.provider.extra.PICK_IMAGES_MAX", MediaStore.getPickImagesMaxLimit());
+        return new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "video/*" }).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+    }
+
+    /** What's being taken, and for which box: on the disk, as Android may end the app while the camera's in front. */
+    private File asked() { return new File(Taken.dir(in), "asked.json"); }
+
+    /** The phone's own camera app takes a photo or a video into a file of ours: no camera permission of ours, and the camera the person knows. */
+    private void shoot(String tag, JSONObject asked, boolean video) throws JSONException {
+        Taken.sweep(in);
+        String id = java.util.UUID.randomUUID().toString(), name = (video ? "video-" : "photo-") + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(new java.util.Date()) + (video ? ".mp4" : ".jpg");
+        File to = Taken.file(in, id, name);
+        to.getParentFile().mkdirs();
+        try {
+            java.nio.file.Files.write(asked().toPath(), new JSONObject().put("host", asked.optString("host")).put("chat", asked.optString("chat")).put("id", id).put("name", name).toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) { picking = null; wire.refuse(tag, e.getMessage() == null ? "There's no room to take that" : e.getMessage()); return; }
+        Uri out = Taken.at(in, id, name);
+        Intent take = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        take.setClipData(ClipData.newRawUri("", out));
+        try { in.startActivityForResult(take, SHOOTS); }
+        catch (ActivityNotFoundException | SecurityException e) { picking = null; asked().delete(); wire.refuse(tag, "There's no camera app on this phone"); }
+    }
+
+    /** What the camera took: the file of ours it wrote, or what it gave instead (some write a video where they like and say where). */
+    private List<Uri> took(int how, Intent with) {
+        List<Uri> all = new ArrayList<>();
+        JSONObject was;
+        try { was = new JSONObject(new String(java.nio.file.Files.readAllBytes(asked().toPath()), StandardCharsets.UTF_8)); }
+        catch (IOException | JSONException e) { return all; }
+        asked().delete();
+        String id = was.optString("id"), name = was.optString("name");
+        File f = Taken.file(in, id, name);
+        if (how == Activity.RESULT_OK && f.length() == 0 && with != null && with.getData() != null) {
+            try (InputStream from = in.getContentResolver().openInputStream(with.getData())) {
+                if (from != null) java.nio.file.Files.copy(from, f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException | SecurityException ignored) { }
+        }
+        if (how != Activity.RESULT_OK || f.length() == 0) { f.delete(); f.getParentFile().delete(); return all; }
+        all.add(Taken.at(in, id, name));
+        return all;
+    }
+
+    /** Where it was taken for, as said before the camera came up. */
+    private JSONObject takenFor() {
+        try { return new JSONObject(new String(java.nio.file.Files.readAllBytes(asked().toPath()), StandardCharsets.UTF_8)); }
+        catch (IOException | JSONException e) { return new JSONObject(); }
     }
 
     private void save(String tag, String data) {
@@ -311,6 +374,19 @@ final class Shell {
 
     /** What came of Android's own picker, or of its asking where to save. */
     void came(int which, int how, Intent with) {
+        if (which == SHOOTS) {
+            String tag = picking;
+            picking = null;
+            JSONObject to = takenFor();
+            List<Uri> all = took(how, with);
+            if (tag != null) { answered(work, tag, () -> hold(all)); return; }
+            // (Android ended the app while the camera was in front: what it took goes to the box it was taken for, once the app's up)
+            if (all.isEmpty()) return;
+            in.findViewById(R.id.blood).post(() -> work.execute(() -> {
+                try { wire.says("shared", hold(all).put("text", "").put("to", new JSONObject().put("host", to.optString("host")).put("id", to.optString("chat")).put("taken", true))); } catch (JSONException never) { }
+            }));
+            return;
+        }
         if (which == PICKS && picking != null) {
             String tag = picking;
             picking = null;
@@ -388,13 +464,22 @@ final class Shell {
         } finally { part.delete(); }
     }
 
+    /** What a held path is: what was picked, or a file the camera took (found again after Android ended the app). */
+    private Uri heldAt(String path) {
+        Uri at = held.get(path);
+        if (at != null || !path.startsWith(HELD)) return at;
+        String[] p = path.substring(HELD.length()).split("/", -1);
+        if (p.length != 2 || !p[0].matches("[0-9a-f-]{36}") || !Taken.file(in, p[0], p[1]).isFile()) return null;
+        return Taken.at(in, p[0], p[1]);
+    }
+
     private JSONObject read(JSONObject asked) throws Exception {
         if (asked.has("url")) {
             byte[] all = Fetch.picture(asked.getString("url"), new File(in.getExternalFilesDir(null), "test-web"));
             return new JSONObject().put("data", Base64.getEncoder().encodeToString(all)).put("size", all.length);
         }
         String path = asked.getString("path");
-        Uri at = held.get(path);
+        Uri at = heldAt(path);
         File saved = staged(path);
         if (!asked.optBoolean("attach") && saved != null && saved.isFile()) at = Uri.fromFile(saved);
         if (at == null) throw new IOException("Baude can't read that file");
@@ -410,8 +495,10 @@ final class Shell {
             if (saved != null && saved.isFile()) image.put("size", saved.length());
             return image;
         }
+        // A video or a sound isn't read here: it goes to the chat's host a piece at a time, as large as it is.
+        if (kind.startsWith("video/") || kind.startsWith("audio/")) return it.put("size", sizeOf(at)).put("pieces", true);
         byte[] all = bytes(at, asked.optInt("most", MOST));
-        it.put("size", all.length);
+        it.put("size", Math.max(all.length, sizeOf(at)));
         if (kind.equals("application/pdf") || all.length <= WORDS) stage(path, at);
         if (kind.equals("application/pdf")) return it.put("media", kind).put("data", Base64.getEncoder().encodeToString(all));
         // Text goes with what's written, as a block of code under its name.
@@ -425,7 +512,8 @@ final class Shell {
                 return it.put("words", name + ":\n" + fence + ending(name) + "\n" + text + "\n" + fence + "\n");
             }
         } catch (CharacterCodingException notText) { }
-        return it;
+        // (any other file goes as it is, a piece at a time, read with `at`)
+        return it.put("pieces", true);
     }
 
     // ---- Pictures

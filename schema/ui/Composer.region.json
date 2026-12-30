@@ -167,7 +167,13 @@
       "name": "attach button",
       "shows": "A flat button with a + (list-add) icon, left of the send button, bottom right of the card: 28 px square (composer.button), 4 px apart.",
       "copy": [
-        "attachments.attach_tip"
+        "attachments.attach_tip",
+        "attachments.from_phone",
+        "attachments.gallery",
+        "attachments.photo",
+        "attachments.video",
+        "attachments.file",
+        "attachments.no_camera"
       ],
       "actions": [
         {
@@ -177,6 +183,14 @@
         {
           "by": "click",
           "does": "Opens a file chooser titled \"Attach files\", multi-select, filters \"All files\" and \"Images & PDFs\"; each chosen file is attached"
+        },
+        {
+          "by": "press, on a phone",
+          "does": "Opens a small menu in the app's own look over the button: Gallery (Android's photo picker: photos and videos, several at once, no storage permission asked), Photo and Video (the phone's own camera app, by intent: no camera permission of the app's; what it takes is attached to the box it was opened from, also when Android ended the app while the camera was in front, the draft kept), File (Android's document picker). Its name for a screen reader is \"Attach: Gallery, Photo, Video or File\". Where the phone has no camera app it says \"There's no camera app on this phone\" over the box"
+        },
+        {
+          "by": "a video sent",
+          "does": "It goes to the chat's host a piece at a time, however large, with its progress under the message. In the chat it's the person's video, playable; its agent is given frames of it taken by the host (evenly and where the scene changes, at most 16, 768 px along the longer side, each after its time), the words spoken in it where the host has a transcriber already, and where the video is so it can take more; where the host can take no frames (no ffmpeg) its agent is told so plainly"
         }
       ]
     },

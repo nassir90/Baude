@@ -299,6 +299,10 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
             if (why) return refuse(window, key, why);
             give('J', raw);
             if (!g_on) rest();
+        } else if ([what isEqual:@"cue"]) {
+            // (a sound that says how a call is: played here, and its name to the helper, which a test's writes down)
+            if ([d[@"sound"] length]) play(0, @"", @{ @"id": @"voice-cue", @"sound": d[@"sound"] });
+            if (g_on && g_in >= 0) give('J', [NSJSONSerialization dataWithJSONObject:@{ @"do": @"cue", @"what": d[@"what"] ?: @"" } options:0 error:nil]);
         } else if ([what isEqual:@"say"]) {
             if (!g_call) return answer(window, key, nil);
             [g_say addObject:d];

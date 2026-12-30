@@ -97,9 +97,35 @@ fn finish_picture(mut files: Vec<Attachment>, id: str, path: str) -> bool {
     true
 }
 
+/// So much of a message is its pictures and PDFs themselves, and so many: a host's queue and the model both take that.
+const INLINE_CHARS: u64 = 8000000
+pub const INLINE_MOST: u64 = 50
+
+/// However many are attached, all go: what's past what a message holds goes as files, each named by which picture it is, for its
+/// agent to open.
+fn spill(mut files: Vec<Attachment>, msg: str) {
+    let (chars, many, nth, at): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for f in mut files {
+        at += 1
+        if f.is_paste() || f.data == "" { continue }
+        let picture = f.media_type.starts_with("image/")
+        if picture { nth += 1 }
+        // (one alone goes as it is, whatever its size; one that's there already is the host's)
+        if many == 0 || f.original != "" || many < INLINE_MOST && chars + f.data.len <= INLINE_CHARS { many += 1; chars += f.data.len; continue }
+        if picture { f.name = "image-$nth-${leaf_of(f.name)}" }
+        if f.given() { f.data = "" } else {
+            f.id = "$msg-$at"
+            f.path = "$PASTED${f.id}"
+            f.size = from_base64(f.data).len()
+        }
+        f.media_type = ""
+    }
+}
+
 /// Whether the message's files are all with its host, its words naming them then. Else the next of them is on its way, or the
 /// message is back in its box, with why.
 fn App.files_there(mut a: App, i: u64) -> bool {
+    if a.takes_files(a.outbox.sends[i].host) { let id = a.outbox.sends[i].id.clone(); spill(mut a.outbox.sends[i].files, id) }
     let .Some(n) = a.outbox.sends[i].files.find_index(|f| f.given()) else { return true }
     let (msg, host, chat) = (a.outbox.sends[i].id.clone(), a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone())
     if a.outbox.uploads.any(|u| u.msg == msg) { return false }

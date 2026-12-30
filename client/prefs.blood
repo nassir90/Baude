@@ -9,7 +9,7 @@ namespace client
 pub enum Flag {
     FullWidth, CodeWrap, Notify, AutoUpdate, MeteredUpdates, RestartOnRebuild, ShortResets
     FilesGallery, DismissedOpen, CodeViewer, TaskLogWrap, KubeLogWrap
-    SignalReader, SignalLsp, SignalTools
+    SignalReader, SignalLsp, SignalTools, MetaSpeaks
 }
 
 @derive(Copy, Eq)
@@ -162,6 +162,7 @@ fn Flag.key(f: Flag) -> str {
         .SignalReader => "signal_reader"
         .SignalLsp => "signal_lsp"
         .SignalTools => "signal_tool_schemas"
+        .MetaSpeaks => "meta_speaks"
     }
 }
 

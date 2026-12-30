@@ -24,8 +24,8 @@ pub fn moving<Msg>(l: look.Look, mut v: ui.View<Msg>, name: str, open: bool, pac
 
 /// A number on its way to `to`: a height, a place, a width.
 pub fn moved<Msg>(l: look.Look, mut v: ui.View<Msg>, name: str, to: f32, pace: Pace = .Usual) -> f32 {
-    let s = ui.motion.Spring { duration: match pace { .Quick => 0.15, .Usual => 0.25, .Fold => 0.26 }, bounce: 0.0 }
-    let at = v.spring(name, to, ui.motion.Token { enter: s, exit: s })
+    let s = motion.Spring { duration: match pace { .Quick => 0.15, .Usual => 0.25, .Fold => 0.26 }, bounce: 0.0 }
+    let at = v.spring(name, to, motion.Token { enter: s, exit: s })
     if l.still { to } else { at }
 }
 
@@ -210,7 +210,7 @@ priv fn scroller(decl: ui.engine.Decl, n: u64) -> ui.Id {
 priv fn stops_with<Msg>(scene: ui.Scene<Msg>, seen: [ui.Id], one: ui.Id, other: ui.Id) -> Vec<ui.Id> {
     let decl = scene.slab.v.decl
     let takes = Set.new<u64>()
-    for m in decl.marks { if m.input_handler { takes.insert(m.node.to_u64()) } }
+    for m in decl.marks { if m.input_mask != 0u16 { takes.insert(m.node.to_u64()) } }
     let shown = Set.new<u64>()
     for id in seen { shown.insert(id.bits) }
     let out: Vec<ui.Id> = []

@@ -4,6 +4,7 @@ Package {
     caps: []
     test_caps: [.Clock, .Stdio]
     deps: [
+        Dep { name: "motion", source: .Blood },
         Dep { name: "look", source: .Path { path: "../look" } },
         Dep { name: "words", source: .Path { path: "../words" } },
         Dep { name: "md", source: .Blood },

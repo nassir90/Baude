@@ -4,6 +4,9 @@ Package {
     caps: []
     test_caps: [.Stdio]
     deps: [
+        Dep { name: "ui.authority", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui.doc", source: .Blood },
         Dep { name: "client", source: .Path { path: "../client" } },
         Dep { name: "record", source: .Path { path: "../apps/record" } },
         Dep { name: "wire", source: .Path { path: "../wire" } },

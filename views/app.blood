@@ -92,7 +92,7 @@ pub struct Model {
     /// The platform draws and edits the focused field itself (Android).
     pub native: bool = false
     pub entry_height: f32 = 40.0
-    pub selection: ui.FieldSelection = ui.FieldSelection {}
+    pub selection: ui.doc.Selection = ui.doc.Selection {}
     pub revision: u64 = 0
     /// The server to sign in to, where that's asked for (Android).
     pub server: str = ""

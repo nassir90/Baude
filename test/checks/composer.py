@@ -1622,3 +1622,33 @@ def pasted_in_a_quote(p):
     p.shot("pasted-in-a-quote.png")
     p.key("cmd+z")
     reads(p, ">")
+
+
+@check("6-21", "6-44", web=True)
+def links_carried(p):
+    "A reply's words copied and pasted in the box keep their links; so do those of a page that keeps its own line breaks. Other programs get the words"
+    p.mine()
+    said = "See [the harbour rota](https://example.com/rota) and [the tide table](https://example.com/tides_(north)) first."
+    p.press(p.box)
+    p.type(f"SAY {said}")
+    p.key("cmd+enter")
+    p.done(20)
+    p.settle(0.3, 4)
+    line = next(l for l in reversed(p.read(inside=p.pane)) if "See the harbour rota" in l.text)
+    word = next(w for w in line.words if "See" in w.text)
+    end = next(w for w in line.words if "first" in w.text)
+    p.drag((word.rect.x + 0.5, word.rect.cy), (end.rect.right + 3, end.rect.cy))
+    p.key("cmd+c")
+    p.rest(0.4)
+    expect("".join(p.copied().split()).startswith("Seetheharbourrotaandthetidetable"), f"the words alone: {p.copied()!r}")
+    p.shot("links-picked.png")
+    p.press(p.box)
+    p.key("cmd+v")
+    p.settle(0.3, 3)
+    p.shot("links-pasted.png")
+    reads(p, said)
+    p.key("cmd+a"); p.key("backspace")
+    p.clips(text="the page first\nthen this", html='<div style="white-space: pre-wrap;"><a href="https://example.com/a">the page</a> first\nthen this</div>')
+    p.rest(0.3)
+    p.key("cmd+v")
+    reads(p, "[the page](https://example.com/a) first\nthen this")

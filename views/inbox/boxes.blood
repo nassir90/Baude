@@ -371,7 +371,7 @@ fn took_files(mut s: views.Model, at: views.At, name: str, r: client.Reply, from
     if client.node_at(c, "files") is .Some(f) { if take_all(mut s, at, name, f) { return } }
     if !from_paste { return }
     // (anything with words in it is pasted as words: a browser's or a sheet's copy has a picture too)
-    let text = client.text_at(c, "text")
+    let text = client.pasted_words(r.body)
     if text != "" { put_in(mut s, at, "reply ${name}", text); return }
     if client.text_at(c, "picture") == "" { return }
     let body = "{\"data\":${client.quoted(client.text_at(c, "picture"))},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}"

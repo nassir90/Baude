@@ -338,10 +338,10 @@ fn copy_picked(mut s: views.Model, at: views.At) -> bool {
     let opened = open_ask(s)
     let p = if opened { std.mem.replace(mut s.seats[k].inbox.page, kit.page.Page {}) } else { std.mem.replace(mut s.seats[k].inbox.list, kit.page.Page {}) }
     let rows = if opened { std.mem.replace(mut s.seats[k].inbox.parts, []) } else { std.mem.replace(mut s.seats[k].inbox.lines, []) }
-    let text = p.copied(false, |mut r: kit.page.Row, w: f32| lay(s, at, rows, mut r, w))
+    let (text, html) = p.copied_both(|mut r: kit.page.Row, w: f32| lay(s, at, rows, mut r, w))
     if opened { s.seats[k].inbox.page = move p; s.seats[k].inbox.parts = move rows } else { s.seats[k].inbox.list = move p; s.seats[k].inbox.lines = move rows }
     if text == "" { return false }
-    s.app.call(.Inbox, at.tag("copied"), .Copy, text)
+    s.app.to_clipboard(.Inbox, at.tag("copied"), text, html)
     true
 }
 

@@ -5,25 +5,49 @@
 # The compiler only runs when something it reads changed since the last build of that kind: a change to web/page takes a second.
 set -eu
 cd "$(dirname "$0")/.."
+. ./tools/package-lock.sh
+hold_package . web
 JS=${BLOOD_DIR:-$PWD/.toolchain}/src/pkg/ui
 KIND=${1:---release}
 case $KIND in --dev|--release) ;; *) echo "usage: sh web/build.sh [--dev]" >&2; exit 2 ;; esac
 WASM=.tmp/surface$KIND.wasm
 mkdir -p .tmp
-python3 -I - "$JS" "$JS/../../../toolchain/blood" > "$WASM.now" <<'PY'
-import sys, pathlib, hashlib
+fingerprint() {
+  python3 -I - "$JS" "$JS/../../../toolchain/blood" "$WASM" <<'PY'
+import os, sys, pathlib, hashlib
 h = hashlib.sha256()
-lib, tool = map(pathlib.Path, sys.argv[1:])
-mine = [p for d in ("wire", "words", "look", "scene", "kit", "term", "termview", "client", "views", "web") for p in pathlib.Path(d).rglob("*") if p.is_file() and "dist" not in p.parts and "page" not in p.parts and p.suffix != ".wasm"]
-for p in sorted(mine) + [pathlib.Path("package.lock"), pathlib.Path("workspace.blood")] + sorted(lib.rglob("*.blood")):
-    h.update(str(p).encode()); h.update(p.read_bytes())
-s = tool.stat(); h.update(f"{s.st_size} {s.st_mtime_ns}".encode())
-print(h.hexdigest())
+lib, tool, wasm = map(pathlib.Path, sys.argv[1:])
+# Hash the workspace, including indirect dependencies such as apps/record.
+# Keep the page assets outside this key. They are always copied below.
+def inputs():
+    yield pathlib.Path('workspace.blood')
+    for root in ("wire", "words", "look", "scene", "kit", "term", "termview", "client", "apps/record", "views", "web"):
+        for p in pathlib.Path(root).rglob('*'):
+            if p.is_file() and 'dist' not in p.parts and p.suffix in ('.blood','.c','.m','.h','.inc','.mm','.cpp','.hpp'):
+                yield p
+    yield pathlib.Path('package.lock')
+    yield pathlib.Path('sandboxed-blood')
+    if pathlib.Path('tools/workspace.py').exists(): yield pathlib.Path('tools/workspace.py')
+    yield from lib.rglob('*.blood')
+    yield tool
+for name in ('BLOOD_DIR','BLOOD_UI','REPO','BLOOD_REPO_PATH','BLOOD_CC','WASM_LD','LTO'):
+    h.update(os.fsencode(name+'='+os.getenv(name,'')+'\0'))
+for p in sorted(inputs()):
+    h.update(os.fsencode(p)+b'\0')
+    h.update(hashlib.sha256(p.read_bytes()).digest())
+def product(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else '-'
+print(h.hexdigest(), product(wasm), product(wasm.with_suffix('.wasm.gz')))
 PY
-if [ ! -f "$WASM" ] || ! cmp -s "$WASM.now" "$WASM.of"; then
+}
+fingerprint > "$WASM.now"
+if [ ! -f "$WASM" ] || [ ! -f "$WASM.gz" ] || ! cmp -s "$WASM.now" "$WASM.of"; then
   rm -f "$WASM.of"
   ./sandboxed-blood build web --cdylib --target wasm32-unknown-unknown $KIND -o "$WASM"
-  mv "$WASM.now" "$WASM.of"
+  if [ $KIND = --dev ]; then gzip -n -1 -c "$WASM"; else gzip -n -9 -c "$WASM"; fi > "$WASM.gz"
+  fingerprint > "$WASM.after"
+  [ "$(cut -d' ' -f1 "$WASM.now")" = "$(cut -d' ' -f1 "$WASM.after")" ] || { echo "web sources changed during build" >&2; exit 1; }
+  mv "$WASM.after" "$WASM.of"
 fi
 # (made aside and put in place whole: a server may be giving the one that's there)
 D=.tmp/dist
@@ -31,7 +55,7 @@ rm -rf $D; mkdir -p $D
 cp web/page/* $D/
 cp "$WASM" $D/surface.wasm
 # (the server sends files as they are: a phone gets a third as much this way, and page/load.js unpacks it as it comes)
-if [ $KIND = --dev ]; then gzip -n -1 -c "$WASM"; else gzip -n -9 -c "$WASM"; fi > $D/surface.wasm.gz
+cp "$WASM.gz" $D/surface.wasm.gz
 mkdir $D/fonts
 cp look/icons.ttf $D/fonts/
 cp "desktop/fonts/JetBrainsMono/JetBrainsMono[wght].ttf" $D/fonts/mono.ttf

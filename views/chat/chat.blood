@@ -560,7 +560,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     }
     if what.starts_with("paste own ") {
         let k = what.splitn(" ", 4)
-        let text = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "text") } else { "" }
+        let text = if r.error == "" { client.pasted_words(r.body) } else { "" }
         if k.len() == 4 && text != "" { own_pasted(mut s, at, number(k[2]), number(k[3]), text) }
         return
     }

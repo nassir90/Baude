@@ -53,14 +53,14 @@ baude remove record
 
 ## Build
 
-First the compiler, once: Blood 0.0.22 from [its release](https://github.com/anomalyco/blood/releases/tag/v0.0.22), checked against the sha256 in the
+First the compiler, once: Blood 0.0.26 from [its release](https://github.com/anomalyco/blood/releases/tag/v0.0.26), checked against the sha256 in the
 script, and its library's source (about 1 GB with it unpacked), all into `.toolchain`.
 
 ```bash
 sh tools/get-blood.sh
 ```
 
-`./sandboxed-blood` runs it with no network, and with writes only in this folder (`sandbox-exec` on a Mac, `bwrap` on Linux if it's there). One build at a time.
+`./sandboxed-blood` runs it with no network, and with writes only in this folder (`sandbox-exec` on a Mac, `bwrap` on Linux with user namespaces enabled). One build at a time.
 
 | | | Needs |
 |---|---|---|

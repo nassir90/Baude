@@ -200,7 +200,7 @@ priv fn title(s: views.Model, words: str, r: ui.Rect, from: f32, start: f32, end
     }
 }
 
-const SLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.22, bounce: 0.0 } }
+const SLOW: motion.Token = motion.Token { enter: motion.Spring { duration: 0.22, bounce: 0.0 }, exit: motion.Spring { duration: 0.22, bounce: 0.0 } }
 
 /// The first `n` characters, with … where there are more.
 fn first(t: str, n: u64) -> str {

@@ -45,7 +45,7 @@ static void release(BloodAndroidTextBitmap *b) { free(b->alpha); b->alpha = NULL
 typedef struct Line { char text[2100]; uint32_t len; uint16_t size; uint8_t face; } Line;
 
 static Line line_of(uint32_t id, uint32_t long_keys) {
-    Line l = { .size = (uint16_t)((id % 7u == 0u ? 13u : id % 11u == 0u ? 22u : 15u) * 16u), .face = (uint8_t)(id % 3u) };
+    Line l = { .size = (uint16_t)((id % 7u == 0u ? 13u : id % 11u == 0u ? 22u : 15u) * 64u), .face = (uint8_t)(id % 3u) };
     l.len = (uint32_t)snprintf(l.text, sizeof(l.text), "line %u of the made-up chat", id);
     if (long_keys) { memset(l.text + l.len, 'x', long_keys); l.len += long_keys; }
     return l;
@@ -127,7 +127,7 @@ int main(void) {
     for (unsigned scale = 10; scale <= 13; scale += 3) {
         for (const char *c = "xH"; *c; ++c) {
             TextRun run = { .rect = { 0, 17, 360, 32 }, .align = UI_RUN_TRIM_CAP, .byte_len = 1,
-                            .size_milli = (uint16_t)roundf(14.f * 16 * scale / 10), .rgba = {255,255,255,255} };
+                            .size_milli = (uint16_t)roundf(14.f * 64 * scale / 10), .rgba = {255,255,255,255} };
             BloodAndroidTextQuad q;
             uint32_t base, over;
             CHECK(blood_android_text_atlas_shape(labels.a, &run, 1, (const uint8_t *)c, 1, NULL, 0, &q, 1, &base, &over) && base == 1, "label missing");

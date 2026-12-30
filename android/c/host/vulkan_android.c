@@ -1513,12 +1513,12 @@ static bool vk_icon_run(BloodAndroidRenderer *r, const IconRun *ic, const uint8_
     if (*glyph) tr->byte_len = (uint32_t)strlen(*glyph);
     float side = fminf(ic->rect[2], ic->rect[3]);
     float pt = side * (kind == UI_ICON_EMOJI ? 0.65f : 0.8f);
-    if (kind == UI_ICON_SYMBOL && ic->size_milli) pt = fminf(ic->size_milli / 16.0f, side * 0.95f);
-    pt = fminf(pt, 4095.9375f);
+    if (kind == UI_ICON_SYMBOL && ic->size_milli) pt = fminf(ic->size_milli / 64.0f, side * 0.95f);
+    pt = fminf(pt, 1023.984375f);
     float advance = blood_vk_text_measure(r->text_pass, *glyph ? (const uint8_t *)*glyph : name,
                                           tr->byte_len, pt, 0, NULL, 0);
     if (advance > side) pt *= side * 0.96f / advance;
-    tr->size_milli = (uint16_t)lroundf(fmaxf(pt, 1.0f) * 16);
+    tr->size_milli = (uint16_t)lroundf(fmaxf(pt, 1.0f) * 64.0f);
     return true;
 }
 

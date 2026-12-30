@@ -153,7 +153,8 @@ fn homely(s: views.Model, p: client.Pane) -> bool {
 /// The number of its page where that's in this app and drawn at this seat: a page is in one place, so the first that shows it has it, and the others its pictures.
 fn native_at(s: views.Model, k: u64) -> u32 {
     if s.areas.browser.hosted.len() == 0 || !homely(s, s.seats[k].browser.p) { return 0 }
-    let id = (s.seats[k].browser.p.whose ?? client.Whose { id: "", name: "" }).id
+    let .Some(whose) = s.seats[k].browser.p.whose else { return 0 }
+    let id = whose.id
     let .Some(i) = s.areas.browser.hosted.find_index(|x| x.bot == id) else { return 0 }
     for j in 0..k {
         let q = s.seats[j].browser.p
@@ -352,10 +353,20 @@ fn pages_key(l: look.Look, key: ui.KeyIn, m: ui.Mods) -> bool {
     }
 }
 
+fn pane_input(key: ui.KeyIn) -> client.PaneInput {
+    if key is .Char { ch } { return .Char { ch } }
+    let named = match key {
+        .Tab => "Tab", .Enter => "Enter", .Escape => "Escape", .Backspace => "Backspace", .Delete => "Delete", .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown"
+        .Left => "Left", .Right => "Right", .Up => "Up", .Down => "Down", .Space => "Space", _ => ""
+    }
+    if named == "" { .Other } else { .Named { name: named } }
+}
+
 fn paged(mut s: views.Model, at: views.At, move e: ui.InputEvent) {
     let k = s.seat(at)
     let spot = client.PanePt { x: e.x.to_f64(), y: e.y.to_f64() }
-    let (l, mods) = (s.look.clone(), e.mods)
+    let l = s.look.clone()
+    let mods = client.PaneMods { cmd: e.mods.cmd, opt: e.mods.opt, ctrl: e.mods.ctrl, shift: e.mods.shift }
     match e.kind {
         .Down { button, clicks } => {
             s.seats[k].browser.pressed = ui.canvas.Pt { x: e.x, y: e.y }
@@ -371,7 +382,7 @@ fn paged(mut s: views.Model, at: views.At, move e: ui.InputEvent) {
         .Leave => s.seats[k].browser.p.left()
         .Wheel { dx, dy, .. } => { s.seats[k].browser.p.moved(spot); s.seats[k].browser.p.scrolled(dx.to_f64(), dy.to_f64()) }
         .Text { text } => s.seats[k].browser.p.wrote(text)
-        .Key { key, .. } => if s.seats[k].browser.p.key(key, mods, l.mac) is .Paste { s.seats[k].browser.pasting = ""; s.app.call(.Browser, at.tag("paste"), .Paste, "") }
+        .Key { key, .. } => if s.seats[k].browser.p.key(pane_input(key), mods, l.mac) is .Paste { s.seats[k].browser.pasting = ""; s.app.call(.Browser, at.tag("paste"), .Paste, "") }
         _ => {}
     }
 }

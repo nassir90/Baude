@@ -133,6 +133,6 @@ priv fn why_not(kind: http.RequestError) -> str needs { Native } {
         .Timeout { .. } => "timed out"
         .TooManyRedirects { .. } | .BadRedirect { .. } | .Downgrade { .. } => WRONGLY
         .InvalidHeader { .. } => "a header that can't be sent"
-        .Insecure | .Cancelled => "it was stopped"
+        .PrivateAddress { .. } | .Insecure | .Cancelled => "it was stopped"
     }
 }

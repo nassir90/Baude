@@ -378,7 +378,7 @@ static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, 
     // (this frame's own lines fill it already: no other fits, so none is drawn to find that out)
     if (a->full == a->frame) return LOOKUP_SKIP;
     BloodAndroidTextBitmap bmp = {0};
-    float size_pt = (float)size_milli / 16.0f;
+    float size_pt = (float)size_milli / 64.0f;
     uint64_t since = mark_now();
     bool drawn = a->src.rasterize(a->src.ctx, text, byte_len, size_pt, face, a->scale, UINT32_MAX, &bmp);
     blood_frame_marks[MARK_DRAWN] += 1u;
@@ -487,7 +487,7 @@ static bool atlas_font_metrics(BloodAndroidTextAtlas *a, uint8_t face, uint16_t 
     }
 
     float m[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    float size_pt = (float)size_milli / 16.0f;
+    float size_pt = (float)size_milli / 64.0f;
     bool ok = a->src.font_metrics(a->src.ctx, size_pt, (uint32_t)face, m)
         && isfinite(m[0]) && m[0] > 0.0f
         && isfinite(m[1]) && m[1] >= 0.0f

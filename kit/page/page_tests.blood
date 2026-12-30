@@ -816,3 +816,22 @@ test "a page at its end stays there while a long last row is laid above it" {
     }
     assert !p.rows[1].more
 }
+
+test "a finger held on what's selected keeps it, and hangs its menu" {
+    let p = kit.page.Page {}
+    p.insert(0, [said(1, "Some words to read here"), said(2, long(4))])
+    p.to_top()
+    step(mut p)
+    let hand = look.Look.of(true)
+    hand.touch = true
+    p.select_all()
+    let names = kit.text.Names {}
+    let look = l()
+    let all = p.copied(false, |mut r, w| r.stack(w, look, names))
+    assert all.contains("Some words to read here")
+    let _ = p.tick(5000000000)
+    let did = p.on(.Down { x: 60.0, y: 20.0, clicks: 1, shift: false, right: true, add: false, ns: 0 }, hand)
+    assert did is .Menu { .. }
+    let _ = p.on(.Up { x: 60.0, y: 20.0, ns: 0 }, hand)
+    assert p.copied(false, |mut r, w| r.stack(w, look, names)) == all
+}

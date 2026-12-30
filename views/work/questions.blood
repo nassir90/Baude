@@ -182,7 +182,7 @@ fn side_send(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
 }
 
 fn side_pasted(mut s: views.Model, at: views.At, key: u64, r: client.Reply) {
-    let text = client.text_at(std.json.Cursor.new(r.body), "text")
+    let text = client.pasted_words(r.body)
     let (host, id) = chat_of(s, at)
     if text == "" || id == "" { return }
     let (a, b) = s.areas.work.box_of(host, id, key, s.look)

@@ -4,5 +4,8 @@ Package {
     name: "record"
     caps: []
     test_caps: [.Clock, .Stdio]
-    deps: [Dep { name: "client", source: .Path { path: "../../client" } }]
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../../wire" } },
+        Dep { name: "words", source: .Path { path: "../../words" } },
+        Dep { name: "client", source: .Path { path: "../../client" } }]
 }

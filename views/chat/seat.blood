@@ -398,16 +398,19 @@ fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64, idle: bool 
 
 /// What's selected on it goes on the clipboard. False when nothing is.
 fn copied(mut s: views.Model, at: views.At) -> bool {
-    let text = picked(mut s, at)
+    let (text, html) = picked_both(mut s, at)
     if text == "" { return false }
-    s.app.call(.Chat, at.tag("copied"), .Copy, text)
+    s.app.to_clipboard(.Chat, at.tag("copied"), text, html)
     true
 }
 
 /// What's selected on it, "" for nothing.
-fn picked(mut s: views.Model, at: views.At) -> str {
+fn picked(mut s: views.Model, at: views.At) -> str { picked_both(mut s, at).0 }
+
+/// The same, and as HTML where that says more.
+fn picked_both(mut s: views.Model, at: views.At) -> (str, str) {
     let i = s.seat(at)
-    if !s.seats[i].chat.on || !s.seats[i].chat.page.selects() { return "" }
+    if !s.seats[i].chat.on || !s.seats[i].chat.page.selects() { return ("", "") }
     let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
     let cells = std.mem.replace(mut s.seats[i].chat.cells, [])
     let page = std.mem.replace(mut s.seats[i].chat.page, kit.page.Page {})
@@ -416,18 +419,18 @@ fn picked(mut s: views.Model, at: views.At) -> str {
     let more = std.mem.replace(mut s.seats[i].chat.more, kit.text.Names {})
     let none = client.Talk {}
     let l = s.areas.chat.look
-    let text = if s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat) is .Some(t) { text_of(s, at, host, chat, mut page, mut cells, s.app.talks[t].talk, around, l, names, more) }
+    let both = if s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat) is .Some(t) { text_of(s, at, host, chat, mut page, mut cells, s.app.talks[t].talk, around, l, names, more) }
         else { text_of(s, at, host, chat, mut page, mut cells, none, around, l, names, more) }
     s.seats[i].chat.cells = move cells
     s.seats[i].chat.page = move page
     s.seats[i].chat.around = move around
     s.seats[i].chat.names = move names
     s.seats[i].chat.more = move more
-    text
+    both
 }
 
-fn text_of(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names) -> str {
-    page.copied(false, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
+fn text_of(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names) -> (str, str) {
+    page.copied_both(|mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
 }
 
 fn fit_rows(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, room: ui.Rect, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names, idle: bool) -> bool {

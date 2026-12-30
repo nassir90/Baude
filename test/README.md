@@ -35,5 +35,5 @@ Run `python3 -I test/butterbench.py phone` with the test rig above and ffmpeg in
 The rig makes the chats and media. The benchmark writes its measurements to `.tmp/butterbench`.
 Use `REPORT_ONLY=1` to score existing results. The scorer in `test/butter_judge.py` comes from Baude's earlier public ButterBench.
 
-The separate `test/finger_scroll` package reproduces a hover issue in Blood UI 0.0.22. To run it, add it to the workspace members
-in a test checkout and run `./sandboxed-blood test finger_scroll`. On the stock UI the mouse case passes and the touch case fails.
+Run `./sandboxed-blood test test/finger_scroll` to check scrolling on touch screens and with a mouse.
+Both cases must pass on Blood 0.0.26.

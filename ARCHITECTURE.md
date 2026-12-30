@@ -142,7 +142,7 @@ for how. Pictures of it: `test/reference.py SCENE`. Match it to the point: the o
 
 ## Blood
 
-0.0.22, compiler and library source in `.toolchain/src`: guides in `docs/guide` (`language.md`,
+0.0.26, compiler and library source in `.toolchain/src`: guides in `docs/guide` (`language.md`,
 `ownership.md`, `traps.md`, `ui.md`), the UI in `pkg/ui`. Read `traps.md` before writing. Learned here:
 
 - Build only through `./sandboxed-blood` (no network, writes only here). One build at a time per folder.

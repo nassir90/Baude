@@ -256,9 +256,12 @@ final class BloodEditor extends EditText {
         action = enter;
         BaseInputConnection.removeComposingSpans(getText());
         configure(face, size, line, font);
-        setText(new String(bytes, 80, bytes.length - 80, StandardCharsets.UTF_8));
-        setSelection(new String(bytes, 80, anchor, StandardCharsets.UTF_8).length(),
-                new String(bytes, 80, caret, StandardCharsets.UTF_8).length());
+        // write_box has an 80-byte header. Blood's plain Editor.write now
+        // has 96 bytes followed by a UTF-8 placeholder, then the value.
+        int start = unseen ? 80 : 96 + data.getInt(84);
+        setText(new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8));
+        setSelection(new String(bytes, start, anchor, StandardCharsets.UTF_8).length(),
+                new String(bytes, start, caret, StandardCharsets.UTF_8).length());
         lastHeight = 0;
         setVisibility(VISIBLE);
         requestFocus();

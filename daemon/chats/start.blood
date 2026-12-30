@@ -223,7 +223,7 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
     let x = Chat { environment: if daemon.node_at(c, "env") is .Some(env) { environment(env) } else { [] } }
     x.meta = Meta {
         id: id.clone(), cwd, model, effort: filled(daemon.opt_text(c, "effort")), title: filled(daemon.opt_text(c, "title")),
-        group: .Some(daemon.opt_text(c, "group") ?? h.group), prompt: .Some(prompt.clone()), created: h.now, options, app_tools, ephemeral, spawned_by,
+        group: .Some(daemon.opt_text(c, "group") ?? h.group.clone()), prompt: .Some(prompt.clone()), created: h.now, options, app_tools, ephemeral, spawned_by,
         ask_default: .Some(if daemon.text_at(c, "ask_default") == "allow" { "allow" } else { "deny" }),
         start_key: if daemon.is_id(key) { .Some(key) } else { .None },
         draft: daemon.flag_at(c, "draft") && daemon.trimmed(prompt).len == 0,
@@ -404,7 +404,7 @@ fn take_in(mut h: daemon.Host, conn: u64, id: str, c: std.json.Cursor, seen: Pre
         let x = Chat {}
         x.meta = Meta {
             id: id.clone(), cwd, desktop, written: if desktop { .Some(seen.len) } else { .None }, model, effort: filled(daemon.opt_text(c, "effort")), title: filled(daemon.opt_text(c, "title")),
-            group: .Some(daemon.opt_text(c, "group") ?? h.group), prompt: .Some(""), created: h.now, path: .Some(path.clone()), said: .Some(seconds(seen.written)),
+            group: .Some(daemon.opt_text(c, "group") ?? h.group.clone()), prompt: .Some(""), created: h.now, path: .Some(path.clone()), said: .Some(seconds(seen.written)),
             ask_default: .Some("deny"), operator: h.operator(conn),
         }
         x.meta.mode = .Some(mode_of(program(x.meta.model), filled(daemon.opt_text(c, "mode")) ?? "default"))

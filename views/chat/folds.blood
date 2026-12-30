@@ -8,13 +8,13 @@ struct Folding { key: u64, out: bool, opening: bool, from: f32, since: u64 }
 /// That part, as it's laid: between which heights, all of it, and how much of it's out.
 struct Sect { out: bool, y0: f32, y1: f32, shown: f32 = 0.0, bits: Vec<u64> = [], parts: Vec<u64> = [] }
 
-const FOLDS: ui.motion.Spring = ui.motion.Spring { duration: 0.26, bounce: 0.0 }
+const FOLDS: motion.Spring = motion.Spring { duration: 0.26, bounce: 0.0 }
 
 /// How far out it is, 0 to 1.
 fn Folding.at(f: Folding, now: u64) -> f32 {
     let to: f32 = if f.opening { 1.0 } else { 0.0 }
     if f.since == 0 { return f.from }
-    let t = std.num.clamp<f32>(ui.motion.sample(FOLDS, f.from, 0.0, to, now.saturating_sub(f.since).to_f32() / 1000000000.0).x, 0.0, 1.0)
+    let t = std.num.clamp<f32>(motion.sample(FOLDS, f.from, 0.0, to, now.saturating_sub(f.since).to_f32() / 1000000000.0).x, 0.0, 1.0)
     if t < 0.004 { 0.0 } else if t > 0.996 { 1.0 } else { t }
 }
 fn Folding.over(f: Folding, now: u64) -> bool { f.since != 0 && f.at(now) == (if f.opening { 1.0f32 } else { 0.0f32 }) }

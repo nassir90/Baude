@@ -83,7 +83,7 @@ priv fn grounds(s: Model, window: u32, p: views.frame.Places, mut v: ui.View<Msg
     }
 }
 
-pub const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+pub const SLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.2, bounce: 0.0 }, exit: motion.Spring { duration: 0.2, bounce: 0.0 } }
 
 /// Something at its place in the window, whatever else is there.
 @inline

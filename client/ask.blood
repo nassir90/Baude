@@ -82,6 +82,11 @@ pub fn App.call(mut a: App, area: Area, tag: str, what: Do, data: str) {
     a.out.push(Out { kind: what, host: "${a.req}", data: data.clone() })
 }
 
+/// Puts words on the clipboard, and what they look like where `html` says more: "" for the words alone.
+pub fn App.to_clipboard(mut a: App, area: Area, tag: str, text: str, html: str) {
+    if html == "" { a.call(area, tag, .Copy, text) } else { a.call(area, tag, .Clip, "{\"text\":${quoted(text)},\"html\":${quoted(html)}}") }
+}
+
 /// The shell's answer to a `call`: `id` is what came as the call's host.
 pub fn App.called_back(mut a: App, id: str, body: str, error: str = "") {
     let req = try { std.num.parse_i64(id)?.to_u64() } catch { _ => 0 }

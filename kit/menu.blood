@@ -767,13 +767,13 @@ pub fn accel(l: look.Look, keys: str) -> str {
 /// Everything that's over the page: the open menu. Drawn last, at the root, once a window, also with none open: a menu that opens is given
 /// the keys there and then, and what's typed before it's drawn is kept for it.
 /// `menus` puts in what's in the menu it's given the name of; `own` draws a row the app draws itself; `keys` are the window's own that work over an open menu too.
-pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.Insets, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> (), keys: |mut ui.View<Msg>| -> ()) {
+pub fn layer<Msg: Hears + std.Storable>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.Insets, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> (), keys: |mut ui.View<Msg>| -> ()) {
     bar(l, k, mut v, true)
     if k.open.len() == 0 || k.open[0].window != v.window {
         let none = v.style(ui.Style { overlay: true, blocks_input: false })
         // (a point across, and pressed as the open one is: what has no size, or was another kind of thing before, can't keep the keys)
         v.stack("kit-menu", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0), style: none }) { _ => }
-        v.on_click(Msg.hear(.KeysTo { id: ui.NO_KEY, window: v.window }))
+        v.on_click(Hears.hear<Msg>(.KeysTo { id: ui.NO_KEY, window: v.window }))
         v.describe(0, "${NOTE}m")
         no_stop(mut v)
         // (Escape shuts what's there, or is about to be: it isn't kept for a box)
@@ -804,11 +804,11 @@ pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, edges: ui.
     v.stack("kit-menu", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over }) { mut v =>
         for i in 0..placed.len() { if placed[i].w > 0.0 { panel(l, k, mut v, i, placed[i], open, menu, own) } }
         // (over everything, the window's own Escape is asleep: this one's for when the menu hasn't got the keys)
-        v.key(.Escape, ui.Mods {}, Msg.hear(.MenuBack))
+        v.key(.Escape, ui.Mods {}, Hears.hear<Msg>(.MenuBack))
         keys(mut v)
     }
     // Only what can be pressed can be given the keys.
-    v.on_click(Msg.hear(.KeysTo { id: ui.NO_KEY, window: v.window }))
+    v.on_click(Hears.hear<Msg>(.KeysTo { id: ui.NO_KEY, window: v.window }))
     v.describe(0, "${NOTE}m")
     let window = v.window
     let what = open.what.clone()
@@ -988,7 +988,7 @@ pub const TAIL_W: f32 = 16.0
 pub const TAIL_H: f32 = 8.0
 pub const TAIL_GAP: f32 = 2.0
 
-priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, at: Level, open: Open, menu: Menu<Msg>, own: |move str, mut ui.View<Msg>| -> ()) {
+priv fn panel<Msg: Hears + std.Storable>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, at: Level, open: Open, menu: Menu<Msg>, own: |move str, mut ui.View<Msg>| -> ()) {
     let c = l.c
     let sort = menu.sort(open, d)
     let r = if l.touch { l.card(look.RADIUS_POPOVER) } else { sort.radius(l) }
@@ -1014,7 +1014,7 @@ priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, a
                                 icon(l, mut v, "icon", .LucideSearch, 16.0, dim(l))
                             }
                         }
-                        open.search[0].draw(mut v, l, "box", at.search, |move ev: ui.InputEvent| -> Msg { Msg.hear(.MenuSearch { ev: move ev }) })
+                        open.search[0].draw(mut v, l, "box", at.search, |move ev: ui.InputEvent| -> Msg { Hears.hear<Msg>(.MenuSearch { ev: move ev }) })
                     }
                 }
             }

@@ -140,7 +140,7 @@ pub const INDENT: f32 = 18.0
 priv fn stroke(mut v: ui.View<views.Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink }) }
 
 /// A row that grows into a page of its own, and back.
-pub const GROW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+pub const GROW: motion.Token = motion.Token { enter: motion.Spring { duration: 0.26, bounce: 0.0 }, exit: motion.Spring { duration: 0.26, bounce: 0.0 } }
 
 /// Words that wrap, `w` wide.
 pub fn wrapped(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS, middle: bool = false) {

@@ -64,16 +64,16 @@ test "a browser with nothing to open is an address to type in, which starts it" 
 test "a press is a click where the page has it, one moved is a drag, two are a double click" {
     let p = live()
     let at = client.PanePt { x: 100.0, y: 50.0 }
-    p.pressed(at, .Left, ui.Mods {})
+    p.pressed(at, .Left, client.PaneMods {})
     p.released()
     assert done(mut p) == "ask 1 ${call("\"op\":\"click\",\"x\":100.0,\"y\":50.0,\"css\":true,\"press\":1,\"button\":\"left\",\"modifiers\":[]")}"
     p.answered(1, "{\"result\":{}}", "")
-    p.pressed(at, .Left, ui.Mods { shift: true })
+    p.pressed(at, .Left, client.PaneMods { shift: true })
     p.released()
     assert done(mut p).contains("\"press\":2,\"button\":\"left\",\"modifiers\":[\"shift\"]")
     p.answered(2, "{\"result\":{\"error\":\"no such tab\"}}", "")
     assert (p.said ?? client.PaneSaid { text: "" }).text == "Couldn't click."
-    p.pressed(at, .Left, ui.Mods {})
+    p.pressed(at, .Left, client.PaneMods {})
     p.moved(client.PanePt { x: 120.0, y: 50.0 })
     p.moved(client.PanePt { x: 140.0, y: 60.0 })
     p.released()
@@ -91,9 +91,9 @@ test "one thing's done after another, and letters close together go as one" {
     p.answered(1, "{\"result\":{}}", "")
     assert done(mut p) == "ask 2 ${call("\"op\":\"navigate\",\"url\":\"reload\"")}"
     p.answered(2, "{\"result\":{}}", "")
-    assert p.key(.Char { ch: 97 }, ui.Mods { cmd: true }, true) is .Took
+    assert p.key(.Char { ch: 97 }, client.PaneMods { cmd: true }, true) is .Took
     assert done(mut p) == "ask 3 ${call("\"op\":\"key\",\"keys\":\"cmd+a\"")}"
-    assert p.key(.Char { ch: 97 }, ui.Mods {}, true) is .Pass && p.key(.Char { ch: 118 }, ui.Mods { cmd: true }, true) is .Paste
+    assert p.key(.Char { ch: 97 }, client.PaneMods {}, true) is .Pass && p.key(.Char { ch: 118 }, client.PaneMods { cmd: true }, true) is .Paste
 }
 
 test "nothing's done on a browser that's only looked at" {
@@ -102,7 +102,7 @@ test "nothing's done on a browser that's only looked at" {
     assert done(mut p).contains("\"restore\":true")
     p.go("back")
     p.wrote("x")
-    p.pressed(client.PanePt { x: 1.0, y: 1.0 }, .Left, ui.Mods {})
+    p.pressed(client.PanePt { x: 1.0, y: 1.0 }, .Left, client.PaneMods {})
     p.released()
     assert done(mut p) == "" && !p.drives()
 }
@@ -318,7 +318,7 @@ test "where the new tab never came, the address has one of its own" {
     let r = live()
     r.new_tab()
     r.answered(1, "", "the host connection closed")
-    r.pressed(client.PanePt { x: 5.0, y: 5.0 }, .Left, ui.Mods {})
+    r.pressed(client.PanePt { x: 5.0, y: 5.0 }, .Left, client.PaneMods {})
     r.open("shop.test/c")
     assert done(mut r).contains("navigate")
 }

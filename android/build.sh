@@ -6,6 +6,8 @@
 #   SYMBOLS=1 sh android/build.sh  with the names of its functions, for a profiler (simpleperf)
 set -eu
 cd "$(dirname "$0")"
+. ../tools/package-lock.sh
+hold_package .. .
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}
 PATH="$JAVA_HOME/bin:$PATH"
@@ -14,8 +16,9 @@ SSH="$PWD/libs/jsch-0.2.16.jar"
 BT="$SDK/build-tools/35.0.0"; JAR="$SDK/platforms/android-35/android.jar"
 CODE=${CODE:-$(git rev-list --count HEAD 2>/dev/null || echo 1)} NAME=${NAME:-1.0}
 AS="--version-code $CODE --version-name $NAME --replace-version"
+key=debug.keystore
 sign() {
-  "$BT/apksigner" sign --v4-signing-enabled false --ks debug.keystore --ks-key-alias debug --ks-pass pass:android --out "$1" "$2"
+  "$BT/apksigner" sign --v4-signing-enabled false --ks "$key" --ks-key-alias debug --ks-pass pass:android --out "$1" "$2"
 }
 if [ "${1-}" = --again ]; then
   "$BT/aapt2" link $AS -A out/assets -I "$JAR" --manifest AndroidManifest.xml -o out/again.apk out/res.zip
@@ -26,14 +29,11 @@ if [ "${1-}" = --again ]; then
 fi
 if [ "${BUTTERBENCH:-0}" = 1 ]; then AS="$AS --debug-mode"; fi
 rm -rf out; mkdir -p out/gen out/classes out/apk/lib/arm64-v8a
-(
-  cd ..
-  # Blood 0.0.22 gives ThinLTO the build's worker count. On the M5 Pro
-  # with two other builds, 12 beat both 4 and 8 with byte-identical output.
-  # Keep the ordinary limit for trials and honour an explicit JOBSET.
-  if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-12}; fi
-  ./sandboxed-blood build android --emit cdylib --target android-arm64 ${SYMBOLS:+--symbols} -o android/out/apk/lib/arm64-v8a/libapp.so
-)
+# Resources and Java use separate outputs from Blood. Join both
+# before packaging, including on failure. Keep the native build in the
+# foreground so the compiler still owns its usual slot and file locks.
+resources() (
+  set -e
 mkdir -p out/assets/fonts
 cp fonts/inter.ttf fonts/inter-italic.ttf ../look/icons.ttf out/assets/fonts/
 code() { cp "../desktop/fonts/$2" "out/assets/fonts/$1.ttf"; }
@@ -68,9 +68,26 @@ if [ "${VOICE_RIG:-0}" = 1 ]; then
 fi
 javac -nowarn --release 17 -cp "$JAR:$SSH" -d out/classes "$speech" $(find java out/gen -name '*.java' ! -path java/baude/blood/Speech.java)
 "$BT/d8" --release --min-api 28 --lib "$JAR" --output out/apk "$SSH" $(find out/classes -name '*.class')
+)
+java_pid=
+if [ "$(uname)" = Darwin ]; then
+  resources &
+  java_pid=$!
+fi
+native_status=0
+(
+  cd .. || exit 1
+  # Blood 0.0.22 gives ThinLTO the build's worker count. On the M5 Pro
+  # with two other builds, 12 beat both 4 and 8 with byte-identical output.
+  # Trials use the wrapper default. Honour an explicit JOBSET.
+  if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-12}; fi
+  ./sandboxed-blood build android --emit cdylib --target android-arm64 ${SYMBOLS:+--symbols} -o android/out/apk/lib/arm64-v8a/libapp.so
+) || native_status=$?
+if [ -n "$java_pid" ]; then wait "$java_pid"; elif [ "$native_status" = 0 ]; then resources; fi
+[ "$native_status" = 0 ] || exit "$native_status"
 (cd out/apk && zip -q ../base.apk classes.dex && zip -q -0 ../base.apk lib/arm64-v8a/libapp.so)
 "$BT/zipalign" -f -P 16 4 out/base.apk out/aligned.apk
-[ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+[ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -keypass android \
   -alias debug -dname "CN=Android Debug" -keyalg RSA -validity 10000 2>/dev/null
 sign baude.apk out/aligned.apk
 "$BT/apksigner" verify baude.apk && ls -lh baude.apk

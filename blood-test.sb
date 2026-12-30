@@ -8,5 +8,5 @@
 (allow file-read* (subpath (param "LDIR")))
 (allow file-read* (subpath (param "APP")) (subpath (param "BLOOD")) (subpath (param "NDK")))
 (deny file-write*)
-(allow file-write* (subpath (param "APP")) (subpath (param "OBJS")) (subpath "/private/tmp") (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))
+(allow file-write* (subpath (param "APP")) (subpath (param "OBJS")) (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))
 (deny process-exec (literal "/usr/bin/osascript") (literal "/usr/bin/security") (literal "/bin/launchctl") (literal "/usr/bin/open"))

@@ -879,7 +879,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     }
     if what == "paste-find" { find_pasted(mut s, at, text); return }
     let page_l = views.memory.page_look(s)
-    let did = s.seats[k].record.sheet.paste(page_l, text)
+    let did = s.seats[k].record.sheet.paste(page_l, client.pasted_words(r.body))
     if did is .Wrote(kept) { wrote(mut s, at, kept) }
     let _ = now(mut s, at)
 }

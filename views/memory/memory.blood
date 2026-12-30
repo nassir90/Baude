@@ -355,7 +355,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let i = s.seat(at)
         let .Some(b) = s.seats[i].memory.book.clone() else { return }
         let l = page_look(s)
-        let did = s.seats[i].memory.sheet.paste(l, client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text"))
+        let did = s.seats[i].memory.sheet.paste(l, client.pasted_words(r.body))
         sheet_did(mut s, at, b, move did)
         return
     }

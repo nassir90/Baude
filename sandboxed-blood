@@ -1,13 +1,19 @@
 #!/bin/sh
-# Runs the Blood compiler with no network, and with writes only in this folder and the compiler's cache.
+# Runs the Blood compiler with no network, and with writes only in this folder.
 #   ./sandboxed-blood check|build|test PACKAGE …      (sh tools/get-blood.sh first)
 # BLOOD_DIR: another folder with the compiler (toolchain/) and its source (src/). WASM_LD: the linker for the web page.
 APP=$(cd "$(dirname "$0")" && pwd -P)
 BLOOD=${BLOOD_DIR:-$APP/.toolchain}
 [ -x "$BLOOD/toolchain/blood" ] || { echo "no Blood compiler in $BLOOD: sh tools/get-blood.sh" >&2; exit 1; }
 BLOOD=$(cd "$BLOOD" && pwd -P)
-OBJS=$BLOOD/cache/objs
-mkdir -p "$APP/.home" "$APP/.tmp" "$OBJS"
+OBJS=$APP/.home/0.0.26/.cache/blood/objs
+mkdir -p "$APP/.tmp" "$APP/.blood" || exit 1
+mkdir -p -m 700 "$OBJS" || exit 1
+if [ -z "${BB_INNER-}" ]; then
+  exec 8<"$APP/.blood" 7<"$APP/.tmp"
+  /usr/bin/perl -MFcntl=:flock -e 'open(my $g, "<&=8") or die $!; flock($g, LOCK_SH) or die $!; open(my $f, "<&=7") or die $!; flock($f, LOCK_EX) or die $!' || exit 1
+  exec python3 -I "$APP/tools/workspace.py" "$@"
+fi
 [ "$1" = build ] && JOBSET=${JOBSET:-2} CACHEMB=${CACHEMB:-64}
 LD=${WASM_LD:-$(command -v wasm-ld || true)}
 if [ -z "$LD" ]; then
@@ -15,8 +21,8 @@ if [ -z "$LD" ]; then
 fi
 set -- "$BLOOD/toolchain/blood" "$@"
 run() {
-  exec /usr/bin/env -i ${BLOOD_CPU:+BLOOD_CPU=$BLOOD_CPU} PATH=${LLVM:+$LLVM:}/usr/bin:/bin ${JOBSET:+BLOOD_JOBS=$JOBSET} ${CACHEMB:+BLOOD_QUERY_CACHE_MB=$CACHEMB} HOME="$APP/.home" TMPDIR="$APP/.tmp" BLOOD_WASM_LD="$LD" ANDROID_NDK_HOME="$NDK" \
-    BLOOD_OBJ_CACHE="$OBJS" ${LTO:+BLOOD_LTO=$LTO} BLOOD_CALLS=off ${BLOOD_CC:+BLOOD_CC=$BLOOD_CC} BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_PKG_OFFICIAL_REPO="${BLOOD_REPO_PATH:-$BLOOD/src}" BLOOD_PKG_ALLOW_LOCAL=1 GIT_CONFIG_NOSYSTEM=1 "$@"
+  exec /usr/bin/env -i ${BLOOD_CPU:+BLOOD_CPU=$BLOOD_CPU} PATH=${LLVM:+$LLVM:}/usr/bin:/bin ${JOBSET:+BLOOD_JOBS=$JOBSET} ${CACHEMB:+BLOOD_QUERY_CACHE_MB=$CACHEMB} HOME="$APP/.home/0.0.26" TMPDIR="$APP/.tmp" BLOOD_WASM_LD="$LD" ANDROID_NDK_HOME="$NDK" \
+    BLOOD_CACHE_MAX_GB=4 BLOOD_OBJ_CACHE="$OBJS" ${LTO:+BLOOD_LTO=$LTO} BLOOD_CALLS=off ${BLOOD_CC:+BLOOD_CC=$BLOOD_CC} BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_PKG_OFFICIAL_REPO="${BLOOD_REPO_PATH:-$BLOOD/src}" BLOOD_PKG_ALLOW_LOCAL=1 GIT_CONFIG_NOSYSTEM=1 "$@"
 }
 if [ "$(uname)" = Darwin ]; then
   NDK=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
@@ -29,7 +35,7 @@ fi
 NDK=${ANDROID_NDK_HOME:-/opt/android-sdk/ndk/28.2.13676358}
 # (without bubblewrap, or where a user may make no namespaces: as it is, and said)
 if bwrap --ro-bind / / --unshare-all true 2>/dev/null; then
-  run "$(command -v bwrap)" --ro-bind / / ${BLOOD_REPO_PATH:+--tmpfs /home --ro-bind "$BLOOD/src" "$BLOOD_REPO_PATH"} --dev /dev --proc /proc --tmpfs /tmp --bind "$BLOOD" "$BLOOD" --bind "$APP" "$APP" --unshare-all --die-with-parent --chdir "$(pwd -P)" "$@"
+  run "$(command -v bwrap)" --ro-bind / / ${BLOOD_REPO_PATH:+--tmpfs /home --ro-bind "$BLOOD/src" "$BLOOD_REPO_PATH"} --dev /dev --proc /proc --tmpfs /tmp --ro-bind "$BLOOD" "$BLOOD" --bind "$APP" "$APP" --unshare-all --die-with-parent --chdir "$(pwd -P)" "$@"
 fi
-echo "sandboxed-blood: no bubblewrap here, so the compiler runs without a sandbox" >&2
-run "$@"
+echo "sandboxed-blood: bubblewrap with user namespaces is required" >&2
+exit 1

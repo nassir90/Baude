@@ -3,6 +3,7 @@ Package {
     name: "termview"
     caps: []
     deps: [
+        Dep { name: "ui.tokens", source: .Blood },
         Dep { name: "term", source: .Path { path: "../term" } },
         Dep { name: "vt", source: .Blood },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

@@ -713,6 +713,28 @@ def copy(p):
     p.shot("phone-pasted.png")
 
 
+def copy_links(p):
+    "A chat copied whole and pasted in the box keeps where its links lead"
+    p.go("Order bulbs for spring")
+    p.box
+    _send(p, "SAY See [the rota](https://example.com/rota) first.")
+    line = lambda f: next((l for l in reversed(f.lines) if tidy(l.text).startswith("See the rota")), None)
+    p.until(line, "the reply", 20)
+    p.until(lambda f: not f.find("Stop"), "the end of the answer", 20)
+    time.sleep(2)
+    for one in ("Select All", "Copy"):
+        said = p.until(line, "the reply, lying still")
+        _held(p, (p.wide - 50, said.rect.cy), "Copy", "Select All")
+        p.press(one)
+        time.sleep(1)
+    time.sleep(8)                               # (Android's own chip about the clipboard lies over the box)
+    p.hold(p.box)
+    p.until(lambda f: f.find("Paste"), "the box's menu")
+    p.press("Paste")
+    p.until(lambda f: _in_box(f, "[the rota](https://example.com/rota)"), "the link, in the box")
+    p.shot("phone-pasted-links.png")
+
+
 def link(p):
     "A link pressed opens in the phone's browser, and its menu copies it"
     p.go("Files by their names")
@@ -3669,7 +3691,7 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, film_speed, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, rename_keys, folder, held, held_box, menu, copy, copy_links, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, far_clip, big_film, film_speed, outlives, told, nothing_standing, share, picker_keys, back_keys, keyboard, sizes, returns, zoom, sharp, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
@@ -3863,6 +3885,14 @@ def main(argv):
             serial = boot(avd or ("blood-chats" if rigs.MAC else room() or apart()), "--software-gpu" in argv)
         rig.up(owner=os.getpid())
         put = run(ADB, "-s", serial, "install", "-r", apk)
+        # Trial builds have a key per copy. Only remove the incompatible fixture
+        # inside our own disposable read-only emulator, never on a supplied serial.
+        if (put.returncode and "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in put.stdout + put.stderr
+                and rigs.MAC and GOING and GOING.poll() is None and "-read-only" in GOING.args
+                and serial == "emulator-" + GOING.args[GOING.args.index("-port") + 1]
+                and apk == HERE.parent / "android/baude.apk" and os.environ.get("OWNER", "0") == "0"):
+            if not run(ADB, "-s", serial, "uninstall", "baude.blood").returncode:
+                put = run(ADB, "-s", serial, "install", "-r", apk)
         if put.returncode:
             sys.exit("the app can't be installed: " + (put.stdout + put.stderr)[-600:])
         print(f"          the phone is up and the app is on it, {time.time() - began:.0f} s in", flush=True)

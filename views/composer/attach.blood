@@ -189,8 +189,7 @@ fn pasted(mut s: views.Model, at: views.At, host: str, chat: str, r: client.Repl
             return
         }
     }
-    let html = client.text_at(c, "html")
-    if html != "" { if client.html_to_markdown(html) is .Some(m) { text = move m } }
+    text = client.pasted_words(r.body)
     if text == "" { return }
     let .Some(i) = s.seats.find_index(|x| x.at == at && x.composer.open && x.composer.chat == chat && (chat == "" || x.composer.host == host)) else { write_in(mut s, host, chat, text); return }
     let _ = s.seats[i].composer.edit.paste(text)

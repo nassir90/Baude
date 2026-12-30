@@ -74,7 +74,7 @@ pub fn dialog_top<Msg>(l: look.Look, mut v: ui.View<Msg>, w: f32, side: f32, nam
 
 /// A question or a small form: its heading, what's under it `inner` wide, and its answers (`answer`) side by side at the foot, each as
 /// wide as `foot` is told. What doesn't fit in a low window is scrolled to; the answers stay.
-pub fn alert<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, room: ui.Size, t: f32, open: bool, w: f32, name: str, about: str, answers: u64, fill: |mut ui.View<Msg>, f32| -> (), foot: |mut ui.View<Msg>, f32| -> ()) {
+pub fn alert<Msg: Hears + std.Storable>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, room: ui.Size, t: f32, open: bool, w: f32, name: str, about: str, answers: u64, fill: |mut ui.View<Msg>, f32| -> (), foot: |mut ui.View<Msg>, f32| -> ()) {
     if t <= 0.0 { return }
     let wide = dialog_w(room, w)
     let inner = wide - 50.0

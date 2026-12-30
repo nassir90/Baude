@@ -183,7 +183,7 @@ fn place(mut v: ui.View<views.Msg>, k: u64, at: ui.Rect, body: |mut ui.View<view
     v.stack_at("bit", k, ui.Box { w: .Fixed(at.x + at.w), h: .Fixed(at.y + at.h), pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v => body(mut v) }
 }
 
-const COMES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.15, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.15, bounce: 0.0 } }
+const COMES: motion.Token = motion.Token { enter: motion.Spring { duration: 0.15, bounce: 0.0 }, exit: motion.Spring { duration: 0.15, bounce: 0.0 } }
 
 fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, key: u64, k: u64, b: Bit, about: str, ground: ui.Color, open: bool, there: f32 = 1.0, takes: bool = true) {
     let hover = b.hover

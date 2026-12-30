@@ -555,13 +555,13 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("note pic ") { put_pic(mut s, r.tag[9..r.tag.len].clone(), if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "data") } else { "" }); s.touch(.Feedback); return }
     if r.tag == "target" { where_came(mut s, r); return }
     if r.tag == "paste reply" {
-        let _ = s.areas.feedback.reply.paste(client.text_at(std.json.Cursor.new(r.body), "text"))
+        let _ = s.areas.feedback.reply.paste(client.pasted_words(r.body))
         s.areas.feedback.reply.fit(s.look)
         s.touch(.Feedback)
         return
     }
     if r.tag == "paste" {
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let text = client.pasted_words(r.body)
         if text == "" { return }
         let _ = s.areas.feedback.edit.paste(text)
         s.areas.feedback.edit.fit(s.look)

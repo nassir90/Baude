@@ -127,7 +127,7 @@ fn dbs_rows(mut s: views.Model, i: u64) {
     s.areas.resources.frames[i].db.reading = true
     s.areas.resources.frames[i].db.aside = 0
     // (another's, faded, till they're here)
-    let had = f.db.rows ?? DbRows { title: "" }
+    let had = f.db.rows.clone() ?? DbRows { title: "" }
     s.areas.resources.frames[i].db.rows = .Some(DbRows { title: "${t.schema}.${t.name}: ${words.databases.reading_rows()}", ..had })
     let _ = s.app.ask(f.host, .Resources, dbs_tag(f, f.db.rows_seq + 1, "rows"), wire.Databases { what: .Rows, container: .Some(f.db.container()), database: .Some(f.db.base.clone()), schema: .Some(t.schema.clone()), table: .Some(t.name.clone()) }.write())
 }

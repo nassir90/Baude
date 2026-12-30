@@ -22,3 +22,14 @@ test "paste: a document's wrapper isn't bold, and its bold and italic spans are"
     assert md("<meta name=\"CocoaVersion\" content=\"2575\"><p class=\"p1\"><b>Plan</b></p><p class=\"p1\">one</p><p class=\"p1\">two</p>") == "**Plan**\none\ntwo"
     assert md("<p>a <b>word </b>then</p>") == "a **word** then"
 }
+
+test "paste: links come from a page that keeps its own line breaks, as chat pages do, and from Baude's own copy" {
+    assert md("<div style=\"white-space: pre-wrap;\">see <a href=\"https://e.com/a\">the page</a> first\nthen <a href=\"https://e.com/b\">this</a></div>") == "see [the page](https://e.com/a) first\nthen [this](https://e.com/b)"
+    assert md("<span style=\"white-space-collapse: preserve;\">one\n\ntwo <a href=\"https://e.com\">x</a></span>") == "one\n\ntwo [x](https://e.com)"
+    assert md("<pre style=\"white-space: pre;\">let a = 1</pre>") == "(plain)"
+    assert md("<p><a href=\"/Users/me/plan.md:4\">plan</a> and <a href=\"#top\">up</a> and <a href=\"javascript:x()\">do</a></p>") == "[plan](/Users/me/plan.md:4) and up and do"
+    assert md("<p><a href=\"https://e.com/a_(b)\">x</a></p>") == "[x](https://e.com/a_(b))"
+    assert md("<p><a href=\"/Users/me/my plan.md\">x</a></p>") == "[x](</Users/me/my plan.md>)"
+    assert md("<ol start=\"3\"><li>c</li><li><s>d</s></li></ol><pre class=\"language-sh\"><code>ls</code></pre>") == "3. c\n4. ~~d~~\n\n```sh\nls\n```"
+    assert client.pasted_words("{\"text\":\"a\",\"html\":\"<p>only words</p>\"}") == "a" && client.pasted_words("") == ""
+}

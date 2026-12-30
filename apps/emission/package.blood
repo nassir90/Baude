@@ -14,7 +14,7 @@ Package {
         symbols: ["emission_*", "getuid", "getpid"]
         linux: Link { c_sources: ["native/agent.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
         macos: Link {
-            c_sources: ["native/agent.m"]
+            c_sources: ["native/agent.m", "native/relay.c"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "Foundation", "QuartzCore", "WebKit", "ImageIO", "CoreGraphics", "Network", "UniformTypeIdentifiers"]

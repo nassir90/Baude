@@ -131,7 +131,7 @@ pub fn caret<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, color: ui
 priv fn turned(s: f32, x: f32, y: f32, sin: f32, cos: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: s / 2.0 + (x * cos - y * sin) * s / 16.0, y: s / 2.0 + (x * sin + y * cos) * s / 16.0 } }
 
 /// Nothing here yet: a picture, what's so, and what can be done about it.
-pub fn empty<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, which: look.Icon, name: str, about: str, w: f32, h: f32, under: |mut ui.View<Msg>| -> ()) {
+pub fn empty<Msg: Hears + std.Storable>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, which: look.Icon, name: str, about: str, w: f32, h: f32, under: |mut ui.View<Msg>| -> ()) {
     let room = std.num.min<f32>(w - 48.0, 420.0)
     v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
         if !(which is .None) { icon(l, mut v, "icon", which, 48.0, dim(l)) }

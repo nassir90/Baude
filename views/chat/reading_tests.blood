@@ -306,3 +306,51 @@ test "a chat that rides isn't made again for being scrolled a little, and is onc
     s.seats[i].chat.page.scroll(-420.0)
     assert level(mut s, at, box, 2000)
 }
+
+/// A reply copied whole and pasted in a box; "(plain)" where only its words are copied.
+fn carried(src: str) -> str {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    one_long(mut s, src, false)
+    let _ = level(mut s, at, ui.Rect.new(0.0, 0.0, 700.0, 640.0), 1)
+    s.seats[i].chat.page.select_all()
+    s.app.out.clear()
+    assert copied(mut s, at)
+    let o = s.app.out[s.app.out.len() - 1]
+    if o.kind is .Copy { return "(plain)" }
+    assert o.kind is .Clip
+    // (other programs still get the words alone)
+    assert client.text_at(std.json.Cursor.new(o.data), "text") == picked(mut s, at)
+    client.pasted_words(o.data)
+}
+
+test "a reply's links are there when it's copied and pasted in a box, with its lists and marks" {
+    for src in [
+        "See [the pull request](https://e.com/pull/12) and [the plan](/Users/me/plan.md).",
+        "Read [`main.rs`](https://e.com/m), **then [this](https://e.com/a_(b)) too**, and *that*.",
+        "Open [it](</Users/me/my plan.md>).",
+        "- one [a](https://e.com/a)\n- two\n  - inner [b](https://e.com/b)\n  - more\n- three",
+        "3. third [a](https://e.com/a)\n4. fourth\n\nAfter it.",
+        "- [x] done [a](https://e.com/a)\n- [ ] not",
+        "## A heading\n\nWords.\n\n```sh\nls -la <dir>\n  echo hi\n```\n\n[end](https://e.com)",
+        "> quoted [a](https://e.com/a?x=1&y=2)\n\nand after",
+        "| a | b |\n| --- | --- |\n| [x](https://e.com/x) | 2 |\n| 3 | **4** |",
+    ] { assert carried(src) == src }
+    // (a pull request's tag is its address)
+    assert carried("See https://github.com/a/b/pull/12 and [x](https://e.com/x).") == "See https://github.com/a/b/pull/12 and [x](https://e.com/x)."
+    for src in ["Only words here.\n\nAnd more.", "```sh\nls\n```", "It's at https://e.com/a now."] { assert carried(src) == "(plain)" }
+}
+
+test "part of a link's words still leads where it did, and a word out of bold ones is the word" {
+    let at = views.At { pane: 1 }
+    let s = views.Model.new(7, false)
+    let i = s.seat(at)
+    one_long(mut s, "Go to [the long page](https://e.com/a) with **bold words** now.", false)
+    let _ = level(mut s, at, ui.Rect.new(0.0, 0.0, 700.0, 640.0), 1)
+    let q = s.seats[i].chat.page.rows[0].parts[0].prose
+    let linked = q.html(kit.text.Place { at: 10 }, kit.text.Place { at: 14 })
+    assert linked.1 && (client.html_to_markdown(linked.0) ?? "") == "[long](https://e.com/a)"
+    let bold = q.html(kit.text.Place { at: 25 }, kit.text.Place { at: 29 })
+    assert !bold.1
+}

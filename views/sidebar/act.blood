@@ -160,7 +160,7 @@ fn under(mut s: views.Model, at: views.At, f: client.RowFacts, was: Option<wire.
     // (a Bot's own, or of the Bot this one's of)
     let bot_of: Option<wire.StartBotOf> = if c.bot is .Some(b) { .Some(wire.StartBotOf { id: c.id.clone(), name: .Some(b.name.clone()), host: .Some(host_id) }) }
         else if c.bot_of is .Some(o) { .Some(wire.StartBotOf { id: o.id.clone(), name: .Some(o.name.clone()), host: .Some(if o.host != "" { o.host.clone() } else { host_id }) }) } else { .None }
-    let o = was ?? c.clone()
+    let o = match was { .Some(previous) => previous.clone(), .None => c.clone() }
     let start = wire.Start {
         draft: .Some(true), spawned_by: .Some(c.id.clone()), bot_of: move bot_of, group: c.group.clone(), cwd: if c.cwd == "" { .None } else { .Some(c.cwd.clone()) }
         model: if o.model == "" { .None } else { .Some(o.model.clone()) }, effort: if o.effort == "" { .None } else { .Some(o.effort.clone()) }

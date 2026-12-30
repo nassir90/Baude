@@ -605,13 +605,13 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
     let diff = s.seats[i].git.view.pull is .None && s.seats[i].git.view.card is .Some(c) && !(c.tab is .Commit)
     match p {
         .Copy => {
-            let text = if diff { s.seats[i].git.lines.copied() } else {
+            let (text, html) = if diff { (s.seats[i].git.lines.copied(), "") } else {
                 let (l, heights) = (s.look.clone(), s.seats[i].git.said_h)
                 let names = kit.text.Names {}
-                s.seats[i].git.said.copied(false, |mut r: kit.page.Row, wide: f32| { if r.sort == 0 { r.h = r.parts[0].fit(wide - SIDE + 3.0, l, names) + 8.0 } else { r.h = if r.sort == 1 { heights.0 } else { heights.1 } } })
+                s.seats[i].git.said.copied_both(|mut r: kit.page.Row, wide: f32| { if r.sort == 0 { r.h = r.parts[0].fit(wide - SIDE + 3.0, l, names) + 8.0 } else { r.h = if r.sort == 1 { heights.0 } else { heights.1 } } })
             }
             if text == "" { return false }
-            s.app.call(.Git, at.tag("copied"), .Copy, text)
+            s.app.to_clipboard(.Git, at.tag("copied"), text, html)
             true
         }
         .All => { if diff { s.seats[i].git.lines.select_all() } else { s.seats[i].git.said.select_all() }; s.touch(.Git); true }

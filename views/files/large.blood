@@ -111,9 +111,9 @@ const FROM_MIDDLE: f32 = 0.08
 const FILLS: f32 = 400.0
 /// Screen pixels a picture's own can take, at most.
 const MOST: f32 = 8.0
-const TICKS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 } }
-const ZOOMS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.16, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
-const AT_ONCE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.01, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 } }
+const TICKS: motion.Token = motion.Token { enter: motion.Spring { duration: 0.6, bounce: 0.0 }, exit: motion.Spring { duration: 0.6, bounce: 0.0 } }
+const ZOOMS: motion.Token = motion.Token { enter: motion.Spring { duration: 0.16, bounce: 0.0 }, exit: motion.Spring { duration: 0.16, bounce: 0.0 } }
+const AT_ONCE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.01, bounce: 0.0 }, exit: motion.Spring { duration: 0.01, bounce: 0.0 } }
 
 /// Opens `items` large on the `nth`, out of the node `by`, which is at `from`.
 pub fn view_large(mut s: views.Model, at: views.At, move items: Vec<Shown>, nth: u64, by: ui.Id, from: ui.Rect) {

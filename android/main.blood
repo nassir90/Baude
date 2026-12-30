@@ -164,7 +164,8 @@ priv fn write_text(mut m: views.Model, id: ui.Id, text: str) {
 
 /// Android gives a text's width in whole points, rounded up: it's measured large, where that's nothing.
 priv fn wide(host: u64, b: [u8], size: f32, face: u8) -> f32 needs { ui.WindowHost } {
-    let by = std.f32.floor(4000.0 / size)
+    // TextRun stores 1/64 pt in a u16. Stay below its 1024 pt limit.
+    let by = std.num.max<f32>(1.0, std.f32.floor(1000.0 / size))
     ui.WindowHost.measure_text(host, b, size * by, face.to_u64(), b[0..0]) / by
 }
 
@@ -323,8 +324,8 @@ priv fn write_box(s: App, t: kit.Typing, mut out: [u8]) -> u64 {
     for i in 0..10 { std.bytes.store_u32_le_slice(mut out, 24 + 4 * i, std.f32.to_bits(at[i])) }
     std.bytes.store_u32_le_slice(mut out, 64, 0xffffff)
     std.bytes.store_u32_le_slice(mut out, 68, 0)
-    std.bytes.store_u32_le_slice(mut out, 72, 16 + match e.keyboard { .Text => 0u32, .Message => 1, .Password => 2, .Link => 3, .Number => 4 })
-    std.bytes.store_u32_le_slice(mut out, 76, match e.action { .Done => 0u32, .Next => 1, .Send => 2, .Newline => 3 })
+    std.bytes.store_u32_le_slice(mut out, 72, 16 + match e.keyboard { .Text => 0u32, .Message => 1, .Password => 2, .Link => 3, .Number => 4, .Plain => 5 })
+    std.bytes.store_u32_le_slice(mut out, 76, match e.action { .Done => 0u32, .Next => 1, .Send => 2, .Newline => 3, .Search => 4, .Go => 5 })
     for i in 0..e.value.len { out[80 + i] = e.value.byte(i) }
     size
 }
@@ -393,6 +394,9 @@ priv fn try_row_menu(mut s: App, ns: u64, a: i32, b: i32) -> bool {
 /// where nothing was, the press goes on as it began, and is a press like any other once it's let go of.
 priv fn hold(mut s: App, ev: ui.engine.HostEvent, at: [u8]) -> bool {
     if at.len() < 8 || s.model.kit.open_now() != "" || views.by_hand(s.model) { return false }
+    // The microphone already owns this finger until release. A second,
+    // right-button press here would open the editor menu underneath it.
+    if views.voice.fingered(s.model) { return false }
     let (a, b) = (std.bytes.load_u32_le(at, 0).to_i32(), std.bytes.load_u32_le(at, 4).to_i32())
     put(mut s, ev.t_ns, ui.engine.EV_BLUR, 0, a, b)
     put(mut s, ev.t_ns, ui.engine.EV_MOVE, 0, a, b)
@@ -810,6 +814,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
             s.surface.inner.window.invalidate()
         }
         follow_box(mut s)
+        // BloodView installs the native field for this very frame. Suppress
+        // the scene's copy of its text only for a visible native editor.
+        s.surface.inner.window.platform_editor_drawn = if s.typing is .Some(_) { ui.Id.none() } else { s.field }
         s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
         s.rolled = s.surface.inner.window.eph.scroll_clock
         let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }

@@ -157,10 +157,9 @@ fn Page.down(mut p: Page, l: look.Look, x: f32, y: f32, clicks: u8, shift: bool,
     if right {
         let picture = on.2 is .Picture { .. }
         // (a finger's long press, which a page's shell says as this: the word under it is taken, so there's something to copy)
-        if l.touch && on.2 is .Words { .. } && !p.selects() { p.hold(l) }
         p.pressed = false
-        // A finger held on words takes the one it's on, and more as it moves: the menu comes as it's let go of.
-        if l.touch && on.2 is .Words { .. } { p.hold(l); if p.grip is .Words { p.held = TAKEN; return .Nothing } }
+        // A finger held on words takes the one it's on, and more as it moves: the menu comes as it's let go of. On what's selected already, it's that one's menu.
+        if l.touch && on.2 is .Words { .. } && !p.picked_at(l, x, y) { p.hold(l); if p.grip is .Words { p.held = TAKEN; return .Nothing } }
         p.grip = .Right
         return .Menu { row: on.0, part: on.1, url: if on.2 is .Nothing { "" } else { p.url(on) }, picture, x, y, ns }
     }
@@ -198,6 +197,13 @@ fn Page.down(mut p: Page, l: look.Look, x: f32, y: f32, clicks: u8, shift: bool,
         if p.at(l, 100000.0, y) is .Some(end) { if end.row == at.row && end.part == at.part { p.beside = .Some(end) } }
     }
     .Nothing
+}
+
+/// Whether what's selected runs over the words at a point.
+fn Page.picked_at(p: Page, l: look.Look, x: f32, y: f32) -> bool {
+    let .Some((a, b)) = p.selection() else { return false }
+    let .Some(at) = p.at(l, x, y) else { return false }
+    !at.before(a) && !b.before(at)
 }
 
 /// What one, two or three presses take at a place.
@@ -371,24 +377,44 @@ const LAST: kit.text.Place = kit.text.Place { block: 0xffffffff, at: 0xffffffff 
 
 /// All that's selected, in sight or not: as it reads, or as Markdown. Rows never laid are laid for it, so it takes `lay`.
 pub fn Page.copied(mut p: Page, source: bool, lay: |mut Row, f32| -> ()) -> str {
-    let .Some((a, b)) = p.selection() else { return "" }
     let out = ""
+    p.each_picked(lay, |q, from, to| {
+        let said = if source { q.source(from, to) } else { q.text(from, to) }
+        if said == "" { return }
+        if out != "" { out.push("\n\n") }
+        out.push(said)
+    })
+    out
+}
+
+/// The same, and as HTML where that says more: a link's address, bold, a list.
+pub fn Page.copied_both(mut p: Page, lay: |mut Row, f32| -> ()) -> (str, str) {
+    let (out, html, rich) = ("", "", false)
+    p.each_picked(lay, |q, from, to| {
+        let said = q.text(from, to)
+        if said == "" { return }
+        if out != "" { out.push("\n\n") }
+        out.push(said)
+        let (h, more) = q.html(from, to)
+        html.push(h)
+        rich = rich || more
+    })
+    (out, if rich { "<meta charset=\"utf-8\">${html}" } else { "" })
+}
+
+fn Page.each_picked(mut p: Page, lay: |mut Row, f32| -> (), take: |kit.text.Prose, kit.text.Place, kit.text.Place| -> ()) {
+    let .Some((a, b)) = p.selection() else { return }
     for i in a.row..b.row + 1 {
         if i >= p.rows.len() { break }
         let _ = p.known(i, lay)
         for k in 0..p.rows[i].parts.len() {
             if i == a.row && k < a.part.to_u64() || i == b.row && k > b.part.to_u64() { continue }
             let from = if i == a.row && k == a.part.to_u64() { a.place } else { kit.text.Place {} }
-            let q = p.rows[i].parts[k]
-            let last = q.prose.last()
+            let last = p.rows[i].parts[k].prose.last()
             let to = if i == b.row && k == b.part.to_u64() && b.place.before(last) { b.place } else { last }
-            let said = if source { p.rows[i].parts[k].prose.source(from, to) } else { p.rows[i].parts[k].prose.text(from, to) }
-            if said == "" { continue }
-            if out != "" { out.push("\n\n") }
-            out.push(said)
+            take(p.rows[i].parts[k].prose, from, to)
         }
     }
-    out
 }
 
 /// What to shade in part `k` of row `i`: found, and selected.

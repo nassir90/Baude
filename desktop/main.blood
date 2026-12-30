@@ -522,8 +522,8 @@ priv fn furnish(mut s: State, r: ui.app.Runner<Win, views.Msg>) needs { Native }
 priv fn spec(s: State, r: Room) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: if r.w > 0 { r.w.to_f32() } else if s.model.record { RECORD_WIDE } else if s.model.multiplex { TERM_WIDE } else if s.model.emission { OWN_WIDE.to_f32() } else { WIDE }, h: if r.h > 0 { r.h.to_f32() } else if s.model.record { RECORD_TALL } else if s.model.multiplex { TERM_TALL } else if s.model.emission { OWN_TALL.to_f32() } else { TALL } }
-            min: .Some(ui.app.Size { w: 360.0, h: 320.0 }), visible: r.shown || s.headless
+            initial_size: ui.Size { w: if r.w > 0 { r.w.to_f32() } else if s.model.record { RECORD_WIDE } else if s.model.multiplex { TERM_WIDE } else if s.model.emission { OWN_WIDE.to_f32() } else { WIDE }, h: if r.h > 0 { r.h.to_f32() } else if s.model.record { RECORD_TALL } else if s.model.multiplex { TERM_TALL } else if s.model.emission { OWN_TALL.to_f32() } else { TALL } }
+            min: .Some(ui.Size { w: 360.0, h: 320.0 }), visible: r.shown || s.headless
         }
         theme: if s.model.look.dark { .Dark } else { .Light }, // (where nobody sees it what goes is gone at once, or its going would be drawn to the end)
         motion: if !r.seen && r.shown { .Instant } else if s.model.look.still { .Instant } else { .Full }

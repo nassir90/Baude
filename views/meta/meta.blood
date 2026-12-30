@@ -258,7 +258,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
             if said != "" { let _ = s.areas.meta.edit.paste(said); s.areas.meta.edit.fit(s.look); s.touch(.Meta) }
         }
     } else if r.tag == "paste" {
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let text = client.pasted_words(r.body)
         if text != "" { let _ = s.areas.meta.edit.paste(text); s.areas.meta.edit.fit(s.look) }
     }
 }

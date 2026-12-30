@@ -48,7 +48,7 @@ fn full(e: std.sys.IoError) -> bool { let n = errno_of(e.kind); n == std.os.ENOS
 /// The errno of a failure, 0 for one that has none.
 pub fn errno_of(k: std.sys.IoKind) -> i32 {
     match k {
-        .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .Exists => std.os.EEXIST, .NotDir => std.os.ENOTDIR,
+        .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .NotPermitted => std.os.EPERM, .Exists => std.os.EEXIST, .NotDir => std.os.ENOTDIR,
         .IsDir => std.os.EISDIR, .Invalid => std.os.EINVAL, .NotEmpty => std.os.ENOTEMPTY, .TimedOut => std.os.ETIMEDOUT,
         .BrokenPipe => std.os.EPIPE, .WouldBlock => std.os.EAGAIN, .Other(code) => code, .UnexpectedEof => 0
     }

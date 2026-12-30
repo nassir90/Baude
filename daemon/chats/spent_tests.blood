@@ -1,0 +1,31 @@
+namespace daemon.chats
+
+priv fn said_line(id: str, out: i64) -> str { "{\"type\":\"assistant\",\"message\":{\"id\":\"$id\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":0,\"output_tokens\":$out}}}" }
+
+test "a message on several lines is paid for once, by its last" {
+    let f = SpentFile { path: "a" }
+    assert f.line(said_line("m1", 1)) && f.line(said_line("m1", 100000))
+    assert !f.line("{\"type\":\"user\",\"message\":{\"content\":\"usage\"}}")
+    assert f.line(said_line("m2", 100000))
+    assert std.f64.abs(f.dollars - 4.0) < 0.000001
+}
+
+priv fn calls(name: str, input: str) -> str { "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"$name\",\"input\":$input}]}}" }
+
+test "an agent that set itself a wake-up, scheduled a job or left a command running isn't ended" {
+    let t = Track {}
+    assert !t.holds(5.0)
+    let _ = t.follow(said(calls("ScheduleWakeup", "{\"delaySeconds\":1200}")), 5.0)
+    assert t.holds(1200.0) && !t.holds(2000.0)
+    let _ = t.follow(said(calls("ScheduleWakeup", "{\"stop\":true}")), 6.0)
+    assert !t.holds(7.0)
+    let _ = t.follow(said(calls("CronCreate", "{\"cron\":\"* * * * *\"}")), 7.0)
+    assert t.holds(1000000.0)
+    let _ = t.follow(said(calls("CronDelete", "{}")), 8.0)
+    assert !t.holds(9.0)
+    let _ = t.follow(said(calls("Bash", "{\"command\":\"serve\"}")), 9.0)
+    let _ = t.follow(said("{\"type\":\"result\"}"), 10.0)
+    assert t.holds(11.0)
+    let _ = t.forget()
+    assert !t.holds(12.0)
+}

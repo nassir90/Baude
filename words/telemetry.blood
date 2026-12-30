@@ -10,6 +10,16 @@ pub fn tokens_by_day() -> str { "Tokens by Day" }
 
 pub fn day_tokens(day: str, tokens: str) -> str { "${day}: ${tokens}" }
 
+pub fn cost() -> str { "Cost at API Rates" }
+
+pub fn cost_tip() -> str { "What this would have cost through the API. A subscription isn't billed this way" }
+
+pub fn cost_part(tokens: str) -> str { "What this would have cost through the API. ${tokens} tokens have no known price and aren't in it" }
+
+pub fn cost_unknown() -> str { "No known price" }
+
+pub fn day_cost(cost: str) -> str { "$$${cost} at API rates" }
+
 pub fn cache_write() -> str { "Cache Writes" }
 
 pub fn cache_read() -> str { "Cache Reads" }

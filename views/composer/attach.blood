@@ -148,8 +148,9 @@ pub fn sources(mut m: kit.Menu<views.Msg>, said: |str| -> views.Msg) {
 
 /// What a box asks the platform for: its files, the gallery's, or the camera's. Where it's for (`host`, `chat`) goes with it, so
 /// a picture taken still finds its box after Android ended the app meanwhile.
-pub fn asked_for(from: str, host: str, chat: str) -> str {
-    let more = if from == "" { "" } else { ",\"from\":${client.quoted(from)},\"host\":${client.quoted(host)},\"chat\":${client.quoted(chat)}" }  // (untyped: the shell's own)
+/// `into`: the box it goes in if Android ends the app while the camera's in front: "" a chat's, "meta", or "reply <ask>".
+pub fn asked_for(from: str, host: str, chat: str, into: str = "") -> str {
+    let more = if from == "" { "" } else { ",\"from\":${client.quoted(from)},\"host\":${client.quoted(host)},\"chat\":${client.quoted(chat)},\"box\":${client.quoted(into)}" }  // (untyped: the shell's own)
     "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true$more}" // (untyped: Android's picker arguments, read by Shell.java)
 }
 

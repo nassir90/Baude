@@ -148,7 +148,9 @@ fn reply(s: views.Model, at: views.At, a: client.AskRef, w: f32, mut v: ui.View<
             let text = v.scope_id().child("row").child("text")
             v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, pad: ui.Insets.xy(REPLY_X, REPLY_Y + 1.0) }) { mut v =>
                 if a.takes_files() {
-                    kit.button(l, s.kit, mut v, "attach", kit.Button { icon: .ListAdd, kind: .Flat, small: true, tip: words.attachments.attach_tip() }, msg(at, .Attach(item.clone())))
+                    // (on a phone it offers the gallery, the camera and files, as the chat's box does)
+                    if s.app.phone.here { kit.menu_button(l, s.kit, mut v, "attach", kit.Button { icon: .ListAdd, kind: .Flat, small: true, tip: words.attachments.from_phone() }, views.menu(at, .Inbox, "attach", name_of(item))) }
+                    else { kit.button(l, s.kit, mut v, "attach", kit.Button { icon: .ListAdd, kind: .Flat, small: true, tip: words.attachments.attach_tip() }, msg(at, .Attach(item.clone()))) }
                 }
                 if which is .Some(i) {
                     let key = reply_key(item)
@@ -399,6 +401,12 @@ fn take_all(mut s: views.Model, at: views.At, name: str, list: std.json.Cursor) 
         if path != "" { read_it(mut s, at, name, path) }
     }
     any
+}
+
+/// Files for a reply's box, as the shell gives them (a photo taken for it as Android ended the app): `name` is its ask's.
+pub fn give_files(mut s: views.Model, at: views.At, name: str, files: str) {
+    let all = "{\"files\":${files}}" // (untyped: the shell's own)
+    if client.node_at(std.json.Cursor.new(std.bytes.of_str(all).view_of()), "files") is .Some(f) { let _ = take_all(mut s, at, name, f) }
 }
 
 /// A picture just taken, for a reply's box: `key` is that box.

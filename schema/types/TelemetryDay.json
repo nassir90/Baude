@@ -34,6 +34,14 @@
     "input_with_cache": {
       "type": "integer",
       "description": "Input tokens of turns kept before their tokens were told apart, cache reads and writes among them."
+    },
+    "cost": {
+      "type": "number",
+      "description": "What they'd have cost at the providers' API prices, dollars. Turns with no price known are left out."
+    },
+    "unpriced": {
+      "type": "integer",
+      "description": "The tokens of turns left out of the cost."
     }
   },
   "required": [

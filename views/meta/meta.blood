@@ -9,6 +9,10 @@ pub enum Msg {
     Blink(u64)
     /// Its +: files are asked for.
     Attach
+    /// One of the phone's + menu: "gallery", "photo", "video", or "" for files.
+    From(str)
+    /// ✕ on what's attached.
+    Detach(u64)
     Send
     Stop
     Rotate
@@ -46,6 +50,9 @@ pub struct State {
     /// The dots' next step is asked for.
     dotting: bool = false
     clock: u64 = 0
+    /// What's attached on a phone, to go with what's said next (a computer's picks are named in the words); and those being read.
+    pub files: Vec<client.Attachment> = []
+    reads: u64 = 0
 }
 
 /// What one place it's drawn in keeps. (its transcript's place is the chat's to keep)
@@ -97,6 +104,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Blink(ns) => { s.areas.meta.clock = std.num.max<u64>(s.areas.meta.clock, ns); s.areas.meta.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
         .Attach => s.app.call(.Meta, "pick", .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}")  // (untyped: the platform's own picker, not the host's wire)
+        .From(from) => s.app.call(.Meta, "pick", .Pick, views.composer.asked_for(from, "", "", "meta"))
+        .Detach(n) => { if n < s.areas.meta.files.len() { let _ = s.areas.meta.files.try_remove(n) }; s.touch(.Meta) }
         .Send => { send(mut s, at); s.focus(at.window, box_id(s, at)) }
         .Stop => { views.voice.stopped(mut s, at, .Meta); stop(mut s); s.areas.meta.shell.asked = false; s.focus(at.window, box_id(s, at)) }
         .Rotate => { s.app.meta_rotate(); if s.record { views.record.untold(mut s) }; s.focus(at.window, box_id(s, at)) }
@@ -138,7 +147,7 @@ pub fn send(mut s: views.Model, at: views.At) {
         s.areas.meta.edit.fit(s.look)
         return
     }
-    if text.trim() == "" && !(s.record && views.record.has_quote(s)) { return }
+    if text.trim() == "" && s.areas.meta.files.len() == 0 && !(s.record && views.record.has_quote(s)) { return }
     if !tell(mut s, at, text) { return }
     s.areas.meta.edit.set("")
     s.areas.meta.edit.fit(s.look)
@@ -163,9 +172,10 @@ fn tell(mut s: views.Model, at: views.At, text: str, spoken: bool = false, now: 
     let all = text.clone()
     if s.record { views.record.telling(mut s); all = views.record.asked_with(mut s, text) }
     s.app.meta.window = window_of(s)
-    let went = s.app.meta_say(all, spoken, now, aloud)
+    let files = std.mem.replace(mut s.areas.meta.files, [])
+    let went = s.app.meta_say(all, spoken, now, aloud, files.clone())
     if s.record { views.record.told(mut s, went) }
-    if !went { return false }
+    if !went { s.areas.meta.files = move files; return false }
     s.areas.meta.all = false
     if in_shell(s, at) { shell_asked(mut s, at) }
     views.chat.to_end(mut s, at)
@@ -252,6 +262,12 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         if s.record { views.record.untold(mut s) }
         let was = std.mem.replace(mut s.app.meta.back, "")
         put_back(mut s, was)
+    } else if r.tag.starts_with("read ") { file_read(mut s, r)
+    } else if r.tag == "pick" && s.app.phone.here {
+        if r.error != "" { s.app.meta.note = r.error.clone(); s.touch(.Meta) }
+        give_files(mut s, r.body)
+        // (the camera's in front for a while: Meta's shown again, with what's on its box)
+        if !in_sight(s) && client.node_at(std.json.Cursor.new(r.body), "files") is .Some(_) { s.show(views.At { window: r_window(s) }, views.Page.of(.Meta)) }
     } else if r.tag == "pick" {
         // (the files' paths, quoted, where the caret is)
         let c = std.json.Cursor.new(r.body)
@@ -270,6 +286,43 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let text = client.pasted_words(r.body)
         if text != "" { let _ = s.areas.meta.edit.paste(text); s.areas.meta.edit.fit(s.look) }
     }
+}
+
+/// Files for its box on a phone ({files: [...]}, as the shell gives them): with bytes of their own they're in at once, else
+/// they're read.
+pub fn give_files(mut s: views.Model, body: str) {
+    let c = std.json.Cursor.new(body)
+    let .Some(list) = client.node_at(c, "files") else { return }
+    let e = list
+    while client.next_of(mut e) is .Some(f) {
+        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { take(mut s, move a) }; continue } // (untyped: the shell's own)
+        let path = if client.kind_of(f) is .Str { wire.str_of(f) } else { client.text_at(f, "path") }  // (untyped: the shell's own)
+        if path == "" { continue }
+        s.areas.meta.reads += 1
+        s.app.call(.Meta, "read ${s.areas.meta.reads} ${path}", .Read, "{\"path\":${client.quoted(path)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")  // (untyped: the shell's own)
+    }
+}
+
+/// One read: a picture or PDF is in the message, anything else goes to its host as a file.
+fn file_read(mut s: views.Model, r: client.Reply) {
+    let rest = r.tag[5..r.tag.len]
+    let k = std.text.find_byte_in(rest, 0, rest.len, 32)
+    let path = rest[std.num.min<u64>(k + 1, rest.len)..rest.len].clone()
+    if r.error != "" { s.app.meta.note = "${client.leaf_of(path)}: ${r.error}"; s.touch(.Meta); return }
+    let about = std.json.Cursor.new(r.body)
+    let size = client.size_at(about, "size")  // (untyped: the shell's own)
+    if client.ready_of(r.body, client.leaf_of(path)) is .Some(a) {
+        if size > 0 { a.file.id = s.app.token(); a.file.path = path.clone(); a.file.size = size }
+        take(mut s, move a)
+    } else { s.areas.meta.files.push(client.Attachment { name: client.leaf_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size }) }
+    s.touch(.Meta)
+}
+
+fn take(mut s: views.Model, move a: client.Ready) {
+    let client.Ready { file, small, w, h } = move a
+    views.composer.show_picture(mut s, file, small, w, h)
+    s.areas.meta.files.push(move file)
+    s.touch(.Meta)
 }
 
 /// Something a host said that nobody asked for.
@@ -297,7 +350,10 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
 }
 
 /// What's in a menu it named with `views.menu(at, .Meta, what, id)`: put in as it's drawn, and once more for the item picked.
-pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { if what == "form" { form_menu(s, at, id, mut m) } }
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "form" { form_menu(s, at, id, mut m) }
+    if what == "attach" { views.composer.sources(mut m, |from: str| -> views.Msg { .In(at, .Meta(.From(from.clone()))) }) }
+}
 
 /// A row of such a menu that it draws itself (`m.own(name, h, …)`).
 pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }

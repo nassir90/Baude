@@ -270,6 +270,7 @@ fn set(mut s: views.Model, at: views.At, move pick: client.Setting) {
     if pick is .Model(to) {
         s.areas.frame.moves.retain(|m| !(m.host == page.host && m.chat == page.id))
         if to == was { return }
+        if another(s, at, to) { hand_over(mut s, at, i, j, to); return }
         // One that starts its agent again would stop the reply: once the turn's over.
         let bot = s.app.hosts[i].sessions[j].bot is .Some(_)
         if busy && (client.program(was) == client.program(to) || bot) && client.starts_again(was, to) {
@@ -506,12 +507,14 @@ fn model_key(s: views.Model, at: views.At) -> str {
     ""
 }
 
-/// Why a model can't be picked: a chat that's going can't be carried on by one of another program (a Bot is begun afresh on it), and
+/// Why a model can't be picked: a chat that's at work can't be handed to one of another program, nor one with no transcript to read, and
 /// an agent kept in a sandbox needs one that keeps it in.
 fn barred(s: views.Model, at: views.At, to: str) -> Option<str> {
-    if chat_of(s, at) is .Some((i, j)) {
+    if another(s, at, to) {
+        let (i, j) = chat_of(s, at)?
         let c = s.app.hosts[i].sessions[j]
-        if !c.draft && c.bot is .None && client.runs_on(to) != client.runs_on(runs(s, at).model) { return .Some(words.host_errors.other_model()) }
+        if c.state is .Working | .Waiting { return .Some(words.handover.working()) }
+        if c.transcript == "" { return .Some(words.host_errors.other_model()) }
     }
     if held(s, at) { client.model_barred(to) } else { .None }
 }

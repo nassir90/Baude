@@ -19,7 +19,7 @@ struct Corner { chip: bool, send: bool, mic: bool, stops: bool, adds: bool }
 fn corner(s: views.Model, at: views.At) -> Corner {
     let on = views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta)
     let chip = views.voice.chip(s, at, .Meta) is .Some(_)
-    let bare = s.areas.meta.edit.empty() && !(s.record && views.record.has_quote(s))
+    let bare = s.areas.meta.edit.empty() && s.areas.meta.files.len() == 0 && !(s.record && views.record.has_quote(s))
     let stops = views.voice.stops(s, at, .Meta) || !on && bare && working(s) && s.app.meta.chat != ""
     // (as a chat's: a finger sends by the button while it listens, in the +'s place)
     let touch = s.look.touch
@@ -95,7 +95,8 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
     let show = std.num.min<f32>(room.h * 0.4, std.num.max<f32>(spare - up - 6.0, 0.0))
     let (note, wrong) = s.app.meta_over_box()
     let status_h = status_height(l, room.h)
-    let foot = TOP + over + up + results_h(s, show, room.w - SIDE * 2.0) + bar_h(s) + quote + tall + 2.0 + status_h + if note != "" { small + 4.0 } else { 0.0 }
+    let held = views.composer.strip_h(s, s.areas.meta.files, card_w(room.w))
+    let foot = TOP + over + up + results_h(s, show, room.w - SIDE * 2.0) + bar_h(s) + quote + tall + 2.0 + status_h + held + if note != "" { small + 4.0 } else { 0.0 }
     let find = views.palette.find_height(s, at)
     if find > 0.0 { views.palette.draw_find(s, at, room.w, mut v) }
     views.chat.transcript(s, at, m.host, m.chat, ui.Size { w: room.w, h: std.num.max<f32>(room.h - foot - find, 0.0) }, mut v)
@@ -110,6 +111,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
                 v.text_box("note", note, .Fill, .Fixed(small), v.style(ui.Style { color: .Some(if wrong { l.c.error_color } else { on_view(l, l.c.window_fg_color.with_alpha(0.55)) }), font: l.font(CAPTION) }))
             }
         }
+        if held > 0.0 { views.composer.strip(s, s.areas.meta.files, card_w(room.w), SIDE, { _n => views.Msg.In(at, .Meta(.None)) }, { n => views.Msg.In(at, .Meta(.Detach(n))) }, mut v) }
         input(s, at, e, card_w(room.w), tall, SIDE, quote, mut v)
         if status_h > 0.0 { status(s, at, room.w, mut v) }
     }
@@ -131,11 +133,14 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
                 let c = corner(s, at)
                 if c.adds {
                     v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
-                        v.on_click(.In(at, .Meta(.Attach)))
+                        if !s.app.phone.here { v.on_click(.In(at, .Meta(.Attach))) }
                         glyph(l, mut v, .ListAdd, on_view(l, l.c.window_fg_color))
                     }
-                    kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
-                    v.describe(0u8, words.attachments.attach_tip())
+                    // (on a phone it offers the gallery, the camera and files, as a chat's box does)
+                    if s.app.phone.here { v.on_click(views.Msg.Kit(.Wake)); kit.opens(s.kit, mut v, views.menu(at, .Meta, "attach"), .Button) }
+                    let tip = if s.app.phone.here { words.attachments.from_phone() } else { words.attachments.attach_tip() }
+                    kit.tip(l, s.kit, mut v, tip)
+                    v.describe(0u8, tip)
                 }
                 let paper = on_view(l, l.c.meta_composer)
                 if views.voice.chip(s, at, .Meta) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
@@ -204,8 +209,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
     let usage: Option<wire.ContextUsage> = .None
     if x is .Some(c) { if c.model != "" { model = c.model.clone() }; usage = c.context.clone() }
     let named = client.unlisted_name(model)
-    let spent: Option<f64> = .None
-    if s.app.talk_at(s.app.meta.host, s.app.meta.chat) is .Some(i) { if s.app.talks[i].talk.cost > 0.0 { spent = .Some(s.app.talks[i].talk.cost) } }
+    let spent = views.composer.spent(s, s.app.meta.host, s.app.meta.chat)
     let window: u64 = 0
     if s.app.host_at(if s.app.meta.host != "" { s.app.meta.host.clone() } else { s.app.meta_host() }) is .Some(i) {
         named = name_on(s, i, model)

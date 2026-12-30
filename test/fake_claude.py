@@ -19,6 +19,7 @@ it's sent. Words in capitals are what it does, in order, each with its numbers; 
   APART 20       a subagent in the background, at work for 20 s whatever becomes of the turn
   AGENTFAILS     a subagent that reads two files and fails
   BACKGROUND 20 a task left running 20 s past the turn's end
+  WAKEUP 600     asks to be woken in 600 s, as a /loop does
   SHELLS         five commands in the background, one ending well, one badly, one going on, one long with no description, one silent;
                  what they write is real, a line every 0.4 s, till they end or are stopped
   COMMITTED      says it committed on main, as Claude Code does             PUSHED    and that it pushed it
@@ -537,6 +538,10 @@ class Fake:
         r = got.get("result") or {"content": [{"type": "text", "text": got["error"]["message"]}], "isError": True}
         self.back(t, r["content"], bool(r.get("isError")))
         return r
+
+    def do_wakeup(self, n=600):
+        self.back(self.call("ScheduleWakeup", {"delaySeconds": n, "reason": "the clock again", "prompt": "look again"}), f"Next wakeup scheduled in {n}s.")
+        self.say("I'll look again later.")
 
     def do_app(self):
         """The message's next APP line: a tool of the app's, and what it's given."""

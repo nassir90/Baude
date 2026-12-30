@@ -1,0 +1,35 @@
+/// A chat carried on by another program's model: neither can read the other's conversation as its own, so it's a new chat, told where the old
+/// one's transcript is. The old agent isn't asked for anything: it's often one whose subscription has run out.
+namespace views.frame
+
+/// Whether that model is another program's than the chat's, which has been written in. (A Bot is begun afresh on it instead, in its place.)
+fn another(s: views.Model, at: views.At, to: str) -> bool {
+    let .Some((i, j)) = chat_of(s, at) else { return false }
+    let c = s.app.hosts[i].sessions[j]
+    !c.draft && c.bot is .None && client.runs_on(to) != client.runs_on(runs(s, at).model)
+}
+
+/// The new chat, in the old one's folder and group. It isn't under the old one: that would be told of its turns, and wake to them.
+fn hand_over(mut s: views.Model, at: views.At, i: u64, j: u64, to: str) {
+    if barred(s, at, to) is .Some(why) { s.toast(at, why); return }
+    let c = s.app.hosts[i].sessions[j]
+    let host = s.app.hosts[i].key.clone()
+    // (Bypass was allowed for that agent, not for this one)
+    let mode = if c.mode == "bypassPermissions" { "auto" } else { c.mode.clone() }
+    if held(s, at) && !client.mode_held(mode) { mode = "default" }
+    let start = wire.Start {
+        prompt: .Some(words.handover.first(c.transcript)), title: .Some(client.chat_title(c)), group: c.group.clone()
+        cwd: if c.cwd == "" { .None } else { .Some(c.cwd.clone()) }, model: .Some(to.clone()), mode: if mode == "" { .None } else { .Some(move mode) }
+        bot_of: if c.bot_of is .Some(o) { .Some(wire.StartBotOf { id: o.id.clone(), name: .Some(o.name.clone()), host: .Some(if o.host != "" { o.host.clone() } else { s.app.hosts[i].id.clone() }) }) } else { .None }
+        start_key: .Some(s.app.uuid())
+    }
+    let _ = s.app.ask(host, .Frame, at.tag("hand over ${c.id}"), start.write())
+}
+
+/// It's been made: opened, unless they've gone to another chat meanwhile.
+fn handed_over(mut s: views.Model, at: views.At, from: str, r: client.Reply) {
+    if r.error != "" || r.op == "lost" { s.toast(at, words.handover.failed(if r.error != "" { r.error.clone() } else { words.sidebar.no_connection() })); return }
+    let page = s.here(at)
+    if page.host != r.host || page.id != from { return }
+    s.show(at, views.Page.chat(r.host, wire.Started.read(std.json.Cursor.new(r.body)).session.id))
+}

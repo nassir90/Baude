@@ -497,6 +497,8 @@ def env_of(root, which="workshop"):
     e |= {"PYTHONPATH": BINS / "sdk"} if (BINS / "sdk/baudetask.py").exists() else {}
     # (made up: fake_docker.py, fake_kubectl.py. Attic has neither)
     e |= {"BAUDE_DOCKER": root / "bin/docker", "BAUDE_KUBECTL": root / "bin/kubectl", "BAUDE_HELM": root / "bin/helm", "KUBECONFIG": root / "kubeconfig"} if which == "workshop" else {"BAUDE_HIDE_DEPS": "docker,kubectl"}
+    # (a check of agents ended as they've done nothing for a while: so many seconds, not half an hour)
+    if (at / "idle-s").exists(): e["BAUDE_IDLE_S"] = (at / "idle-s").read_text().strip()
     if (root / "bin/gh").exists():
         # (`Rig.filing`: what would be filed is written down and goes nowhere)
         e |= {"BAUDE_GH": root / "bin/gh", "BAUDE_CHECKOUT": root / "notes", "GIT_ALLOW_PROTOCOL": "file"}

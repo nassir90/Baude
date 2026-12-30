@@ -324,7 +324,7 @@ final class Shell {
         File to = Taken.file(in, id, name);
         to.getParentFile().mkdirs();
         try {
-            java.nio.file.Files.write(asked().toPath(), new JSONObject().put("host", asked.optString("host")).put("chat", asked.optString("chat")).put("id", id).put("name", name).toString().getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(asked().toPath(), new JSONObject().put("host", asked.optString("host")).put("chat", asked.optString("chat")).put("box", asked.optString("box")).put("id", id).put("name", name).toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) { picking = null; wire.refuse(tag, e.getMessage() == null ? "There's no room to take that" : e.getMessage()); return; }
         Uri out = Taken.at(in, id, name);
         Intent take = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
@@ -383,7 +383,7 @@ final class Shell {
             // (Android ended the app while the camera was in front: what it took goes to the box it was taken for, once the app's up)
             if (all.isEmpty()) return;
             in.findViewById(R.id.blood).post(() -> work.execute(() -> {
-                try { wire.says("shared", hold(all).put("text", "").put("to", new JSONObject().put("host", to.optString("host")).put("id", to.optString("chat")).put("taken", true))); } catch (JSONException never) { }
+                try { wire.says("shared", hold(all).put("text", "").put("to", new JSONObject().put("host", to.optString("host")).put("id", to.optString("chat")).put("box", to.optString("box")).put("taken", true))); } catch (JSONException never) { }
             }));
             return;
         }

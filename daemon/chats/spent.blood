@@ -1,0 +1,94 @@
+/// What a chat has cost at API prices, added up from what each of its messages (and its subagents') says it used. Claude Code's
+/// transcripts have the tokens and no price. Read while somebody has the chat open, on from where it was last read.
+namespace daemon.chats
+
+/// How far one file's been read, and what's in it so far. A message is on several lines, each with all it had used by then.
+struct SpentFile { path: str, offset: u64 = 0, dollars: f64 = 0.0, last: str = "", last_dollars: f64 = 0.0 }
+
+pub struct Spent {
+    files: Vec<SpentFile> = []
+    /// Some message was one of a model there's a price for.
+    priced: bool = false
+    /// The transcript as it was read, and its subagents' newest.
+    signature: Option<Signature> = .None
+    subagents: i64 = 0
+    /// It's being read, and when it last was, ms on the host's clock.
+    going: bool = false
+    at: u64 = 0
+}
+
+/// A chat being written isn't read again sooner.
+const SPENT_EVERY_MS: u64 = 5000
+
+fn SpentFile.line(mut f: SpentFile, line: str) -> bool {
+    if !line.contains("\"usage\"") { return false }
+    let c = daemon.cursor(line)
+    // (a fork's copy of what was said before it is the other chat's)
+    if daemon.text_at(c, "type") != "assistant" || daemon.node_at(c, "forkedFrom") is .Some(_) { return false } // (untyped: Claude's transcript)
+    let .Some(m) = daemon.node_at(c, "message") else { return false } // (untyped: Claude's transcript)
+    let .Some(u) = daemon.node_at(m, "usage") else { return false } // (untyped: Claude's transcript)
+    let .Some(dollars) = daemon.accounts.message_cost(daemon.text_at(m, "model"), u) else { return false } // (untyped: Claude's transcript)
+    let id = daemon.text_at(m, "id") // (untyped: Claude's transcript)
+    if id != "" && id == f.last { f.dollars -= f.last_dollars }
+    f.dollars += dollars
+    f.last = id
+    f.last_dollars = dollars
+    true
+}
+
+/// Reads what's new in a transcript and its subagents'.
+fn Spent.read(mut s: Spent, path: str) needs { std.sys.Fs } {
+    let all: Vec<str> = [path.clone()]
+    for x in subagent_files(path) { if x.0.ends_with(".jsonl") { all.push("${subagent_dir(path)}/${x.0}") } }
+    for p in all {
+        let size = try { daemon.stat_of(p)?.len } catch { _ => continue }
+        let i = s.files.find_index(|f| f.path == p) ?? s.files.len()
+        if i == s.files.len() { s.files.push(SpentFile { path: p.clone() }) }
+        // (written anew, shorter)
+        if size < s.files[i].offset { s.files[i] = SpentFile { path: p.clone() } }
+        if size == s.files[i].offset { continue }
+        let lines = try { daemon.Lines.open(p, s.files[i].offset)? } catch { _ => continue }
+        while lines.next_text() is .Some(line) { if s.files[i].line(line) { s.priced = true } }
+        s.files[i].offset = lines.done
+        lines.close()
+    }
+}
+
+fn Spent.dollars(s: Spent) -> Option<f64> {
+    if !s.priced { return .None }
+    let sum = 0.0
+    for f in s.files { sum += f.dollars }
+    .Some(sum)
+}
+
+/// What a chat has cost so far, `.None` where that isn't known.
+pub fn Chat.cost(c: Chat) -> Option<f64> { if c.keeps_transcript() { c.meta.spent } else { c.spent.dollars() } }
+
+/// The chats somebody has open whose transcripts have grown since: read on.
+priv fn look_at_costs(mut h: daemon.Host) {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let c = h.chats.all[i]
+        if !c.attached || c.spent.going || c.keeps_transcript() || c.scan.signature is .None { continue }
+        if c.spent.signature == c.scan.signature && c.spent.subagents == c.scan.subagents_time { continue }
+        if c.spent.at > 0 && h.mono - c.spent.at < SPENT_EVERY_MS { continue }
+        let .Some(path) = c.scan.path else { continue }
+        if h.watching(id).len() == 0 { continue }
+        let (path, signature, subagents) = (path.clone(), c.scan.signature, c.scan.subagents_time)
+        // (its transcript is another: a Bot begun afresh)
+        let to = if c.spent.files.len() > 0 && c.spent.files[0].path != path { Spent {} } else { c.spent.clone() }
+        to.signature = signature
+        to.subagents = subagents
+        h.chats.all[i].spent.going = true
+        let _ = h.job("spent", .Chats { work: .Spend { id: id.clone(), path, spent: move to } })
+    }
+}
+
+priv fn spent_read(mut h: daemon.Host, id: str, move s: Spent) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let was = h.chats.all[i].cost()
+    s.going = false
+    s.at = std.num.max<u64>(h.mono, 1)
+    h.chats.all[i].spent = move s
+    if h.chats.all[i].cost() != was { h.changed() }
+}

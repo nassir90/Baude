@@ -381,6 +381,13 @@
       ],
       "description": "When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted."
     },
+    "cost": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "What it has cost at API prices, dollars, its subagents' work in it: worked out by its host from the tokens its messages say they used, while somebody has it open. Null until then, or where no price is known."
+    },
     "resume_at": {
       "type": [
         "number",

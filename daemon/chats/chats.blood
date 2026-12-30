@@ -14,6 +14,8 @@ pub enum Work {
     Look { chats: Vec<(str, ToScan)>, was: Found, named: str, path: str, home: str, mac: bool }
     /// One chat's transcript read on.
     Scan { id: str, to: ToScan }
+    /// What one's messages used, read on.
+    Spend { id: str, path: str, spent: Spent }
     /// Something of one read, for who asked.
     Read { conn: u64, req: str, id: str, dir: str, finder: Finder, what: Reading }
     /// One's title put in its transcript, and that read on.
@@ -47,6 +49,7 @@ pub enum Got {
     Measured { id: str, got: Measured }
     Looked { chats: Vec<(str, Transcript)>, claude: Found }
     Scanned { id: str, read: Transcript }
+    Spent { id: str, spent: Spent }
     Read { conn: u64, req: str, line: str }
     Titled { conn: u64, req: str, id: str, title: str, put: bool, size: Option<u64>, why: str, read: Transcript }
     Plain { seen: PlainSeen, found: PlainFound }
@@ -95,6 +98,7 @@ pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { da
                 if h.chats.looking == 0 { for id in [u.0.clone() for u in h.chats.unread] { now_read(mut h, id) } }
             }
             .Scanned { id, read } => scan_done(mut h, id, move read),
+            .Spent { id, spent } => spent_read(mut h, id, move spent),
             .Read { conn, req, line } => h.reply_line(daemon.Who { conn, req }, line),
             .Titled { conn, req, id, title, put, size, why, read } => titled_now(mut h, daemon.Who { conn, req }, id, title, put, size, why, move read),
             .Plain { seen, found } => plain_looked(mut h, move seen, move found),
@@ -146,6 +150,7 @@ pub fn work(move w: Work) -> Got needs { daemon.Away, std.tasks.Tasks } {
             .Looked { chats: move out, claude: find_claude(was, named, path, home, mac) }
         }
         .Scan { id, to } => .Scanned { id, read: (move to).scan() },
+        .Spend { id, path, spent } => { let now = move spent; now.read(path); .Spent { id, spent: move now } }
         .Read { conn, req, id, dir, finder, what } => .Read { conn, req, line: what.answer(id, dir, finder) },
         .Title { conn, req, id, title, line, to } => {
             let (size, why) = put_title(to, line)
@@ -192,6 +197,8 @@ pub fn look(mut h: daemon.Host) needs { daemon.Here } {
     for id in h.chats.ids() { renames_over(mut h, id, false) }
     deliver_reports(mut h)
     expire(mut h)
+    end_idle(mut h)
+    look_at_costs(mut h)
     look_at_models(mut h)
     hear(mut h)
     // (one Claude Desktop writes stops being so with no file changed)

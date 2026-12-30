@@ -149,9 +149,14 @@
     },
     {
       "name": "Tokens by Day",
-      "shows": "Heading \"Tokens by Day\", then a boxed list: a grid of a year of days like GitHub's contributions (a square a day, a column a week, Sunday at the top, today's the last), each square as dark as its day's share of the busiest day's tokens (every kind added up, cache reads among them, the one figure older turns and newer share) in the accent colour, a day without turns faint; its tooltip (desktop) the day and its tokens each kind apart (\"Thu 26 Nov 2026: 1.2k In · 40k Cache Writes · 3.1M Cache Reads · 12k Out\", an older day's \"600M In With Cache · 1.3M Out\"). Under it a row \"Most Used\" with the model and effort with the most turns (\"Opus 4.7 · High effort\"), then a row each kind of token over the year, its count after it, dim: Input (not read from a cache or written to one), Cache Writes, Cache Reads, Output, and, only where there are some, Input With Cache (Older Turns): the input of turns kept before the kinds were told apart, cache among it, shown as it was kept.",
+      "shows": "(The year's cost at the providers' API prices is a row of its own above the kinds of token, and each day's is in its tooltip; the tokens of models with no known price are left out, and the row's tooltip says how many.) Heading \"Tokens by Day\", then a boxed list: a grid of a year of days like GitHub's contributions (a square a day, a column a week, Sunday at the top, today's the last), each square as dark as its day's share of the busiest day's tokens (every kind added up, cache reads among them, the one figure older turns and newer share) in the accent colour, a day without turns faint; its tooltip (desktop) the day and its tokens each kind apart (\"Thu 26 Nov 2026: 1.2k In · 40k Cache Writes · 3.1M Cache Reads · 12k Out\", an older day's \"600M In With Cache · 1.3M Out\"). Under it a row \"Most Used\" with the model and effort with the most turns (\"Opus 4.7 · High effort\"), then a row each kind of token over the year, its count after it, dim: Input (not read from a cache or written to one), Cache Writes, Cache Reads, Output, and, only where there are some, Input With Cache (Older Turns): the input of turns kept before the kinds were told apart, cache among it, shown as it was kept.",
       "copy": [
         "telemetry.tokens_by_day",
+        "telemetry.cost",
+        "telemetry.cost_tip",
+        "telemetry.cost_part",
+        "telemetry.cost_unknown",
+        "telemetry.day_cost",
         "telemetry.day_tokens",
         "telemetry.most_used",
         "telemetry.model_effort",
@@ -193,7 +198,7 @@
     },
     {
       "name": "Models",
-      "shows": "Heading \"Models\", a row each model that ran a turn in the year, the most turns first: its name (as every app names it; its slug on hover, a long-press on the phone), and \"600 Turns\" after it (\"1 Turn\" for one), dim, and an arrow; opened (a click, a tap), a row each kind of token of its turns as under Tokens by Day: Input, Cache Writes, Cache Reads, Output, and Input With Cache (Older Turns) where it has some.",
+      "shows": "Heading \"Models\", a row each model that ran a turn in the year, the most turns first: its name (as every app names it; its slug on hover, a long-press on the phone), and \"600 Turns\" after it (\"1 Turn\" for one), dim, then its cost at API rates where a price is known, and an arrow; opened (a click, a tap), a row each kind of token of its turns as under Tokens by Day: Input, Cache Writes, Cache Reads, Output, and Input With Cache (Older Turns) where it has some.",
       "copy": [
         "telemetry.models",
         "tokens.millions",

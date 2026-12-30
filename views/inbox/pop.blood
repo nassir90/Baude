@@ -14,6 +14,7 @@ pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<vi
     }
     if what == "many-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true))); return }
     let item = named(id)
+    if what == "attach" { views.composer.sources(mut m, |from: str| -> views.Msg { msg(at, .AttachFrom(item.clone(), from.clone())) }); return }
     if what == "running" {
         for c in s.areas.inbox.list.running {
             if c.item != item { continue }

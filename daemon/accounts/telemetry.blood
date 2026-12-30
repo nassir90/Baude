@@ -568,6 +568,7 @@ pub fn turn_ended(mut h: daemon.Host, id: str, m: std.json.Cursor) needs { daemo
     t.session = id.clone()
     t.effort = meta.effort.clone()
     t.operator = meta.turn_by.clone()
+    if h.chats.all[i].keeps_transcript() { if t.priced() is .Some(c) { h.chats.all[i].meta.spent = .Some((meta.spent ?? 0.0) + c) } }
     keep_rows(mut h, [("events", t.at, t.write(h.commit, daemon.constants.VERSION))])
 }
 

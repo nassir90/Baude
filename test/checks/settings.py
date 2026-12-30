@@ -139,7 +139,7 @@ def baude_and_record(p):
         r.kill()
 
 
-@check("2-80", "6-309", "5-93", "3-100", "7-90", web=True, s=150)
+@check("2-80", "6-309", "5-93", "3-100", "7-90", "10-95", web=True, s=150)
 def telemetry_whole(p):
     "Telemetry has a year of tokens by day, the models, the machine, each process sorted by CPU or by memory as is pressed, and the disk by part, largest first"
     h = p.rig.host()
@@ -157,6 +157,7 @@ def telemetry_whole(p):
             p.press(p.see("=Workshop", 3, last=True))
             p.see("=Workshop", 5, inside=beside)
     p.settle(0.4, 5)
+    p.shot(f"telemetry-cost-{'light' if p.light else 'dark'}-{p.now.size[0]:.0f}.png")
     mid = p.see("Tokens by Day").rect
     where = (mid.x + 40, p.now.size[1] * 0.6)
     seen, order, still = [], {}, 0
@@ -164,7 +165,9 @@ def telemetry_whole(p):
     def rows(f):
         """The processes: (their name, the size at their end), from the top."""
         head = f.find("Process", kind="text")
-        return [(l.text, size(l.text)) for l in f.lines if head and l.rect.y > head.rect.bottom and size(l.text)]
+        # (down to their total: the next card has sizes too)
+        total = next((l.rect.bottom for l in f.lines if head and l.text == "Total" and l.rect.y > head.rect.bottom), 1e9)
+        return [(l.text, size(l.text)) for l in f.lines if head and head.rect.bottom < l.rect.y < total and size(l.text)]
     for _ in range(60):
         f = p.now
         new = [l.text for l in f.lines if l.text not in seen]
@@ -181,7 +184,7 @@ def telemetry_whole(p):
         p.scroll(where, 200)
         p.rest(0.3)
     said = " ".join(seen)
-    for words in ("Most Used", "Models", "Machine", "Load", "Memory", "Disk", "Host Process", "Total"):
+    for words in ("Most Used", "Cost at API Rates", "Models", "Machine", "Load", "Memory", "Disk", "Host Process", "Total"):
         expect(words in said, f"{words} isn't there: {said[said.find('Tokens by Day'):][:1500]}")
     expect(order.get("memory"), "there's no table of processes to sort")
     sizes = [x[1] for x in order["memory"]]

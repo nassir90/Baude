@@ -21,6 +21,8 @@ pub struct Turn {
     pub output: i64 = 0
     /// Its input as rows of before had it: the cache's in it.
     pub with_cache: i64 = 0
+    /// Dollars at API prices, as its agent worked them out.
+    pub cost: Option<f64> = .None
     /// Whose message began it: "" where that isn't known.
     pub operator: str = ""
     /// A part of a turn that isn't over (spending.blood): its tokens count, and it's no turn yet.
@@ -55,12 +57,15 @@ pub fn turn_of(m: std.json.Cursor, model: str) -> Turn {
     let since = daemon.node_at(m, "model_usage_since_last_result")
     if since is .Some(by) {
         let it = by
+        let cost = 0.0
         while daemon.next_field(mut it) is .Some(f) {
             out.input += count_at(f.value, "inputTokens")
             out.cache_write += count_at(f.value, "cacheCreationInputTokens")
             out.cache_read += count_at(f.value, "cacheReadInputTokens")
             out.output += count_at(f.value, "outputTokens")
+            cost += daemon.opt_num(f.value, "costUSD") ?? 0.0
         }
+        if cost > 0.0 { out.cost = .Some(cost) }
     } else if daemon.node_at(m, "usage") is .Some(u) {
         out.input = count_at(u, "input_tokens")
         out.cache_write = count_at(u, "cache_creation_input_tokens")
@@ -120,6 +125,7 @@ pub fn Turn.write(t: Turn, commit: str, wire: i64) -> str {
     f.int("tokens_cache_write", t.cache_write)
     f.int("tokens_cache_read", t.cache_read)
     f.int("tokens_out", t.output)
+    if t.cost is .Some(c) { f.num("cost", places(c, 1000000.0)) }
     f.opt_text("commit", if commit == "" { .None } else { .Some(cut(commit, 12)) })
     f.int("wire", wire)
     f.opt_text("operator", if t.operator == "" { .None } else { .Some(t.operator.clone()) })
@@ -134,7 +140,7 @@ pub fn Turn.read(line: [u8]) -> Option<Turn> {
         at: daemon.opt_num(c, "at") ?? 0.0, host: daemon.text_at(c, "host"), session: daemon.text_at(c, "session"), seconds: daemon.opt_num(c, "seconds"),
         turn: daemon.text_at(c, "turn"), model: daemon.text_at(c, "model"), effort: daemon.opt_text(c, "effort"),
         input: count_at(c, "tokens_input"), cache_write: count_at(c, "tokens_cache_write"), cache_read: count_at(c, "tokens_cache_read"),
-        output: count_at(c, "tokens_out"), with_cache: count_at(c, "tokens_in"), operator: daemon.text_at(c, "operator"),
+        output: count_at(c, "tokens_out"), with_cache: count_at(c, "tokens_in"), cost: daemon.opt_num(c, "cost"), operator: daemon.text_at(c, "operator"),
     })
 }
 
@@ -148,26 +154,21 @@ pub struct Sum {
     pub cache_read: i64 = 0
     pub output: i64 = 0
     pub with_cache: i64 = 0
+    /// Dollars at API prices, and the tokens of turns that have no price.
+    pub cost: f64 = 0.0
+    pub unpriced: i64 = 0
 }
 
-priv fn Sum.add(mut s: Sum, t: Turn) {
+priv fn Sum.add(mut s: Sum, t: Turn, cost: Option<f64>) {
     if !t.going { s.turns += 1 }
     s.input += t.input
     s.cache_write += t.cache_write
     s.cache_read += t.cache_read
     s.output += t.output
     s.with_cache += t.with_cache
-    s.tokens += t.input + t.cache_write + t.cache_read + t.output + t.with_cache
-}
-
-priv fn Sum.write(s: Sum, mut f: daemon.Fields) {
-    f.int("turns", s.turns)
-    f.int("tokens", s.tokens)
-    f.int("input", s.input)
-    f.int("cache_write", s.cache_write)
-    f.int("cache_read", s.cache_read)
-    f.int("output", s.output)
-    f.int("input_with_cache", s.with_cache)
+    let tokens = t.input + t.cache_write + t.cache_read + t.output + t.with_cache
+    s.tokens += tokens
+    if cost is .Some(c) { s.cost += c } else { s.unpriced += tokens }
 }
 
 /// The day a time is on this machine, as YYYY-MM-DD.
@@ -204,10 +205,11 @@ priv fn days_json(days: Map<str, Sum>) -> str {
     keys.sort()
     let out: Vec<str> = []
     for day in keys {
-        let f = daemon.Fields.new()
-        f.text("day", day)
-        (days.get_cloned_str(day) ?? Sum {}).write(mut f)
-        out.push(f.finish())
+        let s = days.get_cloned_str(day) ?? Sum {}
+        out.push(wire.TelemetryDay {
+            day: day.clone(), tokens: s.tokens, turns: s.turns, input: s.input, cache_write: s.cache_write, cache_read: s.cache_read,
+            output: s.output, input_with_cache: s.with_cache, cost: .Some(places(s.cost, 10000.0)), unpriced: .Some(s.unpriced),
+        }.write())
     }
     "[${std.text.join(out, ",")}]"
 }
@@ -224,19 +226,19 @@ priv fn ranked(table: Vec<(str, Option<str>, Sum)>) -> str {
     }
     let out: Vec<str> = []
     for x in all {
-        let f = daemon.Fields.new()
-        f.text("model", x.0)
-        f.opt_text("effort", x.1)
-        x.2.write(mut f)
-        out.push(f.finish())
+        let s = x.2
+        out.push(wire.TelemetryModel {
+            model: x.0.clone(), effort: .Some(if x.1 is .Some(e) { e.clone() } else { "" }), turns: s.turns, tokens: s.tokens, input: s.input, cache_write: s.cache_write, cache_read: s.cache_read,
+            output: s.output, input_with_cache: s.with_cache, cost: .Some(places(s.cost, 10000.0)), unpriced: .Some(s.unpriced),
+        }.write())
     }
     "[${std.text.join(out, ",")}]"
 }
 
-priv fn tally(mut table: Vec<(str, Option<str>, Sum)>, model: str, effort: Option<str>, t: Turn) {
+priv fn tally(mut table: Vec<(str, Option<str>, Sum)>, model: str, effort: Option<str>, t: Turn, cost: Option<f64>) {
     let at = table.find_index({ x => x.0 == model && x.1 == effort }) ?? table.len()
     if at == table.len() { table.push((model.clone(), effort.clone(), Sum {})) }
-    table[at].2.add(t)
+    table[at].2.add(t, cost)
 }
 
 /// The host's own turns added up, as the wire's TelemetryUsage: `turns` in the order they were kept.
@@ -256,19 +258,20 @@ pub fn usage_of(turns: Vec<Turn>, now: f64) -> str needs { std.sys.Clock } {
         if seen.contains_str(key) { continue }
         seen.insert(key, true)
         let day = day_of(t.at)
+        let model = if t.model == "" { "" } else { full_name(ids, t.model, t.at) }
+        let cost = Turn { model: model.clone(), ..t.clone() }.priced()
         let sum = days.get_cloned_str(day) ?? Sum {}
-        sum.add(t)
+        sum.add(t, cost)
         days.insert(day.clone(), sum)
         let theirs = people.remove(t.operator) ?? Map.new<str, Sum>()
         let mine = theirs.get_cloned_str(day) ?? Sum {}
-        mine.add(t)
+        mine.add(t, cost)
         theirs.insert(day, mine)
         people.insert(t.operator.clone(), move theirs)
         spread(mut rate, t, now)
         if t.model == "" { continue }
-        let model = full_name(ids, t.model, t.at)
-        tally(mut models, model, .None, t)
-        tally(mut combos, model, t.effort, t)
+        tally(mut models, model, .None, t, cost)
+        tally(mut combos, model, t.effort, t, cost)
     }
     let f = daemon.Fields.new()
     f.raw("days", days_json(days))

@@ -173,12 +173,12 @@ pub fn App.meta_over_box(a: App) -> (str, bool) {
 
 /// What's said to it, its chat started with it the first time. False when it can't be now: `meta.note` says why.
 /// `spoken`: said aloud in a call, and it's told so (turns.blood); `now`: into the turn it's at, not after it.
-pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = false, aloud: bool = true) -> bool {
+pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = false, aloud: bool = true, files: Vec<Attachment> = []) -> bool {
     let said = text.trim()
-    if said == "" || a.meta_gone() { return false }
+    if said == "" && files.len() == 0 || a.meta_gone() { return false }
     let going = a.meta.from == "" && a.meta_goes_on()
     let host = if going || a.meta.from != "" { a.meta.host.clone() } else { a.meta_host() }
-    if a.meta.held.len() > 0 || (!a.there(host) && a.meta_near(host)) { a.meta_hold(host, said); return true }
+    if a.meta.held.len() > 0 || (!a.there(host) && a.meta_near(host)) { a.meta_hold(host, said, files.clone()); return true }
     if !a.there(host) {
         a.meta.note = words.meta_prompt.host_away(if a.host_at(host) is .Some(i) { host_label(a.hosts[i]) } else { words.senders.local() })
         return false
@@ -189,14 +189,14 @@ pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = fal
     a.meta.marked.clear()
     a.meta.count += 1
     if a.meta.from != "" {
-        let _ = a.start_chat(host, a.meta.from.clone(), wire.Start {}, said, [])
+        let _ = a.start_chat(host, a.meta.from.clone(), wire.Start {}, said, files.clone())
         return true
     }
     if going {
         a.meta.journal.turn += 1
         let told = std.mem.replace(mut a.meta.journal.told, [])
         if spoken { told.push(spoken_note(aloud)) }
-        let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), [], now)
+        let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), files.clone(), now)
         return true
     }
     let told = std.mem.replace(mut a.meta.journal.told, [])
@@ -210,7 +210,7 @@ pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = fal
     let given: Vec<str> = if a.meta.role is .Some(_) { told } else if fits(said, a.meta_index(), a.meta.window) { [a.meta_index()] } else { [] }
     if spoken && a.meta.role is .None { given.push(spoken_note(aloud)) }
     let first = with_told(said, given)
-    let _ = a.start_chat(host, a.meta.from.clone(), move start, first, [])
+    let _ = a.start_chat(host, a.meta.from.clone(), move start, first, files.clone())
     true
 }
 
@@ -224,12 +224,12 @@ fn App.meta_near(a: App, host: str) -> bool {
 }
 
 /// Said at once, sent once its host's there.
-fn App.meta_hold(mut a: App, host: str, said: str) {
+fn App.meta_hold(mut a: App, host: str, said: str, files: Vec<Attachment> = []) {
     a.meta.note = ""
     if a.meta.held.len() == 0 { a.meta.held_till = a.now + HELD_MS }
-    let id = if a.meta.chat != "" { a.send_to(a.meta.host.clone(), a.meta.chat.clone(), said, [], false, true) } else {
+    let id = if a.meta.chat != "" { a.send_to(a.meta.host.clone(), a.meta.chat.clone(), said, files.clone(), false, true) } else {
         if a.meta.from == "" { a.meta.host = host.clone(); a.meta.from = "meta ${a.token()}" }
-        a.start_chat(a.meta.host.clone(), a.meta.from.clone(), wire.Start {}, said, [], true)
+        a.start_chat(a.meta.host.clone(), a.meta.from.clone(), wire.Start {}, said, files.clone(), true)
     }
     a.meta.held.push((id, said.clone()))
     a.wake_by(a.now + 500)

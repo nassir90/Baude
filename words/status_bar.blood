@@ -26,7 +26,7 @@ pub fn running(tasks: str) -> str { "⚙ ${tasks} running" }
 
 pub fn open_panel() -> str { "Click to open the side panel" }
 
-pub fn cost_tip() -> str { "What this chat has spent" }
+pub fn cost_tip() -> str { "What this chat has cost at API rates" }
 
 pub fn cost(cost: str) -> str { "$$${cost}" }
 

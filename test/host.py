@@ -29,7 +29,7 @@ RUST = pathlib.Path(os.environ.get("BAUDE_RUST") or rig.BINS / "baude-daemon").r
 OPERATORS = "BAUDE_RUST" in os.environ
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Said by ours alone, beside a Rust host from before operators.
-NEW = {"takes_files"} if OPERATORS else {"operator", "shares", "can", "profile", "policy", "sandbox", "only", "takes_files"}
+NEW = {"takes_files", "cost", "unpriced"} if OPERATORS else {"cost", "unpriced", "operator", "shares", "can", "profile", "policy", "sandbox", "only", "takes_files"}
 # When something was, or how long it took: the same if both say one.
 TIMES = {"pid", "took", "mtime", "updated", "said", "created", "at", "since", "started", "ended_at", "used", "uptime", "cpu", "rss", "memory", "free", "elapsed"}
 NONE = object()

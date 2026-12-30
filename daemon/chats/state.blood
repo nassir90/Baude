@@ -108,6 +108,8 @@ pub struct Chat {
     pub scan_again: bool = false
     pub peeks: Vec<Peek> = []
     pub scan: Transcript = Transcript {}
+    /// What its messages used, at API prices (spent.blood).
+    pub spent: Spent = Spent {}
     /// The host's own get_context_usage, unanswered.
     pub context_route: Option<str> = .None
     pub context_pending: bool = false

@@ -182,6 +182,8 @@ pub struct Meta {
     pub waits_on: Vec<Wait> = []
     pub reports: Vec<Report> = []
     pub resume_at: Option<f64> = .None
+    /// What its turns used at API prices, dollars: of an agent whose transcript doesn't say what its messages used.
+    pub spent: Option<f64> = .None
     pub resumed: Option<Resumed> = .None
     /// Raw JSON, "" for none: the bots part's own.
     pub autofix: str = ""
@@ -249,7 +251,7 @@ pub fn profile_name(asked: str) -> Option<str> {
 /// A rotated Bot's conversation's own: what the Bot doesn't keep once it's carried on afresh.
 pub fn Meta.clear_thread(mut m: Meta) {
     m.path = .None; m.cli_id = .None; m.title = .None; m.prompt = .None; m.said = .None; m.written = .None; m.cut = .None
-    m.context = ""; m.codex_started = false; m.fork_from = .None; m.desktop = false; m.ended = .None; m.seen = .None
+    m.context = ""; m.spent = .None; m.codex_started = false; m.fork_from = .None; m.desktop = false; m.ended = .None; m.seen = .None
 }
 
 /// A Bot's own: what its past thread doesn't take.
@@ -491,6 +493,7 @@ priv fn Meta.take_more(mut m: Meta, key: str, v: std.json.Cursor) {
     else if key == "waits_on" { let it = v; while daemon.next_of(mut it) is .Some(x) { m.waits_on.push(Wait.read(x)) } }
     else if key == "reports" { let it = v; while daemon.next_of(mut it) is .Some(x) { m.reports.push(Report.read(x)) } }
     else if key == "resume_at" { m.resume_at = daemon.as_num(v) }
+    else if key == "spent" { m.spent = daemon.as_num(v) }
     else if key == "resumed" { m.resumed = .Some(Resumed { n: daemon.int_at(v, "n"), at: daemon.num_at(v, "at") }) }
     else if key == "autofix" { m.autofix = raw(v) }
     else if key == "autofix_note" { m.autofix_note = daemon.as_text(v) }
@@ -585,7 +588,7 @@ priv fn Meta.write_more(m: Meta, mut f: daemon.Fields) {
     many(mut f, "dropped", m.dropped)
     if m.waits_on.len() > 0 { f.raw("waits_on", raws([w.write() for w in m.waits_on])) }
     if m.reports.len() > 0 { f.raw("reports", raws([r.write() for r in m.reports])) }
-    some_n(mut f, "resume_at", m.resume_at)
+    some_n(mut f, "resume_at", m.resume_at); some_n(mut f, "spent", m.spent)
     if m.resumed is .Some(r) { f.raw("resumed", "{\"n\":${r.n},\"at\":${daemon.num(r.at)}}") }
     given(mut f, "autofix", m.autofix); some(mut f, "autofix_note", m.autofix_note); given(mut f, "access", m.access)
     some(mut f, "browser_profile", m.browser_profile); set(mut f, "desktop", m.desktop); set(mut f, "codex_started", m.codex_started)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -967,6 +967,95 @@ def gallery(p):
         raise Wrong(f"{went} of 12 photos went")
     if "android.permission.READ_MEDIA_IMAGES" in p.sh(f"dumpsys package {p.app} | grep -i permission"):
         raise Wrong("the app asks for leave to read the phone's photos")
+
+
+def _said_anywhere(p, text, s, what):
+    """The first user row with `text` in any chat its host keeps (Meta's chat has no name of the rig's)."""
+    end = time.time() + s * rigs.longer()
+    while True:
+        for f in [*(p.rig.root / "claude/projects").glob("*/*.jsonl"), *(p.rig.root / "attic/claude/projects").glob("*/*.jsonl")]:
+            for x in f.read_text().splitlines():
+                if text in x and '"type": "user"' in x.replace('"type":"user"', '"type": "user"'):
+                    return json.loads(x)
+        if time.time() > end:
+            raise Wrong(f"{what} never came")
+        time.sleep(0.5)
+
+
+def _photo_taken(p, killed=False):
+    """+, Photo, and the camera's shutter: Android ends the app behind the camera first, where `killed`."""
+    _plus(p, "Photo")
+    _camera_up(p)
+    if killed:
+        time.sleep(4)                           # (the app is stopped and its state kept)
+        p.adb("root")
+        p.adb("wait-for-device")
+        p.sh(f"kill -9 $(pidof {p.app})")
+        _till(lambda: not p.sh(f"pidof {p.app}").strip(), "Android ending the app behind the camera", 10)
+    _shutter(p)
+    _camera_done(p)
+    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box" + (" after the app was ended" if killed else ""), 40)
+
+
+def _meta_open(p):
+    p.press("Meta shell")
+    p.until(lambda f: f.find("Ask Meta") and _up(p), "Meta's input with its keyboard")
+
+
+def meta_camera(p):
+    "Meta's box on the phone has the same + menu: a photo taken from it is on its box, and goes to Meta with what's said"
+    _meta_open(p)
+    p.type("what bolt is this")
+    _photo_taken(p)
+    p.until(lambda f: any("what bolt is this" in (c.value or "") for c in f.controls if c.role == "field"), "the words still in Meta's box")
+    p.shot("phone-meta-photo.png")
+    _press_send(p)
+    row = _said_anywhere(p, "what bolt is this", 60, "Meta's message with its photo")
+    if not any(b.get("type") == "image" for b in row["message"]["content"] if isinstance(b, dict)):
+        raise Wrong(f"the photo didn't go to Meta as a picture: {json.dumps(row)[:300]}")
+
+
+def meta_camera_killed(p):
+    "Android ends the app while the camera's in front of Meta's box: the photo comes back to Meta's box"
+    _meta_open(p)
+    p.type("the stripped thread")
+    p.key("back")
+    _photo_taken(p, killed=True)
+    p.until(lambda f: re.search(r"Remove photo-\d{8}-\d{6}\.jpg", f.all) and _in_box(f, "the stripped thread"), "Meta, with the photo and the words on its box", 20)
+    p.shot("phone-meta-killed.png")
+
+
+def _ask_open(p, title):
+    h = p.rig.host("workshop")
+    with contextlib.closing(h):
+        with h.as_(p.rig.ids["scratch"]) as own:
+            own.ask("inbox_raise", session=p.rig.ids["scratch"], title=title, body="Send a picture of it.", buttons=[{"label": "Later"}])
+    p.press("Inbox")
+    p.press(title)
+    p.until(lambda f: f.find(title) and f.find("Later") and f.find(PLUS), "the ask, its box with a +")
+
+
+def inbox_camera(p):
+    "An ask's box in the Inbox has the same + menu on the phone: a photo taken from it is on that box, and goes with the reply"
+    _ask_open(p, "Which hinge squeaks?")
+    _photo_taken(p)
+    p.until(lambda f: f.find("Which hinge squeaks?"), "the ask again")
+    p.shot("phone-inbox-photo.png")
+    box = next(c for c in p.now.controls if c.role == "field")
+    p.press((box.rect.cx, box.rect.cy))
+    p.type("the top one")
+    p.press(p.until(lambda f: next((c for c in f.controls if (c.name or "").startswith("Send to")), None), "the reply's Send"))
+    row = _said_anywhere(p, "the top one", 60, "the reply with its photo")
+    if not any(b.get("type") == "image" for b in row["message"]["content"] if isinstance(b, dict)):
+        raise Wrong(f"the photo didn't go with the reply: {json.dumps(row)[:300]}")
+
+
+def inbox_camera_killed(p):
+    "Android ends the app while the camera's in front of an ask's box: the photo comes back to that ask's box"
+    _ask_open(p, "Which latch sticks?")
+    _photo_taken(p, killed=True)
+    p.until(lambda f: f.find("Which latch sticks?"), "the ask, with the photo on its box", 30)
+    p.shot("phone-inbox-killed.png")
 
 
 def restart_send(p):
@@ -3832,7 +3921,7 @@ PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
 PARTS.append(terminal_keys)
-PARTS.extend([camera, camera_killed, gallery])
+PARTS.extend([camera, camera_killed, gallery, meta_camera, meta_camera_killed, inbox_camera, inbox_camera_killed])
 
 
 def put_away(p):
@@ -4223,7 +4312,24 @@ def reads_back(p):
     p.see(f"Line {before} of", 10)
 
 
-PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back, assistant])
+def handed_over(p):
+    "Another program's model picked in a chat opens a new chat on it, told to read this one's transcript"
+    p.go("Repaint the hands")
+    p.box
+    model = p.until(lambda f: next((c for c in f.controls if c.rect.y < 130 and re.match("Opus|Sonnet|Haiku", c.name or "")), None), "the model's button")
+    p.press((model.rect.cx, model.rect.cy))
+    row = p.until(lambda f: f.find("=GPT 5.4"), "Codex's models")
+    p.shot("phone-handover-list.png")
+    p.press((row.rect.cx, row.rect.cy))
+    p.until(lambda f: "taking this conversation over" in f.all, "the new chat", 20)
+    time.sleep(2)
+    p.shot("phone-handover.png")
+    f = p.until(lambda f: f, "a look")
+    if p.rig.ids["scratch"] not in f.all.replace("\n", "").replace(" ", ""):
+        raise Wrong(f"it isn't told where the transcript is: {f.all[:600]}")
+
+
+PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back, assistant, handed_over])
 
 
 if __name__ == "__main__":

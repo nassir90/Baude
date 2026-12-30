@@ -32,7 +32,18 @@ pub struct Track {
     background: Vec<str> = []
     /// The subagents running, in the order they began.
     running: Vec<RunningAgent> = []
+    /// What only its own process will do or has, gone if that's ended: wake-ups it set itself (when the last is due), jobs it scheduled,
+    /// and commands still running as their turn ended (Codex's, which no notification tells the end of).
+    wakes: f64 = 0.0
+    crons: u64 = 0
+    left: u64 = 0
 }
+
+/// Whether ending its agent now would lose something it's waiting for or running.
+pub fn Track.holds(t: Track, now: f64) -> bool { t.wakes > now || t.crons > 0 || t.left > 0 || t.running.len() > 0 || t.running_tasks().len() > 0 }
+
+/// A wake-up lasts till a minute past when it's due.
+const WAKE_LATE_S: f64 = 60.0
 
 /// An id an agent gives, if it's one.
 priv fn given_id(id: Option<str>) -> Option<str> {
@@ -72,6 +83,13 @@ priv fn Track.called(mut t: Track, s: Said, now: f64) -> bool {
             let what = command_words(input_text(b, "description") ?? "", input_text(b, "command") ?? "")
             t.calls.push(Running { id, what, since: now, parent: parent.clone() })
             changed = true
+        } else if name == "CronCreate" { t.crons += 1 }
+        else if name == "CronDelete" { if t.crons > 0 { t.crons -= 1 } }
+        else if name == "ScheduleWakeup" {
+            let .Some(i) = daemon.node_at(b, "input") else { continue }
+            if daemon.flag_at(i, "stop") { t.wakes = 0.0; continue } // (untyped: Claude's tool's input)
+            let due = now + (daemon.opt_num(i, "delaySeconds") ?? 3600.0) + WAKE_LATE_S // (untyped: Claude's tool's input)
+            if due > t.wakes { t.wakes = due }
         }
     }
     changed
@@ -160,6 +178,7 @@ priv fn Track.over(mut t: Track) -> bool {
     for c in mut t.agent_calls { c.over = true }
     let keep = [c.id.clone() for c in t.calls if t.behind(c.parent)]
     t.calls.retain(|c| keep.any(|k| k == c.id))
+    t.left += before - t.calls.len()
     // (one whose task hasn't said it's over is running still, as running_tasks has it)
     let over = [a.call.clone() for a in t.running if a.task is .None && !t.behind(.Some(a.call.clone()))]
     t.running.retain(|a| !over.any(|o| o == a.call))
@@ -261,7 +280,7 @@ pub fn Track.in_front(t: Track, asked: Vec<str>) -> Vec<str> {
 pub fn Track.background_agents(t: Track) -> Vec<str> { t.background.clone() }
 
 pub fn Track.is_tracking(t: Track) -> bool {
-    t.calls.len() + t.tasks.len() + t.agent_tasks.len() + t.agent_calls.len() + t.background.len() + t.running.len() > 0
+    t.calls.len() + t.tasks.len() + t.agent_tasks.len() + t.agent_calls.len() + t.background.len() + t.running.len() + t.crons + t.left > 0 || t.wakes > 0.0
 }
 
 /// Its agent's gone: nothing it ran is running. The ids of the background tasks and subagents that were.

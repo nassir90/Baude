@@ -35,9 +35,9 @@
     },
     {
       "name": "cost",
-      "shows": "Right-aligned label of what this chat has spent, \"$0.0125\" (four decimals), never cut short. For a model run on the user's own machines that adds nothing per turn, \"$0.00 (local)\" until something is spent. A resumed chat carries on from its recorded cost.",
-      "text": ["What this chat has spent", "${cost}", "$0.00 (local)"],
-      "actions": [{"by": "hover", "does": "Tooltip \"What this chat has spent\""}],
+      "shows": "Right-aligned label of what this chat has cost at API rates, \"$0.0125\" (four decimals), never cut short: Session's cost, which its host adds up from the tokens its transcript and its subagents' say were used, else what its agent says of the turns seen. For a model run on the user's own machines that adds nothing per turn, \"$0.00 (local)\" until something is spent.",
+      "text": ["What this chat has cost at API rates", "${cost}", "$0.00 (local)"],
+      "actions": [{"by": "hover", "does": "Tooltip \"What this chat has cost at API rates\""}],
       "decisions": [{"said": "For local models (MLX or Ollama on the mesh) the dollar figure doesn't show up (paraphrased)", "rule": "Every app always shows what a chat has spent, never cut short by a long folder; for a model run on the user's own machines it reads \"$0.00 (local)\" until something is spent", "decided": "2026-11-17", "source": [{"issue": "BaudeInternal#155"}]}]
     },
     {

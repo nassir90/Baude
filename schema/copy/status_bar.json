@@ -10,7 +10,7 @@
     "subagents": ".input {$n :number} .match $n one {{{$n} subagent}} * {{{$n} subagents}}",
     "running": "⚙ {$tasks} running",
     "open_panel": "Click to open the side panel",
-    "cost_tip": "What this chat has spent",
+    "cost_tip": "What this chat has cost at API rates",
     "cost": "${$cost}",
     "cost_local": "$0.00 (local)",
     "needs_you": "Needs your answer",

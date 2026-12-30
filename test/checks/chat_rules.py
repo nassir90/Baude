@@ -1,5 +1,5 @@
 """The owner's rules about the chat those no other check proves."""
-import os
+import contextlib, os, pathlib, time
 import difflib, json
 import re
 from . import *
@@ -1101,3 +1101,107 @@ def copied_whole(p):
     p.rest(0.4)
     said = p.copied()
     expect("The oil's come" in said and "<baude-" not in said and "not from your user" not in said, "a sender's tag is copied, or its words aren't")
+
+
+@check("10-92", own=True, web=True, s=90)
+def handed_over(p):
+    "Another program's model picked in a chat starts a new chat on it, in its folder and by its name, told to read the first one's transcript; the first is left as it was. Not while it's working"
+    p.mine()
+    words = p.fresh("mend the tower clock")
+    p.say(words)
+    p.see("The short answer is", 10, inside=p.pane)
+    p.done()
+    p.rest(1)
+    with contextlib.closing(p.rig.host("workshop")) as h: before = h.chats()
+    old = before[p.rig.ids[p.key_of_chat]]
+
+    def pick():
+        p.press(p.any("Opus", "Sonnet", "Haiku", "Default", "Fable", inside=HEAD(p)))
+        p.rest(0.4)
+        p.type("codex")
+        p.rest(0.4)
+        p.shot(f"handover-list-{p.name}.png")
+        p.key("enter")
+
+    p.say("SLOW 60")
+    p.until(p.is_working, "it working")
+    pick()
+    p.rest(0.6)
+    with contextlib.closing(p.rig.host("workshop")) as h: expect(len(h.chats()) == len(before), "it was taken over in the middle of a turn")
+    p.key("esc")
+    p.key("esc") if p.now.find("Search models") else None
+    p.done(25)
+    pick()
+    p.until(lambda f: f.find("Codex", inside=HEAD(p)), "a Codex model in the header", 10)
+    p.see("taking this conversation over", 8, inside=p.pane)
+    p.rest(1)
+    p.shot(f"handover-{p.name}.png")
+    with contextlib.closing(p.rig.host("workshop")) as h: after = h.chats()
+    new = [c for i, c in after.items() if i not in before and not c.get("draft")]
+    expect(len(new) == 1, f"{len(new)} new chats")
+    new = new[0]
+    expect(new["model"].startswith("codex/") and new["cwd"] == old["cwd"] and new["title"] == old["title"] and new.get("group") == old.get("group"), f"{new['model']} {new['cwd']} {new['title']} {new.get('group')}, of {old['cwd']} {old['title']} {old.get('group')}")
+    expect(not new.get("spawned_by"), "it's under the old one, which its turns would wake")
+    now = after[old["id"]]
+    expect(now["model"] == old["model"] and now["title"] == old["title"], "the old one was changed")
+    asked = pathlib.Path(new["transcript"]).read_text()
+    expect(old["transcript"] in asked and words in pathlib.Path(old["transcript"]).read_text(), "it isn't told where the old one's transcript is")
+
+
+@check("10-93", own=True, ways=(DARK,), s=120)
+def idle_ended(p):
+    "An agent nobody has spoken to for a while is ended, and its chat's next message starts it again with its conversation; one with a wake-up of its own coming isn't"
+    p.quit()
+    (p.rig.root / "idle-s").write_text("5")
+    p.rig.bounce("workshop", 0.2)
+    h = p.rig.host("workshop")
+    home = p.rig.env()["HOME"]
+    idle, waits = (h.ask("start", cwd=home, model="claude-opus-5-6", prompt=t)["session"]["id"] for t in ("Wind the hall clock", "WAKEUP 600"))
+    state = lambda i: h.chats()[i]["state"]
+    end = time.time() + 15
+    while not (state(idle) == state(waits) == "idle"):
+        expect(time.time() < end, f"they're {state(idle)} and {state(waits)}")
+        time.sleep(0.2)
+    began, end = time.time(), time.time() + 20
+    while state(idle) != "stopped":
+        expect(time.time() < end, f"it's still {state(idle)}")
+        time.sleep(0.2)
+    expect(time.time() - began > 3, "it was ended at once")
+    time.sleep(3)
+    expect(state(waits) == "idle", f"the one with a wake-up is {state(waits)}")
+    p.start()
+    p.go_to("Wind the hall clock")
+    p.shot("idle-ended.png")
+    n = (p.rig.root / "fake-claude.log").read_text().count(idle)
+    p.say("and the kitchen one")
+    p.until(lambda f: state(idle) == "idle" and h.chats()[idle]["prompts"] == 2, "its answer", 15)
+    p.done()
+    h.close()
+
+
+@check("10-94", own=True, web=True, s=90)
+def cost_kept(p):
+    "What a chat has cost is worked out from its transcript, so it's the same after the app and its host have been started again"
+    p.mine()
+    p.say(p.fresh("wind it"))
+    p.done()
+    foot = lambda f: Rect(p.edge, f.size[1] - 40, 2000, 40)
+    paid = lambda f: re.search(r"\$(\d+\.\d{4})", f.words(foot(f)))
+    id = p.rig.ids[p.key_of_chat]
+
+    def costs():
+        with contextlib.closing(p.rig.host("workshop")) as h: return h.chats()[id].get("cost")
+    p.until(lambda f: costs(), "its host's word of what it cost", 12)
+    p.rest(6)
+    was = costs()
+    p.until(lambda f: paid(f) and abs(float(paid(f)[1]) - was) < 0.0001, f"${was:.4f} under the box", 5)
+    p.quit() if not isinstance(p, Web) else None
+    p.rig.bounce("workshop", 0.3)
+    p.start() if not isinstance(p, Web) else p.again()
+    p.go_to(h_title(p, id))
+    p.until(lambda f: paid(f) and abs(float(paid(f)[1]) - was) < 0.0001, f"${was:.4f} under the box again", 15)
+    p.shot(f"cost-kept-{p.name}.png")
+
+
+def h_title(p, id):
+    with contextlib.closing(p.rig.host("workshop")) as h: return h.chats()[id]["title"]

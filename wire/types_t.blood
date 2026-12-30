@@ -1219,6 +1219,10 @@ pub struct TelemetryDay {
     pub output: i64 = 0
     /// Input tokens of turns kept before their tokens were told apart, cache reads and writes among them.
     pub input_with_cache: i64 = 0
+    /// What they'd have cost at the providers' API prices, dollars. Turns with no price known are left out.
+    pub cost: Option<f64> = .None
+    /// The tokens of turns left out of the cost.
+    pub unpriced: Option<i64> = .None
 }
 
 pub fn TelemetryDay.read(c: std.json.Cursor) -> TelemetryDay {
@@ -1234,8 +1238,27 @@ pub fn TelemetryDay.read(c: std.json.Cursor) -> TelemetryDay {
         else if f.key_eq("cache_read") { r.cache_read = int_of(v) }
         else if f.key_eq("output") { r.output = int_of(v) }
         else if f.key_eq("input_with_cache") { r.input_with_cache = int_of(v) }
+        else if f.key_eq("cost") { r.cost = if null(v) { .None } else { .Some(num_of(v)) } }
+        else if f.key_eq("unpriced") { r.unpriced = if null(v) { .None } else { .Some(int_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn TelemetryDay.write(r: TelemetryDay) -> str {
+    let o = "{"
+    member(mut o, "day"); quote(mut o, r.day)
+    member(mut o, "tokens"); o.push("${r.tokens}")
+    member(mut o, "turns"); o.push("${r.turns}")
+    member(mut o, "input"); o.push("${r.input}")
+    member(mut o, "cache_write"); o.push("${r.cache_write}")
+    member(mut o, "cache_read"); o.push("${r.cache_read}")
+    member(mut o, "output"); o.push("${r.output}")
+    member(mut o, "input_with_cache"); o.push("${r.input_with_cache}")
+    if r.cost is .Some(x) { member(mut o, "cost"); o.push("${x}") }
+    if r.unpriced is .Some(x) { member(mut o, "unpriced"); o.push("${x}") }
+    o.push("}")
+    o
 }
 
 /// What Baude takes of its machine's disk (BaudeInternal#620): its own folders, and the agents' transcripts of the host's chats kept outside them, measured at most once an hour.
@@ -1849,7 +1872,7 @@ pub struct TelemetryModel {
     /// The model.
     pub model: str = ""
     /// The effort (null: a model's turns at any effort).
-    pub effort: str = ""
+    pub effort: Option<str> = .None
     /// Turns that ended on it.
     pub turns: i64 = 0
     /// Every token of theirs: input, cache writes and reads, output, and input_with_cache.
@@ -1864,6 +1887,10 @@ pub struct TelemetryModel {
     pub output: i64 = 0
     /// Input tokens of turns kept before their tokens were told apart, cache reads and writes among them.
     pub input_with_cache: i64 = 0
+    /// What they'd have cost at the providers' API prices, dollars. Turns with no price known are left out.
+    pub cost: Option<f64> = .None
+    /// The tokens of turns left out of the cost.
+    pub unpriced: Option<i64> = .None
 }
 
 pub fn TelemetryModel.read(c: std.json.Cursor) -> TelemetryModel {
@@ -1872,7 +1899,7 @@ pub fn TelemetryModel.read(c: std.json.Cursor) -> TelemetryModel {
     while next_field(mut it) is .Some(f) {
         let v = f.value
         if f.key_eq("model") { r.model = str_of(v) }
-        else if f.key_eq("effort") { r.effort = str_of(v) }
+        else if f.key_eq("effort") { r.effort = if null(v) { .None } else { .Some(str_of(v)) } }
         else if f.key_eq("turns") { r.turns = int_of(v) }
         else if f.key_eq("tokens") { r.tokens = int_of(v) }
         else if f.key_eq("input") { r.input = int_of(v) }
@@ -1880,8 +1907,28 @@ pub fn TelemetryModel.read(c: std.json.Cursor) -> TelemetryModel {
         else if f.key_eq("cache_read") { r.cache_read = int_of(v) }
         else if f.key_eq("output") { r.output = int_of(v) }
         else if f.key_eq("input_with_cache") { r.input_with_cache = int_of(v) }
+        else if f.key_eq("cost") { r.cost = if null(v) { .None } else { .Some(num_of(v)) } }
+        else if f.key_eq("unpriced") { r.unpriced = if null(v) { .None } else { .Some(int_of(v)) } }
     }
     r
+}
+
+/// As JSON, what's left unset left out.
+pub fn TelemetryModel.write(r: TelemetryModel) -> str {
+    let o = "{"
+    member(mut o, "model"); quote(mut o, r.model)
+    if r.effort is .Some(x) { member(mut o, "effort"); if x == "" { o.push("null") } else { quote(mut o, x) } }
+    member(mut o, "turns"); o.push("${r.turns}")
+    member(mut o, "tokens"); o.push("${r.tokens}")
+    member(mut o, "input"); o.push("${r.input}")
+    member(mut o, "cache_write"); o.push("${r.cache_write}")
+    member(mut o, "cache_read"); o.push("${r.cache_read}")
+    member(mut o, "output"); o.push("${r.output}")
+    member(mut o, "input_with_cache"); o.push("${r.input_with_cache}")
+    if r.cost is .Some(x) { member(mut o, "cost"); o.push("${x}") }
+    if r.unpriced is .Some(x) { member(mut o, "unpriced"); o.push("${x}") }
+    o.push("}")
+    o
 }
 
 /// An operator's turns in a stretch.

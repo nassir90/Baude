@@ -111,6 +111,28 @@ priv fn expire(mut h: daemon.Host) needs { daemon.Here } {
     }
 }
 
+/// How long an agent that does nothing is kept running: its chat's next message starts it again, with its conversation.
+const IDLE_S: f64 = 1800.0
+
+/// Agents nobody has said anything to for that long ended. Not one that's at work, or that would lose what only it knows of, nor a
+/// throwaway's, whose conversation is nowhere else.
+priv fn end_idle(mut h: daemon.Host) {
+    let wait = if daemon.parse_int(h.env("BAUDE_IDLE_S")) is .Some(n) { n.to_f64() } else { IDLE_S }
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let c = h.chats.all[i]
+        if (h.mono - c.touched).to_f64() / 1000.0 < wait || !c.may_end(h.now) { continue }
+        end_agent(mut h, id, true, true)
+    }
+}
+
+/// Whether its agent has nothing to do and nothing to lose.
+pub fn Chat.may_end(c: Chat, now: f64) -> bool {
+    let .Some(a) = c.agent else { return false }
+    if !a.here || a.stopping || a.initializing || a.jobs > 0 || a.late.len() > 0 { return false }
+    !c.at_work() && !c.track.holds(now) && !c.meta.ephemeral && c.deleting is .None && c.routes.len() == 0 && c.init_wanted.len() == 0
+}
+
 // Its name
 
 /// Claude Desktop's chats are written by it too: not while it writes one, and what it's written since is read by a new agent.

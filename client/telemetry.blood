@@ -205,13 +205,27 @@ fn TelemetryPage.disk_came(mut p: TelemetryPage, d: wire.TelemetryDisk) {
 }
 
 @derive(Copy)
-struct Kinds { input: i64 = 0, written: i64 = 0, read: i64 = 0, out: i64 = 0, older: i64 = 0 }
+struct Kinds { input: i64 = 0, written: i64 = 0, read: i64 = 0, out: i64 = 0, older: i64 = 0, cost: f64 = 0.0, unpriced: i64 = 0 }
 
 fn said_count_of(n: i64) -> str { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) }
+
+/// "$12.34", in cents: a day's or a model's, never a message's.
+fn dollars(x: f64) -> str { words.status_bar.cost(fixed(x, 2)) }
+
+/// What they cost, and the tokens there's no price for: "" from a host that doesn't say, or with nothing used.
+fn Kinds.cost_said(k: Kinds) -> str { if k.cost > 0.0 { dollars(k.cost) } else if k.unpriced > 0 { words.telemetry.cost_unknown() } else { "" } }
+
+fn Kinds.cost_row(k: Kinds) -> Option<TelemetryRow> {
+    if k.cost_said() == "" { return .None }
+    let row = line_of(words.telemetry.cost(), k.cost_said())
+    row.tip = if k.unpriced > 0 && k.cost > 0.0 { words.telemetry.cost_part(said_count_of(k.unpriced)) } else { words.telemetry.cost_tip() }
+    .Some(row)
+}
 
 fn Kinds.rows(k: Kinds) -> Vec<TelemetryRow> {
     let out = [line_of(words.meta.input(), said_count_of(k.input)), line_of(words.telemetry.cache_write(), said_count_of(k.written)), line_of(words.telemetry.cache_read(), said_count_of(k.read)), line_of(words.meta.output(), said_count_of(k.out))]
     if k.older > 0 { out.push(line_of(words.telemetry.input_with_cache(), said_count_of(k.older))) }
+    if k.cost_row() is .Some(row) { let _ = try out.insert(0, move row) }
     out
 }
 
@@ -222,6 +236,7 @@ fn Kinds.said(k: Kinds) -> str {
     if k.written > 0 { out.push(words.telemetry.day_cache_write(said_count_of(k.written))) }
     if k.read > 0 { out.push(words.telemetry.day_cache_read(said_count_of(k.read))) }
     out.push(words.telemetry.day_output(said_count_of(k.out)))
+    if k.cost > 0.0 { out.push(words.telemetry.day_cost(fixed(k.cost, 2))) }
     std.text.join(out, " · ")
 }
 
@@ -242,6 +257,7 @@ fn TelemetryPage.usage_came(mut p: TelemetryPage, u: wire.TelemetryUsage, names:
         let d = u.days[i]
         most = std.num.max<i64>(most, d.tokens)
         all.input += d.input; all.written += d.cache_write; all.read += d.cache_read; all.out += d.output; all.older += d.input_with_cache
+        all.cost += d.cost ?? 0.0; all.unpriced += d.unpriced ?? 0
         by_day.insert(d.day.clone(), i)
     }
     let days: Vec<TokenDay> = []
@@ -254,7 +270,7 @@ fn TelemetryPage.usage_came(mut p: TelemetryPage, u: wire.TelemetryUsage, names:
         let tokens: i64 = 0
         if by_day.get_cloned_str(key) is .Some(i) {
             let d = u.days[i]
-            k = Kinds { input: d.input, written: d.cache_write, read: d.cache_read, out: d.output, older: d.input_with_cache }
+            k = Kinds { input: d.input, written: d.cache_write, read: d.cache_read, out: d.output, older: d.input_with_cache, cost: d.cost ?? 0.0, unpriced: d.unpriced ?? 0 }
             tokens = d.tokens
         }
         let level = if tokens <= 0 || most <= 0 { 0u8 } else { std.num.min<i64>(1 + tokens * 4 / (most + 1), 4).to_u8() }
@@ -265,7 +281,7 @@ fn TelemetryPage.usage_came(mut p: TelemetryPage, u: wire.TelemetryUsage, names:
     let rows: Vec<TelemetryRow> = []
     if u.combos.len() > 0 {
         let c = u.combos[0]
-        let row = line_of(words.telemetry.most_used(), words.telemetry.model_effort(names.name(c.model), effort_said(c.effort)))
+        let row = line_of(words.telemetry.most_used(), words.telemetry.model_effort(names.name(c.model), effort_said(c.effort ?? "")))
         row.tip = c.model.clone()
         rows.push(move row)
     }
@@ -273,8 +289,10 @@ fn TelemetryPage.usage_came(mut p: TelemetryPage, u: wire.TelemetryUsage, names:
     p.put(TelemetryGroup { key: "tokens", title: words.telemetry.tokens_by_day(), rows: move rows, days: move days })
     let models: Vec<TelemetryRow> = []
     for m in u.models {
-        let k = Kinds { input: m.input, written: m.cache_write, read: m.cache_read, out: m.output, older: m.input_with_cache }
-        models.push(TelemetryRow { kind: .Opens, key: "model ${m.model}", title: names.name(m.model), values: [words.telemetry.turns(std.num.max<i64>(m.turns, 0).to_u64())], tip: m.model.clone(), rows: k.rows() })
+        let k = Kinds { input: m.input, written: m.cache_write, read: m.cache_read, out: m.output, older: m.input_with_cache, cost: m.cost ?? 0.0, unpriced: m.unpriced ?? 0 }
+        let values: Vec<str> = [words.telemetry.turns(std.num.max<i64>(m.turns, 0).to_u64())]
+        if k.cost > 0.0 { values.push(dollars(k.cost)) }
+        models.push(TelemetryRow { kind: .Opens, key: "model ${m.model}", title: names.name(m.model), values: move values, tip: m.model.clone(), rows: k.rows() })
     }
     if models.len() == 0 { p.drop("models") } else { p.put(TelemetryGroup { key: "models", title: words.telemetry.models(), rows: move models }) }
 }

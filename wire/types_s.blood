@@ -509,6 +509,8 @@ pub struct Session {
     pub account_exhausted: bool = false
     /// When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted.
     pub account_resets: Option<f64> = .None
+    /// What it has cost at API prices, dollars, its subagents' work in it: worked out by its host from the tokens its messages say they used, while somebody has it open. Null until then, or where no price is known.
+    pub cost: Option<f64> = .None
     /// When its host sends it a message to carry on (seconds since 1970): its last turn was stopped by a usage limit and the subscription it runs on has Auto Resume on Reset on (accounts' auto_resume), so it's resumed a minute after the limit resets. Null once anything's sent to it, it's cancelled (resume_cancel), or the subscription's disabled or no longer resumes its chats.
     pub resume_at: Option<f64> = .None
     /// Messages held for it, oldest first.
@@ -593,6 +595,7 @@ pub fn Session.read(c: std.json.Cursor) -> Session {
         else if f.key_eq("account_disabled") { r.account_disabled = flag_of(v) }
         else if f.key_eq("account_exhausted") { r.account_exhausted = flag_of(v) }
         else if f.key_eq("account_resets") { r.account_resets = if null(v) { .None } else { .Some(num_of(v)) } }
+        else if f.key_eq("cost") { r.cost = if null(v) { .None } else { .Some(num_of(v)) } }
         else if f.key_eq("resume_at") { r.resume_at = if null(v) { .None } else { .Some(num_of(v)) } }
         else if f.key_eq("held") { let e = v; while next_of(mut e) is .Some(x) { r.held.push(HeldMessage.read(x)) } }
         else if f.key_eq("senders") { r.senders = int_of(v) }

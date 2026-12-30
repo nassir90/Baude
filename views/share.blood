@@ -15,6 +15,9 @@ pub fn Model.share_in(mut s: Model, c: std.json.Cursor) -> bool {
     if client.node_at(c, "to") is .Some(to) { if client.flag_at(to, "taken") {  // (untyped: the shell's own)
         let (host, id) = (client.text_at(to, "host"), client.text_at(to, "id")) // (untyped: what Shell.java says with a share)
         let files = if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "[]" }
+        let into = client.text_at(to, "box")  // (untyped: what Shell.java says with a share)
+        if into == "meta" { s.show(At { window: FIRST }, Page.of(.Meta)); views.meta.give_files(mut s, "{\"files\":${files}}"); return true } // (untyped: the shell's own)
+        if into.starts_with("reply ") { let at = At { window: FIRST }; s.show(at, Page.of(.Inbox)); views.inbox.give_files(mut s, at, into[6..into.len].clone(), files); return true }
         views.composer.give(mut s, host, id, "", files)
         if id != "" { s.open_from(FIRST, "", host, id) } else { s.show(At { window: FIRST }, Page.chat(s.app.new_host, "")) }
         return true

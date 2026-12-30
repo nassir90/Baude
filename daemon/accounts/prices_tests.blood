@@ -1,0 +1,26 @@
+namespace daemon.accounts
+
+priv fn near(x: Option<f64>, to: f64) -> bool { if x is .Some(n) { std.f64.abs(n - to) < 0.000001 } else { false } }
+
+test "a message costs its tokens at its model's prices, what's kept an hour apart from what's kept five minutes" {
+    let u = daemon.cursor(r#"{"input_tokens":1000000,"cache_creation_input_tokens":2000000,"cache_read_input_tokens":10000000,"output_tokens":100000,"cache_creation":{"ephemeral_5m_input_tokens":1000000,"ephemeral_1h_input_tokens":1000000}}"#)
+    assert near(message_cost("claude-opus-5-6", u), 4.0 + 5.0 + 8.0 + 2.0 + 2.0)
+    assert near(message_cost("claude-opus-5-5[1m]", u), 21.0) && near(message_cost("claude-opus-5-5-20261001", u), 21.0)
+    assert message_cost("claude-opus-5-9", u) is .None && message_cost("ollama/gemma", u) is .None
+    let fast = daemon.cursor(r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#)
+    assert near(message_cost("claude-opus-5-5", fast), 8.0)
+    assert near(message_cost("claude-haiku-5-5", daemon.cursor(r#"{"input_tokens":50000}"#)), 0.005)
+    assert near(message_cost("claude-haiku-5-5", daemon.cursor(r#"{"input_tokens":200000}"#)), 0.1)
+}
+
+test "a turn costs what its agent said, else its tokens, and one with no price is counted apart" {
+    assert near(Turn { model: "codex/gpt-6.3-astra", input: 1000000, cache_read: 1000000, output: 100000 }.priced(), 12.4)
+    assert near(Turn { model: "claude-opus-5-6", input: 1000000, cost: .Some(1.5) }.priced(), 1.5)
+    assert Turn { model: "claude-opus-5-6", with_cache: 5 }.priced() is .None
+    let m = daemon.cursor(r#"{"type":"result","uuid":"u","model_usage_since_last_result":{"claude-haiku-5-5":{"outputTokens":9,"costUSD":0.25},"claude-opus-5-5":{"outputTokens":20,"costUSD":1.5}}}"#)
+    assert near(turn_of(m, "opus").cost, 1.75)
+    provide { std.sys.Clock.Live } {
+        let used = usage_of([Turn { at: 1000.0, turn: "a", model: "claude-opus-5-6", input: 1000000 }, Turn { at: 1000.0, turn: "b", model: "ollama/gemma", input: 7 }], 2000.0)
+        assert used.contains("\"cost\":4") && used.contains("\"unpriced\":7")
+    }
+}

@@ -40,6 +40,8 @@ pub enum Msg {
     Copy
     Say(client.Item)
     Attach(client.Item)
+    /// One of the phone's + menu for its box: "gallery", "photo", "video", or "" for files.
+    AttachFrom(client.Item, str)
     Detach(client.Item, u64)
     /// The nth thing attached, large.
     Look(client.Item, u64)
@@ -306,7 +308,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
                 views.voice.replies(mut s, at, item, move files, text, box)
             } else { did = with(mut s, { mut x, h => x.say(h, item, id, n) }) }
         }
-        .Attach(item) => { s.app.call(.Inbox, at.tag("files ${item.host}\n${item.id}"), .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}"); return }
+        .Attach(item) => { s.app.call(.Inbox, at.tag("files ${item.host}\n${item.id}"), .Pick, views.composer.asked_for("", "", "")); return }
+        .AttachFrom(item, from) => { s.app.call(.Inbox, at.tag("files ${item.host}\n${item.id}"), .Pick, views.composer.asked_for(from, item.host, item.id, "reply ${name_of(item)}")); return }
         .Detach(item, k) => s.areas.inbox.i.detach(item, k)
         .SendNow(item, c) => did = with(mut s, { mut x, h => x.send_now(h, item, c) })
         .Cancel(id) => { s.app.files_stop(id); did = with(mut s, { mut x, h => x.cancel(h, id, n) }) }

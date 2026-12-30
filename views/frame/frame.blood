@@ -580,6 +580,9 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     } else if r.tag == "menu paste" {
         let text = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "text") } else { "" }
         if text != "" { views.menu_pasted(mut s, text) }
+    } else if views.asked(r.tag).1.starts_with("hand over ") {
+        let (at, what) = views.asked(r.tag)
+        handed_over(mut s, at, what[10..what.len].clone(), r)
     } else if views.asked(r.tag).1 == "seek" && r.error == "" {
         let i = s.seat(views.asked(r.tag).0)
         let l = s.look.clone()

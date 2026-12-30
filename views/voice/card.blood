@@ -152,7 +152,9 @@ fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, capti
     w.field_str("locked", words.voice.card_locked())
     w.end_object()
     let rest = w.finish()
-    let size = kit.TEXT * l.text
+    // (Baude's own size, without Android's Font size: the phone's card grows by Android's own curve itself, as Baude's view isn't
+    // always there to hear that size when the card's up)
+    let size = kit.TEXT * l.text / std.num.max<f32>(s.system_text, 0.5)
     "${rest[0..rest.len - 1]},\"on\":true,\"start\":${start},\"paused\":${paused},\"send\":${send},\"shot\":${shot},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
 }
 

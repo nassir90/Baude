@@ -85,7 +85,14 @@ final class AssistCard extends View {
 
     // ---- measures
 
-    private float size() { double s = d.optDouble("size", 12); return (float) (s > 0 ? s : 12) * pt; }
+    /** Its words' size: Baude's, grown as Android's font size grows them (as Baude's own screens are, on Android's own curve). */
+    private float size() {
+        float s = (float) d.optDouble("size", 12);
+        if (!(s > 0)) s = 12;
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        float grown = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, s, m) / (s * m.density);
+        return s * pt * Math.max(1f, grown);
+    }
     private float line() { return (float) Math.ceil(size() * 1.25f); }
     private int ink(String name, float alpha) {
         JSONArray c = d.optJSONObject("colours") == null ? null : d.optJSONObject("colours").optJSONArray(name);
@@ -118,10 +125,20 @@ final class AssistCard extends View {
         return b.build();
     }
 
+    /** A notice (over the lock, say), under the name and its button, all of it: it's what they need to read, so the card grows to it. */
+    private StaticLayout status(float wide) {
+        String status = d.optString("status");
+        if (status.isEmpty()) return null;
+        text.setTypeface(Typeface.DEFAULT);
+        text.setTextSize(size());
+        text.setColor(ink("ink", 1));
+        return StaticLayout.Builder.obtain(status, 0, status.length(), text, Math.max(1, (int) wide)).setLineSpacing(line() - text.getFontSpacing(), 1).build();
+    }
+
     float tall() {
-        StaticLayout c = caption(WIDE * pt - PAD * pt * 2);
-        float said = c == null ? 0 : Math.min(c.getHeight(), line() * 2);
-        return PAD * pt * 2 + Math.max(FACE * pt, line() + 4 * pt + BUTTON * pt) + (said > 0 ? 7 * pt + said : 0);
+        StaticLayout c = caption(WIDE * pt - PAD * pt * 2), n = status(WIDE * pt - PAD * pt * 2);
+        float said = c == null ? 0 : Math.min(c.getHeight(), line() * 2), told = n == null ? 0 : n.getHeight();
+        return PAD * pt * 2 + Math.max(FACE * pt, line() + 4 * pt + BUTTON * pt) + (told > 0 ? 7 * pt + told : 0) + (said > 0 ? 7 * pt + said : 0);
     }
 
     @Override protected void onMeasure(int w, int h) { setMeasuredDimension(Math.round(WIDE * pt), Math.round(tall())); }
@@ -231,17 +248,11 @@ final class AssistCard extends View {
                 for (int k = 0; k < 2; k++) c.drawRoundRect(new RectF(r.centerX() - 5 * pt + k * 7 * pt, r.centerY() - 6.5f * pt, r.centerX() - 2 * pt + k * 7 * pt, r.centerY() + 6.5f * pt), pt, pt, paint);
             }
         }
-        String status = d.optString("status");
-        if (!status.isEmpty()) {
-            text.setTypeface(Typeface.DEFAULT);
-            text.setTextSize(size());
-            text.setColor(ink);
-            float room = wide - BUTTON * pt - 6 * pt;
-            StaticLayout s = StaticLayout.Builder.obtain(status, 0, status.length(), text, Math.max(1, (int) room)).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build();
-            float sh = Math.min(s.getHeight(), line() * 2);
+        StaticLayout told = status(w - PAD * pt * 2);
+        if (told != null) {
             c.save();
-            c.translate(x + BUTTON * pt + 6 * pt, PAD * pt + line() + 4 * pt + (BUTTON * pt - sh) / 2);
-            s.draw(c);
+            c.translate(PAD * pt, PAD * pt + Math.max(FACE * pt, line() + 4 * pt + BUTTON * pt) + 7 * pt);
+            told.draw(c);
             c.restore();
         }
 

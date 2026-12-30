@@ -11,7 +11,7 @@
     python3 -I test/phone_speech/check.py meta
     python3 -I test/phone_speech/check.py lone         another app's dictation with Baude's recogniser the phone's, and with nothing to pass it to
 """
-import contextlib, fcntl, html, os, pathlib, re, shlex, sys, threading, time
+import contextlib, fcntl, html, json, os, pathlib, re, shlex, subprocess, sys, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test"))
@@ -405,7 +405,9 @@ def assist(p):
         f = p.until(lambda f: not any(c.role == "field" and ("Lantern" in (c.value or "") or "Ask Meta" in (c.name or "")) for c in f.controls) and f, "Meta's shell gone after Back", 8)
         stopped(p)
         assert "Water the seedlings" in f.all and phone._in_box(f, "half a thought"), f.all[:400]
-        # Cold: Baude not running; the card at once, the app in front stays, Meta answers on it.
+        # Cold: Baude not running; the card at once, the app in front stays, Meta answers on it. From here Android's largest font (200%)
+        # size: the card over the lock keeps the look the card had last, so it's in that size too.
+        p.sh("settings put system font_scale 2.0")
         p.sh(f"am force-stop {p.app}; am start -W -a android.settings.SETTINGS")
         time.sleep(1)
         began = time.time()
@@ -429,6 +431,12 @@ def assist(p):
             assert "card over the lock, saying to unlock" in p.adb("logcat", "-d", "-s", "BaudeAssist:I").decode(errors="replace"), "no card over the lock"
             assert "cue sent" not in talked(p) and "call" not in talked(p), talked(p)
             p.shot("assist-locked.png")
+            # (all of what it says drawn, none of it cut, read off the picture: a reader's text has all of it however it's drawn)
+            if sys.platform == "darwin":
+                sentence = json.loads((ROOT / "schema/copy/voice.json").read_text())["messages"]["card_locked"]
+                seen = " ".join(subprocess.run(["swift", str(pathlib.Path(__file__).parent / "read.swift"), str(ROOT / ".tmp/shots/assist-locked.png")], capture_output=True, text=True, timeout=180).stdout.split())
+                plain = lambda t: re.sub(r"[’']", "'", t)
+                assert plain(sentence) in plain(seen), f"the card over the lock doesn't show all it says: {seen!r}"
             p.sh("wm dismiss-keyguard"); time.sleep(1); p.sh("input text 1234; input keyevent ENTER")
             phone._till(lambda: "cue sent" in talked(p), lambda: "unlocked, nothing sent to Meta: " + repr(talked(p)), 20)
             answered(p, "Meta's answer once unlocked")
@@ -436,7 +444,7 @@ def assist(p):
             time.sleep(2)
             stopped(p)
         finally:
-            p.sh("locksettings clear --old 1234")
+            p.sh("locksettings clear --old 1234; settings put system font_scale 1.0")
 
 
 def client_says(p):

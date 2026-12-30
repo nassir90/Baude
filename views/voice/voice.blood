@@ -18,8 +18,9 @@ pub enum Msg {
     Held(u64)
     Picker(Mic)
     Pick(Into, Picked)
-    /// Over another chat's box: to the chat that's talked with, and the call's end.
+    /// Over another chat's box: to the chat that's talked with (Meta's shell, where it's Meta), the call paused or going on, and its end.
     Go
+    Pause
     End
     /// Over a picture: its button, that window's; one of the card's; its name; and a chat to go on in.
     Panel(u32)
@@ -114,6 +115,10 @@ pub struct State {
     /// Meta's listening because the phone's power button was held (views/voice/assist.blood); and the app was behind another then.
     assisted: bool = false
     brought: bool = false
+    /// And the assistant's card is over the app that's in front, which stays there (Assistant.java).
+    carded: bool = false
+    /// What the call's chat last answered, said on the assistant's card while nothing's being heard.
+    answer: str = ""
 }
 
 /// What waits for its last words: from an ask's own box, `chat` being that ask; from a chat's that's replying to one; or Meta's.
@@ -169,7 +174,9 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Picker(m) => open_picker(mut s, at, m, .Key, mut cmds)
         .Pick(to, p) => pick(mut s, at, to, move p, mut cmds)
+        .Go if s.areas.voice.call_to is .Meta => views.frame.open_shell(mut s, views.At { window: at.window }, false)
         .Go => { let page = views.Page.chat(s.areas.voice.call_host, s.areas.voice.call_chat); s.show(at, page) }
+        .Pause => if s.areas.voice.call.len() > 0 { let now = s.now(); s.areas.voice.call[0].mute(now); talk(mut s) }
         .End => hang_up(mut s)
         .Panel(window) => {
             s.areas.voice.panel = going(s)
@@ -544,6 +551,7 @@ fn settled(mut s: views.Model, x: client.Settled) {
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag == "kept" { s.areas.voice.knows = true; if r.error == "" { s.areas.voice.choices = client.voice_choices(client.ShellFile.read(r.body)) }; return }
+    if r.tag == CARD_SHOT { card_shot(mut s, r); return }
     if r.tag.starts_with("shot ") { shot_came(mut s, r); return }
     if r.tag == "call" { if r.error != "" { call_heard(mut s, 0, .Failed(r.error.clone())) }; return }
     if r.tag == CODEX { codex_came(mut s, r); return }
@@ -563,7 +571,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
         float(mut s)
         return
     }
-    if h.op == "assist" { assist(mut s, client.flag_at(std.json.Cursor.new(h.body), "brought")); return }  // (untyped: our own shell's message, MainActivity/Phone.java)
+    if h.op == "assist" { let c = std.json.Cursor.new(h.body); assist(mut s, client.flag_at(c, "brought"), client.flag_at(c, "card")); return }  // (untyped: our own shell's message, MainActivity/Phone.java)
     if h.op != "speech" { return }
     let c = std.json.Cursor.new(h.body)
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }

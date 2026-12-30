@@ -16,9 +16,13 @@ pub fn larger() -> str { "Larger" }
 
 pub fn assistant() -> str { "Digital assistant" }
 
-pub fn assistant_is() -> str { "Baude. Hold the power button and Meta listens" }
+pub fn assistant_is() -> str { "Baude. Hold the power button and Meta listens, over whatever's on the screen" }
 
-pub fn assistant_not() -> str { "Make Baude the phone's digital assistant, and holding the power button opens Meta, listening" }
+pub fn assistant_not() -> str { "Make Baude the phone's digital assistant, and holding the power button opens Meta, listening. Two steps in Android's settings: Default apps › Digital assistant app › Baude, then Press and hold power button › Digital assistant" }
+
+pub fn assistant_old() -> str { "Baude is chosen, but the phone still runs it the old way until it restarts. Restart the phone, or choose Baude again here" }
+
+pub fn assistant_power() -> str { "Baude is the digital assistant. One step left: in Android's settings, set Press and hold power button to Digital assistant" }
 
 pub fn assistant_set() -> str { "Set up" }
 

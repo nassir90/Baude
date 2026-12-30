@@ -12,6 +12,10 @@ pub fn no_microphone(why: str) -> str { "The microphone couldn't be used: ${why}
 
 pub fn microphone_denied() -> str { "Voice needs the microphone. Allow it in Android's settings for Baude." }
 
+pub fn card_locked() -> str { "Unlock the phone to talk to Meta. What you say till then is kept." }
+
+pub fn no_screenshot() -> str { "Android gave no picture of the screen. Turn on Use screenshot in Android's settings, under Digital assistant app." }
+
 pub fn model_missing(model: str) -> str { "${model} isn't installed. Install it in Dependencies, under Voice." }
 
 pub fn model_missing_chat(chat: str, model: str) -> str { "${chat}'s voice settings use ${model}, which isn't installed." }

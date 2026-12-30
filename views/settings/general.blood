@@ -51,7 +51,7 @@ fn general(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
             views.parts.rule(s.look, mut v, "rule speaks")
             switch(s, at, mut v, w - 2.0, "speaks", words.meta_settings.speaks(), words.meta_settings.speaks_about(), s.app.prefs.flag(.MetaSpeaks), .MetaSpeaks)
         }
-        if s.app.phone.here && s.areas.settings.assistant is .Some(on) { views.parts.rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, on, mut v) }
+        if s.app.phone.here && s.areas.settings.assistant is .Some(state) { views.parts.rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, state, mut v) }
     }
     group(s, mut v, "looks", "", w) { mut v => looks(s, at, w - 2.0, mut v) }
     if s.record { group(s, mut v, "record", "", w) { mut v => views.record.last_rows(s, at, w - 2.0, mut v) } } else if s.app.updates.here { group(s, mut v, "build", "", w) { mut v => build(s, at, w - 2.0, mut v) } }
@@ -81,12 +81,14 @@ fn build(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     views.parts.row(l, mut v, "updates", w, if u.placing() { u.placing_said() } else { u.status() }, about, nothing, { mut _v => {} }, if u.placing() { 0.0 } else { wide }, { mut v => if !s.app.updates.placing() { update_button(s, mut v, name, there, wide, does.clone()) } })
 }
 
-/// Whether Baude is the phone's digital assistant, and the way to Android's page where that's chosen: an app can't choose itself.
-fn assistant(s: views.Model, at: views.At, w: f32, on: bool, mut v: ui.View<views.Msg>) {
+/// Whether Baude is the phone's digital assistant and what's left to do for it, and the way to Android's page where that's chosen: an
+/// app can't choose itself.
+fn assistant(s: views.Model, at: views.At, w: f32, state: str, mut v: ui.View<views.Msg>) {
     let l = s.look
+    let on = state == "on"
     let name = if on { words.phone_settings.assistant_change() } else { words.phone_settings.assistant_set() }
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
-    let about = if on { words.phone_settings.assistant_is() } else { words.phone_settings.assistant_not() }
+    let about = match state { "on" => words.phone_settings.assistant_is(), "old" => words.phone_settings.assistant_old(), "power" => words.phone_settings.assistant_power(), _ => words.phone_settings.assistant_not() }
     views.parts.row(l, mut v, "assistant", w, words.phone_settings.assistant(), about, 0.0, { mut _v => {} }, wide, { mut v =>
         kit.answer(l, s.kit, mut v, "go", name, if on { .Plain } else { .Suggested }, wide, msg(at, .Assistant))
     })
@@ -136,8 +138,12 @@ fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: 
     views.parts.row(s.look, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v =>
         views.parts.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) }, off)
     }, off)
-    // (all of its row turns it; the switch is what the keys and a reader stop at)
-    if !off { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } }; kit.no_stop(mut v) }
+    // (all of its row turns it; the switch is what the keys and a reader stop at. A finger's turns it as it's lifted without having
+    // moved: put down on it to scroll the page, it stays as it was)
+    if off { return }
+    if s.look.touch { v.on_click(msg(at, .Flag(f, !on))) }
+    else { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } } }
+    kit.no_stop(mut v)
 }
 
 /// Meta's settings in one line, as a chat's are over it: where its model runs, the model and its effort.

@@ -8,8 +8,10 @@
     "smaller": "Smaller",
     "larger": "Larger",
     "assistant": "Digital assistant",
-    "assistant_is": "Baude. Hold the power button and Meta listens",
-    "assistant_not": "Make Baude the phone's digital assistant, and holding the power button opens Meta, listening",
+    "assistant_is": "Baude. Hold the power button and Meta listens, over whatever's on the screen",
+    "assistant_not": "Make Baude the phone's digital assistant, and holding the power button opens Meta, listening. Two steps in Android's settings: Default apps › Digital assistant app › Baude, then Press and hold power button › Digital assistant",
+    "assistant_old": "Baude is chosen, but the phone still runs it the old way until it restarts. Restart the phone, or choose Baude again here",
+    "assistant_power": "Baude is the digital assistant. One step left: in Android's settings, set Press and hold power button to Digital assistant",
     "assistant_set": "Set up",
     "assistant_change": "Change"
   }

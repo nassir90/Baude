@@ -3,10 +3,14 @@
 namespace views.voice
 
 const CARD: str = "card"
+/// The app in front, pictured for the assistant's card: it goes to Meta with what's said next.
+const CARD_SHOT: str = "card shot"
 /// How long it says that some words were lost.
 const MISSED: u64 = 12000
 const SHORT: str = "Sent without its last words."
 const NOT_SENT: str = "Not sent. No words heard."
+/// As much of an answer as goes to the assistant's card, in bytes: it shows two lines' worth of its start.
+const ANSWER: u64 = 400
 
 /// A dialog or a page of the whole window is over the box that's spoken into: neither it nor its microphone can be reached. (A large picture
 /// has a card of its own: over_picture.blood.)
@@ -48,7 +52,11 @@ fn float(mut s: views.Model) {
     if s.areas.voice.call.len() > 0 {
         let c = s.areas.voice.call[0]
         let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
-        if unseen(s) || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(c.caption(), c.muted), "", named(s.areas.voice.call_to)) }
+        let carded = s.areas.voice.carded
+        let telling = carded && now < s.areas.voice.shot_till && s.areas.voice.shot_said != ""
+        let words = if telling { s.areas.voice.shot_said.clone() } else if carded { meta_says(s, c.caption()) } else { c.caption() }
+        let answers = carded && !telling && c.caption() == "" && s.areas.voice.answer.trim() != ""
+        if unseen(s) || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(words, c.muted), "", named(s.areas.voice.call_to), carded, answers) }
     } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
         let d = s.areas.voice.ears.on[0]
         // (why there's no screenshot, for as long as that takes to read)
@@ -70,6 +78,27 @@ fn panel_drawn(mut s: views.Model) {
     let says = panel_says(s)
     if says != s.areas.voice.panel_said { s.areas.voice.panel_said = says; s.touch(.Files) }
     if s.areas.voice.panel != 0 && !s.areas.voice.behind && s.areas.voice.ears.on.len() > 0 { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
+}
+
+/// The app in front pictured for the card, given to Meta's box, or why it couldn't be: said on the card for a while.
+fn card_shot(mut s: views.Model, r: client.Reply) {
+    if r.error == "" { views.meta.give_files(mut s, r.body); return }
+    s.areas.voice.shot_said = if r.error == "no picture" { words.voice.no_screenshot() } else { r.error.clone() }
+    s.areas.voice.shot_till = s.now() + SHOT_SAYS
+    let at = resting(s)
+    s.later(at, SHOT_SAYS + 50, .Voice(.Card), CARD)
+    float(mut s)
+}
+
+/// The assistant's card over another app: what's heard while it's heard, then that Meta's working, then the start of its answer.
+fn meta_says(s: views.Model, heard: str) -> str {
+    if heard != "" { return heard.clone() }
+    let a = client.spoken_prose(s.areas.voice.answer).trim()
+    if views.meta.working(s) && a == "" { return "${words.common.working()}\u{2026}" }
+    if a.len <= ANSWER { return a }
+    let cut = ANSWER
+    while cut > 0 && (a.byte(cut) & 0xc0) == 0x80 { cut -= 1 }
+    "${a[0..cut].trim()}\u{2026}"
 }
 
 /// A message went without its last words, or didn't go: said over the other app too.
@@ -100,7 +129,8 @@ fn about(s: views.Model, host: str, chat: str, named: str) -> About {
     About { photo: views.sidebar.photo_by(s, at, id), name, who, host: at, id }
 }
 
-fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, caption: str, status: str, named: str = "", shot: bool = false) -> str {
+/// `start`: the caption's an answer, read from its start (the assistant's card, Assistant.java); else what's heard, its end shown.
+fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, caption: str, status: str, named: str = "", shot: bool = false, start: bool = false) -> str {
     let l = s.look
     let a = about(s, host, chat, named)
     let who = a.who.clone()
@@ -117,10 +147,13 @@ fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, capti
     w.field_str("play", look.Icon.MediaPlaybackStart.glyph())
     w.field_str("close", look.Icon.WindowClose.glyph())
     w.field_str("return", look.Icon.Return.glyph())
+    w.field_str("camera", look.Icon.CameraPhoto.glyph())
+    // (what the assistant's card says when the button's held on a locked phone, before Baude's asked anything: Assistant.java)
+    w.field_str("locked", words.voice.card_locked())
     w.end_object()
     let rest = w.finish()
     let size = kit.TEXT * l.text
-    "${rest[0..rest.len - 1]},\"on\":true,\"paused\":${paused},\"send\":${send},\"shot\":${shot},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
+    "${rest[0..rest.len - 1]},\"on\":true,\"start\":${start},\"paused\":${paused},\"send\":${send},\"shot\":${shot},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
 }
 
 /// Android's Stop notification. The handler gets fixed labels, never the draft.
@@ -163,10 +196,13 @@ fn come_forward(mut s: views.Model) {
 /// A press on it.
 fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()
+    if press == "open" && s.areas.voice.carded { surfaces(mut s, true); return }
     if press == "open" { come_forward(mut s); return }
+    if press == "shot" && s.areas.voice.carded { s.app.call(.Voice, CARD_SHOT, .Speech, "{\"do\":\"shot\"}"); return }  // (untyped: shell speech commands)
     if press == "shot" { shoot(mut s); float(mut s); return }
     if press == "end" {
-        if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }
+        if s.areas.voice.carded { let _ = meta_leaves(mut s) }
+        else if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }
     } else if s.areas.voice.call.len() > 0 {
         if press == "pause" { s.areas.voice.call[0].mute(now); talk(mut s) }
     } else if s.areas.voice.ears.on.len() > 0 {

@@ -32,6 +32,8 @@ pub fn Model.tell_outside(mut s: Model) {
         }
         if s.windows[i].looked { for x in seen { looking.push(x.clone()) } }
     }
+    // (talking with Meta, on the assistant's card over another app or in Baude: its answers come to the person there, unasked)
+    if (s.areas.voice.carded || s.areas.voice.call.len() > 0 && s.areas.voice.call_to is .Meta) && meta.id != "" { looking.push(meta.clone()) }
     let n = s.app.out.len()
     s.app.tell_notices(open, looking, meta.id)
     for i in n..s.app.out.len() {

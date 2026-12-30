@@ -88,6 +88,7 @@ fn call(mut s: views.Model, at: views.At, to: Into, manual: bool) {
     if phone_talks(s, at, to) { s.areas.voice.call[0].heard_after = PHONE_PAUSE }
     s.areas.voice.call_at = at
     s.areas.voice.call_to = to.clone()
+    s.areas.voice.answer = ""
     s.areas.voice.call_host = ""
     s.areas.voice.call_chat = ""
     s.areas.voice.asked = ""
@@ -267,14 +268,15 @@ fn read_on(mut s: views.Model, host: str, chat: str) {
         let i = s.areas.voice.read - s.app.talks[t].talk.first
         let text = s.app.talks[t].talk.pieces[i].text.clone()
         match s.app.talks[t].talk.pieces[i].sort {
-            .User => s.areas.voice.call[0].user_turn()
-            .Reply => s.areas.voice.call[0].reply(text, true)
+            .User => { s.areas.voice.call[0].user_turn(); s.areas.voice.answer = "" }
+            .Reply => { s.areas.voice.answer = text.clone(); s.areas.voice.call[0].reply(text, true) }
             _ => {}
         }
         s.areas.voice.read += 1
     }
     let .Some(i) = s.app.talks[t].talk.stream.find_index(|p| p.sort is .Reply) else { return }
     let text = s.app.talks[t].talk.stream[i].text.clone()
+    s.areas.voice.answer = text.clone()
     s.areas.voice.call[0].reply(text, false)
 }
 
@@ -308,22 +310,50 @@ fn tell_call(mut s: views.Model) {
 const AWAY: f32 = 30.0
 
 /// How tall what's said over that box is, where the call's another chat's.
-pub fn away_h(s: views.Model, at: views.At) -> f32 { if s.areas.voice.call.len() == 0 || s.areas.voice.call_to is .Meta || s.areas.voice.call_chat == "" || calls(s, at) { 0.0 } else { AWAY + 6.0 } }
+/// A call with Meta has it over every chat's box while Meta's shell isn't open (Baude brought up from the assistant's card, say, or
+/// Meta's brought a chat up): it's plain that Meta's listening, what it hears, and Pause and the end are at hand.
+pub fn away_h(s: views.Model, at: views.At) -> f32 {
+    let v = s.areas.voice
+    if v.call.len() == 0 || calls(s, at) { return 0.0 }
+    if v.call_to is .Meta {
+        // (once a window, over the box of the pane in use)
+        let w = s.windows[s.window(at)]
+        let n = w.now()
+        let here = at.pane == n || at.pane == 0 && n == w.chat
+        return if w.asking || !here { 0.0 } else { AWAY + 6.0 }
+    }
+    if v.call_chat == "" || v.call_to != .Chat { 0.0 } else { AWAY + 6.0 }
+}
 
 pub fn away(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     if away_h(s, at) == 0.0 { return }
     let l = s.look
-    let name = if s.app.session(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(c) { client.chat_name(c) } else { words.sidebar.new_session() }
+    let meta = s.areas.voice.call_to is .Meta
+    let name = if meta { words.meta_settings.title() } else if s.app.session(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(c) { client.chat_name(c) } else { words.sidebar.new_session() }
+    let c = s.areas.voice.call[0]
+    let heard = if meta { c.caption() } else { "" }
     let accent = l.c.accent_bg_color
     let pill = v.style(ui.Style { bg: .Some(kit.solid(l, accent, 0.12)), radius: AWAY / 2.0 })
     v.row("voice_away", ui.Box { h: .Fixed(AWAY + 6.0), justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
         v.row("pill", ui.Box { w: .Hug, h: .Fixed(AWAY), gap: 8.0, align: .Center, style: pill, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             kit.icon(l, mut v, "icon", .AudioVolumeHigh, 16.0, accent)
-            let shown = kit.cut(l, mut v, words.voice.on_title(name), kit.TEXT, std.num.min<f32>(320.0, std.num.max<f32>(w - 180.0, 60.0)))
-            kit.text(l, mut v, "on", shown, kit.TEXT, kit.ink(l))
+            let room = std.num.min<f32>(320.0, std.num.max<f32>(w - (if meta { 214.0 } else { 180.0 }), 60.0))
+            // (Meta's named, then what it hears, its end, as it's heard; another chat's call says whose it is)
+            if meta {
+                let named = l.wide(name, kit.TEXT, look.SANS_SEMIBOLD) + 1.0
+                kit.text(l, mut v, "who", name, kit.TEXT, kit.ink(l), look.SANS_SEMIBOLD)
+                if heard != "" { kit.text(l, mut v, "on", caption_end(l, heard, std.num.max<f32>(room - named - 8.0, 30.0)), kit.TEXT, kit.ink(l)) }
+            } else { let shown = kit.cut(l, mut v, words.voice.on_title(name), kit.TEXT, room); kit.text(l, mut v, "on", shown, kit.TEXT, kit.ink(l)) }
             v.row("go", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: v.style(ui.Style { hover_bg: .Some(kit.solid(l, accent, 0.2256)), radius: 11.0 }), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.on_click(.In(at, .Voice(.Go)))
                 kit.text(l, mut v, "name", words.voice.go_to_call(), kit.TEXT, accent, look.SANS_SEMIBOLD)
+            }
+            if meta {
+                v.row("pause", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(kit.solid(l, accent, 0.2256)), radius: 11.0 }) }) { mut v =>
+                    v.on_click(.In(at, .Voice(.Pause)))
+                    kit.icon(l, mut v, "icon", if c.muted { .MediaPlaybackStart } else { .MediaPlaybackPause }, 16.0, accent)
+                    v.describe(0u8, if c.muted { words.voice.resume() } else { words.voice.pause() })
+                }
             }
             let red = l.c.destructive_color
             v.row("end", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(kit.solid(l, red, 0.15)), radius: 11.0 }) }) { mut v =>
@@ -334,6 +364,18 @@ pub fn away(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
             kit.tip(l, s.kit, mut v, words.voice.stop_tip())
         }
     }
+}
+
+/// As much of the end of what's heard as fits.
+fn caption_end(l: look.Look, said: str, w: f32) -> str {
+    if l.wide(said, kit.TEXT) <= w { return said.clone() }
+    let from: u64 = 0
+    while from < said.len {
+        from += 1
+        while from < said.len && (said.byte(from) & 0xc0) == 0x80 { from += 1 }
+        if from == said.len || l.wide("\u{2026}${said[from..said.len]}", kit.TEXT) <= w { break }
+    }
+    "\u{2026}${said[from..said.len]}"
 }
 
 // ---- which models

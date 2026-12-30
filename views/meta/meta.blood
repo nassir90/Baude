@@ -242,7 +242,7 @@ fn stop(mut s: views.Model) {
 }
 
 /// Whether it's at a turn, or being started, or what was said to it is on its way.
-fn working(s: views.Model) -> bool {
+pub fn working(s: views.Model) -> bool {
     let m = s.app.meta
     m.from != "" || (m.chat != "" && (s.app.busy(m.host, m.chat) || s.app.outgoing(m.host, m.chat).len() > 0))
 }

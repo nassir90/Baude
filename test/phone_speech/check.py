@@ -7,10 +7,11 @@
     python3 -I test/phone_speech/check.py interrupt
     python3 -I test/phone_speech/check.py recents
     python3 -I test/phone_speech/check.py permission
-    python3 -I test/phone_speech/check.py assist       the power button held, with Baude the digital assistant (hf-power)
+    python3 -I test/phone_speech/check.py assist       the power button held, with Baude the digital assistant: its card over other apps
     python3 -I test/phone_speech/check.py meta
+    python3 -I test/phone_speech/check.py lone         another app's dictation with Baude's recogniser the phone's, and with nothing to pass it to
 """
-import contextlib, fcntl, os, pathlib, sys, threading, time
+import contextlib, fcntl, html, os, pathlib, re, shlex, sys, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test"))
@@ -95,6 +96,8 @@ def run(rig, serial, mode):
     p.sh("pm grant test.speech android.permission.RECORD_AUDIO")
     if mode == "assist":
         return assist(p)
+    if mode == "lone":
+        return lone(p)
     if mode in ("call", "interrupt", "recents"):
         p.sh(f"pm grant {p.app} android.permission.RECORD_AUDIO; pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
         with contextlib.closing(Speaking(rig.d["sockets"]["workshop"])) as by:
@@ -247,95 +250,236 @@ def locked(p):
     assert "isKeyguardShowing=true" in p.sh("dumpsys window | grep isKeyguardShowing")
 
 
+def card_at(p):
+    """The assistant's card: what it says (as TalkBack reads it) and where it is, or None with none up."""
+    x = p.sh("uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml")
+    m = re.search(r'content-desc="(Meta[^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    return (html.unescape(m.group(1)), tuple(int(n) for n in m.groups()[1:])) if m else None
+
+
+def card_says(p):
+    c = card_at(p)
+    return c[0] if c else None
+
+
+def carded(p, what, s=10):
+    phone._till(lambda: "VoiceInteractionSession" in focus(p) and card_at(p), lambda: f"{what}: no card, {focus(p).strip()}", s)
+
+
+def card_button(p, which):
+    """A button of the card's, at 420 dpi: pause and end left, beside the face; a screenshot and Baude full screen on the right."""
+    _, (left, top, right, bottom) = card_at(p)
+    pt, y = 420 / 160 * 1.2, top + 137
+    return {"pause": (left + round((11 + 44 + 10 + 14) * pt), y), "end": (left + round((11 + 44 + 10 + 34 + 14) * pt), y),
+            "shot": (right - round((11 + 28 + 34 - 14) * pt), y), "up": (right - round((11 + 14) * pt), y)}[which]
+
+
+def tap(p, at): p.sh(f"input tap {at[0]} {at[1]}")
+
+
+def resumed(p): return p.sh("dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:' | head -3")
+
+
+def back_to(p, app, what):
+    phone._till(lambda: app in focus(p) and not card_at(p), lambda: f"{what}: {focus(p).strip()}", 8)
+
+
+def say(p, words):
+    """What the rig's recogniser hears next, in place of Lantern n."""
+    p.sh("am broadcast -n 'test.speech/.Words$Say' --es said " + shlex.quote(words))
+
+
+def answered(p, what, s=40):
+    phone._till(lambda: "short answer" in (card_says(p) or ""), lambda: f"{what}: the card says {card_says(p)!r}, told {talked(p)[-6:]}", s)
+
+
 def assist(p):
-    """The power button held with Baude the digital assistant: first use asks for the microphone; cold, warm, from another app, locked."""
+    """The power button held with Baude the digital assistant (a VoiceInteractionService): first use asks for the microphone in Baude
+    itself; then over any other app a card, with that app staying in front, Meta hearing from the press and its answer on the card;
+    Back, held again or a tap outside closes it; maximised, Baude's up with the call still hearing, and Meta opens panes there; cold;
+    locked, nothing goes before it's unlocked and what was said meanwhile is heard."""
     p.sh(f"cmd role add-role-holder android.app.role.ASSISTANT {p.app} 0; settings put global power_button_long_press 5")
     assert p.app in p.sh("cmd role get-role-holders android.app.role.ASSISTANT")
-    p = phone.Phone(p.rig, p.serial)            # (signed in over the rig's server)
-    phone.sign_in(p)
-    p.sh(f"pm grant {p.app} android.permission.POST_NOTIFICATIONS")
-    # First use, from the home screen: Android asks, and once allowed Meta hears at once. Held again: off, and the home screen's back.
-    p.key("home")
-    held(p)
-    phone._till(lambda: "permission" in focus(p).lower(), lambda: "no question about the microphone: " + focus(p), 10)
-    for _ in range(3):                          # (pressed as the dialog was still coming in, it's pressed again)
-        p.press(p.until(lambda f: next((c for c in f.controls if c.name.startswith("While using")), None), "allow the microphone"))
-        time.sleep(2)
-        if "permission" not in focus(p).lower(): break
-        print("          the microphone's question is still there: pressed again", flush=True)
-    meta_hears(p, "Meta hearing after the microphone was allowed")
-    p.shot("assist-first.png")
-    held(p)
-    phone._till(lambda: "Launcher" in focus(p), lambda: "held again, the home screen isn't back: " + focus(p), 8)
-    stopped(p)
-    # Warm, over a chat with a draft: Back shuts it, the microphone's off, the chat and its draft are as they were.
-    p.sh(f"am start -W -n {p.app}/.MainActivity")
-    p.go("Water the seedlings")
-    p.press(p.box)
-    p.type("half a thought")
-    p.key("back")
-    held(p)
-    meta_hears(p, "Meta hearing over the chat")
-    p.shot("assist-warm.png")
-    p.key("back")
-    f = p.until(lambda f: not any(c.role == "field" and ("Lantern" in (c.value or "") or "Ask Meta" in (c.name or "")) for c in f.controls) and f, "Meta's shell gone after Back", 8)
-    stopped(p)
-    assert p.app in focus(p), "Back over Meta left the app: " + focus(p)
-    assert "Water the seedlings" in f.all and phone._in_box(f, "half a thought"), f.all[:400]
-    # From another app: it comes over it, and held again that app's back.
-    p.sh("am start -W -a android.settings.SETTINGS")
-    held(p)
-    meta_hears(p, "Meta hearing over Android's Settings")
-    held(p)
-    phone._till(lambda: "com.android.settings" in focus(p), lambda: "Settings isn't back: " + focus(p), 8)
-    stopped(p)
-    # The assist key goes the same way.
-    p.adb("logcat", "-c")
-    p.sh("input keyevent KEYCODE_ASSIST")
-    meta_hears(p, "Meta hearing by the assist key")
-    p.sh("input keyevent KEYCODE_ASSIST")
-    phone._till(lambda: "com.android.settings" in focus(p), lambda: "Settings isn't back after the assist key: " + focus(p), 8)
-    stopped(p)
-    # Cold: the microphone's on in a few seconds of the press, however long the emulator takes to start an app.
-    p.sh(f"am force-stop {p.app}"); p.key("home"); time.sleep(1)
-    began = time.time()
-    held(p)
-    phone._till(lambda: active(p), "cold, the microphone never came on", 15)
-    took = time.time() - began
-    meta_hears(p, "Meta hearing from cold")
-    print(f"          cold: the microphone on {took:.1f} s after the press (the press itself is held half a second)", flush=True)
-    assert took < 4 * phone.rigs.longer(), took
-    held(p)
-    phone._till(lambda: "Launcher" in focus(p), "held again from cold, the home screen isn't back", 8)
-    stopped(p)
-    # Locked: Android's unlock first, nothing of Baude and no microphone till then; cancelled, nothing at all.
-    p.sh("locksettings set-pin 1234")
-    try:
-        locked(p)
+    p.sh(f"pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
+    with phone._sshd(p) as (port, keys, fingerprint, _):
+        phone._by_ssh(p, port, keys, fingerprint, fresh=True)
+        p.see("Juniper", 50)
+        # First use, from the home screen: Baude itself, where Android asks; once allowed Meta hears at once. Held again: the home screen.
+        p.key("home")
         held(p)
-        time.sleep(3)
-        assert p.app not in focus(p) and not active(p), focus(p)
-        p.shot("assist-locked.png")
-        p.adb("logcat", "-c")
-        p.sh("input text 1234; input keyevent ENTER")
-        meta_hears(p, "Meta hearing once unlocked")
+        phone._till(lambda: "permission" in focus(p).lower(), lambda: "no question about the microphone: " + focus(p), 10)
+        for _ in range(3):                          # (pressed as the dialog was still coming in, it's pressed again)
+            p.press(p.until(lambda f: next((c for c in f.controls if c.name.startswith("While using")), None), "allow the microphone"))
+            time.sleep(2)
+            if "permission" not in focus(p).lower(): break
+            print("          the microphone's question is still there: pressed again", flush=True)
+        meta_hears(p, "Meta hearing after the microphone was allowed")
         held(p)
-        phone._till(lambda: "Launcher" in focus(p), "held again after unlocking, the home screen isn't back", 8)
+        phone._till(lambda: "Launcher" in focus(p), lambda: "held again, the home screen isn't back: " + focus(p), 8)
         stopped(p)
-        locked(p)
+        # Over another app: the card, that app still in front; what's said goes to Meta by itself and its answer's on the card.
+        p.sh("am start -W -a android.settings.SETTINGS")
         held(p)
-        time.sleep(3)
+        carded(p, "the card over Android's Settings")
+        phone._till(lambda: "cue sent" in talked(p), lambda: "nothing sent to Meta: " + repr(talked(p)), 15)
+        answered(p, "Meta's answer on the card")
+        assert "com.android.settings" in resumed(p) and p.app not in resumed(p), resumed(p)
+        p.shot("assist-card.png")
+        # (its screenshot: the app in front, given to Meta with the next thing said)
+        tap(p, card_button(p, "shot"))
+        carded(p, "the card again after its screenshot")
+        phone._till(lambda: "screenshot kept for Meta" in p.adb("logcat", "-d", "-s", "BaudeAssist:I").decode(errors="replace"), "no screenshot kept", 8)
         p.key("back")
-        time.sleep(2)
-        assert not active(p)
-        p.sh("wm dismiss-keyguard"); time.sleep(1); p.sh("input text 1234; input keyevent ENTER"); time.sleep(3)
-        assert "Launcher" in focus(p) and not active(p), "after a cancelled unlock: " + focus(p)
+        back_to(p, "com.android.settings", "Back over the card")
+        stopped(p)
+        # Held again, or a tap outside: it goes too.
+        held(p)
+        carded(p, "the card, held")
+        held(p)
+        back_to(p, "com.android.settings", "held again")
+        held(p)
+        carded(p, "the card, held once more")
+        tap(p, (540, 500))
+        back_to(p, "com.android.settings", "a tap outside the card")
+        stopped(p)
+        # Meta asked to bring a chat up while the card's over another app: Baude comes up with it; held again, Settings is back.
+        say(p, 'APP go_to {"to": "ask about the frost"}')
+        held(p)
+        carded(p, "the card, for Meta to bring a chat up")
+        phone._till(lambda: p.app in focus(p) and "VoiceInteractionSession" not in focus(p), lambda: "Meta brought a chat up, Baude isn't up: " + focus(p), 25)
+        p.until(lambda f: f.find("Ask about the frost") and not f.find("Juniper") and f, "the chat Meta brought up from the card", 10)
+        held(p)
+        phone._till(lambda: "com.android.settings" in focus(p), lambda: "held after Meta brought Baude up, Settings isn't back: " + focus(p), 8)
+        stopped(p)
+        # Maximised: Baude's up with Meta's shell, the call still hearing; Meta opens panes there; held again, Settings is back.
+        held(p)
+        carded(p, "the card to maximise")
+        phone._till(lambda: "cue sent" in talked(p), lambda: "nothing sent to Meta before maximising: " + repr(talked(p)), 15)
+        tap(p, card_button(p, "up"))
+        phone._till(lambda: p.app in focus(p) and "VoiceInteractionSession" not in focus(p), lambda: "maximised, Baude isn't up: " + focus(p), 8)
+        p.until(lambda f: "Ask Meta" in f.all and "Turn microphone off" in f.all and f, "Meta's shell, maximised, its microphone still on", 10)
+        p.adb("logcat", "-c")
+        say(p, 'APP go_to {"to": "repaint the hans"}')
+        phone._till(lambda: "cue sent" in talked(p), lambda: "maximised, nothing more sent to Meta: " + repr(talked(p)), 15)
+        p.until(lambda f: f.find("Repaint the hands") and f, "the chat Meta brought up, maximised", 20)
+        # (Meta's still listening, and it says so over the chat's box: what's heard, Pause, the end)
+        p.until(lambda f: "Go to Call" in f.all and f, "that Meta's listening, over the chat Meta brought up", 10)
+        p.adb("logcat", "-c")
+        say(p, 'APP go_to {"to": "water the seedlings", "beside": true}')
+        try:
+            phone._till(lambda: "cue sent" in talked(p), lambda: "maximised, the second phrase wasn't sent: " + repr(talked(p)) + " " + focus(p), 20)
+            # (two chats on the phone's screen, one over the other, each with its box)
+            p.until(lambda f: f.all.count("Attach: Gallery, Photo, Video or File") >= 2 and f.all.count("Go to Call") == 1 and f, "a pane beside it, Meta listening shown once, over the pane in use", 30)
+        except Exception:
+            p.shot("assist-maximised-failed.png")
+            print("          told:", talked(p), p.adb("logcat", "-d", "-s", "RigWords:I", "BaudeTalk:I").decode(errors="replace")[-1500:], flush=True)
+            raise
+        assert "test.speech" in p.sh("dumpsys activity services test.speech"), "the recogniser stopped as Baude came up"
+        time.sleep(3)                           # (no notification comes, Meta's answers being for the call)
+        assert "android.title=String (Meta)" not in p.sh("dumpsys notification --noredact | grep 'android.title=String (Meta)'"), "a notification of Meta's while talking with it"
+        p.shot("assist-maximised-panes.png")
+        held(p)
+        phone._till(lambda: "com.android.settings" in focus(p), lambda: "held after maximising, Settings isn't back: " + focus(p), 8)
+        stopped(p)
+        # Baude in front with its Settings open: Settings closes and Meta's shell is in sight, not under it.
+        p.sh(f"am start -W -n {p.app}/.MainActivity")
+        for _ in range(4):                      # (the chats Meta brought up, gone back from to the list)
+            if p.until(lambda f: f.all and f, "a look").find("Inbox"): break
+            p.key("back"); time.sleep(1)
+        phone._menu(p, "Settings")
+        p.until(lambda f: f.find("Subscriptions"), "Baude's Settings")
+        held(p)
+        meta_hears(p, "Meta hearing over Baude's Settings")
+        p.until(lambda f: "Ask Meta" in f.all and not f.find("Subscriptions") and f, "Meta's shell in sight, Settings gone", 8)
+        p.shot("assist-over-settings.png")
+        p.key("back")
+        stopped(p)
+        # Baude in front: Meta's shell over it, as before; Back shuts it and a draft's as it was.
+        p.go("Water the seedlings")
+        p.press(p.box)
+        p.type("half a thought")
+        p.key("back")
+        held(p)
+        meta_hears(p, "Meta hearing over the chat")
+        p.key("back")
+        f = p.until(lambda f: not any(c.role == "field" and ("Lantern" in (c.value or "") or "Ask Meta" in (c.name or "")) for c in f.controls) and f, "Meta's shell gone after Back", 8)
+        stopped(p)
+        assert "Water the seedlings" in f.all and phone._in_box(f, "half a thought"), f.all[:400]
+        # Cold: Baude not running; the card at once, the app in front stays, Meta answers on it.
+        p.sh(f"am force-stop {p.app}; am start -W -a android.settings.SETTINGS")
+        time.sleep(1)
+        began = time.time()
+        held(p)
+        carded(p, "the card from cold")
+        print(f"          cold: the card up {time.time() - began:.1f} s after the press (held half a second)", flush=True)
+        answered(p, "Meta's answer from cold", 60)
+        assert "com.android.settings" in focus(p) or "VoiceInteractionSession" in focus(p), focus(p)
+        assert p.app not in resumed(p).split("topResumedActivity")[-1].splitlines()[0], resumed(p)
+        p.shot("assist-card-cold.png")
+        p.key("back")
+        back_to(p, "com.android.settings", "Back from cold")
+        stopped(p)
+        # Locked: the card asks to unlock; nothing goes to Meta till then; unlocked, what was said meanwhile is heard and answered.
+        p.sh("locksettings set-pin 1234")
+        try:
+            locked(p)
+            held(p)
+            time.sleep(3)
+            # (its window takes no keys there, so the lock's is the one uiautomator reads: Baude's log says it's up)
+            assert "card over the lock, saying to unlock" in p.adb("logcat", "-d", "-s", "BaudeAssist:I").decode(errors="replace"), "no card over the lock"
+            assert "cue sent" not in talked(p) and "call" not in talked(p), talked(p)
+            p.shot("assist-locked.png")
+            p.sh("wm dismiss-keyguard"); time.sleep(1); p.sh("input text 1234; input keyevent ENTER")
+            phone._till(lambda: "cue sent" in talked(p), lambda: "unlocked, nothing sent to Meta: " + repr(talked(p)), 20)
+            answered(p, "Meta's answer once unlocked")
+            p.key("back")
+            time.sleep(2)
+            stopped(p)
+        finally:
+            p.sh("locksettings clear --old 1234")
+
+
+def client_says(p):
+    # (logcat pads the tag: "I Client  : ready")
+    return [m.group(1).strip() for l in p.adb("logcat", "-d", "-s", "Client:I").decode(errors="replace").splitlines() if (m := re.search(r" Client\s*: (.*)", l))]
+
+
+def lone(p):
+    """Baude the digital assistant names its own recogniser, which passes every request on to the phone's other one: another app's
+    dictation goes on as before; with no other recogniser there, it fails at once as it would with none, and doesn't hang."""
+    assert b"Success" in p.adb("install", "-r", str(ROOT / ".tmp/recognizer/client.apk"))
+    p.sh("pm grant test.client android.permission.RECORD_AUDIO")
+    p.sh(f"cmd role add-role-holder android.app.role.ASSISTANT {p.app} 0; settings put secure voice_recognition_service {p.app}/.Recognizer")
+    listed = p.sh("cmd package query-services --brief -a android.speech.RecognitionService").split()
+    others = {l.split("/")[0] for l in listed if "/" in l and p.app not in l}
+    google = {o for o in others if o.startswith("com.google.")}
+    try:
+        # (Google's dictation, which it goes to on a phone, needs an account the emulator hasn't: with it off, the words rig's is the other one)
+        for o in google: p.sh(f"pm disable-user --user 0 {o}")
+        # (without Baude's own microphone, it says so at once)
+        p.adb("logcat", "-c")
+        p.sh("am start -W -n test.client/.Dictate")
+        phone._till(lambda: any(x.startswith("error") for x in client_says(p)), lambda: "no microphone for Baude, dictation hangs: " + repr(client_says(p)), 5)
+        p.sh(f"am force-stop test.client; pm grant {p.app} android.permission.RECORD_AUDIO")
+        p.adb("logcat", "-c")
+        p.sh("am start -W -n test.client/.Dictate")
+        phone._till(lambda: "ready" in client_says(p), lambda: "passed on, another app's dictation isn't heard: " + repr(client_says(p)), 15)
+        p.sh("am force-stop test.client")
+        for o in others - google: p.sh(f"pm disable-user --user 0 {o}")
+        p.adb("logcat", "-c")
+        began = time.time()
+        p.sh("am start -W -n test.client/.Dictate")
+        phone._till(lambda: any(x.startswith("error") for x in client_says(p)), lambda: "with no other recogniser, dictation hangs: " + repr(client_says(p)), 5)
+        print(f"          alone: {client_says(p)} in {time.time() - began:.1f} s (others: {sorted(others)})", flush=True)
+        assert "ready" not in client_says(p), client_says(p)
+    except Exception:
+        (ROOT / ".tmp/lone-logcat.txt").write_bytes(p.adb("logcat", "-d")); raise
     finally:
-        p.sh("locksettings clear --old 1234")
+        for o in others: p.sh(f"pm enable --user 0 {o}")
 
 
 def main(mode):
-    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents", "meta", "assist")
+    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents", "meta", "assist", "lone")
     work = ROOT.parent.parent / "baude-blood/.work"
     with open(work / "scroll-turn") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)

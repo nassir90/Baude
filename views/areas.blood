@@ -122,7 +122,9 @@ pub fn settle(mut s: Model) {
         }
     }
     while s.app.meta.panes.len() > 0 { for x in move std.mem.replace(mut s.app.meta.panes, []) { views.frame.lay_asked(mut s, x) } }
+    if s.app.meta.screens.len() > 0 { views.voice.surfaces(mut s, false) }
     while s.app.meta.screens.len() > 0 { for x in move std.mem.replace(mut s.app.meta.screens, []) { views.frame.screen_asked(mut s, x) } }
+    if !(s.app.meta.shown is .Nothing) { views.voice.surfaces(mut s, true) }
     views.memory.pad_now(mut s)
     for x in move std.mem.replace(mut s.app.meta.asks, []) { views.inbox.asked_by_meta(mut s, x) }
     for h in move std.mem.replace(mut s.app.heard, []) {

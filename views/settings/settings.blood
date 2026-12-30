@@ -55,7 +55,9 @@ pub struct State {
     to_voice: bool = false
     pub page: str = ""
     /// Baude is the phone's digital assistant, as its shell last said.
-    assistant: Option<bool> = .None
+    /// Whether Baude's the phone's digital assistant (Phone.java): "on", "none", "old" (chosen, run the old way till a restart), or
+    /// "power" (chosen, the power button not yet set to it).
+    assistant: Option<str> = .None
     /// The themes this computer has, once its host has said; why the one picked can't be used.
     themes: Vec<wire.Theme> = []
     /// `App.themes_changed` as they were last asked for.
@@ -308,7 +310,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     s.looks += 1
 }
 pub fn heard(mut s: views.Model, h: client.Heard) {
-    if h.host == client.SHELL && h.op == "assistant" { s.areas.settings.assistant = .Some(client.flag_at(std.json.Cursor.new(h.body), "on")); s.touch(.Frame) }  // (untyped: our own shell's message, MainActivity/Phone.java)
+    if h.host == client.SHELL && h.op == "assistant" { s.areas.settings.assistant = .Some(client.text_at(std.json.Cursor.new(h.body), "state")); s.touch(.Frame) }  // (untyped: our own shell's message, MainActivity/Phone.java)
 }
 pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
     let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())

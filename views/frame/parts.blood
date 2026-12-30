@@ -74,10 +74,9 @@ pub fn other_screen(s: views.Model, at: views.At, p: Places, mut v: ui.View<view
     let span = if down { r.h + p.left.h + p.main.h + p.right.h } else { r.w + p.left.w + p.main.w + p.right.w }
     let handle = if down { rect(r.x, if w.peer_first { r.bottom() } else { r.y - 8.0 }, r.w, 8.0) } else { rect(if w.peer_first { r.right() } else { r.x - 8.0 }, r.y, 8.0, r.h) }
     one(s, at, w, w.peer, phone_card(r), true, false, mut v)
+    // (the gap between the two cards is what's dragged, nothing drawn in it: as the gaps between a desktop's tiles)
     views.part(mut v, "joint", handle) { mut v =>
-        v.row("grip", ui.Box { w: .Fixed(handle.w), h: .Fixed(handle.h), align: .Center, justify: .Center }) { mut v =>
-            v.rect("line", ui.Box { w: if down { .Fill } else { .Fixed(1.0) }, h: if down { .Fixed(1.0) } else { .Fill }, style: v.style(ui.Style { bg: .Some(s.look.c.rule) }) })
-        }
+        v.rect("grip", ui.Box { w: .Fixed(handle.w), h: .Fixed(handle.h) })
         v.on_drag { ev => .Some(msg(at, .SharePeer((if down { ev.dy } else { ev.dx }) / span, ev.kind))) }
     }
 }

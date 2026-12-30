@@ -28,8 +28,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- The phone's digital assistant, when the person has chosen Baude in Android's settings: holding the power button brings it up
-                 with Meta listening (MainActivity.assisted). An activity, not a VoiceInteractionService: that would make our recogniser the phone's. -->
+            <!-- Android's assist, for what still asks the activity (the old kind of assistant, run till the phone restarts after an update,
+                 and Baude's own first use, where the microphone's asked for): Meta's shell, listening (MainActivity.assisted). The power
+                 button held is the assistant's (.Assistant): its card over whatever's in front. -->
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -49,6 +50,16 @@
         <!-- A Bot's browser on this phone: a process of its own, whose WebView has that Bot's data only. -->
         <activity android:name=".BrowserActivity" android:exported="false" android:process=":browser" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender" />
+        <!-- The phone's digital assistant (Assistant.java): kept ready by Android while it's chosen; the power button held shows its session. -->
+        <service android:name=".Assistant" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/assistant" />
+            <intent-filter><action android:name="android.service.voice.VoiceInteractionService" /></intent-filter>
+        </service>
+        <service android:name=".Assistant$Sessions" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service android:name=".Recognizer" android:exported="true">
+            <meta-data android:name="android.speech" android:resource="@xml/recognizer" />
+            <intent-filter><action android:name="android.speech.RecognitionService" /></intent-filter>
+        </service>
         <service android:name=".VoiceService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".BrowserService" android:exported="false" android:process=":browser" android:foregroundServiceType="remoteMessaging" />
         <service android:name=".Seen" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />

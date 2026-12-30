@@ -41,13 +41,28 @@ final class Phone {
     /** Whether Baude is the phone's digital assistant: said each time the app's in front, as one may have come back from Android's page. */
     void assistant() {
         android.app.role.RoleManager roles = in.getSystemService(android.app.role.RoleManager.class);
-        boolean on = roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) && roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT);
-        try { wire.says("assistant", new JSONObject().put("on", on)); } catch (JSONException never) { }
+        boolean chosen = roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) && roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT);
+        String state = "none";
+        if (chosen) {
+            // (chosen before Baude had an assistant service, Android runs the old kind till it restarts, or till it's chosen again)
+            boolean runs = android.service.voice.VoiceInteractionService.isActiveService(in, new android.content.ComponentName(in, Assistant.class));
+            // (5: the digital assistant. A phone that hasn't the setting says nothing of it)
+            int held = Settings.Global.getInt(in.getContentResolver(), "power_button_long_press", 5);
+            state = !runs ? "old" : held != 5 ? "power" : "on";
+        }
+        try { wire.says("assistant", new JSONObject().put("state", state)); } catch (JSONException never) { }
     }
 
     /** Android's page where the digital assistant is chosen: the assistant role can't be asked for (its `requestable` is false). */
     private void assistantPage() {
-        for (String page : new String[] { Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, Settings.ACTION_SETTINGS }) {
+        // (chosen and run as it should be: the power button's page is Android's own, with no way in from outside but its settings)
+        android.app.role.RoleManager roles = in.getSystemService(android.app.role.RoleManager.class);
+        boolean runs = roles != null && roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
+            && android.service.voice.VoiceInteractionService.isActiveService(in, new android.content.ComponentName(in, Assistant.class));
+        String[] pages = runs && Settings.Global.getInt(in.getContentResolver(), "power_button_long_press", 5) != 5
+            ? new String[] { Settings.ACTION_SETTINGS }
+            : new String[] { Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, Settings.ACTION_SETTINGS };
+        for (String page : pages) {
             try { in.startActivity(new Intent(page).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; }
             catch (android.content.ActivityNotFoundException none) { }
         }

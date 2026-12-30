@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed new_camera new_camera_killed gallery_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed new_camera new_camera_killed gallery_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant settings_switch
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -4472,7 +4472,29 @@ def meta_screen(p):
     p.key("back")
 
 
-PARTS.extend([meta_screen])
+def settings_switch(p):
+    "A switch in Settings flips only when its row is tapped: a scroll begun on its row, its words under the finger, leaves it as it was"
+    name = "Read Meta's Answers Aloud"
+    _setting(p, name)
+    # (the switch is called just what its row's title says, the row by its title and what's under it; a reader's told the switch as a button)
+    switch = lambda f: next((c for c in f.controls if tidy(c.name or "") == name), None)
+    def row():
+        f = p.until(lambda f: f.find(name, kind="text") and switch(f) and f, f"{name} and its switch")
+        return switch(f).rect, switch(f).on
+    at, was = row()
+    # (from its title's words, at the switch's height)
+    x = f.find(name, kind="text").rect.x + 40 if (f := p.now) else at.cx
+    p.sh(f"input swipe {p.px(x, at.cy)} {p.px(x, at.cy + 160)} 450")      # (down: the row stays on screen)
+    time.sleep(1.5)
+    at, now = row()
+    if now != was: raise Wrong("a scroll begun on the row flipped its switch")
+    p.press(p.now.find(name, kind="text"))
+    p.until(lambda f: switch(f) and switch(f).on != was, "a tap on the row flips it", 5)
+    p.press(p.now.find(name, kind="text"))
+    p.until(lambda f: switch(f) and switch(f).on == was, "tapped again, as it was", 5)
+
+
+PARTS.extend([meta_screen, settings_switch])
 
 
 if __name__ == "__main__":

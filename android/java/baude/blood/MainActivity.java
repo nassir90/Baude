@@ -43,7 +43,16 @@ public final class MainActivity extends Activity {
         now = this;
         Fell.begin(this);
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        // (started by the assistant's card with the app not running: it comes up unseen, and goes behind as soon as it's running)
+        unseen = state == null && getIntent().getBooleanExtra(UNSEEN, false);
+        if (unseen) {
+            setTranslucent(true);
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            overridePendingTransition(0, 0);
+        }
         view = new BloodView(this);
+        if (unseen) view.setAlpha(0);
         view.setId(R.id.blood);
         wire = new Wire(view, getSharedPreferences("server", MODE_PRIVATE), getSharedPreferences("trusted", MODE_PRIVATE), new java.io.File(getFilesDir(), "ruler"));
         shell = new Shell(this, wire);
@@ -62,6 +71,7 @@ public final class MainActivity extends Activity {
                 pressed = null;
                 clock.removeCallbacks(tick);
                 clock.post(tick);
+                if (unseen) behind();
             }
             @Override public void onViewDetachedFromWindow(View v) { clock.removeCallbacks(tick); }
         });
@@ -167,7 +177,47 @@ public final class MainActivity extends Activity {
     private void assist(boolean brought) {
         // (the microphone's only for an app in front: once it's there)
         if (away) { assisting = brought; return; }
+        // (unlocked just now, or the old kind of assistant: the microphone from here, as the assistant's session has it from the press)
+        Early.start(this);
         try { wire.says("assist", new org.json.JSONObject().put("brought", brought)); } catch (org.json.JSONException never) { }
+    }
+
+    /** The assistant's card is over another app (Assistant.java): Meta listens with the app kept behind. False: the app isn't running
+     * here, so there's nobody to tell. */
+    static boolean carded() {
+        if (now == null) return false;
+        try { now.wire.says("assist", new org.json.JSONObject().put("brought", false).put("card", true)); } catch (org.json.JSONException never) { }
+        return true;
+    }
+
+    private static final String UNSEEN = "baude.blood.unseen";
+    private boolean unseen;
+
+    /** The assistant's card is up and the app isn't running: it's started without being seen, to listen behind the app in front. */
+    static void unseen(android.content.Context from) {
+        from.startActivity(new android.content.Intent(from, MainActivity.class).putExtra(UNSEEN, true)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION));
+    }
+
+    /** Running now: behind the app that's in front, as it would be had it been opened and left, and Meta listens. */
+    private void behind() {
+        unseen = false;
+        moveTaskToBack(true);
+        overridePendingTransition(0, 0);
+        view.post(() -> {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            getWindow().setBackgroundDrawableResource(R.color.page);
+            setTranslucent(false);
+            view.setAlpha(1);
+            if (Assistant.shows()) carded();
+        });
+    }
+
+    /** The button held with the app in front: Meta's shell here, as the old kind of assistant had it. */
+    static boolean here() {
+        if (!inFront()) return false;
+        now.assisted(false);
+        return true;
     }
 
     /** What the power button brought up is left: the app that was in front before is again. */

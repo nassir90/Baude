@@ -65,6 +65,23 @@ pub shareable extern service OnDisk {
     fn weigh(path: [u8], files_most: i64, seconds: i64, mut bytes: i64, mut files: i64) -> i32 = "host_weigh";
     /// Bytes this user may still fill of a path's disk, -1 if it can't be told.
     fn free(path: [u8]) -> i64 = "host_free";
+    /// native/films.m: a video by a Mac's AVFoundation, where there's no ffmpeg. Its length, size, sound and scenes' changes as JSON
+    /// (scenes looked for in one up to `scenes_ms` long, at a mean change over `cut` thousandths), -1 where it reads none (and
+    /// anywhere but a Mac); and a frame at `ms` as a JPEG at `to`, `side` along its longer side at most: 1, or 0.
+    fn film_probe(path: [u8], scenes_ms: i64, cut: i64, mut into: [u8]) -> i32 = "host_film_probe";
+    fn film_frame(path: [u8], ms: i64, side: i64, to: [u8]) -> i32 = "host_film_frame";
+}
+
+/// A video as a Mac's AVFoundation reads it (native/films.m): its JSON, "" where it reads none or this is no Mac.
+pub fn film_probe(path: str, scenes_ms: i64, cut: i64) -> str needs { OnDisk } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = OnDisk.film_probe(std.bytes.of_str(path).view_of(), scenes_ms, cut, mut buf.view_of_mut())
+    if n <= 0 { "" } else { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) }
+}
+
+/// Its frame at `ms` as a JPEG at `to`, by AVFoundation.
+pub fn film_frame(path: str, ms: i64, side: i64, to: str) -> bool needs { OnDisk } {
+    OnDisk.film_frame(std.bytes.of_str(path).view_of(), ms, side, std.bytes.of_str(to).view_of()) == 1
 }
 
 /// A text as C has it: its bytes and a 0.

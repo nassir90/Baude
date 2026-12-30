@@ -36,3 +36,35 @@ def sent(t):
     ours.ask({"op": "delete", "session": s})
     if path.exists():
         t.bad.append("a deleted chat's files are still there")
+
+
+def queued_film(t):
+    "a video named in a message put in a busy chat's queue: its agent is given frames of it, with their times, when the queue goes"
+    import side, subprocess, time
+    from hosts.chats import _ended
+    ours, s = t.conns[1], t.id("clock")
+    clip = t.sides[1].root / "clip-made.mp4"
+    subprocess.run([side.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x240:d=3:r=10", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    data = clip.read_bytes()
+    done = ours.ask({"op": "attach_file", "session": s, "id": FILE, "name": "clip.mp4", "size": len(data), "offset": 0, "data": base64.b64encode(data).decode(), "sha256": hashlib.sha256(data).hexdigest()})
+    if not done.get("path"):
+        t.bad.append(f"the video wasn't kept: {done}")
+        return
+    ours.ask({"op": "attach", "session": s, "live": True})
+    ours.ask({"op": "input", "session": s, "msg": {"type": "user", "message": {"role": "user", "content": "STEPS 6 0.4"}}})
+    words = f"look at the clip\n\nAttached file: [clip.mp4](<{done['path']}>) (40 KB)"
+    ours.ask({"op": "queue", "session": s, "add": [{"id": "00000009-2222-4333-8444-555555555555", "text": words, "content": words}]})
+    _ended(ours, 2)
+    rows = []
+    for _ in range(40):
+        rows = [x for f in t.sides[1].root.rglob(f"{s}.jsonl") for x in f.read_text().splitlines() if "look at the clip" in x and '"user"' in x]
+        if rows:
+            break
+        time.sleep(0.5)
+    row = json.loads(rows[-1]) if rows else {}
+    blocks = row.get("message", {}).get("content", [])
+    blocks = blocks if isinstance(blocks, list) else []
+    film = next((b["text"] for b in blocks if b.get("type") == "text" and b["text"].startswith("<baude-film")), "")
+    frames = sum(b.get("type") == "image" for b in blocks)
+    if not film or frames < 2 or done["path"] not in film or not any(b.get("type") == "text" and b["text"].startswith("<baude-frame>0:0") for b in blocks):
+        t.bad.append(f"its agent wasn't given frames of the queued video: {film[:300]!r}, {frames} frames, of {json.dumps(row)[:400]}")

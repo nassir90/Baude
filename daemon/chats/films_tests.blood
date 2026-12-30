@@ -48,3 +48,29 @@ test "a video sent with a message is given its agent as frames with their times,
         assert none.contains("<baude-film") || none.contains("no ffmpeg")
     }
 }
+
+test "with no ffmpeg a Mac's own AVFoundation takes the frames, finds where the scene changes, and says so; elsewhere, plainly that nothing can" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let path = std.sys.Env.var("PATH") ?? ""
+        // (ffmpeg only makes the video: what's tested takes no ffmpeg)
+        let .Some(ff) = film_tool("ffmpeg", path) else { return }
+        std.sys.Fs.make_dir_all(".tmp/films-tests")?
+        let root = daemon.join(daemon.real(".tmp/films-tests"), daemon.new_id())
+        std.sys.Fs.make_dir_all("$root/tea")?
+        let film = "$root/tea/clip.mp4"
+        let made = daemon.run(daemon.Run { argv: [ff.clone(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=2", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=2",
+            "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-pix_fmt", "yuv420p", film.clone()], seconds: 60 })?
+        assert made.code == 0
+        let got = film_blocks(Film { name: "clip.mp4", path: film.clone() }, "desk", .None, .None, "/nowhere", "/nowhere-at-all")
+        let all = std.text.join(got, "\n")
+        if !daemon.is_file("/System/Library/Frameworks/AVFoundation.framework/AVFoundation") && !daemon.is_dir("/System/Library/Frameworks/AVFoundation.framework") {
+            assert all.contains("desk has no ffmpeg")
+            return
+        }
+        assert all.contains("0:04.0 long, 320×240") && all.contains("It has no sound.")
+        assert all.contains("(the scene changes)") && all.contains("\"type\":\"image\"") && all.contains("The video itself is at $film")
+        let frames = got.filter(|b| b.contains("\"type\":\"image\"")).len()
+        assert frames >= 3 && frames <= FRAMES_MOST
+        assert daemon.is_file("$root/tea/.clip.mp4.frames/1.jpg")
+    }
+}

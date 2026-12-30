@@ -312,6 +312,7 @@ fn file_read(mut s: views.Model, r: client.Reply) {
     if r.error != "" { s.app.meta.note = "${client.leaf_of(path)}: ${r.error}"; s.touch(.Meta); return }
     let about = std.json.Cursor.new(r.body)
     let size = client.size_at(about, "size")  // (untyped: the shell's own)
+    views.composer.film_came(mut s, path, r.body)
     if client.ready_of(r.body, client.leaf_of(path)) is .Some(a) {
         if size > 0 { a.file.id = s.app.token(); a.file.path = path.clone(); a.file.size = size }
         take(mut s, move a)

@@ -19,6 +19,9 @@ pub enum Msg {
     Flag(client.Flag, bool)
     /// Show in Applications.
     Listed(bool)
+    /// "Hey Meta" on this phone; Android's page for Display over other apps, which it needs.
+    HeyMeta(bool)
+    HeyMetaOver
     Step(client.Scale, bool)
     /// The host Telemetry is about.
     About(str)
@@ -140,6 +143,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Assistant => s.app.call(.Settings, "assistant", .Phone, client.PhoneAsk { does: "assistant" }.text())
         .Flag(f, on) => { s.app.prefs.set_flag(f, on); s.app.keep_prefs(); s.looks += 1; views.dialogs.updates_tick(mut s) }
         .Listed(on) => views.dialogs.launcher_set(mut s, on)
+        .HeyMeta(on) => views.voice.wake_set(mut s, on)
+        .HeyMetaOver => views.voice.wake_over(mut s)
         .Step(of, up) => { s.app.prefs.step_scale(of, up); s.app.keep_prefs(); s.looks += 1 }
         .About(host) => { s.areas.settings.about = host; views.telemetry.watch(mut s, s.areas.settings.about.clone()) }
         .Pick(key, add) => pick_hosts(mut s, key, add)
@@ -166,7 +171,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
 
 fn begin(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let page = now_on(s)
-    if page == "general" { ask_themes(mut s); if s.record { views.record.weigh(mut s) } }
+    if page == "general" { ask_themes(mut s); views.voice.wake_ask(mut s); if s.record { views.record.weigh(mut s) } }
     if page == "subscriptions" { views.accounts.begin(mut s, at, mut cmds) }
     if page == "operator" || page == "access" || page == "usage" { views.access.begin(mut s, at, page) }
     if page == "telemetry" && s.app.host_at(s.areas.settings.about) is .None { s.areas.settings.about = s.app.meta_host() }

@@ -1370,3 +1370,41 @@ def talks_hands_free_with_meta(p):
     p.press(ON)
     p.until(lambda f: p.spoken()[-1]["do"] == "stop", "the microphone off", 3)
     quiet(p)
+
+
+@check("6-317", own=True, ways=(DARK,), s=150)
+def pause_really_pauses(p):
+    "Paused on the card while somebody talks on, nothing more is written, however long; resumed, it's heard again"
+    helper, models = rigs.HERE.parent / "desktop/baude-speech", pathlib.Path(os.path.expanduser("~/.cache/baude-voice"))
+    if not helper.exists() or not (models / "silero_vad.onnx").exists():
+        raise NotBuilt("the real helper and its models")
+    note, aiff = p.rig.root / "talk", p.rig.root / "talk.aiff"
+    talk = " ".join(f"{n} lanterns stand by the {at}." for n, at in zip("one two three four five six seven eight nine ten eleven twelve".split(), "door gate wall pond mill road bridge church river tower shed well".split()))
+    subprocess.run(["say", "-v", "Samantha", "-o", str(aiff), f"{talk} {talk}"], check=True)
+    subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(aiff), str(note)], check=True)
+    a = p.mine()
+    p.more.update(BAUDE_MIC=str(note), BAUDE_SPEECH=str(helper), BAUDE_VOICE_DIR=str(models))
+    try:
+        p.again()
+        p.go_to(a)
+        # (Space held, as `listen` does; the real helper writes down nothing of what it's asked)
+        p.press(p.box)
+        p._key("space", 0, True)
+        p.see("Dictate", 2, kind="text")
+        p._key("space", 0, False)
+        p.until(lambda f: "three" in p.box.value.lower() or "3" in p.box.value, "the talk written down", 40)
+        p.verb('shell front {"on":false}')
+        p.until(lambda f: card(p), "the card", 3)
+        on_card(p, "pause")
+        card_has(p, "paused")
+        # (what was said by then is still on its way for a moment)
+        p.rest(2)
+        said = p.box.value
+        p.until(lambda f: "Dictation paused" in card(p), f"it saying it's paused, not {card(p)!r}", 12)
+        p.rest(2)
+        expect(p.box.value == said, f"it wrote on while paused: {said!r}, {p.box.value!r}")
+        on_card(p, "pause")
+        p.until(lambda f: len(p.box.value) > len(said) + 10, "it heard again", 15)
+    finally:
+        for k in ("BAUDE_MIC", "BAUDE_SPEECH", "BAUDE_VOICE_DIR"): p.more.pop(k, None)
+        p.again()

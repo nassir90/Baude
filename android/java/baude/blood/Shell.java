@@ -503,7 +503,11 @@ final class Shell {
             return image;
         }
         // A video or a sound isn't read here: it goes to the chat's host a piece at a time, as large as it is.
-        if (kind.startsWith("video/") || kind.startsWith("audio/")) { stage(path, at); return it.put("size", sizeOf(at)).put("pieces", true); }
+        if (kind.startsWith("video/") || kind.startsWith("audio/")) {
+            stage(path, at);
+            if (kind.startsWith("video/")) { String small = frameOf(at); if (small != null) it.put("small", small); }
+            return it.put("size", sizeOf(at)).put("pieces", true);
+        }
         byte[] all = bytes(at, asked.optInt("most", MOST));
         it.put("size", Math.max(all.length, sizeOf(at)));
         if (kind.equals("application/pdf") || all.length <= WORDS) stage(path, at);
@@ -525,6 +529,21 @@ final class Shell {
     }
 
     // ---- Pictures
+
+    /** A small picture of a video, for its chip: a frame from near its start, the right way up. Null where none can be had. */
+    private String frameOf(Uri at) {
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            if ("file".equals(at.getScheme())) r.setDataSource(at.getPath()); else r.setDataSource(in, at);
+            Bitmap frame = r.getScaledFrameAtTime(500_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, SMALL, SMALL);
+            if (frame == null) frame = r.getFrameAtTime(0);
+            if (frame == null) return null;
+            float by = Math.min(1f, (float)SMALL / Math.max(frame.getWidth(), frame.getHeight()));
+            Bitmap small = by < 1f ? Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * by)), Math.max(1, Math.round(frame.getHeight() * by)), true) : frame;
+            return Base64.getEncoder().encodeToString(written(small, Bitmap.CompressFormat.JPEG, 80));
+        } catch (RuntimeException unreadable) { return null; }
+        finally { try { r.release(); } catch (java.io.IOException | RuntimeException ignored) { } }
+    }
 
     /** A picture as Claude takes it, the right way up, and a small one to show. Its bytes go under `under`. */
     private JSONObject ready(Uri at, JSONObject it, String under) throws IOException, JSONException {

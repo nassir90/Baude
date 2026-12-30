@@ -19,7 +19,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["host_*"]
-        macos: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c"], libs: ["objc"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
-        linux: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        macos: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c", "native/films.m"], libs: ["objc"], c_flags: ["-std=c11", "-Wall", "-Wextra"], frameworks: ["Foundation", "AVFoundation", "CoreMedia", "CoreGraphics", "ImageIO"] }
+        linux: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c", "native/films_none.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
     }
 }

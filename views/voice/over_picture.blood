@@ -205,7 +205,7 @@ fn moves(mut s: views.Model, at: views.At, host: str, chat: str) {
         hang_up(mut s)
         s.show(there, page)
         call(mut s, there, .Chat, by_hand)
-        if muted && s.areas.voice.call.len() > 0 { s.areas.voice.call[0].mute(); talk(mut s) }
+        if muted && s.areas.voice.call.len() > 0 { s.areas.voice.call[0].mute(s.now()); talk(mut s) }
     } else if to is .Chat && s.areas.voice.at == there {
         s.show(there, page)
         look(mut s)

@@ -190,6 +190,8 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
 - (void)mouseDragged:(NSEvent *)e {
     NSPoint p = on_screen(e);
     double dx = p.x - self.from.x, dy = p.y - self.from.y;
+    // (a hand that slips a little on a button still presses it: the card's only taken hold of by it once the pointer's off it)
+    if (!self.moves && self.held.length && ![self.held isEqual:@"face"] && [[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:self.held]) return;
     if (!self.moves && hypot(dx, dy) < 4) return;
     self.moves = true;
     [self.window setFrameTopLeftPoint:NSMakePoint(self.was.x + dx, self.was.y + dy)];

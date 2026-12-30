@@ -85,6 +85,8 @@ public final class MainActivity extends Activity {
         if (assisting != null) { boolean brought = assisting; assisting = null; assist(brought); }
         clock.removeCallbacks(tick);
         clock.post(tick);
+        // ("Hey Meta" listened for again, where it's on: Android lets the microphone be opened in the background only from here)
+        Wake.resumed(this);
     }
 
     private static MainActivity now;
@@ -98,6 +100,16 @@ public final class MainActivity extends Activity {
         if (now == null) return false;
         if (now.away) now.wire.says("woke", new org.json.JSONObject());
         return true;
+    }
+
+    /** Why an assist was asked for, in its intent: "power" (Android's own, which has none), "wake" for a heard "Hey Meta". */
+    static final String WHY = "baude.blood.why";
+
+    /** The one way in to Meta listening, for the power button and anything else on this phone that asks for it: Baude in front, over
+     * whatever was, its shell open and its microphone on (views/voice/assist.blood). Again while that's so, it goes as it came. */
+    static void assist(android.content.Context from, String why) {
+        from.startActivity(new android.content.Intent(from, MainActivity.class).setAction(android.content.Intent.ACTION_ASSIST).putExtra(WHY, why)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     @Override protected void onStop() {
@@ -116,6 +128,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int which, String[] of, int[] given) {
         if (which == Speech.ASKED) shell.speech.answered(given.length > 0 && given[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (which == Wake.ASKED) Wake.answered(this);
     }
 
     @Override public void onWindowFocusChanged(boolean on) {
@@ -139,16 +152,6 @@ public final class MainActivity extends Activity {
                 wire.tell(110, "", bench.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         opened(with);
-    }
-
-    /** Why an assist was asked for, in its intent: "power" (Android's own, which has none), "wake" for a heard "Hey Meta". */
-    static final String WHY = "baude.blood.why";
-
-    /** The one way in to Meta listening, for the power button and anything else on this phone that asks for it: Baude in front, over
-     * whatever was, its shell open and its microphone on (views/voice/assist.blood). Again while that's so, it goes as it came. */
-    static void assist(android.content.Context from, String why) {
-        from.startActivity(new android.content.Intent(from, MainActivity.class).setAction(android.content.Intent.ACTION_ASSIST).putExtra(WHY, why)
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     /** Android's assist (the power button held, the assist key, `cmd voiceinteraction show`, or `assist` above). On a locked phone it's

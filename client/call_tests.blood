@@ -127,3 +127,18 @@ test "what's chosen is kept for each, and falls back to every chat's" {
     assert d.of("here/s1").voice == "marius" && d.of("here/s1").input == .Whisper && d.of("here/b1").voice == "jean" && d.of("here/b1").provider == "."
     assert client.voice_choices("[{\"whose\":\"\",\"voice\":\"nobody\",\"input\":\"x\"}]").of("") == client.VoiceChoice {}
 }
+
+test "a call that's paused sends nothing by itself, and what was said waits for the rest" {
+    let c = called()
+    c.heard(1, .Onset)
+    c.mute(100)
+    // (the last words were on their way)
+    c.heard(1, .Said("Open the terminal."))
+    assert c.look(200, false, "").len() == 0 && c.look(60000, false, "").len() == 0
+    c.mute(60000)
+    assert c.look(60100, false, "").len() == 0
+    c.heard(1, .Onset)
+    c.heard(1, .Said("And list the files."))
+    assert c.look(61000, false, "").len() == 0
+    assert c.look(70000, false, "") == [client.CallSays.Said("Open the terminal. And list the files.", false)]
+}

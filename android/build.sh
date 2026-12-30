@@ -59,6 +59,13 @@ for const, name in (("PAGE_JS", "page"), ("REPL_RUN", "repl"), ("FRAME_RUN", "fr
     if not found: sys.exit(f"no {const} in {sys.argv[1]}")
     open(f"{sys.argv[2]}/{name}.js", "w", encoding="utf-8").write(found[1])
 END
+# "Hey Meta"'s library and model (android/wake-files.sh puts them there; Wake.java unpacks them the first time it's turned on): only the
+# files that were looked through, by their hashes. Without them the switch says it can't start.
+WAKE=${BAUDE_WAKE:-$HOME/.cache/baude-voice/android-wake}
+if (cd "$WAKE" 2>/dev/null && shasum -a 256 -c "$OLDPWD/wake.sha256" >/dev/null 2>&1); then
+  mkdir -p out/assets/wake
+  for f in $(cut -d' ' -f3 wake.sha256); do gzip -9 -n -c "$WAKE/$f" > "out/assets/wake/$f.gz"; done
+else echo "no Hey Meta files in $WAKE (android/wake-files.sh): an APK without it" >&2; fi
 "$BT/aapt2" compile --dir res -o out/res.zip
 "$BT/aapt2" link $AS -A out/assets -I "$JAR" --manifest AndroidManifest.xml --java out/gen -o out/base.apk out/res.zip
 speech=java/baude/blood/Speech.java
@@ -66,7 +73,12 @@ if [ "${VOICE_RIG:-0}" = 1 ]; then
   python3 -I ../test/phone_speech/trial.py
   speech=out/Speech.java
 fi
-javac -nowarn --release 17 -cp "$JAR:$SSH" -d out/classes "$speech" $(find java out/gen -name '*.java' ! -path java/baude/blood/Speech.java)
+wake=java/baude/blood/Wake.java
+if [ "${WAKE_RIG:-0}" = 1 ]; then
+  python3 -I ../test/wake/rig.py
+  wake=out/Wake.java
+fi
+javac -nowarn --release 17 -cp "$JAR:$SSH" -d out/classes "$speech" "$wake" $(find java out/gen -name '*.java' ! -path java/baude/blood/Speech.java ! -path java/baude/blood/Wake.java)
 "$BT/d8" --release --min-api 28 --lib "$JAR" --output out/apk "$SSH" $(find out/classes -name '*.class')
 )
 java_pid=

@@ -141,6 +141,11 @@ pub fn work(move w: Work) -> Got needs { daemon.Away, std.tasks.Tasks } {
             let sight = see(to)
             // (videos sent with it: frames of them for its agent, taken here, off the loop)
             if msg != "" && sight.unkept == "" { sight.msg = films_as_frames(root, host, chat, if sight.msg != "" { sight.msg.clone() } else { msg }, home, path) }
+            // (and of those put in its queue)
+            for (id, content) in to.turns {
+                let said = films_as_frames(root, host, chat, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$content}}", home, path) // (untyped: Claude's own)
+                if daemon.node_at(daemon.cursor(said), "message") is .Some(m) { sight.turns.push((id.clone(), daemon.raw_at(m, "content"))) } // (untyped: Claude's own)
+            }
             .Seen { id, sight }
         }
         .Unrotate { dir, bot, thread } => { undo_rotation(dir, bot, thread); .None }

@@ -1,0 +1,61 @@
+/// "Hey Meta" said aloud, on the phone: its switch in Settings, what the phone says of it, and the words its notifications carry.
+/// The phone's side is android/java/baude/blood/Wake.java; what it brings up is the power button's way in (assist.blood, `meta_listens`).
+namespace views.voice
+
+/// What the phone said of it last: whether it's on, listening, what it lacks, and why it couldn't start.
+pub struct Wake {
+    pub known: bool = false
+    pub on: bool = false
+    pub listening: bool = false
+    pub mic: bool = true
+    pub notes: bool = true
+    pub over: bool = true
+    pub failed: str = ""
+}
+
+/// The phone's notifications' words: kept there, for they're shown when the app isn't running.
+@derive(std.Json)
+struct WakeNotice { channel: str, name: str, title: str, body: str, off: str, again: str, heard_channel: str, heard: str, heard_body: str }
+
+fn wake_notice() -> str {
+    std.json.encode<WakeNotice>(WakeNotice {
+        channel: words.hey_meta.channel(), name: words.hey_meta.title(), title: words.hey_meta.note_title(), body: words.hey_meta.note_body(), off: words.hey_meta.turn_off(),
+        again: words.hey_meta.again(), heard_channel: words.hey_meta.heard_channel(), heard: words.hey_meta.heard(), heard_body: words.hey_meta.heard_body()
+    })
+}
+
+/// The switch: on asks Android for what it needs first (the microphone, notifications), there and then.
+pub fn wake_set(mut s: views.Model, on: bool) {
+    s.areas.voice.wake.on = on
+    s.app.call(.Settings, "wake", .Speech, "{\"do\":\"wake\",\"on\":${on},\"notice\":${wake_notice()}}")  // (untyped: shell speech commands)
+}
+
+/// How it is on this phone, asked as Settings opens.
+pub fn wake_ask(mut s: views.Model) { if s.app.phone.here { s.app.call(.Settings, "wake", .Speech, "{\"do\":\"wake\"}") } }  // (untyped: shell speech commands)
+
+/// Android's page for Display over other apps.
+pub fn wake_over(mut s: views.Model) { s.app.call(.Settings, "wake", .Speech, "{\"do\":\"wake_over\"}") }  // (untyped: shell speech commands)
+
+/// The phone said how it is.
+/// What the phone says of its listening (Wake.say, android/java/baude/blood/Wake.java).
+@derive(std.Json)
+struct WakeNews { on: bool = false, listening: bool = false, mic: bool = true, notes: bool = true, over: bool = true, failed: str = "" }
+
+fn wake_heard(mut s: views.Model, body: str) {
+    let n = try { std.json.decode<WakeNews>(body)? } catch { _ => WakeNews {} }
+    s.areas.voice.wake = Wake { known: true, on: n.on, listening: n.listening, mic: n.mic, notes: n.notes, over: n.over, failed: n.failed }
+    s.touch(.Settings)
+}
+
+/// What the row says under its name: what it does, or what it lacks.
+pub fn wake_about(w: Wake) -> str {
+    if !w.on || !w.known { return words.hey_meta.about() }
+    if !w.mic { return words.hey_meta.no_microphone() }
+    if !w.notes { return words.hey_meta.no_notifications() }
+    if w.failed != "" { return words.hey_meta.failed(w.failed) }
+    if !w.listening { return words.hey_meta.starting() }
+    words.hey_meta.about()
+}
+
+/// Display over other apps is to be asked for: it's on, and Android doesn't let it come up over another app without it.
+pub fn wake_needs_over(w: Wake) -> bool { w.known && w.on && w.mic && w.notes && !w.over }

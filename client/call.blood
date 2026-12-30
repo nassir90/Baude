@@ -308,6 +308,8 @@ fn Spoken.finished(mut c: Spoken, piece: str, now: u64) {
         c.due = .Some(now + quiet - std.num.min<u64>(quiet, c.pause))
     }
     else { c.due = .Some(now + send_after(c.text, if c.input is .Streaming { FAST_PAUSE } else { PAUSE })) }
+    // (the last words of before a pause, which only a key sends till it's over)
+    if c.muted && !c.sending { c.due = .None }
 }
 /// The silence that ends a phrase in a call where words come as they're said.
 const FAST_PAUSE: u64 = 420
@@ -402,7 +404,16 @@ pub fn Spoken.update(mut c: Spoken, working: bool) {
     c.stopping = (working || c.speaking) && !c.cancelled
 }
 
-pub fn Spoken.mute(mut c: Spoken) { c.muted = !c.muted; c.level = 0.0; c.out.push(.Mute(c.muted)) }
+/// After a pause of the person's, how long what was said before it waits for more before it goes by itself.
+const RESUMED: u64 = 3000
+
+/// Paused, nothing's heard and nothing goes by itself: what's been said waits for the rest.
+pub fn Spoken.mute(mut c: Spoken, now: u64) {
+    c.muted = !c.muted
+    c.level = 0.0
+    if !c.by_hand() { c.due = if !c.muted && c.text != "" { .Some(now + RESUMED) } else { .None } }
+    c.out.push(.Mute(c.muted))
+}
 
 /// When it's to be looked at again though nothing's heard: 0 for not.
 pub fn Spoken.wake(c: Spoken, now: u64) -> u64 {

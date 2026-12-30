@@ -435,6 +435,7 @@ fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
         let from: u64 = 0
         while std.text.find_sub_in(path, from, path.len, "/") is .Some(k) { from = k + 1 }
         s.areas.inbox.reading[i].done = true
+        views.composer.film_came(mut s, path, r.body)
         let about = std.json.Cursor.new(r.body)  // (untyped: the shell's own)
         s.areas.inbox.reading[i].size = client.size_at(about, "size")
         s.areas.inbox.reading[i].folder = client.flag_at(about, "folder")  // (untyped: the same)

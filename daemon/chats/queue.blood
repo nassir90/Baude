@@ -78,7 +78,10 @@ priv fn on_queue(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
         // deleted since, from another)
         if !daemon.is_id(t.id) || ids.any(|x| x == t.id) || h.chats.all[i].meta.taken.any(|x| x == t.id) || h.chats.all[i].meta.dropped.any(|x| x == t.id) { continue }
         ids.push(t.id.clone())
-        turns.push(Turn { id: t.id.clone(), text: t.text.clone(), content: t.content.clone(), at: .Some(h.now), sender: if sender == "" { "null" } else { sender.clone() } })
+        // (videos sent with it: what its agent can see of them, taken by the look it waited for)
+        let content = t.content.clone()
+        if h.chats.all[i].sight is .Some(s) { if s.turns.find_index(|x| x.0 == t.id) is .Some(k) { content = s.turns[k].1.clone() } }
+        turns.push(Turn { id: t.id.clone(), text: t.text.clone(), content, at: .Some(h.now), sender: if sender == "" { "null" } else { sender.clone() } })
     }
     let added = turns.len() > had
     if added && turns_json(turns).len > daemon.constants.QUEUE_CHARS_MAX.to_u64() {
@@ -122,7 +125,8 @@ priv fn make_way(mut h: daemon.Host, id: str, sent: str) {
 
 priv fn last_of(v: Vec<str>, n: u64) -> Vec<str> { if v.len() > n { v.view_of()[v.len() - n..v.len()].to_vec() } else { v.clone() } }
 
-/// What a run of queued messages says as one: their other blocks, then their texts.
+/// What a run of queued messages says as one: their other blocks, then their texts. What the host put in of a video stays
+/// where it is among the blocks, each frame after its time.
 pub fn joined(run: Vec<Turn>) -> str {
     let blocks: Vec<str> = []
     let texts: Vec<str> = []
@@ -132,7 +136,7 @@ pub fn joined(run: Vec<Turn>) -> str {
         if !(daemon.kind_of(c) is .Array) { continue }
         let it = c
         while daemon.next_of(mut it) is .Some(b) {
-            if !is_block(b, "text") { blocks.push(daemon.raw_of(b)); continue }
+            if !is_block(b, "text") || of_film(daemon.text_at(b, "text")) { blocks.push(daemon.raw_of(b)); continue } // (untyped: an agent's content block)
             let text = daemon.text_at(b, "text")
             if text != "" { texts.push(text) }
         }

@@ -35,6 +35,7 @@ fn read_came(mut s: views.Model, r: client.Reply) {
     let path = s.areas.composer.reading[i].path.clone()
     s.areas.composer.reading[i].done = true
     if r.error == "" {
+        film_came(mut s, path, r.body)
         s.areas.composer.reading[i].ready = client.ready_of(r.body, name_of(path))
         let about = std.json.Cursor.new(r.body)
         s.areas.composer.reading[i].size = client.size_at(about, "size")
@@ -257,6 +258,22 @@ pub fn picture_key(f: client.Attachment) -> str {
 }
 
 /// A chip's size without its ✕.
+/// A video's chip has a small picture of it where there's one (a phone makes one as it's picked): so big a square.
+const FILM: f32 = 36.0
+const FILM_ENDS: [str; 8] = [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".3gp", ".avi", ".mpg"]
+
+fn is_film(f: client.Attachment) -> bool { !f.media_type.starts_with("image/") && FILM_ENDS.any(|e| f.name.lower().ends_with(e)) }
+fn film_key(path: str) -> str { "film ${path}" }
+fn has_film(s: views.Model, f: client.Attachment) -> bool { is_film(f) && f.path != "" && s.kit.pictures.has(film_key(f.path)) }
+/// What's beside a chip's name: a video's small picture, or the icon of what it is.
+fn mark_w(s: views.Model, f: client.Attachment) -> f32 { if has_film(s, f) { FILM } else { icon_px(s.look) } }
+
+/// A small picture of a video at that path, as the shell read it ({small}), for its chip.
+pub fn film_came(mut s: views.Model, path: str, body: str) {
+    let small = client.text_at(std.json.Cursor.new(body), "small") // (untyped: the shell's own)
+    if small != "" && path != "" { s.kit.pictures.put_base64(film_key(path), small) }
+}
+
 priv fn chip(s: views.Model, f: client.Attachment) -> ui.Size {
     let l = s.look
     if f.media_type.starts_with("image/") {
@@ -264,7 +281,7 @@ priv fn chip(s: views.Model, f: client.Attachment) -> ui.Size {
         for x in s.areas.composer.sizes { if x.0 == key && x.1 > 0.0 && x.2 > 0.0 { let k = std.num.min<f32>(THUMB / x.1, THUMB / x.2); return ui.Size { w: std.f32.round(x.1 * k), h: std.f32.round(x.2 * k) } } }
         return ui.Size { w: THUMB, h: THUMB }
     }
-    ui.Size { w: 4.0 + icon_px(l) + 4.0 + std.f32.ceil(l.wide(client.cut_middle(f.name, 22), kit.TEXT)) , h: CROSS + 4.0 }
+    ui.Size { w: 4.0 + mark_w(s, f) + 4.0 + std.f32.ceil(l.wide(client.cut_middle(f.name, 22), kit.TEXT)) , h: if has_film(s, f) { FILM + 4.0 } else { CROSS + 4.0 } }
 }
 
 /// Which chips are in each row, and how tall it is.
@@ -320,15 +337,16 @@ fn strip_in(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f32
                         kit.tip(l, s.kit, mut v, words.images.click_tip(f.name))
                         v.describe(0u8, f.name)
                     } else {
-                        glyph(l, mut v, .XOfficeDocument, on_view(l, ink))
+                        if has_film(s, f) { kit.picture(s.kit.pictures, mut v, "film", film_key(f.path), FILM, FILM, false, cut) }
+                        else { glyph(l, mut v, if is_film(f) { .VideoXGeneric } else { .XOfficeDocument }, on_view(l, ink)) }
                         if f.edits() {
                             v.row("open", ui.Box { w: .Hug, h: .Fixed(CROSS), align: .Center }) { mut v =>
                                 v.on_click(look_at(i))
-                                words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0)
+                                words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0)
                             }
                             kit.tip(l, s.kit, mut v, words.attachments.paste_open(f.name))
                             v.describe(0u8, words.attachments.paste_open(f.name))
-                        } else { words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0) }
+                        } else { words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0) }
                     }
                     v.row("cross", ui.Box { w: .Fixed(CROSS), h: .Fixed(CROSS), align: .Center, justify: .Center, style: round }) { mut v =>
                         v.on_click(off(i))

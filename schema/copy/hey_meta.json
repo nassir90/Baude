@@ -1,0 +1,21 @@
+{
+  "description": "\"Hey Meta\" said aloud brings Baude up with Meta listening: the phone's switch in Settings, what it needs, and its notifications.",
+  "messages": {
+    "title": "Hey Meta",
+    "about": "Say “Hey Meta” to talk to Meta, with the screen off or another app in front. It's listened for on this phone only: nothing is kept or sent until it's heard.",
+    "channel": "Hey Meta",
+    "note_title": "Listening for “Hey Meta”",
+    "note_body": "On this phone only. Nothing is kept or sent until it's heard.",
+    "turn_off": "Turn Off",
+    "again": "Hey Meta stopped when the phone restarted or Baude was updated. Tap to listen again.",
+    "heard_channel": "Hey Meta heard",
+    "heard": "Hey Meta",
+    "heard_body": "Tap to talk to Meta.",
+    "no_microphone": "Needs the microphone. Allow it in Android's settings for Baude.",
+    "no_notifications": "Needs notifications: the microphone in use is shown there, and turned off there.",
+    "no_overlay": "Needs Display over other apps to come up over another app or the lock screen. Without it, a notification asks for a tap.",
+    "allow": "Allow",
+    "starting": "Starting…",
+    "failed": "Couldn't start listening: {$why}"
+  }
+}

@@ -14,6 +14,8 @@ pub struct ToSee {
     answers: bool = false
     /// A message whose documents that program takes as files only, and where they go.
     pdf: bool = true, msg: str = "", root: str = "", host: str = "", chat: str = ""
+    /// Messages put in its queue that name videos sent with them: their ids and contents, for frames of those.
+    turns: Vec<(str, str)> = []
     /// Files its agent's told of: read whole; and those only asked whether they're there, and where they really are.
     texts: Vec<str> = [], paths: Vec<str> = []
     /// Where programs are looked for.
@@ -51,6 +53,8 @@ pub struct Sight {
     /// That message, its documents kept as files, or why they couldn't be.
     pub msg: str = ""
     pub unkept: str = ""
+    /// Those queued messages' contents, with what their agent can see of the videos.
+    pub turns: Vec<(str, str)> = []
     /// Its folder and its Bot's memory have been waited for already.
     pub waited: bool = false
 }
@@ -119,6 +123,19 @@ fn with_documents(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) ->
     msg
 }
 
+/// The messages a queue's asked to take that name videos sent with them, by their ids, with their contents: none where it
+/// isn't that, or its asker may not write there.
+fn films_queued(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if m.op != "queue" || !names_film(m.line) || writer_of(h, who.conn).lacks(h, h.chats.all[i].meta.id, false) != .None { return out }
+    let it = daemon.list_at(m.at(), "add") // (untyped: the queue op, read as on_queue reads it)
+    while daemon.next_of(mut it) is .Some(x) {
+        let t = Turn.read(x)
+        if daemon.is_id(t.id) && names_film(t.content) && !t.content.contains("<baude-film") { out.push((t.id.clone(), t.content.clone())) }
+    }
+    out
+}
+
 /// Whether what's asked needs the look.
 fn needs_look(h: daemon.Host, i: u64, m: daemon.Message) -> bool {
     let c = h.chats.all[i]
@@ -159,6 +176,8 @@ priv fn look_at(mut h: daemon.Host, move l: Looking) {
     if l.waiting.len() > 0 {
         let msg = with_documents(h, i, l.waiting[0].0, l.waiting[0].1)
         if msg != "" { to.pdf = program(h.chats.all[i].meta.model) != "claude"; to.msg = msg; to.root = files_root(h.dir, contained(h, l.chat)); to.host = h.name.clone(); to.chat = l.chat.clone() }
+        to.turns = films_queued(h, i, l.waiting[0].0, l.waiting[0].1)
+        if to.turns.len() > 0 { to.root = files_root(h.dir, contained(h, l.chat)); to.host = h.name.clone(); to.chat = l.chat.clone() }
     }
     let _ = h.job("see", .Chats { work: .See { id: l.chat.clone(), to } })
     h.chats.sighting.push(move l)
@@ -185,7 +204,7 @@ fn seen(mut h: daemon.Host, id: str, move s: Sight) needs { daemon.Here } {
         let (who, m) = waiting[k].clone()
         if !first && h.chats.at(id) is .Some(n) {
             // (its documents are to be kept first: the rest waits for that)
-            if with_documents(h, n, who, m) != "" {
+            if with_documents(h, n, who, m) != "" || films_queued(h, n, who, m).len() > 0 {
                 h.chats.all[n].sight = .None
                 look_at(mut h, Looking { chat: id.clone(), waited, queue, waiting: [waiting[j].clone() for j in k..waiting.len()], then: move then })
                 h.part()

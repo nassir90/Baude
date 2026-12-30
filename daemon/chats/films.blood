@@ -121,6 +121,17 @@ fn turned(s: std.json.Cursor) -> bool {
     q > 45.0 && q < 135.0
 }
 
+/// How long, how large, whether it has sound, and where its scenes change: a Mac's AVFoundation's, where there's no ffmpeg.
+fn av_probed(film: str) -> Option<(Probed, Vec<f64>)> needs { daemon.OnDisk } {
+    let said = daemon.film_probe(film, (SCENES_UP_TO * 1000.0).to_i64(), 120)
+    if said == "" { return .None }
+    let c = daemon.cursor(said)
+    let p = Probed { length: daemon.num_at(c, "length"), w: std.num.max<i64>(daemon.int_at(c, "w"), 0).to_u64(), h: std.num.max<i64>(daemon.int_at(c, "h"), 0).to_u64(), sound: daemon.flag_at(c, "sound") } // (untyped: native/films.m's own)
+    let scenes: Vec<f64> = []
+    if daemon.node_at(c, "scenes") is .Some(list) { let it = list; while daemon.next_of(mut it) is .Some(x) { scenes.push(daemon.as_num(x) ?? -1.0) } } // (untyped: native/films.m's own)
+    if p.w == 0 { .None } else { .Some((p, scenes)) }
+}
+
 /// Where its scenes change, by ffmpeg's look at a small copy of it.
 fn scenes_of(ffmpeg: str, film: str, length: f64) -> Vec<f64> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     if length > SCENES_UP_TO { return [] }
@@ -146,7 +157,7 @@ fn frame_at(ffmpeg: str, film: str, t: f64, to: str) -> bool needs { std.sys.Pro
 
 /// What a transcriber here has of its words: whisper.cpp's with a model that's here already. "" where there's none, or it
 /// heard nothing; `who` says which it was, "" for none.
-fn words_of_film(ffmpeg: str, film: str, folder: str, home: str, path: str) -> (str, str) needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+fn words_of_film(ffmpeg: Option<str>, film: str, folder: str, home: str, path: str) -> (str, str) needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let .Some(cli) = film_tool("whisper-cli", path) else { return ("", "") }
     let model = ""
     for at in [std.sys.Env.var("BAUDE_WHISPER_MODEL") ?? "", "$home/.cache/whisper.cpp/ggml-base.en.bin", "$home/.cache/whisper.cpp/ggml-base.bin", "$home/.cache/whisper.cpp/ggml-small.bin", "/opt/homebrew/share/whisper-cpp/ggml-base.en.bin"] {
@@ -154,7 +165,10 @@ fn words_of_film(ffmpeg: str, film: str, folder: str, home: str, path: str) -> (
     }
     if model == "" { return ("", "") }
     let wav = "$folder/sound.wav"
-    let made = try { daemon.run(daemon.Run { argv: [ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-i", film.clone(), "-vn", "-ac", "1", "-ar", "16000", "-y", wav.clone()], seconds: 60 })?.code == 0 } catch { _ => false }
+    // (its sound as whisper.cpp reads it: by ffmpeg, or a Mac's own afconvert)
+    let argv: Vec<str> = if ffmpeg is .Some(ff) { [ff.clone(), "-hide_banner", "-loglevel", "error", "-i", film.clone(), "-vn", "-ac", "1", "-ar", "16000", "-y", wav.clone()] }
+        else if daemon.is_file("/usr/bin/afconvert") { ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", film.clone(), wav.clone()] } else { return ("", "") }
+    let made = try { daemon.run(daemon.Run { argv: move argv, seconds: 60 })?.code == 0 } catch { _ => false }
     if !made { return ("", "") }
     let ran = try { daemon.run(daemon.Run { argv: [cli.clone(), "-m", model.clone(), "-nt", "-np", "-f", wav.clone()], seconds: 180 })? } catch { _ => { let_go(wav); return ("", "whisper.cpp") } }
     let_go(wav)
@@ -164,16 +178,20 @@ fn words_of_film(ffmpeg: str, film: str, folder: str, home: str, path: str) -> (
 
 /// The blocks its agent's given of one video: what it is and where, then each frame after its time. None of it is the
 /// person's to see: the app passes over it.
-fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home: str, path: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home: str, path: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, daemon.OnDisk } {
     let size = size_said(file_len(f.path) ?? 0)
     let head = "<baude-film path=${daemon.quoted(f.path)}>"
     let tail = "The video itself is at ${f.path}: to see a moment more closely, take frames of it yourself.\n</baude-film>"
-    let .Some(ff) = ffmpeg else {
+    // (no ffmpeg: a Mac's own AVFoundation reads it, and says where its scenes change)
+    let mac: Option<(Probed, Vec<f64>)> = if ffmpeg is .None { av_probed(f.path) } else { .None }
+    if ffmpeg is .None && mac is .None {
         return [text_block("$head\n${f.name} ($size) is a video, and no frames of it could be taken: ${host} has no ffmpeg. Ask the person what it shows, or take frames with another tool if there is one.\n$tail")]
     }
-    let p: Option<Probed> = if probe is .Some(x) { probed(x, f.path) } else { .None }
+    let p: Option<Probed> = if mac is .Some((x, _)) { .Some(x) } else if probe is .Some(x) { probed(x, f.path) } else { .None }
     let length = if p is .Some(x) { x.length } else { 0.0 }
-    let times = frame_times(length, if length > 0.0 { scenes_of(ff, f.path, length) } else { [] })
+    let scenes: Vec<f64> = if mac is .Some((_, s)) { s.clone() } else if ffmpeg is .Some(ff) && length > 0.0 { scenes_of(ff, f.path, length) } else { [] }
+    let times = frame_times(length, scenes)
+    let by = if ffmpeg is .Some(_) { "ffmpeg" } else { "AVFoundation" }
     let folder = "${daemon.parent(f.path)}/.${daemon.base_name(f.path)}.frames"
     try { std.sys.Fs.create_dir_mode(folder, 0o700)? } catch { _ => {} }
     let frames: Vec<str> = []
@@ -181,7 +199,8 @@ fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home
     for n in 0..times.len() {
         let (t, scene) = times[n]
         let to = "$folder/${n + 1}.jpg"
-        if !frame_at(ff, f.path, t, to) { continue }
+        let made = if ffmpeg is .Some(ff) { frame_at(ff, f.path, t, to) } else { daemon.film_frame(f.path, std.f64.round(t * 1000.0).to_i64(), FRAME_SIDE.to_i64(), to) && daemon.is_file(to) }
+        if !made { continue }
         let bytes = try { std.sys.Fs.read(to)? } catch { _ => continue }
         frames.push(text_block("<baude-frame>${time_said(t)}${if scene { " (the scene changes)" } else { "" }}: $to</baude-frame>"))
         frames.push("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"${std.enc.base64_str(bytes.view_of(), .Standard)}\"}}") // (untyped: an agent's content block)
@@ -189,9 +208,9 @@ fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home
     }
     let about = if p is .Some(x) { "${time_said(x.length)} long, ${x.w}×${x.h}, $size" } else { size }
     let lines: Vec<str> = ["$head", "${f.name} is a video ($about). You can't watch it, so ${host} took ${said.len()} frames of it, shown below in order, each after its time: ${std.text.join(said, ", ")}. They're evenly spread, with more where the scene changes, at most $FRAMES_MOST and $FRAME_SIDE pixels across."]
-    if frames.len() == 0 { lines[1] = "${f.name} is a video ($about), and ${host} couldn't take frames of it with ffmpeg: it may not be a video it reads." }
+    if frames.len() == 0 { lines[1] = "${f.name} is a video ($about), and ${host} couldn't take frames of it with $by: it may not be a video it reads." }
     if p is .Some(x) && x.sound {
-        let (words, who) = words_of_film(ff, f.path, folder, home, path)
+        let (words, who) = words_of_film(ffmpeg, f.path, folder, home, path)
         lines.push(if words != "" { "Spoken in it (heard by $who):\n$words" } else if who != "" { "Nothing spoken in it was made out by $who." } else { "It has sound, but no words of it are here: ${host} has no transcriber." })
     } else if p is .Some(_) { lines.push("It has no sound.") }
     lines.push(tail)
@@ -204,7 +223,7 @@ fn text_block(text: str) -> str { "{\"type\":\"text\",\"text\":${daemon.quoted(t
 
 /// A message whose words name videos sent with it, with what its agent can see of them after its own blocks. As it was, where
 /// it names none, or they've been seen to already.
-pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, path: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, path: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, daemon.OnDisk } {
     if !names_film(msg) || msg.contains("<baude-film") { return msg.clone() }
     let .Some(m) = daemon.node_at(daemon.cursor(msg), "message") else { return msg.clone() }
     let .Some(content) = daemon.node_at(m, "content") else { return msg.clone() }

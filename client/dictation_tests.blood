@@ -395,10 +395,42 @@ test "one that comes after its phrase is after it, one that never comes is nowhe
     assert t.contains("[Image 2]") && t.replace("[Image 2]", "").len + 9 == t.len
 }
 
+test "one being drawn on keeps its place: what's said meanwhile comes after it" {
+    let e = spoken_into("")
+    says(mut e, "Two things wrong.")
+    let t = shown_after(mut e, "", 10)
+    e.on[0].mark(1)
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("and"))
+    t = shown_after(mut e, t, 20)
+    says(mut e, "And more.")
+    t = shown_after(mut e, t, 30)
+    assert t == "Two things wrong. And more."
+    e.on[0].fill(1, "[Image 1] [Image 1, at A: cut off]", 40)
+    assert shown_after(mut e, t, 50) == "Two things wrong. [Image 1] [Image 1, at A: cut off] And more."
+    let e = spoken_into("")
+    e.on[0].mark(1)
+    says(mut e, "Said first.")
+    t = shown_after(mut e, "", 60)
+    e.on[0].fill(1, "[Image 1]", 70)
+    assert shown_after(mut e, t, 80) == "[Image 1] Said first."
+}
+
 test "a picture taken out takes its name along, and those after it move up" {
     assert client.unmarked("See [Image 1] and [Image 2], then [Image 3]", 1, 3) == "See and [Image 1], then [Image 2]"
     assert client.unmarked("[Image 1] here", 1, 1) == "here"
     assert client.unmarked("nothing named", 1, 2) == "nothing named"
+}
+
+test "what's written on a picture follows its name, by its letter or where it is, and goes with it" {
+    assert client.note_mark(1, "A", 0.9, 0.9, "the button is cut off") == "[Image 1, at A: the button is cut off]"
+    assert client.note_mark(2, "", 0.1, 0.1, "  wrong\nfont ") == "[Image 2, top left: wrong font]"
+    assert client.note_mark(1, "", 0.5, 0.5, "x] y [z") == "[Image 1, middle: x) y (z]"
+    assert client.note_mark(1, "", 0.95, 0.7, "far") == "[Image 1, bottom right: far]"
+    assert client.note_mark(1, "3", 0.0, 0.0, " \n ") == ""
+    let t = "why [Image 1] [Image 1, at A: cut off] [Image 1, top: blurry] then [Image 2] [Image 2, at A: lit] end"
+    assert client.unmarked(t, 1, 2) == "why then [Image 1] [Image 1, at A: lit] end"
+    assert client.unmarked(t, 2, 2) == "why [Image 1] [Image 1, at A: cut off] [Image 1, top: blurry] then end"
 }
 
 test "a finger on the microphone is offered what a held key is, at twice the time, but for what the box hasn't" {

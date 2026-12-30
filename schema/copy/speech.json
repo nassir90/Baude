@@ -76,6 +76,16 @@
     "no_output_device": "No audio output",
     "output_not_float": "Select a floating-point audio output",
     "mlx_not_run": "Could not start MLX Audio ({$program})",
-    "sample_unread": "Could not read the voice sample {$sample}"
+    "sample_unread": "Could not read the voice sample {$sample}",
+    "shot_by_letter": "at {$letter}",
+    "shot_top_left": "top left",
+    "shot_top": "top",
+    "shot_top_right": "top right",
+    "shot_left": "left",
+    "shot_middle": "middle",
+    "shot_right": "right",
+    "shot_bottom_left": "bottom left",
+    "shot_bottom": "bottom",
+    "shot_bottom_right": "bottom right"
   }
 }

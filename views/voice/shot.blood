@@ -37,7 +37,8 @@ fn shot_came(mut s: views.Model, r: client.Reply) {
     let .Some(x) = s.areas.voice.taking.try_remove(i) else { return }
     let on = s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].to == x.to
     let now = s.now()
-    let path = client.text_at(std.json.Cursor.new(r.body), "path")  // (untyped: shell speech commands)
+    let c = std.json.Cursor.new(r.body)
+    let path = client.text_at(c, "path")  // (untyped: shell speech commands)
     if r.error != "" || path == "" {
         if on { s.areas.voice.ears.on[0].fill(x.n, "", now) }
         // (left without one: that's all)
@@ -49,12 +50,43 @@ fn shot_came(mut s: views.Model, r: client.Reply) {
     }
     // (a new session's box may have become its chat's meanwhile)
     let (host, chat) = if on { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) } else { (x.host.clone(), x.chat.clone()) }
-    let said = match x.into {
-        .Chat => { let n = views.composer.pictures_in(s, host, chat) + 1; views.composer.give_picture(mut s, host, chat, path); client.picture_mark(n) }
-        .Reply(key) => { let n = views.inbox.pictures_in(s, key) + 1; views.inbox.give_picture(mut s, x.at, key, path); client.picture_mark(n) }
-        _ => client.quoted(path)
+    let (said, n) = match x.into {
+        .Chat => { let n = views.composer.pictures_in(s, host, chat) + 1; views.composer.give_picture(mut s, host, chat, path); (client.picture_mark(n), n) }
+        .Reply(key) => { let n = views.inbox.pictures_in(s, key) + 1; views.inbox.give_picture(mut s, x.at, key, path); (client.picture_mark(n), n) }
+        _ => (client.quoted(path), 0u64)
+    }
+    // (what's written on it is said after its name, for the model to read as well)
+    if client.node_at(c, "notes") is .Some(list) {
+        let e = list
+        while client.next_of(mut e) is .Some(o) {
+            let t = client.note_mark(std.num.max<u64>(n, 1), client.text_at(o, "letter"), client.num_at(o, "x"), client.num_at(o, "y"), client.text_at(o, "text"))  // (untyped: shell speech commands)
+            if t != "" { said = "${said} ${t}" }
+        }
     }
     s.areas.voice.shot_at = now
     if on { s.areas.voice.ears.on[0].fill(x.n, said, now); look(mut s) }
     else if x.into is .Chat { views.composer.write_in(mut s, host, chat, said) }
+}
+
+// ---- a text written on it, while it has the keys
+
+/// A text on the screenshot has the keys, or has let them go: what's said from the next phrase on goes in it, or back in the box.
+fn noting(mut s: views.Model, on: bool) { s.areas.voice.noting = on }
+
+/// Words heard for the box spoken into that are the text's: the phrase began while it had the keys. They're given it as they come.
+fn noted(mut s: views.Model, to: u64, w: client.HeardWord) -> bool {
+    // (it's gone, given or left: what's still being said is the box's)
+    if s.areas.voice.taking.len() == 0 { s.areas.voice.noting = false; s.areas.voice.note_phrase = false; return false }
+    let v = s.areas.voice
+    if v.ears.on.len() == 0 || v.ears.on[0].to != to { return false }
+    match w {
+        .Onset => { if !v.noting { return false }; s.areas.voice.note_phrase = true; true }
+        .Partial(text) => { if !v.note_phrase { return false }; tell_note(mut s, text, false); true }
+        .Said(text) => { if !v.note_phrase { return false }; s.areas.voice.note_phrase = false; tell_note(mut s, text, true); true }
+        _ => false
+    }
+}
+
+fn tell_note(mut s: views.Model, text: str, whole: bool) {
+    s.app.call(.Voice, "note", .Speech, "{\"do\":\"note\",\"text\":${client.quoted(text.trim())},\"said\":${whole}}")  // (untyped: shell speech commands)
 }

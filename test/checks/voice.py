@@ -1,6 +1,6 @@
 """Speaking into a box. What's said comes from test/speech.py: no microphone, no model, no sound."""
 from checks import *
-import contextlib, sys
+import contextlib, pathlib, shutil, sys
 from voice_host import Provider, Through
 from fake_voice import ASKED
 from checks.composer import picture as png
@@ -649,6 +649,56 @@ def card_screenshot(p):
     card_has(p, "Allow Baude to record the screen")
     p.rest(1)
     box_has(p, "nothing here")
+
+
+@check("10-27", "10-28", own=True, s=120)
+def card_shot_notes(p):
+    "On the card's screenshot a letter, an arrow and texts are put, one by A and spoken into; they're drawn in the picture and follow its name in the box, and what's said after goes in the box again"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    p.more["BAUDE_SHOT_MARK"] = "1"
+    p.again()
+    p.mine()
+    wire = p.rig.root / "apps" / p.name / "wire"
+    marks = lambda: (re.findall(r"! marks (.+)$", wire.read_text(errors="replace"), re.M) or [""])[-1]
+    def mark(want, **d):
+        p.verb("call Speech " + json.dumps({"do": "mark", **d}))
+        p.until(lambda f: re.fullmatch(want, marks()), f"{want!r} on the screenshot, not {marks()!r}", 5)
+    listen(p)
+    p.verb('shell front {"on":false}')
+    p.speak("two things wrong")
+    box_has(p, "two things wrong")
+    on_card(p, "shot")
+    p.rest(1)
+    mark(r"A \|  \| -", tool="l", click=[300, 200])
+    mark(r"A B \|  \| -", drag=[700, 300, 800, 420])
+    mark(r"A B \|  \| typing", tool="t", click=[330, 192])
+    card_has(p, "two things wrong")
+    p.speak("the button is cut off")
+    p.until(lambda f: "the button is cut off | typing" in marks(), f"the words in the text, not {marks()!r}", 8)
+    expect(p.box.value == "two things wrong", f"the box has {p.box.value!r}")
+    mark(r"A B \| the button is cut off badly \| typing", type=" badly")
+    mark(r"A B \| the button is cut off badly \| -", key="esc")
+    p.speak("and more")
+    box_has(p, "two things wrong and more", 8)
+    mark(r".* \| typing", tool="t", click=[1200, 760])
+    mark(r".*too dark here \| typing", type="too dark here")
+    mark(r"A B \| the button is cut off badly / too dark here \| -", key="enter")
+    drawn = p.rig.root / "apps" / p.name / "marking.png"
+    mark(r".*", picture=str(drawn))
+    p.until(lambda f: drawn.exists() and drawn.stat().st_size > 0, "the screenshot drawn on", 5)
+    shots = pathlib.Path(__file__).resolve().parents[2] / ".tmp/shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shutil.copy(drawn, shots / "card-shot-notes-marking.png")
+    mark(r"off", key="enter")
+    box_has(p, "two things wrong [Image 1] [Image 1, at A: the button is cut off badly] [Image 1, bottom right: too dark here] and more", 8)
+    p.verb('shell front {"on":true}')
+    p.until(lambda f: any("Remove Screenshot" in (c.value or "") for c in f.controls), "the picture in the box", 6)
+    p.settle(0.4, 5)
+    p.shot("card-shot-notes-box.png")
+    # (taken out, what's written on it goes with its name)
+    p.press(next(c for c in p.now.controls if "Remove Screenshot" in (c.value or "")))
+    box_has(p, "two things wrong and more")
+    del p.more["BAUDE_SHOT_MARK"]
 
 
 @check("6-317", "7-94", s=60)

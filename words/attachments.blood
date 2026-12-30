@@ -6,6 +6,24 @@ pub fn attach_tip() -> str { "Attach files of any kind (or paste / drop them)" }
 
 pub fn pasted() -> str { "pasted image.png" }
 
+pub fn long_paste(n: str) -> str { "Long paste: ${n} characters" }
+
+pub fn paste_file() -> str { "Attach as File" }
+
+pub fn paste_keep() -> str { "Keep it in the message" }
+
+pub fn paste_name() -> str { "pasted-text.txt" }
+
+pub fn paste_open(name: str) -> str { "Rename or edit ${name}" }
+
+pub fn paste_title() -> str { "Attached Text" }
+
+pub fn paste_named() -> str { "File name" }
+
+pub fn paste_text() -> str { "The file's text" }
+
+pub fn paste_long(n: str) -> str { "${n} characters" }
+
 pub fn too_many(most: str) -> str { "At most ${most} attachments go with one message" }
 
 pub fn no_room(host: str, free: str, name: str, size: str, floor: str) -> str { "${host} has ${free} free, and ${name} is ${size}: ${floor} has to stay free there" }

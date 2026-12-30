@@ -230,6 +230,64 @@ def large_pictures_queue(p):
     expect(sum(x.get("type") == "image" for x in sent["message"]["content"]) == 5, "its pictures aren't with it")
 
 
+@check("10-27", web=True)
+def long_paste(p):
+    "A long paste is offered as a file over the box: named, edited, and what the agent's given; a short one isn't"
+    if not os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host that takes files (BAUDE_DAEMON)")
+    a = p.mine()
+    own = p.key_of_chat
+    long = "\n".join(f"{n} the lamp was lit at {n} past" for n in range(300))
+    def paste(text):
+        p.clips(text=text)
+        p.rest(0.3)
+        p.key("cmd+v")
+    p.press(p.box)
+    paste("a short one")
+    p.rest(0.5)
+    expect(not p.now.find("Attach as File"), "a short paste is offered as a file")
+    p.key("cmd+a")
+    p.key("backspace")
+    p.type("why does ")
+    paste(long)
+    p.need("Attach as File", 4)
+    p.shot("composer-paste-offer.png")
+    expect("299 the lamp" in p.box.value, "the paste isn't in the box as ever")
+    p.press(p.need("Keep it in the message"))
+    p.until(lambda f: not f.find("Attach as File"), "the offer gone", 2)
+    p.key("cmd+z")
+    reads(p, "why does ")
+    paste(long)
+    p.press(p.need("Attach as File", 4))
+    reads(p, "why does [pasted-text.txt]")
+    p.type(" stop?")
+    p.press(p.need("Rename or edit pasted-text.txt", 2))
+    p.need("Attached Text", 2)
+    p.rest(0.5)
+    p.shot("composer-paste-open.png")
+    p.key("cmd+a")
+    p.type("lamp log")
+    p.key("tab")
+    p.type("edited: ")
+    p.shot("composer-paste-edited.png")
+    p.press(p.need("=Save"))
+    p.need("Rename or edit lamp-log.txt", 2)
+    reads(p, "why does [lamp-log.txt] stop?")
+    p.mine()
+    expect(not p.now.find("Rename or edit lamp-log.txt"), "it's in the other chat's box")
+    p.go_to(a)
+    p.press(p.box)
+    p.shot("composer-paste-chip.png")
+    p.key("cmd+enter")
+    p.until(lambda f: any("why does [lamp-log.txt] stop?" in json.dumps(r.get("message", "")) for r in p.rig.said(own)), "the host to have it", 10)
+    sent = next(r for r in p.rig.said(own) if "why does [lamp-log.txt]" in json.dumps(r.get("message", "")) and r["type"] == "user")
+    said = json.dumps(sent["message"], ensure_ascii=False)
+    path = said.split("Attached file: [")[1].split("](<")[1].split(">)")[0]
+    expect("copied from" not in said, said[-300:])
+    expect(path.endswith("/lamp-log.txt"), path)
+    expect(pathlib.Path(path).read_text() == "edited: " + long, "the file isn't what was edited")
+
+
 @check("6-9", "2-5", "D-13")
 def files_kept(p):
     "What's attached is kept with the chat's draft, over switching"

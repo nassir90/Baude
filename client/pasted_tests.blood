@@ -1,0 +1,30 @@
+namespace client
+
+test "a long paste is found where it was put, and a short one isn't" {
+    let long = std.text.join([("line ${n} ♭") for n in 0..600], "\n")
+    assert client.long_paste("look at  please", "look at $long please") == long
+    assert client.long_paste("", long) == long
+    assert client.long_paste("♭", "♭$long♭") == "$long♭"
+    assert client.long_paste("", "short") == ""
+    // (as many bytes, but not as many characters)
+    let few = ""
+    for _ in 0..2000 { few.push("♭") }
+    assert client.long_paste("", few) == ""
+    assert client.paste_out("look at $long please", long, "a.txt") == "look at [a.txt] please"
+    assert client.paste_out("$long\n", long, "a.txt") == ""
+}
+
+test "a pasted file is named as a host can keep it" {
+    assert client.paste_named("", []) == "pasted-text.txt"
+    assert client.paste_named("", ["pasted-text.txt", "pasted-text-2.txt"]) == "pasted-text-3.txt"
+    assert client.paste_named(" ../logs/[one] ", []) == "-logs--one-.txt"
+    assert client.paste_named("trace.md", []) == "trace.md"
+    assert client.paste_named("lamp log", []) == "lamp-log.txt"
+}
+
+test "a pasted file is kept with its message, and is what was pasted" {
+    let f = client.Attachment.of_paste("p1", "a.txt", "one\n♭ two")
+    let back = client.files_in(client.content_of("", [f.clone()]), true)
+    assert back.len() == 1 && back[0].is_paste() && back[0].name == "a.txt" && back[0].id == "p1" && back[0].size == 11
+    assert back[0].paste_text() == "one\n♭ two"
+}

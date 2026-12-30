@@ -24,11 +24,6 @@ pub fn host_said_no() -> str { "its host said no" }
 
 pub fn read_only() -> str { "Read-only" }
 
-/// The button that takes a Bot's browser into Baude itself, and what it says when it can't.
-pub fn native() -> str { "Restart as Native" }
-pub fn native_tip() -> str { "Restart as Native (its pages reload)" }
-pub fn not_native(why: str) -> str { "Couldn't restart as native: ${why}" }
-
 pub fn no_pages() -> str { "No pages open" }
 
 pub fn close_tab() -> str { "Close tab" }
@@ -87,3 +82,9 @@ pub fn cant_reach(host: str) -> str { "Can't reach ${host}" }
 pub fn type_into() -> str { "Type into the page" }
 
 pub fn on_this_phone(bot: str) -> str { "${bot}'s browser on this phone" }
+
+pub fn native() -> str { "Restart as Native" }
+
+pub fn native_tip() -> str { "Restart as Native (its pages reload)" }
+
+pub fn not_native(why: str) -> str { "Couldn't restart as native: ${why}" }

@@ -166,7 +166,7 @@ fn typed_in(s: views.Model, c: Seat) -> bool { c.chat != "" && s.app.has_others(
 pub fn height(s: views.Model, at: views.At, width: f32) -> f32 {
     let w = card_w(width)
     let c = s.seats[s.seat(at)].composer
-    let h = TOP + if read_only(s, c.host, c.chat) { 0.0 } else { text_h(s, at, w - 2.0) + 2.0 + strip_h(s, files_at(s, at), w) + views.inbox.reply_bar_h(s, client.Item.of(c.host, c.chat), files_at(s, at).len() > 0) }
+    let h = TOP + if read_only(s, c.host, c.chat) { 0.0 } else { text_h(s, at, w - 2.0) + 2.0 + strip_h(s, files_at(s, at), w) + offer_h(s, at) + views.inbox.reply_bar_h(s, client.Item.of(c.host, c.chat), files_at(s, at).len() > 0) }
     h += note_h(s.look) * notes_of(s, at).len().to_f32()
     if typed_in(s, c) { h += TYPING_H }
     if line_of(s, at) is .Some(x) { h += line_h(s.look, x, w) }
@@ -213,6 +213,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
     }
     if read_only(s, c.host, c.chat) { status(s, at, w, mut v); return }
     strip(s, files, w, SIDE, { n => .In(at, .Composer(.Look(n))) }, { n => .In(at, .Composer(.Unpin(n))) }, mut v)
+    offer(s, at, w, mut v)
     views.inbox.reply_bar(s, at, client.Item.of(c.host, c.chat), files.len() > 0, w, mut v)
     let edge = if c.over { l.c.accent_color } else { on_card(l, l.c.rule, l.c.rule.a) }
     let worn = kit.grounded(l, .Composer)

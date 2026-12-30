@@ -88,6 +88,9 @@ pub struct State {
     shot_at: u64 = 0
     shot_said: str = ""
     shot_till: u64 = 0
+    /// A text on the screenshot being drawn on has the keys: what's said goes in it; and the phrase being said began while it had them.
+    noting: bool = false
+    note_phrase: bool = false
     /// The card that's open over a picture: for which call or dictation, in which window, since when, and what it says.
     panel: u64 = 0
     panel_in: u32 = 0
@@ -559,6 +562,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.op != "speech" { return }
     let c = std.json.Cursor.new(h.body)
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
+    if client.text_at(c, "what") == "note" { noting(mut s, client.flag_at(c, "on")); return }  // (untyped: the shell's speech news, one field wanted)
     let (what, to, text) = (client.text_at(c, "what"), client.size_at(c, "to"), client.text_at(c, "text"))
     if what == "checked" { s.areas.voice.missing = if text == "" { "" } else if text.contains(" / ") || text == DETECTOR { words.speech.model_missing(text) } else { text }; s.touch(.Frame); return }
     if what == "missing" { lacks(mut s, text, client.flag_at(c, "picked")); return }  // (untyped: the helper's lines, desktop/speech, one field wanted of each)
@@ -576,6 +580,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let w: client.HeardWord = if what == "onset" { .Onset } else if what == "partial" { .Partial(text) } else if what == "said" { .Said(text) }
         else if what == "cut" { .Cut } else if what == "done" { .Done } else if what == "failed" { .Failed(text) } else { return }
     if s.areas.voice.call.len() > 0 { if to == 0 || to == s.areas.voice.call[0].to { call_heard(mut s, to, move w); return } }
+    if noted(mut s, to, w) { return }
     s.areas.voice.ears.heard(to, move w)
     look(mut s)
 }

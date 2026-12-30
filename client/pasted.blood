@@ -1,0 +1,54 @@
+/// A long paste made a file of its message: its text is the app's own, so it's named and edited till it goes, and it goes as any
+/// file does (filesend.blood), its pieces from here and not from a disk.
+namespace client
+
+/// So many characters pasted at once are offered as a file.
+pub const LONG_PASTE: u64 = 4000
+/// Where a file is that's no file of this computer's.
+const PASTED: str = "pasted:"
+
+pub fn Attachment.of_paste(id: str, name: str, text: str) -> Attachment {
+    Attachment { name: name.clone(), media_type: "text/plain", data: std.enc.base64_str(text, .Standard), id: id.clone(), path: "$PASTED$id", size: text.len }
+}
+
+pub fn Attachment.is_paste(x: Attachment) -> bool { x.path.starts_with(PASTED) }
+
+pub fn Attachment.paste_text(x: Attachment) -> str { std.text.from_utf8_lossy(from_base64(x.data).view_of()) }
+
+pub fn how_long(text: str) -> u64 { let n: u64 = 0; let b: [u8] = text; for c in b { if c & 192 != 128 { n += 1 } }; n }
+
+/// What was put into `was` at once to make it `now`, if it's long enough to be a file; "" for less.
+pub fn long_paste(was: str, now: str) -> str {
+    if now.len < was.len + LONG_PASTE { return "" }
+    let from: u64 = 0
+    while from < was.len && was.byte(from) == now.byte(from) { from += 1 }
+    from = std.text.floor_char_boundary(now, from)
+    let end = now.len
+    let left = was.len
+    while left > from && end > from && was.byte(left - 1) == now.byte(end - 1) { left -= 1; end -= 1 }
+    while end < now.len && std.text.floor_char_boundary(now, end) != end { end += 1 }
+    let put = now[from..end].clone()
+    if how_long(put.trim()) >= LONG_PASTE { put } else { "" }
+}
+
+/// The box's text with the paste taken out: its file named where it stood, among other words.
+pub fn paste_out(text: str, put: str, name: str) -> str {
+    let .Some(at) = std.text.find_sub_in(text, 0, text.len, put) else { return text.clone() }
+    let (before, after) = (text[0..at].clone(), text[at + put.len..text.len].clone())
+    if before.trim() == "" && after.trim() == "" { "" } else { "$before[$name]$after" }
+}
+
+/// What's typed for a file's name as one that every host can keep, unlike the others with the message.
+pub fn paste_named(typed: str, others: Vec<str>) -> str {
+    let clean = ""
+    for c in typed.trim().chars() { let n = c.to_i32(); if n <= 32 || c == '/' || c == '\\' || c == ':' || c == '[' || c == ']' || c == '<' || c == '>' { clean.push("-") } else { clean.push_char(c) } }
+    while clean.starts_with(".") { clean = clean[1..clean.len].clone() }
+    if clean.trim() == "" { clean = words.attachments.paste_name() }
+    let dot = clean.len
+    for i in 1..clean.len { if clean.byte(i) == 46 { dot = i } }
+    if dot == clean.len { clean.push(".txt") }
+    let (stem, end) = (clean[0..dot].clone(), clean[dot..clean.len].clone())
+    let n: u64 = 2
+    while others.any(|o| o == clean) { clean = "$stem-$n$end"; n += 1 }
+    clean
+}

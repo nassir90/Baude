@@ -303,7 +303,7 @@ fn Outgoing.unheard(m: Outgoing, now: u64) -> bool { m.hearing && m.text == "" &
 /// What's drawn of it: dots while nothing's been heard yet.
 pub fn Outgoing.shown(m: Outgoing) -> str {
     // (nothing but files, and they're on their way)
-    if m.text == "" && m.files.any(|f| f.given() && f.data == "") { return std.text.join([f.name.clone() for f in m.files if f.given()], "\n") }
+    if m.text == "" && m.files.any(|f| f.given() && (f.data == "" || f.is_paste())) { return std.text.join([f.name.clone() for f in m.files if f.given()], "\n") }
     if m.hearing && m.text == "" && m.files.len() == 0 { "\u{2026}" } else { m.text.clone() }
 }
 

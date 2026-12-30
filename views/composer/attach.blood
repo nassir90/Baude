@@ -293,7 +293,14 @@ pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f3
                         v.describe(0u8, f.name)
                     } else {
                         glyph(l, mut v, .XOfficeDocument, on_view(l, ink))
-                        words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0)
+                        if f.is_paste() {
+                            v.row("open", ui.Box { w: .Hug, h: .Fixed(CROSS), align: .Center }) { mut v =>
+                                v.on_click(look_at(i))
+                                words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0)
+                            }
+                            kit.tip(l, s.kit, mut v, words.attachments.paste_open(f.name))
+                            v.describe(0u8, words.attachments.paste_open(f.name))
+                        } else { words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - icon_px(l) + 1.0) }
                     }
                     v.row("cross", ui.Box { w: .Fixed(CROSS), h: .Fixed(CROSS), align: .Center, justify: .Center, style: round }) { mut v =>
                         v.on_click(off(i))
@@ -302,7 +309,7 @@ pub fn strip(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f3
                     kit.tip(l, s.kit, mut v, words.common.remove())
                     v.describe(0u8, "${words.common.remove()} ${f.name}")
                 }
-                if !picture { kit.tip(l, s.kit, mut v, f.name) }
+                if !picture && !f.is_paste() { kit.tip(l, s.kit, mut v, f.name) }
             }
         }
     }

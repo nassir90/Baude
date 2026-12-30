@@ -153,3 +153,23 @@ pub fn output_not_float() -> str { "Select a floating-point audio output" }
 pub fn mlx_not_run(program: str) -> str { "Could not start MLX Audio (${program})" }
 
 pub fn sample_unread(sample: str) -> str { "Could not read the voice sample ${sample}" }
+
+pub fn shot_by_letter(letter: str) -> str { "at ${letter}" }
+
+pub fn shot_top_left() -> str { "top left" }
+
+pub fn shot_top() -> str { "top" }
+
+pub fn shot_top_right() -> str { "top right" }
+
+pub fn shot_left() -> str { "left" }
+
+pub fn shot_middle() -> str { "middle" }
+
+pub fn shot_right() -> str { "right" }
+
+pub fn shot_bottom_left() -> str { "bottom left" }
+
+pub fn shot_bottom() -> str { "bottom" }
+
+pub fn shot_bottom_right() -> str { "bottom right" }

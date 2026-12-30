@@ -14,6 +14,10 @@ pub enum Msg {
     /// A picture attached, large.
     Look(u64)
     Attach
+    /// The long paste is a file, or stays where it is; and what's done where one's named and edited.
+    PasteFile
+    PasteKept
+    Paper(PaperDo)
     Folder
     Tasks
     Line(client.LineAct)
@@ -43,6 +47,8 @@ pub struct Held {
     edit: Option<kit.Edit> = .None
     /// Why the last thing done with it didn't work, said once over the box till something's typed or sent.
     pub failed: str = ""
+    /// What was pasted last, if it's long: offered as a file while it's still among the words.
+    long: str = ""
 }
 
 pub struct State {
@@ -91,6 +97,8 @@ pub struct Seat {
     hold: Option<Hold> = .None
     /// The picture pressed, to be opened large out of where it is.
     look: Option<u64> = .None
+    /// The pasted file that's open to be named and edited.
+    paper: Paper = Paper {}
     /// The @ or / list, and where the text is in the window.
     list: Option<List> = .None
     spot: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -237,6 +245,8 @@ fn wrote(mut s: views.Model, i: u64, sent: str = "") {
     let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
     let k = held(mut s, host, chat)
     let text = s.seats[i].composer.edit.value()
+    let put = client.long_paste(s.areas.composer.held[k].draft.text, text)
+    if put != "" { s.areas.composer.held[k].long = move put } else if !text.contains(s.areas.composer.held[k].long) { s.areas.composer.held[k].long = "" }
     let hosted = chat != "" && s.app.there(host) && s.app.lent(host, chat) is .Write
     let now = s.now().to_f64() / 1000.0
     s.areas.composer.held[k].draft.typed(text.clone(), hosted, now, sent)
@@ -429,6 +439,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Send => { send(mut s, at, false); s.focus(at.window, box_id(at)) }
         .Stop => { stop(mut s, at); s.focus(at.window, box_id(at)) }
         .Attach => pick_files(mut s, at)
+        .PasteFile => paste_file(mut s, at)
+        .PasteKept => { let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone()); let k = held(mut s, host, chat); s.areas.composer.held[k].long = ""; s.focus(at.window, box_id(at)) }
+        .Paper(x) => paper_on(mut s, at, x.clone(), mut cmds)
+        .Look(n) if n < files_of(s, at).len() && files_of(s, at)[n].is_paste() => open_paper(mut s, at, files_of(s, at)[n])
         .Look(n) => { s.seats[i].composer.look = .Some(n); s.focus(at.window, box_id(at)); s.touch(.Composer) }
         .Over(x, y) => list_over(mut s, i, x, y)
         .Take(key) => { if s.seats[i].composer.list is .Some(l) { if l.rows.find_index(|r| r.key() == key) is .Some(n) { pick(mut s, i, n) } }; s.focus(at.window, box_id(at)) }
@@ -446,7 +460,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             for j in 0..s.areas.composer.held[k].files.len() { if j <= n && s.areas.composer.held[k].files[j].media_type.starts_with("image/") { nth += 1 } }
             if s.areas.composer.held[k].files.try_remove(n) is .Some(f) {
                 let was = s.areas.composer.held[k].draft.text.clone()
-                let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else { was.clone() }
+                let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else if f.is_paste() { was.replace("[${f.name}]", "") } else { was.clone() }
                 if text != was { s.areas.composer.held[k].draft.typed(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0); put_text(mut s, k) }
                 s.app.file_unwanted(host, chat, f)
             }
@@ -813,6 +827,7 @@ fn working(s: views.Model, c: Seat) -> bool { c.chat != "" && s.app.busy(c.host,
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag == "outbox" { news(mut s); return }
+    { let (at, what) = views.asked(r.tag); if what.starts_with("paper ") { if s.seated(at) { paper_pasted(mut s, at, what == "paper name", r) }; return } }
     if r.tag == "tick" { ticked(mut s); return }
     if r.tag.starts_with("read:") { read_came(mut s, r); return }
     if r.tag.starts_with("pick:") { picked(mut s, r); return }
@@ -1005,9 +1020,9 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
 }
 
 pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
-    let _ = (s.now(), o.what.len, room.w, v.node_count())
+    if o.what == PAPER { paper_dialog(s, o, room, mut v) }
 }
-pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == PAPER && s.seated(o.at) { let i = s.seat(o.at); s.seats[i].composer.paper = Paper {} } }
 pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
 pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
 pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

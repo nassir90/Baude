@@ -38,6 +38,8 @@ struct Upload {
     /// Read and hashed so far, and whether the last of it is on its way.
     to: u64 = 0
     hash: std.crypto.Sha256 = std.crypto.Sha256.new()
+    /// All of it, where it's a paste: it's on no disk.
+    whole: Vec<u8> = []
     ended: bool = false
     reading: bool = false
     /// The pieces on their way: where each ends, and when it went.
@@ -89,7 +91,7 @@ fn Upload.had(u: Upload) -> u64 {
 
 /// The preview stays in its original position, even when its upload failed.
 fn finish_picture(mut files: Vec<Attachment>, id: str, path: str) -> bool {
-    let .Some(n) = files.find_index(|f| f.id == id && f.data != "" && f.given()) else { return false }
+    let .Some(n) = files.find_index(|f| f.id == id && f.data != "" && f.given() && !f.is_paste()) else { return false }
     files[n].path = ""
     files[n].original = path.clone()
     true
@@ -113,7 +115,7 @@ fn App.files_there(mut a: App, i: u64) -> bool {
 }
 
 priv fn App.file_begun(mut a: App, msg: str, host: str, chat: str, f: Attachment) {
-    a.outbox.uploads.push(Upload { n: 0, msg: msg.clone(), id: f.id.clone(), host: host.clone(), chat: chat.clone(), name: f.name.clone(), path: f.path.clone(), size: f.size })
+    a.outbox.uploads.push(Upload { n: 0, msg: msg.clone(), id: f.id.clone(), host: host.clone(), chat: chat.clone(), name: f.name.clone(), path: f.path.clone(), size: f.size, whole: if f.is_paste() { from_base64(f.data) } else { [] } })
     let k = a.outbox.uploads.len() - 1
     a.file_from(k)
 }
@@ -182,7 +184,7 @@ fn sent_file(line: str) -> Option<SentFile> {
 fn App.file_from(mut a: App, k: u64) {
     a.outbox.goes += 1
     let u = a.outbox.uploads[k].clone()
-    a.outbox.uploads[k] = Upload { n: a.outbox.goes, msg: u.msg.clone(), id: u.id.clone(), host: u.host.clone(), chat: u.chat.clone(), name: u.name.clone(), path: u.path.clone(), size: u.size, lost: u.lost, many: u.many }
+    a.outbox.uploads[k] = Upload { n: a.outbox.goes, msg: u.msg.clone(), id: u.id.clone(), host: u.host.clone(), chat: u.chat.clone(), name: u.name.clone(), path: u.path.clone(), size: u.size, lost: u.lost, many: u.many, whole: u.whole.clone() }
     let ask = a.outbox.uploads[k].asked()
     let _ = a.ask(u.host, .Composer, "$FILE_SENT${a.outbox.goes}", ask.write())
     a.file_moved(u.msg)
@@ -196,6 +198,15 @@ fn App.file_on(mut a: App, k: u64) {
     if u.reading || u.ended || !u.begun || u.out.len() >= u.many { return }
     if u.to == u.size { a.file_piece(k, ""); return }
     let most = std.num.min<u64>(FILE_PIECE, if u.to < u.from { u.from - u.to } else { u.size - u.to })
+    if u.path.starts_with(PASTED) {
+        let (at, from) = (u.to, u.from)
+        let part = u.whole[at..at + most].to_vec()
+        a.outbox.uploads[k].hash.update(part.view_of())
+        a.outbox.uploads[k].to = at + most
+        if at >= from { a.file_piece(k, std.enc.base64_str(part.view_of(), .Standard), most) }
+        a.file_on(k)
+        return
+    }
     let (n, path, at) = (u.n, u.path.clone(), u.to)
     a.outbox.uploads[k].reading = true
     a.call(.Composer, "$FILE_READ$n", .Read, "{\"path\":${quoted(path)},\"at\":$at,\"most\":$most}")  // (untyped: the shell's own)
@@ -277,7 +288,7 @@ fn App.file_is(mut a: App, k: u64, path: str) {
     let .Some(u) = a.outbox.uploads.try_remove(k) else { return }
     a.outbox.moved += 1
     // (on this computer it's said where the one it's a copy of is)
-    let from = if a.elsewhere(u.host) || u.path.starts_with("dropped:") { "" } else { ", copied from `${u.path}`" }
+    let from = if a.elsewhere(u.host) || u.path.starts_with("dropped:") || u.path.starts_with(PASTED) { "" } else { ", copied from `${u.path}`" }
     let line = "Attached file: [${leaf_of(path)}](<$path>) (${file_size(u.size)}$from)"
     let .Some(i) = a.outbox.sends.find_index(|m| m.id == u.msg) else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), path: path.clone(), line: move line }); return }
     if !finish_picture(mut a.outbox.sends[i].files, u.id, path) {

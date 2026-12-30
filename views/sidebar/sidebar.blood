@@ -9,8 +9,6 @@ pub enum Msg {
     /// A row pressed with ⌘ (or Ctrl) or Shift: picked with others.
     Pick(str, bool, bool)
     New
-    /// On a phone: a new session, the camera in front for it, "photo" or "video".
-    NewShot(str)
     NewIn(str, str)
     Go(client.Area, str)
     Search(str)
@@ -455,11 +453,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             keys_back(mut s, at)
         }
         .New => new_session(mut s, at, "", "")
-        .NewShot(from) => {
-            new_session(mut s, at, "", "")
-            // (a new session's box is one, whichever host it'll be on: what's taken goes in it, also when Android ends the app meanwhile)
-            if s.app.new_host != "" { let host = s.app.new_host.clone(); s.app.call(.Composer, "pick:${host}\n", .Pick, views.composer.asked_for(from, host, "")) }
-        }
         .NewIn(host, folder) => new_session(mut s, at, host, folder)
         .Go(area, what) => s.show(at, views.Page.of(area, what))
         .Search(t) => { s.seats[i].sidebar.seeks = true; find_set(mut s, at, t); s.focus(at.window, search_id()) }

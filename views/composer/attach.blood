@@ -50,8 +50,8 @@ fn read_came(mut s: views.Model, r: client.Reply) {
             let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
             if s.app.takes_files(to) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: shell read reply)
         }
-        // (a host not there yet, as when the app's just been started again, may take it: if it can't, the message says so as it goes)
-        else if client.flag_at(std.json.Cursor.new(r.body), "pieces") && (s.app.takes_files(if chat == "" { s.app.new_host.clone() } else { host.clone() }) || !s.app.there(if chat == "" { s.app.new_host.clone() } else { host.clone() })) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: the shell's own)
+        // (a host that hasn't said yet, as when the app's just been started again, may take it: if it can't, the message says so as it goes)
+        else if client.flag_at(std.json.Cursor.new(r.body), "pieces") && !s.app.refuses_files(if chat == "" { s.app.new_host.clone() } else { host.clone() }) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: the shell's own)
         else { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = if r.error != "" { "${name_of(path)}: ${r.error}" } else { "${name_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can" }; s.touch(.Composer) }
         return
     }
@@ -74,7 +74,7 @@ fn read_came(mut s: views.Model, r: client.Reply) {
             // is in what's written, for an agent on this computer alone (and a file's too, its host too old to take one).
             .None => {
                 let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
-                if s.app.elsewhere(to) || !folder && (s.app.takes_files(to) || !s.app.there(to)) { give_file(mut s, host, chat, path, size, folder) } else { write_in(mut s, host, chat, "${path} ") }
+                if s.app.elsewhere(to) || !folder && !s.app.refuses_files(to) { give_file(mut s, host, chat, path, size, folder) } else { write_in(mut s, host, chat, "${path} ") }
             }
         }
     }
@@ -92,7 +92,7 @@ fn give_file(mut s: views.Model, host: str, chat: str, path: str, size: u64, fol
     let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
     let name = if s.app.host_at(to) is .Some(k) { s.app.hosts[k].called() } else { to.clone() }
     let k = held(mut s, host, chat)
-    let why = if folder { words.attachments.folder(name_of(path), name) } else if s.app.there(to) && !s.app.takes_files(to) { words.attachments.host_old(name, name_of(path)) } else { "" }
+    let why = if folder { words.attachments.folder(name_of(path), name) } else if s.app.refuses_files(to) { words.attachments.host_old(name, name_of(path)) } else { "" }
     if why != "" { s.areas.composer.held[k].failed = move why; return }
     s.areas.composer.held[k].files.push(client.Attachment { name: name_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size })
     s.areas.composer.held[k].failed = ""

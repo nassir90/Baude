@@ -1726,3 +1726,20 @@ def links_carried(p):
     p.rest(0.3)
     p.key("cmd+v")
     reads(p, "[the page](https://example.com/a) first\nthen this")
+
+
+@check("6-22", own=True, s=60)
+def files_refused(p):
+    "A host too old to take files: one dropped is refused at once by its name, and the words stay"
+    if os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host too old to take files (no BAUDE_DAEMON)")
+    p.mine()
+    film, _ = any_files()
+    p.press(p.box)
+    words = p.fresh("look at this")
+    p.type(words)
+    p.rest(1)
+    p.verb(f"dropfiles Message <- {film}")
+    p.until(lambda f: "has to be updated before it can take files" in f.all or "walk.mp4 " in p.box.value, "it refused, or named by its path", 10)
+    p.shot("composer-refused.png")
+    expect(words in p.box.value and not p.now.find("Remove walk.mp4"), "the words went, or the file was put on the box")

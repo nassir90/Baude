@@ -57,6 +57,9 @@ pub fn App.elsewhere(a: App, host: str) -> bool { if a.host_at(host) is .Some(i)
 
 pub fn App.takes_files(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].info.takes_files } else { false } }
 
+/// Whether a host has said what it takes, and files aren't among it. One that's only just joined hasn't said yet.
+pub fn App.refuses_files(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.there(host) && a.hosts[i].info.version != 0 && !a.hosts[i].info.takes_files } else { false } }
+
 /// A size as it's said: "120 bytes", "4 kB", "1.2 MB", "3.4 GB".
 pub fn file_size(n: u64) -> str {
     if n < 1000 { return "$n bytes" }

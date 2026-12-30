@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed new_camera new_camera_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed new_camera new_camera_killed gallery_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -963,7 +963,7 @@ def gallery(p):
     _on_host(p, "a dozen photos", "user", 60, "the message with its photos")
     row = next(r for r in p.rig.said("scratch") if "a dozen photos" in json.dumps(r) and r.get("type") == "user")
     went = sum(x.get("type") == "image" for x in row["message"]["content"])
-    if went != 12:
+    if went < 12:                               # (a photo an earlier part left on that box goes too)
         raise Wrong(f"{went} of 12 photos went")
     if "android.permission.READ_MEDIA_IMAGES" in p.sh(f"dumpsys package {p.app} | grep -i permission"):
         raise Wrong("the app asks for leave to read the phone's photos")
@@ -1058,16 +1058,15 @@ def inbox_camera_killed(p):
     p.shot("phone-inbox-killed.png")
 
 
-NEW_CAMERA = "New session from the camera: Photo or Video"
-
-
 def _new_shot(p, which, killed=False):
-    """The list's camera beside New session, and Photo or Video: the camera's in front for a new session."""
-    p.until(lambda f: f.find("Inbox") and f.find(NEW_CAMERA), "the list, a camera beside New session")
-    p.press(NEW_CAMERA)
-    p.until(lambda f: f.find("Photo") and f.find("Video"), "its menu")
+    """New session, then +, then Photo or Video, as in any chat."""
+    p.until(lambda f: f.find("Inbox") and f.find("New session"), "the list")
+    if p.now.find("New session from the camera: Photo or Video"):
+        raise Wrong("a camera button beside New session")
     p.shot("phone-new-camera-menu.png")
-    p.press(which)
+    p.press("New session")
+    p.until(lambda f: any(c.role == "field" for c in f.controls), "the new session's box")
+    _plus(p, which)
     _camera_up(p)
     if killed:
         time.sleep(4)
@@ -1085,7 +1084,7 @@ def _new_shot(p, which, killed=False):
 
 
 def new_camera(p):
-    "From the list on the phone, two presses open the camera for a new session: what's taken is on its box, and goes with its first message"
+    "New session, then + and Photo: what's taken is on the new session's box, and goes with its first message"
     _new_shot(p, "Photo")
     p.shot("phone-new-camera.png")
     box = next(c for c in p.now.controls if c.role == "field")
@@ -1108,6 +1107,46 @@ def new_camera_killed(p):
     row = _said_anywhere(p, "the gate swings shut", 90, "the new session's first message with its video")
     if not re.search(r"Attached file: \[video-[\d-]+\.mp4\]", json.dumps(row)):
         raise Wrong(f"the video didn't go with it: {json.dumps(row)[:400]}")
+
+
+def gallery_killed(p):
+    "What's picked from the gallery is kept: Android ends the app before it's sent, and the photo and the video still go with the message"
+    import side
+    film = p.rig.root / "tide-film.mp4"
+    subprocess.run([side.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:d=4:r=15", "-pix_fmt", "yuv420p", str(film)], check=True)
+    p.adb("push", str(film), "/sdcard/Download/tide-film.mp4")
+    _push(p, tide_chart__png=rigs.png(900, 600, (200, 120, 40)))
+    p.go("Water the seedlings")
+    p.press(p.box)
+    p.type("the tide table")
+    time.sleep(3)                               # (the draft's kept on the disk)
+    _plus(p, "Gallery")
+    p.until(lambda f: p.app not in _front(p) and (f.find("Photos") or f.find("Albums")), "Android's photo picker", 20)
+    video = p.until(lambda f: next((c for c in f.controls if re.search(r"^Video taken", c.name or "")), None), "the video in the picker")
+    p.press((video.rect.cx, video.rect.cy))
+    photo = next(c for c in p.now.controls if re.search(r"^Photo taken", c.name or ""))
+    p.press((photo.rect.cx, photo.rect.cy))
+    p.press(p.until(lambda f: next((n for n in ("Add (2)", "Add") if f.find(n)), None), "the picker's Add"))
+    p.until(lambda f: p.app in _front(p) and len(re.findall(r"Remove \S+\.(?:png|mp4)", f.all)) >= 2, "the photo and the video on the box", 40)
+    p.shot("phone-gallery-kept-before.png")
+    p.key("home")
+    time.sleep(3)
+    p.adb("root")
+    p.adb("wait-for-device")
+    p.sh(f"kill -9 $(pidof {p.app})")
+    _till(lambda: not p.sh(f"pidof {p.app}").strip(), "Android ending the app", 10)
+    p.sh(f"am start -W -n {p.app}/.MainActivity")
+    p.until(lambda f: f.find("Inbox") or f.find(PLUS), "the app back", 30)
+    if not p.now.find(PLUS):
+        p.go("Water the seedlings")
+    p.until(lambda f: len(re.findall(r"Remove \S+\.(?:png|mp4)", f.all)) >= 2 and _in_box(f, "the tide table"), "the photo, the video and the words still on the box", 30)
+    p.shot("phone-gallery-kept.png")
+    _press_send(p)
+    row = _said_anywhere(p, "the tide table", 90, "the message with what was picked")
+    text = json.dumps(row)
+    film_at = re.search(r"Attached file: \[[^\]]+\.mp4\]\(<([^>]+)>\)", text)
+    if "image/" not in text or not film_at or pathlib.Path(film_at[1]).stat().st_size != film.stat().st_size:
+        raise Wrong(f"what was picked didn't all go, whole: {text[:500]}")
 
 
 def restart_send(p):
@@ -3973,7 +4012,7 @@ PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
 PARTS.append(terminal_keys)
-PARTS.extend([camera, camera_killed, gallery, meta_camera, meta_camera_killed, inbox_camera, inbox_camera_killed, new_camera, new_camera_killed])
+PARTS.extend([camera, camera_killed, gallery, meta_camera, meta_camera_killed, inbox_camera, inbox_camera_killed, new_camera, new_camera_killed, gallery_killed])
 
 
 def put_away(p):

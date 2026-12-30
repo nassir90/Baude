@@ -27,9 +27,7 @@ fn top(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         v.row("first", ui.Box { gap: 2.0, align: .Center }) { mut v =>
             nav(s, mut v, "new", .DocumentNew, words.sidebar.new_session(), if l.mac { "⌘N" } else { "Ctrl+N" }, false, 0, msg(at, .New))
             // (what New session leaves of the bar: at a large text no name, only the caret)
-            // (on a phone, a new session with the camera in front, two presses away)
-            let camera = if s.app.phone.here { kit.menu_button(l, s.kit, mut v, "camera", kit.Button { icon: .CameraPhoto, kind: .Flat, tip: words.attachments.new_with_camera() }, views.menu(at, .Sidebar, "camera")); 44.0 } else { 0.0 }
-            let left = w - 16.0 - 2.0 - (30.0 + kit.icon_size(l, 16.0) + l.wide(words.sidebar.new_session(), kit.TEXT)) - (26.0 + kit.icon_size(l, 16.0)) - camera
+            let left = w - 16.0 - 2.0 - (30.0 + kit.icon_size(l, 16.0) + l.wide(words.sidebar.new_session(), kit.TEXT)) - (26.0 + kit.icon_size(l, 16.0))
             host_button(s, at, std.num.min<f32>(left, HOST_MOST), mut v)
         }
         let n = client.waiting_count(s.app.hosts, client.InboxState {})

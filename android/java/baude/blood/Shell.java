@@ -232,6 +232,7 @@ final class Shell {
     }
 
     private long sizeOf(Uri at) {
+        if ("file".equals(at.getScheme())) return new File(at.getPath()).length();
         try (Cursor c = in.getContentResolver().query(at, new String[] { OpenableColumns.SIZE }, null, null, null)) {
             if (c != null && c.moveToFirst()) return c.getLong(0);
         } catch (RuntimeException unknown) { }
@@ -436,17 +437,20 @@ final class Shell {
         } catch (SecurityException e) { throw new IOException("That file can't be read any more"); }
     }
 
-    // A provider grant can end when the process dies. Keep a private, disposable source for the outbox.
+    // A provider grant can end when the process dies. Keep a private, disposable source for the outbox: in the app's own files, which
+    // Android never clears as it may its cache, so nothing picked is lost before it's sent.
     private File staged(String path) {
         if (!path.startsWith(HELD)) return null;
         int split = path.indexOf('/');
         if (split != HELD.length() + 36) return null;
         String id = path.substring(HELD.length(), split);
         if (!id.matches("[0-9a-f-]{36}")) return null;
-        return new File(new File(in.getCacheDir(), "outgoing"), id);
+        return new File(new File(in.getFilesDir(), "outgoing"), id);
     }
 
     private void stage(String path, Uri at) {
+        // (what the camera took is a file of ours already)
+        if ((in.getPackageName() + ".taken").equals(at.getAuthority())) return;
         File target = staged(path);
         if (target == null || target.isFile()) return;
         File dir = target.getParentFile();
@@ -481,13 +485,16 @@ final class Shell {
         String path = asked.getString("path");
         Uri at = heldAt(path);
         File saved = staged(path);
-        if (!asked.optBoolean("attach") && saved != null && saved.isFile()) at = Uri.fromFile(saved);
+        if ((!asked.optBoolean("attach") || at == null) && saved != null && saved.isFile()) at = Uri.fromFile(saved);
         if (at == null) throw new IOException("Baude can't read that file");
         if (!asked.optBoolean("attach")) {
             byte[] all = bytes(at, asked.optInt("most", MOST), asked.optLong("at", 0));
             return new JSONObject().put("data", Base64.getEncoder().encodeToString(all)).put("size", saved != null && saved.isFile() ? saved.length() : Math.max(sizeOf(at), all.length));
         }
-        String name = nameOf(at), kind = String.valueOf(in.getContentResolver().getType(at));
+        // (what was picked before Android ended the app is our copy of it now, named as it was)
+        boolean copy = "file".equals(at.getScheme());
+        String name = copy ? path.substring(path.lastIndexOf('/') + 1) : nameOf(at);
+        String kind = copy ? String.valueOf(MimeTypeMap.getSingleton().getMimeTypeFromExtension(ending(name))) : String.valueOf(in.getContentResolver().getType(at));
         JSONObject it = new JSONObject().put("name", name).put("media", "");
         if (kind.startsWith("image/") && !kind.contains("svg")) {
             JSONObject image = ready(at, it.put("size", sizeOf(at)), "data");
@@ -496,7 +503,7 @@ final class Shell {
             return image;
         }
         // A video or a sound isn't read here: it goes to the chat's host a piece at a time, as large as it is.
-        if (kind.startsWith("video/") || kind.startsWith("audio/")) return it.put("size", sizeOf(at)).put("pieces", true);
+        if (kind.startsWith("video/") || kind.startsWith("audio/")) { stage(path, at); return it.put("size", sizeOf(at)).put("pieces", true); }
         byte[] all = bytes(at, asked.optInt("most", MOST));
         it.put("size", Math.max(all.length, sizeOf(at)));
         if (kind.equals("application/pdf") || all.length <= WORDS) stage(path, at);
@@ -513,6 +520,7 @@ final class Shell {
             }
         } catch (CharacterCodingException notText) { }
         // (any other file goes as it is, a piece at a time, read with `at`)
+        stage(path, at);
         return it.put("pieces", true);
     }
 

@@ -76,6 +76,21 @@
       ]
     },
     {
+      "name": "new session from the camera",
+      "shows": "On a phone only: a flat button with a camera icon between New session and the host picker. Its name for a screen reader is \"New session from the camera: Photo or Video\".",
+      "copy": [
+        "attachments.new_with_camera",
+        "attachments.photo",
+        "attachments.video"
+      ],
+      "actions": [
+        {
+          "by": "press",
+          "does": "Opens a small menu in the app's own look: Photo and Video. Either starts a new session as New session does, and the phone's own camera app comes up in that mode at once; what it takes is on the new session's box, to go with its first message, also when Android ended the app while the camera was in front."
+        }
+      ]
+    },
+    {
       "name": "New session's group rule",
       "shows": "Not drawn; decides which group a new chat joins. If exactly one group is ticked in ⋮ → Groups, that one. Else, if the chats listed all belong to one group, that one. Else, if no groups are ticked-out (all listed), none. Else the open chat's group if it's ticked, else none. After starting, that group is ticked in ⋮ too if it wasn't, so the new chat is listed.",
       "decisions": [

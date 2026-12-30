@@ -1,0 +1,308 @@
+/// What Meta asks of the screen (client/meta_screen.blood): a chat, a Bot or a page brought up, what's in front taken away, Back.
+/// The same on a phone, a page at a time, as on the desktop, in its main area. Each says the screen before and after, as
+/// `screen_said` keeps it, for undo to put back.
+namespace views.frame
+
+/// The screen as it's kept for undo: the page in front, the list or a chat's side page over it on a phone, what's beside, the
+/// panes, and a dialog that's open.
+priv fn screen_said(s: views.Model, w: u64) -> client.Screen {
+    let win = s.windows[w]
+    let over = ""
+    for o in win.over { if o.kind is .Dialog && o.area is .Settings { over = o.what.clone() } }
+    client.Screen {
+        home: win.at_home, side: win.in_side, right: win.right.shown,
+        page: views.page_kept(win.page_at(win.primary())),
+        peer: if win.peer != 0 { views.page_kept(win.page_at(win.peer)) } else { "" },
+        tiles: if win.narrow() { "" } else { layout_said(s, w, win.tiles, false) },
+        over,
+    }
+}
+
+/// A page as it's named to the person and Meta.
+priv fn screen_name(s: views.Model, p: views.Page) -> str {
+    if p.area is .Sidebar { return words.meta_screen.chat_list() }
+    if views.shared_book(p) && views.memory.pad_in_front(s) != "" { return views.memory.pad_in_front(s) }
+    let t = views.title_of(s, p).text
+    if p.area is .Chat && p.id != "" { return "“${t}”" }
+    if t == "" { "${p.area}".lower() } else { t }
+}
+
+/// What's on screen, for Meta with each message: the page in front (not Meta's own), what's beside, the list.
+pub fn on_screen(s: views.Model) -> str {
+    let w = s.window(views.At { window: s.areas.meta.window })
+    let win = s.windows[w]
+    let n = win.primary()
+    let p = win.page_at(n)
+    if p.area is .Meta && win.under_meta != 0 { p = win.page_at(win.under_meta) }
+    let out = if win.narrow() && win.at_home { words.meta_screen.chat_list() } else { screen_page(s, p) }
+    if win.narrow() && win.at_side() { out = "${screen_page(s, s.side_page(views.At { window: win.id }))} (${out})" }
+    if win.peer != 0 { out.push(", and beside it ${screen_page(s, win.page_at(win.peer))}") }
+    if !win.narrow() {
+        let others = [screen_page(s, win.page_at(k)) for k in win.tiled() if k != n]
+        if others.len() > 0 { out.push(", and in other panes ${std.text.join(others, "; ")}") }
+    }
+    "${out}${if win.phone { " (a phone)" } else { "" }}"
+}
+
+priv fn screen_page(s: views.Model, p: views.Page) -> str {
+    let name = screen_name(s, p)
+    if p.area is .Chat && p.id != "" {
+        let host = if s.app.host_at(p.host) is .Some(i) { client.host_label(s.app.hosts[i]) } else { p.host.clone() }
+        return "the chat ${name} (${p.id[0..std.text.floor_char_boundary(p.id, 8)]}, on ${host})"
+    }
+    name
+}
+
+/// What go_to brings up.
+priv enum Target { Page(views.Page), List, Pad(str), Side(views.Page), Settings }
+
+priv fn heard_plain(to: str) -> str {
+    let w = client.heard_words(to)
+    while w.len() > 1 && w[0] is "the" | "my" | "a" | "open" { let _ = w.try_remove(0) }
+    while w.len() > 1 && w[w.len() - 1] is "page" | "app" | "window" | "view" | "please" { let _ = w.try_remove(w.len() - 1) }
+    std.text.join(w, " ")
+}
+
+/// Pages by the words they're asked for with.
+const SCREEN_PAGES: [str; 9] = ["inbox", "chats", "browser", "terminal", "settings", "scratch pad", "shared", "memory", "tasks"]
+
+priv fn screen_word(to: str) -> str {
+    let p = heard_plain(to)
+    match p {
+        "inbox" | "asks" => return "inbox"
+        "chats" | "chat list" | "list" | "home" | "sessions" | "left bar" => return "chats"
+        "browser" | "emission" | "web" => return "browser"
+        "terminal" | "multiplex" | "shell" | "console" => return "terminal"
+        "settings" | "preferences" => return "settings"
+        "scratch pad" | "scratchpad" | "scratch" | "pad" | "notepad" => return "scratch pad"
+        "shared" | "shared docs" | "shared notebook" | "shared notes" => return "shared"
+        "memory" | "docs" | "bot docs" | "bot memory" => return "memory"
+        "tasks" => return "tasks"
+        _ => {}
+    }
+    ""
+}
+
+/// The host a browser or terminal is on: the one named, else the chat in front's, else Meta's.
+priv fn screen_host(s: views.Model, w: u64, named: str) -> Result<str, str> {
+    if named != "" {
+        let h = s.app.host_heard(named)
+        if h == "" { return .Err(words.meta_screen.no_host(named, std.text.join([client.host_label(x) for x in s.app.hosts if s.app.there(x.key) && x.key != client.PHONE], ", "))) }
+        return .Ok(h)
+    }
+    let p = s.windows[w].page_at(s.windows[w].chat)
+    if p.host != "" && p.host != client.PHONE && s.app.there(p.host) { return .Ok(p.host.clone()) }
+    .Ok(s.app.meta_host())
+}
+
+priv fn screen_target(s: views.Model, w: u64, to: str, host: str) -> Result<Target, str> {
+    if to.starts_with(client.PAD_AT) { return .Ok(.Pad(to[client.PAD_AT.len..to.len].clone())) }
+    let word = screen_word(to)
+    if word == "" && !to.starts_with(client.CHAT_AT) {
+        // (a chat's name first: one called "Terminal setup" is that chat; a page's word only when no chat is like it)
+        match s.app.chat_meant(to) {
+            .Ok(c) => return .Ok(.Page(views.Page.chat(c.0, c.1)))
+            .Err(e) => {
+                // (only when no chat's like it, and it's a word or two: "spare wicks part" is no page)
+                let best = ""
+                let plain = heard_plain(to)
+                if e.starts_with("No chat") && client.heard_words(plain).len() <= 2 { for x in SCREEN_PAGES { if client.heard_like(plain, x) >= 0.8 { best = x.clone() } } }
+                if best == "" { return .Err(if e.starts_with("No chat") { "${e} ${words.meta_screen.no_page(to)}" } else { e }) }
+                word = best
+            }
+        }
+    }
+    match word {
+        "inbox" => .Ok(.Page(views.Page.of(.Inbox)))
+        "chats" => .Ok(.List)
+        "browser" | "terminal" => match screen_host(s, w, host) {
+            .Err(e) => .Err(e)
+            .Ok(h) => .Ok(.Page(if word == "terminal" { views.Page { area: .Terminal, host: h } } else { views.Page { area: .Browser, what: "default", host: h } }))
+        }
+        "settings" => .Ok(.Settings)
+        "scratch pad" => .Ok(.Pad(s.app.pad_meant("")))
+        "shared" => .Ok(.Page(views.Page.of(.Memory, client.SHARED_BOOK)))
+        "memory" => .Ok(.Side(views.Page.of(.Memory)))
+        "tasks" => .Ok(.Side(views.Page.of(.Tasks)))
+        _ => match s.app.chat_meant(to) { .Ok(c) => .Ok(.Page(views.Page.chat(c.0, c.1))), .Err(e) => .Err(e) }
+    }
+}
+
+/// Brought up: in place of what's in front, or beside it.
+priv fn screen_bring(mut s: views.Model, at: views.At, w: u64, page: views.Page, beside: bool) {
+    if beside {
+        if s.windows[w].narrow() { s.phone_peer(at, .Some(page.clone())) } else { let _ = s.split(at, page.clone(), false) }
+        return
+    }
+    if s.windows[w].peer != 0 && s.windows[w].page_at(s.windows[w].peer).same(page) { s.phone_peer(at, .None) }
+    s.show(at, page)
+}
+
+priv fn screen_home(mut s: views.Model, w: u64) {
+    let before = s.sight(w)
+    s.windows[w].in_side = false
+    s.windows[w].at_home = true
+    s.seen_after(w, before)
+}
+
+/// go_to, go_back, take_off; or a screen put back as it was.
+pub fn screen_asked(mut s: views.Model, x: client.ScreenAsk) {
+    let at = views.At { window: s.areas.meta.window }
+    let w = s.window(at)
+    // (Meta's own page, where it was asked, isn't what's on screen: what's under it is)
+    // (where it's to go is known first: one that can't be found leaves Meta's page as it is)
+    if x.tool == "go_to" { if screen_target(s, w, x.to, x.host) is .Err(e) { s.app.meta_screened(x, .Err(e)); return } }
+    let meta_n: u32 = 0
+    if x.tool != "put" && s.windows[w].page_at(s.windows[w].now()).area is .Meta {
+        meta_n = s.windows[w].now()
+        let back = s.windows[w].under_meta
+        s.bring(at, if s.windows[w].pane(back) is .Some(_) { back } else { 0 })
+        // (a phone's list, if it was opened from there)
+        if s.windows[w].narrow() && s.windows[w].meta_from_home { screen_home(mut s, w) }
+    }
+    let before = screen_said(s, w)
+    let label = ""
+    match x.tool {
+        "put" => { screen_put(mut s, at, x.put); return }
+        "go_to" => match screen_target(s, w, x.to, x.host) {
+            .Err(e) => { screen_failed(mut s, at, meta_n, x, (e)); return }
+            .Ok(t) => match t {
+                .Page(p) => { screen_bring(mut s, at, w, p, x.beside); label = if x.beside { words.meta_screen.beside(screen_name(s, p)) } else { words.meta_screen.brought_up(screen_name(s, p)) } }
+                .List => { if s.windows[w].narrow() { screen_home(mut s, w) } else { s.show_left(at, true) }; label = words.meta_screen.brought_up(words.meta_screen.chat_list()) }
+                .Pad(name) => {
+                    screen_bring(mut s, at, w, views.Page.of(.Memory, client.SHARED_BOOK), x.beside)
+                    views.memory.want_page(mut s, client.pad_page(name))
+                    s.app.meta.pad_current = name.clone()
+                    if !s.app.meta.pads_open.contains(name) { s.app.meta.pads_open.push(name.clone()) }
+                    label = words.meta_screen.brought_up(name)
+                }
+                .Side(p) => {
+                    if !views.side_pages(s, at).any(|q| q.area == p.area) { screen_failed(mut s, at, meta_n, x, (words.meta_screen.no_page(x.to))); return }
+                    s.show_side(at, p)
+                    label = words.meta_screen.brought_up(screen_name(s, p))
+                }
+                .Settings => { s.later(at, 1, .Settings(.Open("")), "meta settings"); label = words.meta_screen.brought_up(words.window.settings_title()) }
+            }
+        }
+        "take_off" => match screen_take_off(mut s, at, w, x.to) { .Err(e) => { screen_failed(mut s, at, meta_n, x, (e)); return }, .Ok(l) => label = l }
+        _ => {
+            let n = s.windows[w].primary()
+            let was = screen_name(s, s.windows[w].page_at(n))
+            match s.back_to() {
+                .Shut => { let _ = s.shut(at) }
+                .Home => if s.windows[w].peer_keys { s.phone_peer(at, .None) } else { screen_home(mut s, w) }
+                .Before => {
+                    // (Meta's own page, where it was asked, isn't gone back to)
+                    s.travel(at, false)
+                    let tries: u64 = 0
+                    while tries < 8 && s.windows[w].step > 0 && s.windows[w].page_at(s.windows[w].now()).area is .Meta { s.travel(at, false); tries += 1 }
+                }
+                _ => { screen_failed(mut s, at, meta_n, x, (words.meta_screen.nothing_back())); return }
+            }
+            let _ = was
+            let win = s.windows[w]
+            label = words.meta_screen.went_back(if win.narrow() && win.at_home { words.meta_screen.chat_list() } else { screen_name(s, win.page_at(win.primary())) })
+        }
+    }
+    let to_pad = x.to.starts_with(client.PAD_AT) || screen_word(x.to) == "scratch pad"
+    // (Settings opens a moment later: what undo shuts is said now)
+    let after = screen_said(s, w)
+    if x.tool == "go_to" && screen_word(x.to) == "settings" { after.over = "settings" }
+    s.touch(.Frame)
+    s.app.meta_screened(x, .Ok(client.Screened { before, after, label }))
+}
+
+/// It couldn't be done: Meta's page, stepped aside from, is in front again, and Meta's told why.
+priv fn screen_failed(mut s: views.Model, at: views.At, meta_n: u32, x: client.ScreenAsk, why: str) {
+    if meta_n != 0 { s.show(at, views.Page { area: .Meta }) }
+    s.app.meta_screened(x, .Err(why.clone()))
+}
+
+/// take_off: what's in front, or what it names, off the screen.
+priv fn screen_take_off(mut s: views.Model, at: views.At, w: u64, to: str) -> Result<str, str> {
+    let win = s.windows[w].clone()
+    // (a dialog over it first)
+    for o in win.over { if o.kind is .Dialog { let _ = s.shut(at); return .Ok(words.meta_screen.took_off(words.window.settings_title())) } }
+    let named_pane: u32 = 0
+    let pad = to.starts_with(client.PAD_AT) || screen_word(to) == "scratch pad"
+    if to != "" && !pad {
+        let word = screen_word(to)
+        for n in win.tiled() { if n != 1 && screen_matches(s, win.page_at(n), to, word) { named_pane = n } }
+        if win.front != 0 && screen_matches(s, win.page_at(win.front), to, word) { named_pane = win.front }
+        if win.peer != 0 && screen_matches(s, win.page_at(win.peer), to, word) { named_pane = win.peer }
+        if named_pane == 0 && !screen_matches(s, win.page_at(win.primary()), to, word) { return .Err(words.meta_screen.no_page(to)) }
+    }
+    if pad {
+        let name = if to.starts_with(client.PAD_AT) { to[client.PAD_AT.len..to.len].clone() } else { s.app.pad_meant("") }
+        s.app.meta.pads_open.retain(|x| x != name)
+        if win.peer != 0 && views.shared_book(win.page_at(win.peer)) { named_pane = win.peer }
+        else if win.front != 0 && views.shared_book(win.page_at(win.front)) { named_pane = win.front }
+    }
+    if named_pane != 0 {
+        let what = screen_name(s, win.page_at(named_pane))
+        if !s.close(views.At { window: at.window, pane: named_pane }) { return .Err(words.meta_screen.nothing_to_take()) }
+        return .Ok(words.meta_screen.took_off(what))
+    }
+    if win.narrow() {
+        if win.peer != 0 { let what = screen_name(s, win.page_at(win.peer)); s.phone_peer(at, .None); return .Ok(words.meta_screen.took_off(what)) }
+        if win.at_home { return .Err(words.meta_screen.nothing_to_take()) }
+        let what = if win.at_side() { screen_name(s, s.side_page(views.At { window: win.id })) } else { screen_name(s, win.page_at(win.primary())) }
+        if win.at_side() { let before = s.sight(w); s.windows[w].in_side = false; s.seen_after(w, before) }
+        else {
+            if win.front != 0 { let _ = s.close(views.At { window: at.window, pane: win.front }) }
+            screen_home(mut s, w)
+        }
+        return .Ok(words.meta_screen.took_off(what))
+    }
+    if win.front != 0 {
+        let what = screen_name(s, win.page_at(win.front))
+        if s.close(views.At { window: at.window, pane: win.front }) { return .Ok(words.meta_screen.took_off(what)) }
+    }
+    if win.active != 1 && win.tiled().len() > 1 {
+        let what = screen_name(s, win.page_at(win.active))
+        if s.close(views.At { window: at.window, pane: win.active }) { return .Ok(words.meta_screen.took_off(what)) }
+    }
+    if win.right.shown { let what = screen_name(s, s.side_page(views.At { window: win.id })); s.hide_side(at); return .Ok(words.meta_screen.took_off(what)) }
+    .Err(words.meta_screen.nothing_to_take())
+}
+
+/// Whether a page is the one named: by its page word, or a chat by its name.
+priv fn screen_matches(s: views.Model, p: views.Page, to: str, word: str) -> bool {
+    match word {
+        "browser" => return p.area is .Browser
+        "terminal" => return p.area is .Terminal
+        "inbox" => return p.area is .Inbox
+        "scratch pad" | "shared" => return views.shared_book(p)
+        _ => {}
+    }
+    if !(p.area is .Chat) || p.id == "" { return false }
+    match s.app.chat_meant(to) { .Ok(c) => c.0 == p.host && c.1 == p.id, .Err(_) => false }
+}
+
+/// The screen put back as `text` says, by undo or redo.
+priv fn screen_put(mut s: views.Model, at: views.At, put: client.Screen) {
+    let w = s.window(at)
+    let narrow = s.windows[w].narrow()
+    // (the panes first: the page in front may be one of them)
+    if !narrow {
+        if put.tiles != "" && put.tiles != layout_said(s, w, s.windows[w].tiles, false) { let _ = lay(mut s, w, put.tiles) }
+        s.windows[w].right.shown = put.right
+    }
+    if put.over == "" && s.is_open(at, .Settings, "settings") { let _ = s.shut(at) }
+    else if put.over == "settings" && !s.is_open(at, .Settings, "settings") { s.later(at, 1, .Settings(.Open("")), "meta settings") }
+    if put.page != "" {
+        let page = views.page_back(std.json.Cursor.new(put.page))
+        if !s.windows[w].page_at(s.windows[w].primary()).same(page) { s.show(at, page) }
+    }
+    let peer: Option<views.Page> = if put.peer != "" { .Some(views.page_back(std.json.Cursor.new(put.peer))) } else { .None }
+    let has: Option<views.Page> = if s.windows[w].peer != 0 { .Some(s.windows[w].page_at(s.windows[w].peer)) } else { .None }
+    let same = match (peer.clone(), has) { (.Some(a), .Some(b)) => a.same(b), (.None, .None) => true, _ => false }
+    if !same { s.phone_peer(at, peer) }
+    if narrow {
+        let before = s.sight(w)
+        s.windows[w].at_home = put.home
+        s.windows[w].in_side = put.side
+        s.seen_after(w, before)
+    }
+    s.touch(.Frame)
+}

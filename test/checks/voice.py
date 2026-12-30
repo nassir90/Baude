@@ -1028,7 +1028,7 @@ def dictates_to_the_shell(p):
     field_has(p, "and the clock")
 
 
-@check("6-248", "7-94", own=True, s=150)
+@check("6-248", "7-94", own=True, s=150, settings={"meta_speaks": True})
 def talks_with_meta(p):
     "The microphone in Meta's empty box starts a call with Meta: its answer's read aloud, it goes on elsewhere, a second press ends it"
     open_meta(p)

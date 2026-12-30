@@ -172,6 +172,7 @@ fn tell(mut s: views.Model, at: views.At, text: str, spoken: bool = false, now: 
     let all = text.clone()
     if s.record { views.record.telling(mut s); all = views.record.asked_with(mut s, text) }
     s.app.meta.window = window_of(s)
+    s.app.meta.screen = views.frame.on_screen(s)
     let files = std.mem.replace(mut s.areas.meta.files, [])
     let went = s.app.meta_say(all, spoken, now, aloud, files.clone())
     if s.record { views.record.told(mut s, went) }

@@ -1,0 +1,141 @@
+/// Names as speech gives them: misheard, run together, a letter swapped, a word left out. Which of the names there are is
+/// clearly meant, which two it could as well be, or none.
+namespace client
+
+/// What a name heard matches: one clearly, two as like it as each other (the likelier first), or none.
+@derive(Copy, Eq, Show)
+pub enum Meant { One(u64), Two(u64, u64), Nothing }
+
+/// Words said around a name that aren't of it: "the chat about the clock".
+const FILLER: [str; 22] = ["the", "a", "an", "my", "chat", "chats", "bot", "session", "conversation", "called", "named", "about", "with", "to", "me", "one", "thing", "page", "please", "that", "of", "on"]
+
+/// Its words, in small letters, what isn't a letter or digit between them.
+pub fn heard_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len + 1 {
+        let b: u8 = if i < text.len { text.byte(i) } else { 32 }
+        if std.text.is_ascii_alnum(b) || b >= 128 { continue }
+        if i > from { out.push(text[from..i].lower()) }
+        from = i + 1
+    }
+    out
+}
+
+/// A word by its sound, near enough: its first letter, then its consonants with those that sound alike made one, none twice.
+fn sound(w: str) -> str {
+    let out = ""
+    let last: u8 = 0
+    for i in 0..w.len {
+        let b = w.byte(i)
+        // (only the Latin letters have a sound here)
+        if b >= 128 { last = 0; continue }
+        let k: u8 = match b {
+            99 | 107 | 113 => 107        // c k q
+            122 | 115 => 115              // z s
+            118 | 102 => 102              // v f
+            100 | 116 => 116              // d t
+            98 | 112 => 112               // b p
+            103 | 106 => 106              // g j
+            109 | 110 => 110              // m n
+            _ => b
+        }
+        let vowel = b is 97 | 101 | 105 | 111 | 117 | 121 | 104 | 119
+        if i == 0 { out.push_byte(if vowel { 97 } else { k }); last = k; continue }
+        if vowel { last = 0; continue }
+        if k != last { out.push_byte(k) }
+        last = k
+    }
+    out
+}
+
+/// How many letters are put in, taken out or changed to make one the other.
+fn edits(a: str, b: str) -> u64 {
+    let (n, m) = (a.len, b.len)
+    if n == 0 { return m }
+    if m == 0 { return n }
+    let row: Vec<u64> = [j for j in 0..m + 1]
+    for i in 1..n + 1 {
+        let diag = row[0]
+        row[0] = i
+        for j in 1..m + 1 {
+            let up = row[j]
+            let cost: u64 = if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+            row[j] = std.num.min<u64>(std.num.min<u64>(row[j] + 1, row[j - 1] + 1), diag + cost)
+            diag = up
+        }
+    }
+    row[m]
+}
+
+/// How alike two words are, 0 to 1.
+fn word_like(a: str, b: str) -> f32 {
+    if a == b { return 1.0 }
+    let most = std.num.max<u64>(a.len, b.len).to_f32()
+    let x = 1.0 - edits(a, b).to_f32() / most
+    if a.len >= 3 && (b.starts_with(a) || a.starts_with(b)) { x = std.num.max<f32>(x, 0.85) }
+    if a.len >= 3 && b.len >= 3 && sound(a).len >= 2 && sound(a) == sound(b) { x = std.num.max<f32>(x, 0.9) }
+    x
+}
+
+/// How alike what was heard is to a name, 0 to 1: each word heard by the name's word likest it, the words run together
+/// too, the name's words that nothing heard is like counting a little against it.
+pub fn heard_like(heard: str, name: str) -> f32 {
+    let all = heard_words(heard)
+    let said = [w.clone() for w in all if !FILLER.any(|f| f == w)]
+    if said.len() == 0 { said = all }
+    let named = heard_words(name)
+    if said.len() == 0 || named.len() == 0 { return 0.0 }
+    // (two words heard that are one of the name's, "time table", are as like it as that one)
+    let bests: Vec<f32> = []
+    for w in said {
+        let best = 0.0f32
+        for n in named { best = std.num.max<f32>(best, word_like(w, n)) }
+        bests.push(best)
+    }
+    for i in 1..said.len() {
+        let pair = "${said[i - 1]}${said[i]}"
+        let best = 0.0f32
+        for n in named { best = std.num.max<f32>(best, word_like(pair, n)) }
+        if best > bests[i - 1] { bests[i - 1] = best }
+        if best > bests[i] { bests[i] = best }
+    }
+    let (sum, weight) = (0.0f32, 0.0f32)
+    for i in 0..said.len() {
+        let k = std.num.max<u64>(said[i].len, 2).to_f32()
+        sum += bests[i] * k
+        weight += k
+    }
+    let by_words = sum / weight
+    let covered = 0.0f32
+    for n in named {
+        let best = 0.0f32
+        for w in said { best = std.num.max<f32>(best, word_like(w, n)) }
+        if best >= 0.7 { covered += 1.0 }
+    }
+    let score = by_words * 0.8 + covered / named.len().to_f32() * 0.2
+    let run = word_like(std.text.join(said, ""), std.text.join([n.clone() for n in named if !FILLER.any(|f| f == n)], ""))
+    std.num.max<f32>(score, run)
+}
+
+/// The least a name's to be like what was heard to be meant, and how much likelier the first is than the next to be clearly it.
+const MEANT: f32 = 0.62
+const CLEARLY: f32 = 0.1
+
+/// Which of `names` was meant by what was heard.
+pub fn heard_among(heard: str, names: Vec<str>) -> Meant {
+    let want = std.text.join(heard_words(heard), " ")
+    if want == "" { return .Nothing }
+    let same = [i for i in 0..names.len() if std.text.join(heard_words(names[i]), " ") == want]
+    if same.len() == 1 { return .One(same[0]) }
+    if same.len() > 1 { return .Two(same[0], same[1]) }
+    let (first, second) = (0.0f32, 0.0f32)
+    let (a, b): (u64, u64) = (0, 0)
+    for i in 0..names.len() {
+        let x = heard_like(heard, names[i])
+        if x > first { second = first; b = a; first = x; a = i } else if x > second { second = x; b = i }
+    }
+    if first < MEANT { return .Nothing }
+    if second >= MEANT && first - second < CLEARLY { return .Two(a, b) }
+    .One(a)
+}

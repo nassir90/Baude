@@ -59,3 +59,4 @@ pub fn file() -> str { "File" }
 pub fn from_phone() -> str { "Attach: Gallery, Photo, Video or File" }
 
 pub fn no_camera() -> str { "There's no camera app on this phone" }
+pub fn new_with_camera() -> str { "New session from the camera: Photo or Video" }

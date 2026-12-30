@@ -43,6 +43,10 @@ pub struct State {
     asked_pages: bool = false
     knows_pages: bool = false
     pages: str = ""
+    /// A page of the Shared notebook to show once it's taken up: the scratch pad, brought up by Meta. And how many times Meta
+    /// had written the pad when its pages were last read.
+    want: str = ""
+    pad_read: u64 = 0
 }
 
 /// What one place it's drawn in keeps.
@@ -150,6 +154,12 @@ fn now(mut s: views.Model, at: views.At) -> bool {
         }
     }
     let .Some(b) = book else { return changed }
+    if s.areas.memory.want != "" && b.id == client.SHARED_BOOK {
+        let page = std.mem.replace(mut s.areas.memory.want, "")
+        let did = s.areas.memory.docs.open(s.app.hosts, b, page)
+        go(mut s, at, move did)
+        changed = true
+    }
     // A turn's over: its agent may have written in them.
     let p = s.here(at)
     let works = false
@@ -489,4 +499,45 @@ pub fn kept(mut s: views.Model, at: views.At, text: str) {
     let w = client.num_at(c, "list_w").to_f32()
     if w >= LIST_LEAST { s.seats[i].memory.list_w = w }
     s.areas.memory.docs.restore(client.text_at(c, "unsaved"))
+}
+
+// ---- the scratch pad
+
+/// The scratch pad's page is to be shown in the Shared notebook (Meta brought it up).
+pub fn want_page(mut s: views.Model, page: str) {
+    s.areas.memory.want = page.clone()
+    for x in s.areas.memory.seen.clone() { if x.0.id == client.SHARED_BOOK { let _ = now(mut s, x.1) } }
+    s.touch(.Memory)
+}
+
+/// Meta wrote in the scratch pad: the Shared notebook, where it's open, is read again.
+pub fn pad_now(mut s: views.Model) {
+    if s.app.meta.pad_written == s.areas.memory.pad_read { return }
+    s.areas.memory.pad_read = s.app.meta.pad_written
+    for x in s.areas.memory.seen.clone() {
+        if x.0.id != client.SHARED_BOOK { continue }
+        let did = s.areas.memory.docs.refresh(s.app.hosts, x.0)
+        go(mut s, x.1, move did)
+    }
+}
+
+/// The scratch pad shown in that place, by its name; "" for none.
+fn pad_shown(s: views.Model, at: views.At) -> str {
+    let .Some(b) = s.seats[s.seat(at)].memory.book else { return "" }
+    let .Some(k) = s.areas.memory.docs.book(b) else { return "" }
+    let head = client.pad_page("")
+    if b.id == client.SHARED_BOOK && k.shown.starts_with(head) { k.shown[head.len..k.shown.len].clone() } else { "" }
+}
+
+/// The scratch pad in front, where Meta's asked from, by its name; "" for none.
+pub fn pad_in_front(s: views.Model) -> str {
+    let w = s.window(views.At { window: s.areas.meta.window })
+    let win = s.windows[w]
+    if win.narrow() && win.at_home { return "" }
+    for n in [win.primary(), win.peer] {
+        if n == 0 || !views.shared_book(win.page_at(n)) { continue }
+        let name = pad_shown(s, views.At { window: win.id, pane: n })
+        if name != "" { return name }
+    }
+    ""
 }

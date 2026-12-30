@@ -34,7 +34,7 @@ priv fn pane_said(s: views.Model, w: u64, n: u32, titled: bool) -> str {
     move out
 }
 
-priv fn layout_said(s: views.Model, w: u64, t: Split, titled: bool) -> str {
+fn layout_said(s: views.Model, w: u64, t: Split, titled: bool) -> str {
     if t.pane != 0 { return pane_said(s, w, t.pane, titled) }
     let parts = [layout_said(s, w, p, titled) for p in t.parts]
     let sizes = ["${std.num.max<u64>((p.share * 1000.0).round().to_u64(), 1)}" for p in t.parts]
@@ -151,7 +151,7 @@ priv fn built(t: Want) -> Split {
 
 /// Laid out as `text` says: the panes it names kept as they are, new ones opened, the rest closed. The bars, what's in front of the
 /// panes when it's Meta, and what has the keys stay; nothing's changed when it can't be done.
-priv fn lay(mut s: views.Model, w: u64, text: str) -> Result<client.Laid, str> {
+fn lay(mut s: views.Model, w: u64, text: str) -> Result<client.Laid, str> {
     let want = match read(std.json.Cursor.new(text)) { .Ok(x) => x, .Err(e) => return .Err(e) }
     let all: Vec<Want> = []
     if find(mut want, s.windows[w], mut all) is .Err(e) { return .Err(e) }

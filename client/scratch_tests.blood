@@ -1,0 +1,29 @@
+namespace scratch_tests
+
+test "added at the end of the section it names, the pad's own words left as they are" {
+    let pad = "# Scratch pad\n\n## Groceries\n\n- eggs\n\n## Car\n\n- a screw loose\n"
+    let (out, named) = client.pad_add(pad, "grocery", "oat milk")
+    assert named == "Groceries"
+    assert out == "# Scratch pad\n\n## Groceries\n\n- eggs\n- oat milk\n\n## Car\n\n- a screw loose\n"
+}
+
+test "a section that isn't there is made at the end; none named, it goes at the end" {
+    let (out, named) = client.pad_add("# Scratch pad\n\n- one\n", "Ideas for the shop", "a clock that's never late")
+    assert named == "Ideas for the shop"
+    assert out == "# Scratch pad\n\n- one\n\n## Ideas for the shop\n\n- a clock that's never late\n"
+    let (end, _) = client.pad_add(out, "", "call the bank")
+    assert end.ends_with("- a clock that's never late\n- call the bank\n")
+    let (first, _) = client.pad_add("", "Car", "tyres")
+    assert first == "## Car\n\n- tyres\n"
+}
+
+test "an empty section is written under its heading" {
+    let (out, _) = client.pad_add("# Scratch pad\n\n## Car\n\n## Home\n\n- paint\n", "car", "a screw loose")
+    assert out == "# Scratch pad\n\n## Car\n\n- a screw loose\n\n## Home\n\n- paint\n"
+}
+
+test "a section read back alone" {
+    let pad = "# Scratch pad\n\n## Groceries\n\n- eggs\n\n## Car\n\n- a screw loose\n"
+    assert client.pad_section_text(pad, "car") == "## Car\n\n- a screw loose"
+    assert client.pad_sections(pad) == ["Groceries", "Car"]
+}

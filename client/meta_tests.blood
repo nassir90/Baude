@@ -420,3 +420,92 @@ test "Meta on a phone waits for a machine even when the phone joins first" {
     a.new_host = "workshop"
     assert a.meta_host() == "workshop"
 }
+
+// ---- the screen, and the scratch pad
+
+/// The host answers the last request with these words in it.
+fn reply(mut a: client.App, needle: str, body: str) {
+    let r = req_of(sent(a, needle))
+    a.line("here", "${body[0..body.len - 1]},\"req\":${r}}")
+    answers(mut a)
+}
+
+test "a chat named as it was heard is the one; two that sound alike are asked about" {
+    let a = asked()
+    let _ = call(mut a, "go_to", "{\"to\":\"fix the clok\"}")
+    assert a.meta.screens.len() == 1 && a.meta.screens[0].to == "fix the clok"
+    match a.chat_meant("fix the clok") { .Ok(c) => assert c.1 == "aaaaaaaa-1", .Err(e) => assert e == "" }
+    match a.chat_meant("hands") { .Ok(c) => assert c.1 == "bbbbbbbb-2", .Err(e) => assert e == "" }
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"cccccccc-3\",\"title\":\"Clock hands\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"updated\":3,\"size\":1},{\"id\":\"dddddddd-4\",\"title\":\"Clock face\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"updated\":2,\"size\":1}]}")
+    match a.chat_meant("clock") { .Ok(c) => assert c.1 == "", .Err(e) => assert e.contains("Clock hands") && e.contains("Clock face") }
+}
+
+test "the screen changed is an action: undo puts back what was on screen" {
+    let a = asked()
+    let _ = call(mut a, "go_to", "{\"to\":\"inbox\"}")
+    let .Some(x) = a.meta.screens.try_remove(0) else { assert false; return }
+    let n = a.out.len()
+    a.meta_screened(x, .Ok(client.Screened { before: client.Screen { page: "1" }, after: client.Screen { page: "2" }, label: "Brought up Inbox" }))
+    assert since(a, n, "\"op\":\"mcp\"").contains("a1: Brought up Inbox")
+    a.meta_undo(["a1"], true)
+    assert a.meta.screens.len() == 1 && a.meta.screens[0].put.page == "1"
+}
+
+test "what's on screen goes with each message" {
+    let a = asked()
+    a.meta.screen = "the chat “Hands” (bbbbbbbb, on desk)"
+    assert a.meta_say("Put this away")
+    assert sent(a, "Put this away").contains("On screen as the user spoke: the chat “Hands”")
+}
+
+test "new_chat starts a chat with the task on the host named as it was heard, then brings it up; undone, it's archived" {
+    let a = asked()
+    let _ = call(mut a, "new_chat", "{\"task\":\"Find why the clock is slow\",\"host\":\"dask\"}")
+    let start = sent(a, "\"op\":\"start\"")
+    assert start.contains("/home/sam")
+    reply(mut a, "\"op\":\"start\"", "{\"op\":\"started\",\"session\":{\"id\":\"eeeeeeee-5\",\"title\":\"\"}}")
+    assert sent(a, "Find why the clock is slow").contains("eeeeeeee-5")
+    assert a.meta.screens.len() == 1 && a.meta.screens[0].to == "chat:here/eeeeeeee-5"
+    a.meta_undo(["a1"], true)
+    assert sent(a, "\"op\":\"archive\"").contains("eeeeeeee-5")
+}
+
+test "added to the scratch pad under a section, written as the person's; another's write meanwhile is kept" {
+    let a = asked()
+    let _ = call(mut a, "scratch_pad", "{\"action\":\"add\",\"section\":\"groceries\",\"text\":\"oat milk\"}")
+    reply(mut a, "\"action\":\"list\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"entries\":[]}")
+    assert sent(a, "\"action\":\"read\"").contains("Scratch pads/Scratch pad.md")
+    reply(mut a, "\"action\":\"read\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"text\":\"# Scratch pad\\n\\n## Groceries\\n\\n- eggs\\n\",\"seen\":\"# Scratch pad\\n\\n## Groceries\\n\\n- eggs\\n\",\"revision\":\"r1\"}")
+    let w = sent(a, "\"action\":\"review\"")
+    assert w.contains("- eggs\\n- oat milk\\n") && w.contains("\"revision\":\"r1\"")
+    // (another machine wrote meanwhile: read again, and added to what it wrote)
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(w)},\"error\":\"the Bot document changed since it was read\"}")
+    answers(mut a)
+    reply(mut a, "\"action\":\"read\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"text\":\"# Scratch pad\\n\\n## Groceries\\n\\n- eggs\\n- bread\\n\",\"seen\":\"# Scratch pad\\n\\n## Groceries\\n\\n- eggs\\n- bread\\n\",\"revision\":\"r2\"}")
+    let again = sent(a, "\"action\":\"review\"")
+    assert again.contains("- bread\\n- oat milk\\n") && again.contains("\"revision\":\"r2\"")
+    let n = a.out.len()
+    reply(mut a, "\"action\":\"review\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"text\":\"x\"}")
+    assert since(a, n, "\"op\":\"mcp\"").contains("a1: Added to Scratch pad under Groceries")
+    assert a.meta.pad_host == "here" && a.meta.pad_written == 1
+}
+
+test "the scratch pad kept on another host is written there; read back by section" {
+    let a = asked()
+    let _ = call(mut a, "scratch_pad", "{\"action\":\"read\",\"section\":\"grocery\"}")
+    reply(mut a, "\"action\":\"list\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"entries\":[],\"copy_of\":\"desk\"}")
+    let n = a.out.len()
+    reply(mut a, "\"action\":\"read\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"text\":\"# Scratch pad\\n\\n## Groceries\\n\\n- eggs\\n\\n## Car\\n\\n- a screw loose\\n\",\"revision\":\"r1\"}")
+    let said = since(a, n, "\"op\":\"mcp\"")
+    assert said.contains("eggs") && !said.contains("screw")
+}
+
+test "opened, the pad is made if it isn't there and brought up to be dictated into" {
+    let a = asked()
+    let _ = call(mut a, "scratch_pad", "{\"action\":\"open\"}")
+    reply(mut a, "\"action\":\"list\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"entries\":[]}")
+    reply(mut a, "\"action\":\"read\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"revision\":\"r0\"}")
+    assert sent(a, "\"action\":\"review\"").contains("# Scratch pad\\n")
+    reply(mut a, "\"action\":\"review\"", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"path\":\"Scratch pad.md\",\"text\":\"# Scratch pad\\n\"}")
+    assert a.meta.screens.len() == 1 && a.meta.screens[0].to == "pad:Scratch pad" && a.meta.pads_open == ["Scratch pad"]
+}

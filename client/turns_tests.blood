@@ -67,16 +67,6 @@ test "Meta's \"…\" isn't read aloud: it listens on, and gives the next pause l
     assert c.out == [client.CallDo.Cue(.Sent), client.CallDo.Say(2, "Here it is.")]
 } }
 
-test "with Meta, words written into something are cut only by a long pause" {
-    let c = meta_call()
-    c.taking = true
-    c.heard(1, .Onset)
-    c.heard(1, .Said("open the scratch pad"))
-    assert c.look(0, false, "").len() == 0
-    assert c.look(2000, false, "").len() == 0
-    assert c.look(2580, false, "") == [client.CallSays.Said("open the scratch pad", false)]
-}
-
 test "a call with a chat keeps its own pauses, and makes no sounds" {
     let c = client.spoken_call(1, client.VoiceChoice { output: .Pocket }, false, 0)
     c.out.clear()

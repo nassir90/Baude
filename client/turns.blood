@@ -24,8 +24,6 @@ const QUIET_DONE_LONG: u64 = 1500
 const QUIET_MAYBE_LONG: u64 = 3000
 /// Meta answered that the thought wasn't finished: the next pause is given this much longer.
 const QUIET_PATIENT: u64 = 1500
-/// Words being written into something, not said to Meta: a pause this long ends a piece of them.
-pub const QUIET_TAKING: u64 = 3000
 /// So far into a long pause, a soft sound says it's still listening.
 pub const STILL_CUE: u64 = 1800
 
@@ -35,7 +33,7 @@ pub const STILL_GOING: str = "…"
 /// What Meta's told with each turn spoken to it, where only it reads it (`<app_index>`).
 pub fn spoken_note(aloud: bool = true) -> str {
     let how = if aloud { "Your reply is read aloud: a sentence or two, no lists, code or links." } else { "Your reply is only shown, on a screen they may just glance at: keep it short." }
-    "(Spoken aloud, hands free, and cut where they paused: this may be only the start of what they mean. $how First decide whether they've finished. If they haven't yet asked or told you something to do or answer, because they're thinking aloud, setting something up, or trailing off, reply with just \u{2026} and nothing else: they're still talking, and what they say next follows. A message straight after one of yours that you haven't finished acting on adds to the same request: never do a thing twice.)"
+    "(Spoken aloud, hands free, and cut where they paused: this may be only the start of what they mean. $how First decide whether they've finished. If they haven't yet asked or told you something to do or answer, because they're thinking aloud, setting something up, or trailing off, reply with just \u{2026} and nothing else: they're still talking, and what they say next follows. With a scratch pad open, though, what they think aloud is for the pad: add it. A message straight after one of yours that you haven't finished acting on adds to the same request: never do a thing twice.)"
 }
 
 /// Meta answered "…": it waits for more.

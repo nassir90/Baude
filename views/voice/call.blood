@@ -182,7 +182,6 @@ fn talk(mut s: views.Model) {
         if why != "" { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
     }
     let request = asks(mut s, host, chat)
-    s.areas.voice.call[0].taking = meta && taking(s)
     s.areas.voice.call[0].hushed(meta && !aloud(s))
     for x in s.areas.voice.call[0].look(now, s.areas.voice.starting != "", request) {
         match x {
@@ -247,7 +246,6 @@ fn said(mut s: views.Model, host: str, chat: str, text: str, at_once: bool) {
     if !busy { s.areas.voice.call[0].resume() }
     if s.areas.voice.call_to is .Meta {
         let at = s.areas.voice.call_at
-        if taking(s) { took(mut s, text); return }
         // (said before Meta's done with the last: it goes into that turn, not after it)
         if !views.meta.say_spoken(mut s, at, text, busy, aloud(s)) { s.areas.voice.call[0].not_sent() }
     }
@@ -282,11 +280,6 @@ fn read_on(mut s: views.Model, host: str, chat: str) {
 
 /// Whether Meta's answers are heard: a voice that talks by itself always is, the others where Settings says so.
 fn aloud(s: views.Model) -> bool { is_codex(s) || s.app.prefs.flag(.MetaSpeaks) }
-
-/// Whether what's heard is being written into something, not said to Meta: the scratch pad open to be written in.
-fn taking(s: views.Model) -> bool { false }
-/// Heard words for what's being written.
-fn took(mut s: views.Model, text: str) { let at = s.areas.voice.call_at; let _ = views.meta.say_spoken(mut s, at, text, false, aloud(s)) }
 
 /// What the call wants of the shell.
 fn tell_call(mut s: views.Model) {

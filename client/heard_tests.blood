@@ -1,0 +1,36 @@
+namespace heard_tests
+
+fn names() -> Vec<str> { ["Fix the clock", "Hands of the tower", "Juniper", "Evening train timetable", "Lighthouse lamp", "Seedlings", "Water the seedlings"] }
+
+test "a name heard as it is, or in other letters, is the one" {
+    assert client.heard_among("Juniper", names()) == .One(2)
+    assert client.heard_among("juniper.", names()) == .One(2)
+    assert client.heard_among("the chat about the clock", names()) == .One(0)
+}
+
+test "misheard: a letter swapped, run together, sounding alike, a word left out" {
+    assert client.heard_among("Junipur", names()) == .One(2)
+    assert client.heard_among("light house", names()) == .One(4)
+    assert client.heard_among("evening trane", names()) == .One(3)
+    assert client.heard_among("hands tower", names()) == .One(1)
+    assert client.heard_among("the time table one", names()) == .One(3)
+}
+
+test "two as likely come back as two; nothing like it, none" {
+    assert client.heard_among("seedlings", names()) == .One(5)
+    assert client.heard_among("seedling", names()) == .One(5)
+    assert client.heard_among("clock", ["Clock hands", "Clock face"]) is .Two(_, _)
+    assert client.heard_among("submarine", names()) == .Nothing
+    assert client.heard_among("", names()) == .Nothing
+    assert client.heard_among("Juniper", ["Juniper", "Juniper"]) == .Two(0, 1)
+}
+
+test "Hey Meta heard as Metta is like it" {
+    assert client.heard_like("Metta", "Meta") > 0.8
+    assert client.heard_like("bod", "Baude") > 0.6
+}
+
+test "names in other scripts and with accents are words too" {
+    assert client.heard_words("Café, 漢字 and B♭+") == ["café", "漢字", "and", "b♭"]
+    assert client.heard_among("cafe", ["Café menu", "Hands"]) == .One(0)
+}

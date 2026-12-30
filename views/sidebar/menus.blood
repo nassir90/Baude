@@ -25,6 +25,11 @@ fn item(at: views.At, x: client.MenuItem) -> kit.Item<views.Msg> {
 
 /// What's in the menu `what` of this area's, for the kit to draw and pick from.
 pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "camera" {
+        m.add(kit.Item<views.Msg> { label: words.attachments.photo(), icon: .CameraPhoto, msg: .Some(msg(at, .NewShot("photo"))) })
+        m.add(kit.Item<views.Msg> { label: words.attachments.video(), icon: .VideoXGeneric, msg: .Some(msg(at, .NewShot("video"))) })
+        return
+    }
     let i = s.seat(at)
     let seat = s.seats[i].sidebar
     let all = if what == "row" {

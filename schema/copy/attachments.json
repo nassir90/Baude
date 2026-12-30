@@ -29,6 +29,7 @@
     "video": "Video",
     "file": "File",
     "from_phone": "Attach: Gallery, Photo, Video or File",
-    "no_camera": "There's no camera app on this phone"
+    "no_camera": "There's no camera app on this phone",
+    "new_with_camera": "New session from the camera: Photo or Video"
   }
 }

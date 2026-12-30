@@ -37,6 +37,12 @@ enum Change {
     Theme { host: str, name: str, before: Option<wire.ThemeFiles>, after: wire.ThemeFiles }
     /// The theme drawn for a look, "" for none.
     Preview { before: str, after: str }
+    /// What was on screen, as `views` says it, before and after.
+    Went { before: Screen, after: Screen }
+    /// A chat new_chat started: undone, it's archived.
+    Started { host: str, chat: str }
+    /// The scratch pad's page on the host that keeps it.
+    Pad { host: str, pad: str, before: str, after: str }
 }
 
 pub struct Action {
@@ -51,6 +57,9 @@ pub struct Action {
     pub call: str = ""
     change: Change
 }
+
+/// A change to the left bar's chats and groups, not to what's on screen or the scratch pad.
+pub fn Action.in_left_bar(x: Action) -> bool { x.change is .Groups { .. } | .Listed { .. } | .Rename { .. } | .Archive { .. } }
 
 fn Action.is_setting(x: Action) -> bool { x.change is .Setting { .. } | .Theme { .. } | .Preview { .. } }
 
@@ -92,6 +101,7 @@ fn Journal.reversible(j: Journal, x: Action) -> Option<Change> {
         if y.turn <= x.turn || !y.kept || y.undone { continue }
         match (c.clone(), y.change.clone()) {
             (.Layout { .. }, .Layout { .. }) => return .None
+            (.Went { .. }, .Went { .. }) => return .None
             (.Listed { .. }, .Listed { .. }) => return .None
             (.Preview { .. }, .Preview { .. }) => return .None
             (.Theme { host, name, .. }, .Theme { host: h, name: n, .. }) => if host == h && name == n { return .None }
@@ -207,6 +217,16 @@ fn App.meta_find(a: App, named: str) -> Result<(str, str), str> {
     let all = a.meta_known()
     let found = [k.clone() for k in all if want != "" && (k.chat.id == want || short(k.chat.id) == want)]
     if found.len() == 0 { found = [k.clone() for k in all if want != "" && chat_title(k.chat).lower() == want.lower()] }
+    // (by a name as it was heard: the archived only when none that isn't is like it)
+    for archived in [false, true] {
+        if found.len() > 0 { break }
+        let some = [k.clone() for k in all if k.chat.archived == archived]
+        match heard_among(want, [chat_title(k.chat) for k in some]) {
+            .One(i) => found = [some[i].clone()]
+            .Two(i, j) => return .Err(words.meta_prompt.which_heard(chat_title(some[i].chat), "${short(some[i].chat.id)} on ${some[i].name}", chat_title(some[j].chat), "${short(some[j].chat.id)} on ${some[j].name}"))
+            .Nothing => {}
+        }
+    }
     if found.len() == 0 { return .Err(words.meta_prompt.no_chat(want)) }
     if found.len() > 1 {
         let ids = ["${k.chat.id} (${k.name})" for k in found]
@@ -395,6 +415,9 @@ fn App.meta_call(mut a: App, by: Caller, tool: str, args: str) {
     let key = call_key(tool, args)
     match tool {
         "layout" | "set_layout" => a.meta_panes(by, key, tool, c)
+        "go_to" | "go_back" | "take_off" => a.meta_screen(by, key, tool, c)
+        "new_chat" => a.meta_new_chat(by, key, c)
+        "scratch_pad" => a.meta_pad(by, key, c)
         "app_index" => {
             let part = text_at(c, "section").trim()
             let .Some(rows) = a.meta_part(part) else { a.meta_said(by, words.meta_prompt.no_part(part, PARTS), true); return }
@@ -569,6 +592,9 @@ fn App.meta_apply(mut a: App, c: Change, undo: bool) -> Vec<(str, str)> {
         }
         .Listed { before, after } => a.prefs.set_names(.GroupsShown, if undo { before.clone() } else { after.clone() })
         .Layout { before, after } => a.meta_lay(if undo { before } else { after })
+        .Went { before, after } => a.meta_reshow(if undo { before } else { after })
+        .Started { host, chat } => asks.push((host.clone(), if undo { wire.Archive { session: chat.clone() }.write() } else { wire.Unarchive { session: chat.clone() }.write() }))
+        .Pad { pad, before, after, .. } => if undo { a.pad_turn(pad, after, before) } else { a.pad_turn(pad, before, after) }
         .Preview { before, after } => a.preview_put(if undo { before } else { after })
         .Theme { host, name, before, after } => asks.push((host.clone(), theme_put(name, if undo { before.clone() } else { .Some(after.clone()) })))
         .Rename { host, chat, before, after } => asks.push((host.clone(), wire.Rename { session: chat.clone(), title: .Some(if undo { before.clone() } else { after.clone() }) }.write()))
@@ -601,7 +627,7 @@ fn App.meta_ask(mut a: App, by: Caller, asks: Vec<(str, str)>, move then: Then) 
 
 /// A host's answer to one of those. True if it was.
 pub fn App.meta_replied(mut a: App, r: Reply) -> bool {
-    if a.setup_replied(r) || a.theme_replied(r) { return true }
+    if a.setup_replied(r) || a.theme_replied(r) || a.pad_replied(r) || a.meta_made(r) { return true }
     if !r.tag.starts_with("call ") { return false }
     let n = try { std.num.parse_i64(r.tag[5..r.tag.len])?.to_u64() } catch { _ => 0 }
     let .Some(i) = a.meta.calls.find_index(|c| c.n == n) else { return true }

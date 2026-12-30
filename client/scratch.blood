@@ -1,0 +1,309 @@
+/// The scratch pad: one page, "Scratch pad", of the Shared notebook, so the same from every machine (on the host that keeps
+/// Shared; the others have a copy) and a page of Record's. Its sections are `## Name` lines. Meta opens it, adds to it under a
+/// section (made if it isn't there), reads it back and tidies it; what it writes goes in as the person's, accepted, and is
+/// written again on what's there now when another wrote meanwhile, so two machines adding at once lose nothing.
+namespace client
+
+/// Every pad is a page of the folder "Scratch pads"; the one used when none's named is "Scratch pad".
+pub const PAD_PAGE: str = "Scratch pad"
+pub const PADS: str = "Scratch pads"
+
+/// A pad's page in the notebook, and its file.
+pub fn pad_page(name: str) -> str { "${PADS}:${name}" }
+fn pad_path(name: str) -> str { "${PADS}/${name}.md" }
+
+/// The pad a name heard means: one known by it, in any letters or as it was heard; else a new one by that name. None named:
+/// the one in front, else the one used when none's named.
+pub fn App.pad_meant(a: App, named: str) -> str {
+    let want = unbroken(named)
+    if want == "" { return if a.meta.pad_current != "" { a.meta.pad_current.clone() } else { PAD_PAGE.clone() } }
+    let known = a.meta.pads_known.clone()
+    for x in a.meta.pads_open { if !known.contains(x) { known.push(x.clone()) } }
+    if known.find_index(|k| k.lower() == want.lower()) is .Some(i) { return known[i].clone() }
+    match heard_among(want, known) { .One(i) => known[i].clone(), _ => want }
+}
+
+/// How many times a write's made again on what another wrote meanwhile.
+const PAD_TRIES: u64 = 5
+
+// ---- its text
+
+priv fn pad_lines(text: str) -> Vec<str> { if text == "" { [] } else { text.split("\n") } }
+
+priv fn heading(line: str) -> Option<str> { if line.starts_with("## ") { .Some(line[3..line.len].trim()) } else { .None } }
+
+/// Its sections' names, in order.
+pub fn pad_sections(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in pad_lines(text) { if heading(l) is .Some(n) { out.push(n) } }
+    out
+}
+
+/// The section a name heard means: its index among `pad_sections`, by its name in any letters, else as it was heard.
+pub fn pad_section_of(text: str, named: str) -> Option<u64> {
+    let all = pad_sections(text)
+    let want = named.trim().lower()
+    if all.find_index(|n| n.lower() == want) is .Some(i) { return .Some(i) }
+    match heard_among(named, all) { .One(i) => .Some(i), _ => .None }
+}
+
+/// What was said as a line of the pad: "- " before it, its other lines under it.
+priv fn as_item(said: str) -> Vec<str> {
+    let parts = said.trim().split("\n")
+    let out: Vec<str> = []
+    for i in 0..parts.len() { out.push(if i == 0 { "- ${parts[i].trim()}" } else { "  ${parts[i].trim()}" }) }
+    out
+}
+
+/// The pad with what was said added: at the end of the section it names (made at the end of the pad if there's none like
+/// it), or at the pad's end with none named. And the section's name as it is on the page.
+pub fn pad_add(text: str, section: str, said: str) -> (str, str) {
+    let lines = pad_lines(text)
+    while lines.len() > 0 && lines[lines.len() - 1].trim() == "" { let _ = lines.try_remove(lines.len() - 1) }
+    if lines.len() == 0 { lines = [] }
+    let item = as_item(said)
+    let name = section.trim()
+    if name == "" {
+        if lines.len() > 0 && !(lines[lines.len() - 1].starts_with("- ") || lines[lines.len() - 1].starts_with("  ")) { lines.push("") }
+        for l in item { lines.push(l.clone()) }
+        return ("${std.text.join(lines, "\n")}\n", "")
+    }
+    let .Some(k) = pad_section_of(text, name) else {
+        // (a new one's name as a heading's written: its first letter large)
+        let first: u64 = 1
+        while first < name.len && (name.byte(first) & 192) == 128 { first += 1 }
+        let name = "${name[0..first].upper()}${name[first..name.len]}"
+        if lines.len() > 0 { lines.push("") }
+        lines.push("## ${name}")
+        lines.push("")
+        for l in item { lines.push(l.clone()) }
+        return ("${std.text.join(lines, "\n")}\n", name.clone())
+    }
+    let found = pad_sections(text)[k].clone()
+    // (its heading, then where the next begins, back over the empty lines before it)
+    let seen: u64 = 0
+    let at: u64 = 0
+    for i in 0..lines.len() { if heading(lines[i]) is .Some(_) { if seen == k { at = i }; seen += 1 } }
+    let end = at + 1
+    while end < lines.len() && !(heading(lines[end]) is .Some(_)) && !lines[end].starts_with("# ") { end += 1 }
+    let last = end
+    while last > at + 1 && lines[last - 1].trim() == "" { last -= 1 }
+    let put: Vec<str> = []
+    if last == at + 1 { put.push("") }
+    for l in item { put.push(l.clone()) }
+    let out: Vec<str> = []
+    for i in 0..last { out.push(lines[i].clone()) }
+    for l in put { out.push(l.clone()) }
+    if last < lines.len() && last == end { out.push("") }
+    for i in last..lines.len() { out.push(lines[i].clone()) }
+    ("${std.text.join(out, "\n")}\n", found)
+}
+
+/// One section's lines, its heading with them; "" with none like it.
+pub fn pad_section_text(text: str, named: str) -> str {
+    let .Some(k) = pad_section_of(text, named) else { return "" }
+    let lines = pad_lines(text)
+    let out: Vec<str> = []
+    let seen: u64 = 0
+    let inside = false
+    for l in lines {
+        if heading(l) is .Some(_) || l.starts_with("# ") { inside = heading(l) is .Some(_) && seen == k; if heading(l) is .Some(_) { seen += 1 } }
+        if inside { out.push(l.clone()) }
+    }
+    std.text.join(out, "\n").trim()
+}
+
+// ---- a call
+
+@derive(Copy, Eq)
+enum PadStep { Find, Read, Write }
+
+/// A call of scratch_pad, or an undo of one, till its host has done it. `action`: open, add, read, tidy; "turn" puts `to` in
+/// place of `from`, keeping what's been written since.
+struct PadCall {
+    n: u64
+    by: Caller
+    key: str = ""
+    action: str
+    section: str = ""
+    said: str = ""
+    from: str = ""
+    to: str = ""
+    step: PadStep = .Find
+    host: str = ""
+    tries: u64 = 0
+    before: str = ""
+    after: str = ""
+    named: str = ""
+    /// Which pad, by its name.
+    pad: str = PAD_PAGE
+}
+
+fn App.meta_pad(mut a: App, by: Caller, key: str, c: std.json.Cursor) {
+    let action = text_at(c, "action").trim()     // (untyped: a tool's input)
+    if !(action is "open" | "add" | "read" | "tidy" | "close" | "list") { a.meta_said(by, words.meta_screen.pad_actions(action), true); return }
+    let said = text_at(c, "text")     // (untyped: a tool's input)
+    if action is "add" | "tidy" && said.trim() == "" { a.meta_said(by, words.meta_prompt.r#needs("text"), true); return }
+    let pad = a.pad_meant(text_at(c, "pad"))     // (untyped: a tool's input)
+    if action == "close" {
+        a.meta.pads_open.retain(|x| x != pad)
+        a.meta.screens.push(ScreenAsk { by: by.clone(), key: key.clone(), tool: "take_off", to: "${PAD_AT}${pad}" })
+        return
+    }
+    a.pad_begin(PadCall { n: 0, by: by.clone(), key: key.clone(), action, section: unbroken(text_at(c, "section")), said, pad })     // (untyped: a tool's input)
+}
+
+fn App.pad_begin(mut a: App, move p: PadCall) {
+    a.meta.count += 1
+    p.n = a.meta.count
+    if a.meta.pad_host != "" && a.there(a.meta.pad_host) && p.action != "list" { p.host = a.meta.pad_host.clone(); p.step = .Read }
+    a.meta.pads.push(move p)
+    a.pad_next(a.meta.pads.len() - 1)
+}
+
+/// The host it's asked of first, for whose the Shared notebook is: Meta's own.
+fn App.pad_asked_first(a: App) -> str { let h = a.meta_host(); if h != "" { h } else { a.start_host() } }
+
+fn App.pad_next(mut a: App, i: u64) {
+    let p = a.meta.pads[i].clone()
+    let tag = "pad ${p.n}"
+    match p.step {
+        .Find => {
+            let host = a.pad_asked_first()
+            if host == "" || !a.there(host) { a.pad_failed(i, words.meta_screen.pad_no_host()); return }
+            a.meta.pads[i].host = host.clone()
+            let _ = a.ask(host, .Meta, tag, wire.BotDocs { session: SHARED_BOOK, action: .List, copy: .Some(true) }.write())
+        }
+        .Read => { let _ = a.ask(p.host, .Meta, tag, wire.BotDocs { session: SHARED_BOOK, action: .Read, path: .Some(pad_path(p.pad)), review: .Some(true) }.write()) }
+        .Write => {}
+    }
+}
+
+fn App.pad_failed(mut a: App, i: u64, why: str) {
+    let .Some(p) = a.meta.pads.try_remove(i) else { return }
+    if p.step != .Find && why.contains("isn't connected") { a.meta.pad_host = "" }
+    a.meta_said(p.by, why, true)
+}
+
+/// A host's answer to one of those. True if it was.
+fn App.pad_replied(mut a: App, r: Reply) -> bool {
+    if !r.tag.starts_with("pad ") { return false }
+    let n = try { std.num.parse_i64(r.tag[4..r.tag.len])?.to_u64() } catch { _ => 0 }
+    let .Some(i) = a.meta.pads.find_index(|p| p.n == n) else { return true }
+    let c = std.json.Cursor.new(r.body)
+    let wrong = if r.op is "err" | "error" | "lost" { if r.error != "" { r.error.clone() } else { r.op.clone() } } else { r.error.clone() }
+    let p = a.meta.pads[i].clone()
+    match p.step {
+        .Find => {
+            if wrong != "" { a.pad_failed(i, wrong); return true }
+            let whose = wire.BotDocsReply.read(c).copy_of ?? ""
+            if whose != "" {
+                let .Some(k) = a.hosts.find_index(|h| (machine(h) == whose || host_label(h) == whose) && a.there(h.key)) else { a.pad_failed(i, words.meta_screen.pad_away(whose)); return true }
+                a.meta.pads[i].host = a.hosts[k].key.clone()
+            }
+            a.meta.pad_host = a.meta.pads[i].host.clone()
+            // (the pads there are: the pages in its folder)
+            let known: Vec<str> = []
+            for e in wire.BotDocsReply.read(c).entries {
+                if !e.directory && e.path.starts_with("${PADS}/") && e.path.ends_with(".md") { known.push(e.path[PADS.len + 1..e.path.len - 3].clone()) }
+            }
+            a.meta.pads_known = known
+            if p.action == "list" {
+                let .Some(_) = a.meta.pads.try_remove(i) else { return true }
+                let rows = [if a.meta.pads_open.contains(k) { words.meta_screen.pad_open(k) } else { k.clone() } for k in a.meta.pads_known]
+                a.meta_said(p.by, if rows.len() == 0 { words.meta_screen.no_pads() } else { std.text.join(rows, "\n") })
+                return true
+            }
+            a.meta.pads[i].step = .Read
+            a.pad_next(i)
+        }
+        .Read => {
+            if wrong != "" { a.pad_failed(i, wrong); return true }
+            a.pad_read(i, wire.BotDocsReply.read(c))
+        }
+        .Write => {
+            if wrong != "" {
+                if wrong.contains(words.host_errors.doc_changed()) && p.tries + 1 < PAD_TRIES { a.meta.pads[i].tries += 1; a.meta.pads[i].step = .Read; a.pad_next(i); return true }
+                a.pad_failed(i, wrong)
+                return true
+            }
+            a.pad_written(i)
+        }
+    }
+    true
+}
+
+/// The page as it is now: what's asked is done to it.
+fn App.pad_read(mut a: App, i: u64, got: wire.BotDocsReply) {
+    let p = a.meta.pads[i].clone()
+    let now = (got.text ?? "").clone()
+    let accepted = (got.seen ?? now).clone()
+    if p.action == "read" {
+        let .Some(_) = a.meta.pads.try_remove(i) else { return }
+        let part = if p.section == "" { now.trim() } else { pad_section_text(now, p.section) }
+        let said = if p.section != "" && part == "" { words.meta_screen.pad_no_section(p.pad, p.section, std.text.join(pad_sections(now), ", ")) } else if part == "" { words.meta_screen.pad_empty(p.pad) } else { part }
+        a.meta_said(p.by, said)
+        return
+    }
+    let after = ""
+    let named = ""
+    match p.action {
+        "open" => {
+            if got.text is .Some(_) {
+                let .Some(_) = a.meta.pads.try_remove(i) else { return }
+                a.pad_opened(p)
+                return
+            }
+            after = "# ${p.pad}\n"
+        }
+        "add" => { let made = pad_add(now, p.section, p.said); after = made.0; named = made.1 }
+        "tidy" => after = if p.said.ends_with("\n") { p.said.clone() } else { "${p.said}\n" }
+        _ => {
+            let .Some(m) = merge_texts(p.from, now, p.to) else { a.pad_failed(i, words.meta_screen.pad_changed()); return }
+            after = m
+        }
+    }
+    // (what's accepted moves with it: an agent's changes waiting on the page stay waiting)
+    let seen = if accepted == now { after.clone() } else if p.action == "add" { pad_add(accepted, p.section, p.said).0 } else { after.clone() }
+    a.meta.pads[i].before = now.clone()
+    a.meta.pads[i].after = after.clone()
+    a.meta.pads[i].named = named
+    a.meta.pads[i].step = .Write
+    let w = wire.BotDocs { session: SHARED_BOOK, action: .Review, path: .Some(pad_path(p.pad)), text: .Some(after.clone()), seen: .Some(seen), revision: got.revision.clone() }
+    if got.change is .Added | .Removed | .Moved || (got.revision ?? "") == "" { w = wire.BotDocs { session: SHARED_BOOK, action: .Write, path: .Some(pad_path(p.pad)), text: .Some(after.clone()), was: .Some(now.clone()) } }
+    let _ = a.ask(p.host, .Meta, "pad ${p.n}", w.write())
+}
+
+fn App.pad_written(mut a: App, i: u64) {
+    let .Some(p) = a.meta.pads.try_remove(i) else { return }
+    a.meta.pad_written += 1
+    if p.action == "open" { a.pad_opened(p); return }
+    if p.action == "turn" { return }
+    let label = match p.action {
+        "tidy" => words.meta_screen.pad_tidied(p.pad)
+        _ => if p.named == "" { words.meta_screen.pad_added(p.pad) } else { words.meta_screen.pad_added_under(p.pad, p.named) }
+    }
+    if p.action == "add" && p.named != "" { a.meta.pad_section = p.named.clone() }
+    let id = a.meta.journal.record(p.key, label, .Pad { host: p.host.clone(), pad: p.pad.clone(), before: p.before.clone(), after: p.after.clone() })
+    a.meta_said(p.by, "${id}: ${label}")
+}
+
+/// How go_to names a pad: "pad:" and its name.
+pub const PAD_AT: str = "pad:"
+
+/// The pads open, for what's on screen: "" with none.
+pub fn App.pads_said(a: App) -> str { if a.meta.pads_open.len() == 0 { "" } else { words.meta_screen.pads_open(std.text.join(a.meta.pads_open, ", ")) } }
+
+/// Opened: brought up, to be written in.
+fn App.pad_opened(mut a: App, p: PadCall) {
+    a.meta.pad_current = p.pad.clone()
+    if !a.meta.pads_open.contains(p.pad) { a.meta.pads_open.push(p.pad.clone()) }
+    if !a.meta.pads_known.contains(p.pad) { a.meta.pads_known.push(p.pad.clone()) }
+    if p.section != "" { a.meta.pad_section = p.section.clone() }
+    a.meta.screens.push(ScreenAsk { by: p.by.clone(), key: p.key.clone(), tool: "go_to", to: "${PAD_AT}${p.pad}" })
+}
+
+/// Undone or done again: `to` in place of `from`, what's been written since kept.
+fn App.pad_turn(mut a: App, pad: str, from: str, to: str) {
+    a.pad_begin(PadCall { n: 0, by: Caller {}, action: "turn", from: from.clone(), to: to.clone(), pad: pad.clone() })
+}

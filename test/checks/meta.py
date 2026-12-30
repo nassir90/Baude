@@ -553,3 +553,64 @@ def meta_back_to_ask(p):
         p.see("First", inside=right(p))
     finally:
         p.rig.link("far", "ok")
+
+
+def tell(p, tool, said=None, **given):
+    """Meta's agent calls an app tool; what it did is said under its answer (unless what's on screen is another by then)."""
+    import json
+    ask(p, f"APP {tool} {json.dumps(given)}")
+    if said:
+        p.see(said, 20)
+    else:
+        p.until(lambda f: not f.find("=Rotate"), f"{tool}: Meta's page gone", 30)
+    p.until(lambda f: not p.is_working(f), f"{tool}, done", 20)
+
+
+@check("12-1", ways=(DARK,), s=150)
+def brought_up_as_heard(p):
+    "Asked for a chat by its name as speech hears it, Meta brings it up at once; two that sound alike, it's told both; Undo puts back the chat that was there"
+    first = p.mine()
+    open_meta(p)
+    tell(p, "go_to", "Ask the user which", to="spare wicks part")
+    p.shot("meta-two-alike.png")
+    tell(p, "go_to", to="fix the slow clok")
+    p.chat_shown("Fix the slow clock", 6)
+    p.shot("meta-brought-up.png")
+    open_meta(p)
+    p.press(p.need("Undo"))
+    p.chat_shown(first, 6)
+
+
+@check("12-2", ways=(DARK,), s=150)
+def pages_by_meta(p):
+    "Meta brings up the Inbox and the scratch pad, takes what's in front off the screen, and goes back"
+    first = p.mine()
+    open_meta(p)
+    tell(p, "go_to", to="the inbox")
+    p.see("Search the Inbox", 6)
+    open_meta(p)
+    tell(p, "take_off")
+    p.chat_shown(first, 6)
+    open_meta(p)
+    # (each by its own action's id: the first's words are on the page already as the second's sent)
+    tell(p, "scratch_pad", "a3: Added to Scratch pad under Groceries", action="add", section="groceries", text="oat milk and a loaf")
+    tell(p, "scratch_pad", "a4: Added to Scratch pad under Groceries", action="add", section="grocery", text="eggs")
+    tell(p, "scratch_pad", action="open")
+    p.see("oat milk and a loaf", 8)
+    p.see("Groceries", 2)
+    p.shot("meta-scratch-pad.png")
+    open_meta(p)
+    tell(p, "go_back")
+    p.chat_shown(first, 6)
+
+
+@check("12-3", ways=(DARK,), s=150)
+def chat_started_by_meta(p):
+    "Meta starts a chat with a task on the host named as it was heard and brings it up; Undo archives it"
+    p.mine()
+    task = p.fresh("Wind the tower clock")
+    open_meta(p)
+    tell(p, "new_chat", task=task, host="workshop")
+    p.chat_shown(task, 12)
+    p.see("The short answer", 20)
+    p.shot("meta-started.png")

@@ -66,6 +66,22 @@ pub struct Meta {
     preview: Option<ThemeLook> = .None
     /// What it asked of the window's panes, till the views have done it.
     pub panes: Vec<LayAsk> = []
+    /// What it asked of the screen, till the views have done it; chats it's starting.
+    pub screens: Vec<ScreenAsk> = []
+    made: Vec<Making> = []
+    /// What's on screen as the person speaks, said with each message: what "this" is. The views say it.
+    pub screen: str = ""
+    /// The scratch pad: calls on their way, the host found to keep it, how many times it's been written, whether it was opened
+    /// to be written in (what's heard is for it, not Meta), and the section that's being written.
+    pads: Vec<PadCall> = []
+    pub pad_host: str = ""
+    pub pad_written: u64 = 0
+    pub pad_section: str = ""
+    /// The pads by name: those its folder has, as last listed, those the person has open (brought up and not taken away), and
+    /// the one in front, written into when nothing's named.
+    pub pads_known: Vec<str> = []
+    pub pads_open: Vec<str> = []
+    pub pad_current: str = ""
     /// Its tools for the Inbox's asks are there (a phone's), and what was asked with them, till the views have done it.
     pub reads_asks: bool = false
     pub asks: Vec<AskCall> = []
@@ -194,12 +210,12 @@ pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = fal
     }
     if going {
         a.meta.journal.turn += 1
-        let told = std.mem.replace(mut a.meta.journal.told, [])
+        let told = a.told_now()
         if spoken { told.push(spoken_note(aloud)) }
         let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), files.clone(), now)
         return true
     }
-    let told = std.mem.replace(mut a.meta.journal.told, [])
+    let told = a.told_now()
     if spoken { told.push(spoken_note(aloud)) }
     a.meta_drop()
     a.meta.host = host.clone()
@@ -207,9 +223,8 @@ pub fn App.meta_say(mut a: App, text: str, spoken: bool = false, now: bool = fal
     a.meta.commands = a.meta_commands()
     a.meta.journal.turn += 1
     let start = a.meta_start(host, a.meta.commands)
-    let given: Vec<str> = if a.meta.role is .Some(_) { told } else if fits(said, a.meta_index(), a.meta.window) { [a.meta_index()] } else { [] }
-    if spoken && a.meta.role is .None { given.push(spoken_note(aloud)) }
-    let first = with_told(said, given)
+    // (what's on screen and a spoken note are in told already; the index goes first when it fits)
+    let first = if a.meta.role is .Some(_) { with_told(said, told) } else { with_told(said, if fits(said, a.meta_index(), a.meta.window) { with_index(told, a.meta_index()) } else { told }) }
     let _ = a.start_chat(host, a.meta.from.clone(), move start, first, files.clone())
     true
 }
@@ -260,6 +275,16 @@ fn App.meta_unhold(mut a: App) {
 }
 
 /// What's said to it, with what the person did since that it's to know of: in a block that isn't shown as said.
+/// What it's to be told with the next message, what's on screen last.
+fn App.told_now(mut a: App) -> Vec<str> {
+    let out = std.mem.replace(mut a.meta.journal.told, [])
+    if a.meta.role is .None && a.meta.screen != "" { out.push(words.meta_screen.on_screen(a.meta.screen)) }
+    if a.meta.role is .None && a.pads_said() != "" { out.push(a.pads_said()) }
+    out
+}
+
+fn with_index(told: Vec<str>, index: str) -> Vec<str> { let out: Vec<str> = [index.clone()]; for t in told { out.push(t.clone()) }; out }
+
 fn with_told(said: str, told: Vec<str>) -> str {
     if told.len() == 0 { said.clone() } else { "${said}\n\n<app_index>\n${std.text.join(told, "\n")}\n</app_index>" }
 }

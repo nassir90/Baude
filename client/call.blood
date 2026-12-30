@@ -176,8 +176,6 @@ pub struct Spoken {
     pub manual: bool = false
     /// With Meta: a turn's over by what its words mean, not only by a pause (turns.blood).
     pub meta: bool = false
-    /// What's heard goes into something being written, not to Meta: only a long pause ends a piece of it.
-    pub taking: bool = false
     /// Its replies are only shown: with Meta, unless Settings has it speak.
     pub quiet: bool = false
     /// How long a pause the recogniser waits out before it gives a phrase, where it's its own (Android's): 0 for the chosen model's.
@@ -306,7 +304,7 @@ fn Spoken.finished(mut c: Spoken, piece: str, now: u64) {
         c.pause = if c.heard_after > 0 { c.heard_after } else if c.input is .Streaming { FAST_PAUSE } else { PAUSE }
         c.ended = now
         c.waits = false
-        let quiet = if c.taking { QUIET_TAKING } else { turn_quiet(c.text, c.patient) }
+        let quiet = turn_quiet(c.text, c.patient)
         c.due = .Some(now + quiet - std.num.min<u64>(quiet, c.pause))
     }
     else { c.due = .Some(now + send_after(c.text, if c.input is .Streaming { FAST_PAUSE } else { PAUSE })) }

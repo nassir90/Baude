@@ -49,6 +49,8 @@ pub struct Window {
     pub front: u32 = 0
     /// What was in front as Meta was opened: closing it goes back there.
     pub under_meta: u32 = 0
+    /// A phone's list was what was under Meta as it was opened.
+    pub meta_from_home: bool = false
     /// The tile with the keys, and the chat's that the left bar, the header and the side panel are about.
     pub active: u32 = 1
     pub chat: u32 = 1
@@ -283,6 +285,7 @@ pub fn Model.show(mut s: Model, at: At, page: Page) {
     let before = s.sight(w)
     s.windows[w].going = .None
     s.windows[w].peer_keys = false
+    let was_home = s.windows[w].at_home && s.windows[w].narrow()
     s.windows[w].at_home = false
     s.windows[w].in_side = false
     s.windows[w].side_keys = false
@@ -295,7 +298,7 @@ pub fn Model.show(mut s: Model, at: At, page: Page) {
         let peer = s.windows[w].peer
         let there = s.windows[w].panes.find_index(|p| p.n != peer && (p.page.same(page) || (alone(page) && p.page.area == page.area)))
         let n = if there is .Some(i) { s.windows[w].panes[i].page = page.clone(); s.windows[w].panes[i].n } else { s.new_pane(w, page, !alone(page)) }
-        if page.area is .Meta && s.windows[w].front != n { s.windows[w].under_meta = s.windows[w].front }
+        if page.area is .Meta && s.windows[w].front != n { s.windows[w].under_meta = s.windows[w].front; s.windows[w].meta_from_home = was_home }
         s.windows[w].front = n
         s.reads(w)
         views.frame.reveal_tab(mut s, At { window: at.window })

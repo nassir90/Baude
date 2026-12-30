@@ -1,0 +1,107 @@
+/// Meta's tools for what's on screen, the same on a phone (one page at a time) and the desktop (panes and tabs): bring up a
+/// chat, a Bot or a page, take what's in front away, go back, and start a chat with a task. What's on screen is the views' to
+/// know, so a call waits in `screens` till they've done it; each change is an action, and undo puts the screen back.
+namespace client
+
+/// A call about the screen: `tool` is go_to, go_back or take_off; "put", a screen as `views` said it, put back by undo or redo.
+/// `first`: what's said before what the views did (a chat started, then brought up).
+pub struct ScreenAsk { by: Caller, key: str = "", pub tool: str = "", pub to: str = "", pub host: str = "", pub beside: bool = false, pub put: Screen = Screen {}, first: str = "" }
+
+/// What's on screen, as the views keep it to put back: the phone's list or side, the desktop's right panel, the page in
+/// front and the one beside (as `views` keeps a page), the panes (as `layout` says them) and the Settings over it.
+pub struct Screen { pub home: bool = false, pub side: bool = false, pub right: bool = false, pub page: str = "", pub peer: str = "", pub tiles: str = "", pub over: str = "" }
+pub fn Screen.same(a: Screen, b: Screen) -> bool { a.home == b.home && a.side == b.side && a.right == b.right && a.page == b.page && a.peer == b.peer && a.tiles == b.tiles && a.over == b.over }
+
+/// What the views did: the screen before and after, as they say it, and in a few words.
+pub struct Screened { pub before: Screen, pub after: Screen, pub label: str }
+
+/// A chat being started, till its host has it.
+struct Making { n: u64, by: Caller, key: str, host: str, task: str }
+
+fn App.meta_screen(mut a: App, by: Caller, key: str, tool: str, c: std.json.Cursor) {
+    let to = unbroken(text_at(c, "to"))     // (untyped: a tool's input)
+    if tool == "go_to" && to == "" { a.meta_said(by, words.meta_prompt.r#needs("to"), true); return }
+    a.meta.screens.push(ScreenAsk { by: by.clone(), key: key.clone(), tool: tool.clone(), to, host: unbroken(text_at(c, "host")), beside: flag_at(c, "beside") })     // (untyped: a tool's input)
+}
+
+/// Put back as it was before a change, or as it was after.
+fn App.meta_reshow(mut a: App, put: Screen) { a.meta.screens.push(ScreenAsk { by: Caller {}, tool: "put", put: put.clone() }) }
+
+/// The views have done it, or say why they couldn't.
+pub fn App.meta_screened(mut a: App, x: ScreenAsk, got: Result<Screened, str>) {
+    match got {
+        .Err(e) => a.meta_said(x.by, if x.first == "" { e } else { "${x.first}\n${e}" }, true)
+        .Ok(d) => {
+            if x.key == "" { return }
+            if d.before.same(d.after) { a.meta_said(x.by, if x.first == "" { words.meta_screen.already(d.label) } else { x.first.clone() }); return }
+            let id = a.meta.journal.record(x.key, d.label, .Went { before: d.before.clone(), after: d.after.clone() })
+            a.meta_said(x.by, "${if x.first == "" { "" } else { "${x.first}\n" }}${id}: ${d.label}")
+        }
+    }
+}
+
+/// The host a name is heard as, among those there: by its name, as it was heard, or "" for none like it.
+pub fn App.host_heard(a: App, named: str) -> str {
+    let there = [h.clone() for h in a.hosts if a.there(h.key) && h.key != PHONE]
+    let want = named.trim()
+    if want == "" { return "" }
+    if there.find_index(|h| h.key == want || host_label(h).lower() == want.lower() || machine(h).lower() == want.lower()) is .Some(i) { return there[i].key.clone() }
+    // (this machine by its own name, and as "local")
+    let names: Vec<str> = []
+    let whose: Vec<u64> = []
+    for i in 0..there.len() { names.push(machine(there[i])); whose.push(i); if machine(there[i]) != host_label(there[i]) { names.push(host_label(there[i])); whose.push(i) } }
+    match heard_among(want, names) { .One(i) => there[whose[i]].key.clone(), .Two(i, j) => if whose[i] == whose[j] { there[whose[i]].key.clone() } else { "" }, _ => "" }
+}
+
+/// Where a chat's started when no host's named: where New session starts one, else Meta's own.
+fn App.start_host(a: App) -> str { if a.new_host != PHONE && a.there(a.new_host) { a.new_host.clone() } else { a.meta_host() } }
+
+/// new_chat: a chat started on a host with the task as its first message, then brought up.
+fn App.meta_new_chat(mut a: App, by: Caller, key: str, c: std.json.Cursor) {
+    let task = text_at(c, "task").trim()     // (untyped: a tool's input)
+    if task == "" { a.meta_said(by, words.meta_prompt.r#needs("task"), true); return }
+    let named = text_at(c, "host").trim()     // (untyped: a tool's input)
+    let host = if named == "" { a.start_host() } else { a.host_heard(named) }
+    if host == "" || !a.there(host) {
+        let names = [host_label(h) for h in a.hosts if a.there(h.key) && h.key != PHONE]
+        a.meta_said(by, words.meta_screen.no_host(named, std.text.join(names, ", ")), true)
+        return
+    }
+    let folder = text_at(c, "folder").trim()     // (untyped: a tool's input)
+    a.meta.count += 1
+    let n = a.meta.count
+    a.meta.made.push(Making { n, by: by.clone(), key: key.clone(), host: host.clone(), task: task.clone() })
+    let start = wire.Start { cwd: .Some(if folder == "" { a.form_home(host) } else { folder }), attach: .Some(true) }
+    let _ = a.ask(host, .Meta, "made ${n}", start.write())
+}
+
+/// Its host's answer to a chat new_chat started: its task sent, the chat an action, and brought up. True if it was one.
+fn App.meta_made(mut a: App, r: Reply) -> bool {
+    if !r.tag.starts_with("made ") { return false }
+    let n = try { std.num.parse_i64(r.tag[5..r.tag.len])?.to_u64() } catch { _ => 0 }
+    let .Some(i) = a.meta.made.find_index(|m| m.n == n) else { return true }
+    let .Some(m) = a.meta.made.try_remove(i) else { return true }
+    let chat = if r.error == "" { wire.Started.read(std.json.Cursor.new(r.body)).session.id } else { "" }
+    let name = if a.host_at(m.host) is .Some(h) { host_label(a.hosts[h]) } else { m.host.clone() }
+    if chat == "" {
+        a.meta_said(m.by, words.new_session.host_refused(name, r.error.clone()), true)
+        return true
+    }
+    let _ = a.send_to(m.host.clone(), chat.clone(), m.task.clone(), [])
+    let label = words.meta_screen.started(cut_chars(unbroken(m.task), 60), name)
+    let id = a.meta.journal.record(m.key, label, .Started { host: m.host.clone(), chat: chat.clone() })
+    a.meta.screens.push(ScreenAsk { by: m.by.clone(), key: m.key.clone(), tool: "go_to", to: "${CHAT_AT}${m.host}/${chat}", first: "${id}: ${label}" })
+    true
+}
+
+/// How a chat's named exactly, by its host and id, in go_to's `to`.
+pub const CHAT_AT: str = "chat:"
+
+/// A chat as go_to names it: by "chat:host/id", else as its name was heard.
+pub fn App.chat_meant(a: App, to: str) -> Result<(str, str), str> {
+    if to.starts_with(CHAT_AT) {
+        let rest = to[CHAT_AT.len..to.len].clone()
+        if std.text.find_sub_in(rest, 0, rest.len, "/") is .Some(at) { return .Ok((rest[0..at].clone(), rest[at + 1..rest.len].clone())) }
+    }
+    a.meta_find(to)
+}

@@ -50,7 +50,8 @@ fn read_came(mut s: views.Model, r: client.Reply) {
             let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
             if s.app.takes_files(to) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: shell read reply)
         }
-        else if client.flag_at(std.json.Cursor.new(r.body), "pieces") && s.app.takes_files(if chat == "" { s.app.new_host.clone() } else { host.clone() }) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: the shell's own)
+        // (a host not there yet, as when the app's just been started again, may take it: if it can't, the message says so as it goes)
+        else if client.flag_at(std.json.Cursor.new(r.body), "pieces") && (s.app.takes_files(if chat == "" { s.app.new_host.clone() } else { host.clone() }) || !s.app.there(if chat == "" { s.app.new_host.clone() } else { host.clone() })) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: the shell's own)
         else { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = if r.error != "" { "${name_of(path)}: ${r.error}" } else { "${name_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can" }; s.touch(.Composer) }
         return
     }

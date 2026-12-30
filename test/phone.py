@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft find rename_keys send allow deny back away held menu copy link attach camera camera_killed gallery meta_camera meta_camera_killed inbox_camera inbox_camera_killed new_camera new_camera_killed restart_send pictures web_picture films outlives told nothing_standing picker_keys back_keys keyboard sizes returns viewer over microphone held_microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again assistant
     … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
@@ -868,7 +868,7 @@ def camera(p):
     p.shot("phone-camera.png")
     _shutter(p)
     _camera_done(p)
-    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box", 20)
+    p.until(lambda f: p.app in _front(p) and re.search(r"Remove photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box", 20)
     p.until(lambda f: _in_box(f, "screw loose"), "the words still in the box")
     p.shot("phone-camera-photo.png")
     _plus(p, "Video")
@@ -877,7 +877,7 @@ def camera(p):
     time.sleep(3)
     _shutter(p)
     _camera_done(p)
-    p.until(lambda f: p.app in _front(p) and re.search(r"video-\d{8}-\d{6}\.mp4", f.all), "the video on the box", 20)
+    p.until(lambda f: p.app in _front(p) and re.search(r"Remove video-\d{8}-\d{6}\.mp4", f.all), "the video on the box", 20)
     p.shot("phone-camera-video.png")
     _press_send(p)
     _on_host(p, "screw loose", "user", 60, "the message with its photo and video")
@@ -922,7 +922,7 @@ def camera_killed(p):
     _camera_done(p)
     time.sleep(3)
     print("          after:", tidy(p.sh("logcat -d | grep -E 'ActivityTaskManager|ActivityManager' | grep -iE 'baude|camera2|remov|Start proc|died' | tail -15"))[:1500])
-    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box after the app was ended", 40)
+    p.until(lambda f: p.app in _front(p) and re.search(r"Remove photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box after the app was ended", 40)
     p.until(lambda f: _in_box(f, "the left wheel") and "Repaint the hands" in f.all, "the chat it was taken for, with its words", 20)
     p.shot("phone-camera-killed.png")
 
@@ -994,7 +994,7 @@ def _photo_taken(p, killed=False):
         _till(lambda: not p.sh(f"pidof {p.app}").strip(), "Android ending the app behind the camera", 10)
     _shutter(p)
     _camera_done(p)
-    p.until(lambda f: p.app in _front(p) and re.search(r"photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box" + (" after the app was ended" if killed else ""), 40)
+    p.until(lambda f: p.app in _front(p) and re.search(r"Remove photo-\d{8}-\d{6}\.jpg", f.all), "the photo on the box" + (" after the app was ended" if killed else ""), 40)
 
 
 def _meta_open(p):
@@ -1056,6 +1056,58 @@ def inbox_camera_killed(p):
     _photo_taken(p, killed=True)
     p.until(lambda f: f.find("Which latch sticks?"), "the ask, with the photo on its box", 30)
     p.shot("phone-inbox-killed.png")
+
+
+NEW_CAMERA = "New session from the camera: Photo or Video"
+
+
+def _new_shot(p, which, killed=False):
+    """The list's camera beside New session, and Photo or Video: the camera's in front for a new session."""
+    p.until(lambda f: f.find("Inbox") and f.find(NEW_CAMERA), "the list, a camera beside New session")
+    p.press(NEW_CAMERA)
+    p.until(lambda f: f.find("Photo") and f.find("Video"), "its menu")
+    p.shot("phone-new-camera-menu.png")
+    p.press(which)
+    _camera_up(p)
+    if killed:
+        time.sleep(4)
+        p.adb("root")
+        p.adb("wait-for-device")
+        p.sh(f"kill -9 $(pidof {p.app})")
+        _till(lambda: not p.sh(f"pidof {p.app}").strip(), "Android ending the app behind the camera", 10)
+    _shutter(p)
+    if which == "Video":
+        time.sleep(3)
+        _shutter(p)
+    _camera_done(p)
+    shot = r"photo-\d{8}-\d{6}\.jpg" if which == "Photo" else r"video-\d{8}-\d{6}\.mp4"
+    p.until(lambda f: p.app in _front(p) and re.search("Remove " + shot, f.all), f"the {which.lower()} on a new session's box", 40)
+
+
+def new_camera(p):
+    "From the list on the phone, two presses open the camera for a new session: what's taken is on its box, and goes with its first message"
+    _new_shot(p, "Photo")
+    p.shot("phone-new-camera.png")
+    box = next(c for c in p.now.controls if c.role == "field")
+    p.press((box.rect.cx, box.rect.cy))
+    p.type("a new crack in the frame")
+    _press_send(p)
+    row = _said_anywhere(p, "a new crack in the frame", 60, "the new session's first message with its photo")
+    if not any(b.get("type") == "image" for b in row["message"]["content"] if isinstance(b, dict)):
+        raise Wrong(f"the photo didn't go with it: {json.dumps(row)[:300]}")
+
+
+def new_camera_killed(p):
+    "Android ends the app while the camera's in front for a new session: the video comes back to the new session's box"
+    _new_shot(p, "Video", killed=True)
+    p.shot("phone-new-camera-killed.png")
+    box = next(c for c in p.now.controls if c.role == "field")
+    p.press((box.rect.cx, box.rect.cy))
+    p.type("the gate swings shut")
+    _press_send(p)
+    row = _said_anywhere(p, "the gate swings shut", 90, "the new session's first message with its video")
+    if not re.search(r"Attached file: \[video-[\d-]+\.mp4\]", json.dumps(row)):
+        raise Wrong(f"the video didn't go with it: {json.dumps(row)[:400]}")
 
 
 def restart_send(p):
@@ -3921,7 +3973,7 @@ PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, 
 
 PARTS.extend([queued_buttons, drawer, other_pane, travel_files, travel_git, memory_hold, memory_tap, selection_tap, held_microphone])
 PARTS.append(terminal_keys)
-PARTS.extend([camera, camera_killed, gallery, meta_camera, meta_camera_killed, inbox_camera, inbox_camera_killed])
+PARTS.extend([camera, camera_killed, gallery, meta_camera, meta_camera_killed, inbox_camera, inbox_camera_killed, new_camera, new_camera_killed])
 
 
 def put_away(p):
@@ -4330,6 +4382,37 @@ def handed_over(p):
 
 
 PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back, assistant, handed_over])
+
+
+def meta_screen(p):
+    "Asked by a misheard name, Meta brings the chat up on the phone, Undo puts the list back; the scratch pad takes a line under a section and shows it"
+    def ask(said, gone=True):
+        p.press(p.until(lambda f: max((c for c in f.controls if c.role == "field"), key=lambda c: c.rect.bottom, default=None), "Meta's box"))
+        p.type(said)
+        p.press(p.until(lambda f: f.find("=Send"), "Send"))
+        if gone:
+            p.until(lambda f: f.all and not f.find("=Rotate") and f, "Meta's page gone", 20)
+    p.press("Meta")
+    p.see("=Rotate")
+    ask('APP go_to {"to": "repaint the hans"}')
+    p.until(lambda f: f.find("Repaint the hands") and not f.find("Juniper") and f, "the chat on screen", 10)
+    p.shot("phone-meta-brought-up.png")
+    p.key("back")
+    p.press(p.until(lambda f: f.find("=Meta") or f.find("Meta"), "Meta on the list"))
+    p.press(p.see("Undo", 10))
+    p.until(lambda f: f.find("Juniper") and not f.find("=Rotate") and f, "the list back", 10)
+    p.shot("phone-meta-undone.png")
+    p.press("Meta")
+    p.see("=Rotate")
+    ask('APP scratch_pad {"action": "add", "text": "oat milk and a loaf", "section": "groceries"}', gone=False)
+    p.see("Added to Scratch pad under Groceries", 20)
+    ask('APP go_to {"to": "the scratch pad"}')
+    p.until(lambda f: "oat milk and a loaf" in f.all and "Groceries" in f.all and f, "the pad with its line", 15)
+    p.shot("phone-scratch-pad.png")
+    p.key("back")
+
+
+PARTS.extend([meta_screen])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,31 @@
+{
+  "description": "What Meta did to what's on screen and to the scratch pad: the action lines under its reply, and what it's told back.",
+  "messages": {
+    "on_screen": "(On screen as the user spoke: {$what}. \"This\" is what's in front, unless they just spoke of something else.)",
+    "already": "{$what}: it's on screen already.",
+    "brought_up": "Brought up {$what}",
+    "beside": "Put {$what} beside",
+    "took_off": "Took {$what} off the screen",
+    "went_back": "Back to {$what}",
+    "nothing_to_take": "Nothing's in front but the chat list.",
+    "nothing_back": "There's nothing to go back to.",
+    "no_page": "Nothing called {$what}: go_to takes a chat or Bot by its name, or inbox, browser, terminal, settings, chats, scratch pad, shared, memory, tasks.",
+    "no_host": "No host sounds like {$host}: they're {$hosts}.",
+    "started": "Started “{$task}” on {$host}",
+    "chat_list": "the chat list",
+    "pad_actions": "scratch_pad's action is open, add, read, tidy, close or list, not {$action}.",
+    "pad_no_host": "No host is connected to keep the scratch pad.",
+    "pad_away": "The scratch pad is kept on {$host}, which isn't connected now.",
+    "pad_changed": "The scratch pad was changed there since: it can't be put back.",
+    "pad_empty": "{$pad} is empty.",
+    "pad_no_section": "{$pad} has no section like {$section}: it has {$sections}.",
+    "pad_added": "Added to {$pad}",
+    "pad_added_under": "Added to {$pad} under {$section}",
+    "pad_tidied": "Tidied {$pad}",
+    "pad_title": "Scratch pad",
+    "changes": ".input {$n :number} .match $n one {{{$n} change}} * {{{$n} changes}}",
+    "pad_open": "{$pad} (open)",
+    "no_pads": "There are no scratch pads yet.",
+    "pads_open": "(Scratch pads the user has open: {$pads}.)"
+  }
+}

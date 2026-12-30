@@ -115,7 +115,7 @@ fn bar(s: views.Model, at: views.At, room: f32, mut v: ui.View<views.Msg>) {
     let all = s.app.meta.journal.pending()
     if all.len() == 0 { return }
     let ids = [x.id.clone() for x in all]
-    let said = "${words.meta.changes(all.len())} · ${std.text.join([x.label.clone() for x in all], " · ")}"
+    let said = "${if all.all(|x| x.in_left_bar()) { words.meta.changes(all.len()) } else { words.meta_screen.changes(all.len()) }} · ${std.text.join([x.label.clone() for x in all], " · ")}"
     let ground = v.style(ui.Style { bg: .Some(on_view(l, l.c.accent_bg_color.with_alpha(0.12))), radius: 8.0 })
     let size = kit.SMALL
     v.row("changes", ui.Box { h: .Fixed(bar_h(s)), pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 4.0 } }) { mut v =>

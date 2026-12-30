@@ -23,6 +23,7 @@ pub fn host_refused(op: str, host: str, why: str) -> str {
     if op == "delete" { return "${host} didn't delete it: ${why}" }
     if op == "archive" { return "${host} didn't archive it: ${why}" }
     if op == "unarchive" { return "${host} didn't unarchive it: ${why}" }
+    if op == "handover" { return "${host} didn't hand it over: ${why}" }
     "${host} didn't ${op} it: ${why}"
 }
 

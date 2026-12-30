@@ -1044,6 +1044,34 @@ def rotated(p):
     p.until(lambda f: f.page not in ("", me) and len(f.words(Rect(p.edge, 60, f.size[0] - p.edge, f.size[1] - 160))) > 60, "it open again", 5)
 
 
+@check("3-126", own=True, ways=BOTH, s=80, web=True)
+def bot_handed_over(p):
+    "Hand Over, H in a Bot's menu, rotates it and has its new conversation read the old one's transcript"
+    p.spare()
+    me = p.rig.ids[p.key_of_chat]
+    name = f"Heron {me[:6]}"
+    p.rig.host().ask("bot", session=me, bot={"name": name})
+    p.go_to(name)
+    words = p.fresh("mend the tower clock")
+    p.say(words)
+    p.see("The short answer is", 10, inside=p.pane)
+    p.done()
+    p.rest(1)
+    p.right(p.row(name))
+    p.see("=Hand Over", 2, kind="text")
+    p.shot(f"hand-over-menu-{p.name}.png")
+    p.key("h")
+    p.see("taking over from the agent", 10, inside=p.pane)
+    p.done(25)
+    p.rest(0.5)
+    p.shot(f"hand-over-bot-{p.name}.png")
+    now = p.rig.host().chats()
+    old = [c for c in now.values() if c.get("archived") and str(c.get("title")).startswith(name + " /")]
+    expect(len(old) == 1 and (now[me].get("bot") or {}).get("name") == name, f"{len(old)} past conversations, and the Bot is {now[me].get('bot')}")
+    expect(old[0]["transcript"] in pathlib.Path(now[me]["transcript"]).read_text(), "it isn't told where the old conversation is")
+    expect(words in pathlib.Path(old[0]["transcript"]).read_text(), "what it's told of isn't the old conversation")
+
+
 @check("4-36", "4-37", "3-3", own=True, ways=BOTH, s=80, web=True)
 def promoted_and_back(p):
     "A chat under a Bot becomes a sub-Bot with a picture, its menu then has Rotate and Demote; demoted, its conversation is a chat under it"

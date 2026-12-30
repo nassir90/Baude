@@ -13,6 +13,8 @@ pub enum RowDo {
     /// Its Bot settings opened: Promote, Bot Settings and Change Photo.
     BotSettings
     Unbot, Demote, Rotate
+    /// Rotated, and its new conversation told to take the old one over (`handover_words`).
+    HandOver
     /// `Prefs.put_in_group`; "" is none.
     MoveTo(str)
     /// A name asked for, then `Prefs.make_group` with this chat.
@@ -133,7 +135,7 @@ pub fn row_menu(f: RowFacts, groups: Vec<Vec<MenuItem>>, cut: u64) -> Vec<Vec<Me
             MenuItem { label: words.bot_memory.edit(), under: [[item_unless(words.common.rename(), .Rename, f.needs), item_unless(words.sidebar.change_photo(), .BotSettings, f.needs)]] }
             item(words.sidebar.unbot(), .Unbot)
         ])
-        if f.takes("rotate") { out.push([item_if(words.sidebar.demote(), .Demote, !f.busy), item_if(words.sidebar.rotate(), .Rotate, !f.busy)]) }
+        if f.takes("rotate") { out.push([item_if(words.sidebar.demote(), .Demote, !f.busy), item_if(words.sidebar.rotate(), .Rotate, !f.busy), item_if(words.handover.item(), .HandOver, !f.busy)]) }
     } else {
         let first: Vec<MenuItem> = if f.starts { [item(words.sidebar.new_session(), .NewSession)] } else { [] }
         first.push(item(words.common.rename(), .Rename))
@@ -256,6 +258,8 @@ pub fn RowFacts.request(f: RowFacts, does: RowDo) -> Option<Send> {
         .Unbot => ("bot", wire.Bot { session, bot: .None }.write())
         .Demote => ("rotate", wire.Rotate { session, demote: .Some(true) }.write())
         .Rotate => ("rotate", wire.Rotate { session }.write())
+        // (named apart from a Rotate: its reply has the new conversation begun)
+        .HandOver => ("handover", wire.Rotate { session }.write())
         .Stop => ("stop", wire.Stop { session }.write())
         .Persist => ("persist", wire.Persist { session }.write())
         .Archive => ("archive", wire.Archive { session }.write())
@@ -266,10 +270,11 @@ pub fn RowFacts.request(f: RowFacts, does: RowDo) -> Option<Send> {
     .Some(Send { host: f.host.clone(), chat: f.chat.clone(), op, body })
 }
 
-/// Rotate or Demote refused with the code `background_running`: asked again, with what's still running. The words
+/// Rotate, Demote or Hand Over refused with the code `background_running`: asked again, with what's still running. The words
 /// are the alert's heading, body and red button; `again` is what that sends.
 pub fn RowFacts.anyway(f: RowFacts, does: RowDo, running: str) -> (str, str, str, Send) {
-    let again = Send { host: f.host.clone(), chat: f.chat.clone(), op: "rotate", body: wire.Rotate { session: f.chat.clone(), demote: if does == .Demote { .Some(true) } else { .None }, anyway: .Some(true) }.write() }
+    let again = Send { host: f.host.clone(), chat: f.chat.clone(), op: if does == .HandOver { "handover" } else { "rotate" }, body: wire.Rotate { session: f.chat.clone(), demote: if does == .Demote { .Some(true) } else { .None }, anyway: .Some(true) }.write() }
+    if does == .HandOver { return (words.sidebar.rotate_anyway_heading(), words.handover.anyway_body(running), words.handover.anyway(), again) }
     (words.sidebar.rotate_anyway_heading(), words.sidebar.rotate_anyway_body(running), words.sidebar.rotate_anyway(), again)
 }
 

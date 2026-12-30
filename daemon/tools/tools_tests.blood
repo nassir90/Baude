@@ -27,6 +27,13 @@ test "transcript records are read as said" {
     rec_is("{\"type\":\"user\",\"message\":\"odd\"}", "user", "", false)
 }
 
+test "messages are counted as read_chat gives them, one sender's in a row as one" {
+    let out: Vec<Rec> = []
+    recs_in("{\"type\":\"user\",\"message\":{\"content\":\"a\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":\"b\"}}\n\n{\"type\":\"assistant\",\"message\":{\"content\":\" \"}}\n{\"type\":\"assistant\",\"message\":{\"content\":\"c\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"d\"}}\n", mut out)
+    assert out.len() == 5
+    assert turns_in(out) == 3
+}
+
 test "a wait that ran out or heard nothing tells nothing" {
     assert Answered { session: "s" }.quiet()
     assert Answered { session: "s", still_working: true }.quiet()

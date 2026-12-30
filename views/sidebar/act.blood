@@ -313,7 +313,8 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     let (at, what) = views.asked(r.tag)
     let gap = std.text.find_sub_in(what, 0, what.len, " ") ?? what.len
     let demoted = what[0..gap] == "demote"
-    let op = if demoted { "rotate" } else { what[0..gap].clone() }
+    let over = what[0..gap] == "handover"
+    let op = if demoted || over { "rotate" } else { what[0..gap].clone() }
     let chat = if gap < what.len { what[gap + 1..what.len].clone() } else { "" }
     if op == "copy" { return }
     if op == "folder" { folder_came(mut s, at, r); return }
@@ -337,12 +338,18 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let e = wire.Error.read(std.json.Cursor.new(r.body))
         if op == "rotate" && e.code is .BackgroundRunning {
             if client.RowFacts.of(s.app.hosts, r.host, chat, 0) is .Some(f) {
-                let (head, body, yes, again) = f.anyway(if demoted { .Demote } else { .Rotate }, e.detail)
+                let (head, body, yes, again) = f.anyway(if demoted { .Demote } else if over { .HandOver } else { .Rotate }, e.detail)
                 ask_about(mut s, at, Asking { head, body, yes, danger: true, sends: [again] }, "")
                 return
             }
         }
-        s.toast(at, if op == "bot" { words.bot_settings.failed(r.error) } else { x.refused(s.app.hosts, r.error) })
+        s.toast(at, if op == "bot" { words.bot_settings.failed(r.error) } else { if over { client.Send { op: "handover", ..x.clone() }.refused(s.app.hosts, r.error) } else { x.refused(s.app.hosts, r.error) } })
+        return
+    }
+    if over {
+        // (the thread's id is its agent's own name for it, if its host doesn't say where it is)
+        let t = wire.Rotated.read(std.json.Cursor.new(r.body)).thread
+        if t is .Some(t) { let _ = s.app.send_to(r.host, chat, words.handover.bot_first(if t.transcript != "" { t.transcript.clone() } else { t.id.clone() }), []) }
         return
     }
     if op == "start" { begun(mut s, at, r.host, chat, wire.Started.read(std.json.Cursor.new(r.body)).session.id) }

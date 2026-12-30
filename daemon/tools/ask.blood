@@ -357,7 +357,7 @@ fn unsaid(text: str) -> str {
 
 /// The turn a message began, as the chat's transcript has it from where it was then.
 fn chat_since(c: Call, t: Turn) -> Since needs { Hands } {
-    let recs = try { records(c, t.place, t.session, .Some(t.offset))? } catch { _ => return Since {} }
+    let recs = try { records(c, t.place, t.session, .Some(t.offset), .None)? } catch { _ => return Since {} }
     since(recs, t.text)
 }
 

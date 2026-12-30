@@ -27,10 +27,11 @@ test "a chat's menu: what it makes, where it lives, keeping it or not" {
 test "a Bot's menu, at rest and at a turn" {
     let bot = client.RowFacts { bot: "Juniper", ..facts() }
     let m = client.row_menu(bot, [], 2)
-    assert read_menu(m) == "Paste 2 Chats Here | New session, Bot Settings, Edit ▸, Turn Back into a Chat | Demote, Rotate | Move to Group ▸, Share | Archive, Move to Trash"
+    assert read_menu(m) == "Paste 2 Chats Here | New session, Bot Settings, Edit ▸, Turn Back into a Chat | Demote, Rotate, Hand Over | Move to Group ▸, Share | Archive, Move to Trash"
+    assert m[2][2].letter == "h"
     assert read_menu(m[1][2].under) == "Rename, Change Photo" && letters(m[1][2].under) == "rc"
     let busy = client.RowFacts { busy: true, ..bot.clone() }
-    assert read_menu(client.row_menu(busy, [], 0)) == "New session, Bot Settings, Edit ▸, Turn Back into a Chat | (Demote), (Rotate) | Move to Group ▸, Share, Stop | (Archive), Move to Trash"
+    assert read_menu(client.row_menu(busy, [], 0)) == "New session, Bot Settings, Edit ▸, Turn Back into a Chat | (Demote), (Rotate), (Hand Over) | Move to Group ▸, Share, Stop | (Archive), Move to Trash"
 }
 
 test "what a chat or its host can't do isn't offered" {
@@ -63,7 +64,7 @@ test "what an item asks of the host" {
     let f = facts()
     for (does, want) in [
         (client.RowDo.Archive, "{\"op\":\"archive\",\"session\":\"c\"}"), (.Unarchive, "{\"op\":\"unarchive\",\"session\":\"c\"}"), (.Trash, "{\"op\":\"delete\",\"session\":\"c\"}"),
-        (.Unbot, "{\"op\":\"bot\",\"session\":\"c\",\"bot\":null}"), (.Rotate, "{\"op\":\"rotate\",\"session\":\"c\"}"), (.Demote, "{\"op\":\"rotate\",\"session\":\"c\",\"demote\":true}"),
+        (.Unbot, "{\"op\":\"bot\",\"session\":\"c\",\"bot\":null}"), (.Rotate, "{\"op\":\"rotate\",\"session\":\"c\"}"), (.HandOver, "{\"op\":\"rotate\",\"session\":\"c\"}"), (.Demote, "{\"op\":\"rotate\",\"session\":\"c\",\"demote\":true}"),
         (.Stop, "{\"op\":\"stop\",\"session\":\"c\"}"), (.Persist, "{\"op\":\"persist\",\"session\":\"c\"}"),
     ] {
         let .Some(s) = f.request(does) else { return assert false }
@@ -73,6 +74,8 @@ test "what an item asks of the host" {
     let (heading, said, go, again) = f.anyway(.Demote, "sleep 100")
     assert heading == "Still Running in the Background" && said.contains("sleep 100") && go == "Rotate Anyway"
     assert again.body == "{\"op\":\"rotate\",\"session\":\"c\",\"demote\":true,\"anyway\":true}"
+    let (_, _, over, over_again) = f.anyway(.HandOver, "sleep 100")
+    assert over == "Hand Over Anyway" && over_again.op == "handover" && over_again.body == "{\"op\":\"rotate\",\"session\":\"c\",\"anyway\":true}"
     assert again.refused([far("studio", [])], "it's busy").contains("it's busy")
 }
 
@@ -235,7 +238,7 @@ test "on another person's host the menu has what you may do there, and says why 
     assert client.row_menu(held, [], 0)[0][2].why == why
     let bot = client.RowFacts { bot: "Juniper", needs: why.clone(), keeps: false, ..facts() }
     let m = client.row_menu(bot, [], 0)
-    assert read_menu(m) == "New session, (Bot Settings), Edit ▸, Turn Back into a Chat | Demote, Rotate | Move to Group ▸"
+    assert read_menu(m) == "New session, (Bot Settings), Edit ▸, Turn Back into a Chat | Demote, Rotate, Hand Over | Move to Group ▸"
     assert m[0][2].under[0].all(|x| !x.on && x.why == why)
     assert read_menu(client.row_menu(client.RowFacts { keeps: false, starts: false, ..facts() }, [], 0)) == "Rename, Promote | Move to Group ▸"
     // Shared only to read or to ask.

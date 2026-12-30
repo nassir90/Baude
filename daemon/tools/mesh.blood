@@ -623,25 +623,46 @@ fn rec_of(m: std.json.Value) -> Option<Rec> {
     .Some(Rec { who, text: std.text.join(texts_of(m), "\n"), tool })
 }
 
-/// A chat's messages in order, from `offset` to its end, else from its last 2 MiB.
-fn records(c: Call, at: Where, session: str, offset: Option<i64>) -> Vec<Rec> needs { Hands } fails { Fail } {
+/// A chat's messages in order, from `offset` to its end, else from its last 2 MiB. Given how many are enough, from an offset, it asks for no more of a long transcript than holds them.
+fn records(c: Call, at: Where, session: str, offset: Option<i64>, enough: Option<u64>) -> Vec<Rec> needs { Hands } fails { Fail } {
     let size = transcript_size(c, at, session)?
     let from: i64 = if offset is .Some(o) { std.num.min(o, size) } else { std.num.max(size - 2097152, 0) }
-    let data: Vec<u8> = []
-    loop {
-        let got = ask_for(c, at, op("transcript", [("session", daemon.js.s(session)), ("offset", daemon.js.i(from)), ("limit", daemon.js.i(4194304))]), "TranscriptReply", 30.0)?
-        let piece: Vec<u8> = try { std.enc.base64_decode_vec(daemon.js.text_in(got, "data"), .Standard)? } catch { _ => [] }
-        data.append_move(move piece)
-        let next = daemon.js.opt_int(got, "next") ?? from
-        if next <= from || next >= daemon.js.int_in(got, "size") || data.len() > 67108864 { break }
-        from = next
-    }
+    let wanted: i64 = if offset.is_some() && enough.is_some() { 262144 } else { 4194304 }
     let out: Vec<Rec> = []
-    for line in std.text.split(std.text.from_utf8_lossy(data.view_of()), "\n") {
+    let left: Vec<u8> = []
+    let read: u64 = 0
+    loop {
+        let got = ask_for(c, at, op("transcript", [("session", daemon.js.s(session)), ("offset", daemon.js.i(from)), ("limit", daemon.js.i(wanted))]), "TranscriptReply", 30.0)?
+        let piece: Vec<u8> = try { std.enc.base64_decode_vec(daemon.js.text_in(got, "data"), .Standard)? } catch { _ => [] }
+        read = read + piece.len()
+        left.append_move(move piece)
+        let next = daemon.js.opt_int(got, "next") ?? from
+        let last = next <= from || next >= daemon.js.int_in(got, "size") || read > 67108864
+        let whole = left.len()
+        if !last { while whole > 0 { if left[whole - 1] == 10 { break }; whole = whole - 1 } }
+        recs_in(std.text.from_utf8_lossy(left.view_of()[0..whole]), mut out)
+        if last { break }
+        if offset.is_some() { if enough is .Some(n) { if turns_in(out) > n { break } } }
+        left = left[whole..left.len()].to_vec()
+        from = next
+        wanted = std.num.min(wanted * 2, 4194304)
+    }
+    out
+}
+
+fn recs_in(lines: str, mut out: Vec<Rec>) {
+    for line in std.text.split(lines, "\n") {
         if daemon.trimmed(line) == "" { continue }
         if daemon.js.message(line) is .Some(m) { if rec_of(m) is .Some(r) { out.push(r) } }
     }
-    out
+}
+
+/// How many messages `read_chat` makes of them: one after another of the same sender's is one.
+fn turns_in(recs: view Vec<Rec>) -> u64 {
+    let n: u64 = 0
+    let who = ""
+    for r in recs { if daemon.trimmed(r.text) != "" && r.who != who { who = r.who.clone(); n = n + 1 } }
+    n
 }
 
 fn read_chat(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
@@ -651,14 +672,14 @@ fn read_chat(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     let (at, _s) = find(c, session, text(a, "host"), false)?
     let offset = daemon.js.opt_int(a, "offset")
     if offset is .Some(o) { if o < 0 { offset = .None } }
+    let n = std.num.max<i64>(last ?? 6, 1).to_u64()
     let said: Vec<Rec> = []
-    for r in records(c, at, session, offset)? {
+    for r in records(c, at, session, offset, .Some(n))? {
         if daemon.trimmed(r.text) == "" { continue }
-        let n = said.len()
-        if n > 0 { if said[n - 1].who == r.who { said[n - 1].text = "${said[n - 1].text}\n${r.text}"; continue } }
+        let had = said.len()
+        if had > 0 { if said[had - 1].who == r.who { said[had - 1].text = "${said[had - 1].text}\n${r.text}"; continue } }
         said.push(r.clone())
     }
-    let n = std.num.max<i64>(last ?? 6, 1).to_u64()
     let from: u64 = if offset.is_some() || said.len() <= n { 0 } else { said.len() - n }
     let to = std.num.min<u64>(said.len(), from + n)
     let shown = daemon.js.list([daemon.js.obj([("who", daemon.js.s(said[i].who)), ("text", daemon.js.s(cut(said[i].text)))]) for i in from..to])

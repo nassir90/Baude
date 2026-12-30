@@ -163,13 +163,16 @@ pub fn asked(mut s: views.Model, call: u64, line: str, folder: |str| -> bool) {
     glows(mut s)
 }
 
+/// An agent's command, read by bash: the person's shell only signs in, for the PATH they've set there.
+fn in_bash(shell: str, command: str) -> Vec<str> { [shell.clone(), "-lc", "exec bash -c '${command.replace("'", "'\\''")}'"] }
+
 priv fn opens(mut s: views.Model, call: u64, a: Ask, folder: |str| -> bool) {
     if a.argv_bad { failed(mut s, call, "argv is a list of strings"); return }
     let cwd = if a.cwd == "~" || a.cwd.starts_with("~/") { "${s.areas.terminal.bots.home}${a.cwd[1..a.cwd.len]}" } else { a.cwd.clone() }
     if cwd != "" && !folder(cwd) { failed(mut s, call, "no folder $cwd"); return }
     if !s.multiplex { failed(mut s, call, "terminals are opened in Multiplex's window"); return }
     let argv = a.argv.clone()
-    if argv.len() == 0 && a.command is .Some(c) { argv = [s.areas.terminal.bots.shell.clone(), "-lc", c.clone()] }
+    if argv.len() == 0 && a.command is .Some(c) { argv = in_bash(s.areas.terminal.bots.shell, c) }
     let w = s.windows[0].id
     let at = views.At { window: w, pane: s.windows[0].panes[0].n }
     // (one opened for a Bot leaves the person at theirs)

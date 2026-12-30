@@ -91,6 +91,20 @@ pub fn initialize() -> str {
     "{\"type\":\"control_request\",\"request_id\":\"baude_1\",\"request\":{\"subtype\":\"initialize\",\"hooks\":null,\"perTaskStopAffordance\":true}}"
 }
 
+/// An agent's shell is bash, whatever the person's own is: SHELL for what goes by it, and Claude Code's own setting.
+pub fn bash_env(h: daemon.Host) -> Vec<(str, str)> { if h.bash == "" { [] } else { [("SHELL", h.bash.clone()), ("CLAUDE_CODE_SHELL", h.bash.clone())] } }
+
+/// What's told an agent whose program goes by the account's login shell and has no setting for it: Codex's tool takes a shell
+/// for each command, Antigravity's doesn't. "" for the rest.
+pub fn bash_told(program: str, bash: str) -> str {
+    if bash == "" { return "" }
+    match program {
+        "codex" => "Run every shell command in bash: always give the exec tool `shell: \"$bash\"`, even though the environment names another shell. Write commands for bash, not zsh.",
+        "antigravity" => "Write shell commands for bash, not zsh. Your command tool may start zsh: run anything more than a plain command as `$bash <<'EOF'` … `EOF`, so bash reads it.",
+        _ => "",
+    }
+}
+
 /// A program that can be run: a path itself, a name on PATH.
 pub fn executable(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
     if name.contains("/") { return if runs(name) { .Some(name.clone()) } else { .None } }

@@ -102,6 +102,7 @@ pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { st
     let socket = h.options.socket.clone()
     hold_socket(socket)?
     for e in std.sys.Env.vars_bytes() { h.vars.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
+    h.bash = daemon.chats.executable("bash", h.env("PATH")) ?? daemon.chats.executable("/bin/bash", "") ?? ""
     identify(mut h)?
     let build = host_build(exe)
     h.checkout = build.folder.clone()

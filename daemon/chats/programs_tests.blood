@@ -143,6 +143,23 @@ test "no program without a sandbox runs a chat that's to be held in one, nor Cod
     }
 }
 
+test "an agent's shell is bash, whatever the person's is" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        for (model, policy) in [("codex/default", ""), ("codex/default", HELD), ("antigravity/default", "")] {
+            let h = with_chat(model, policy)?
+            h.vars.insert("SHELL", "/bin/zsh")
+            h.bash = "/bin/bash"
+            assert started(mut h) == ""
+            let .Some(c) = command_in(h) else { assert false; return }
+            let shells: Vec<str> = [e.1.clone() for e in c.env if e.0 == "SHELL"]
+            assert shells.len() == 1 && shells[0] == "/bin/bash"
+        }
+        let h = daemon.Host.blank()
+        assert bash_env(h).len() == 0
+        assert bash_told("codex", "/bin/bash").contains("`shell: \"/bin/bash\"`") && bash_told("codex", "") == "" && bash_told("claude", "/bin/bash") == ""
+    }
+}
+
 test "a PDF sent to a program that takes none is kept as a file, and its place said" {
     provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
         let root = programs_folder()?

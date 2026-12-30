@@ -369,6 +369,8 @@ pub struct Host {
     pub made: i64 = 0
     pub host_release: str = ""
     pub vars: Map<str, str> = Map.new<str, str>()
+    /// The bash its agents' commands run in, "" where there's none.
+    pub bash: str = ""
 
     /// The wall clock in seconds, and one that never goes back in ms: as this turn of the loop began.
     pub now: f64 = 0.0

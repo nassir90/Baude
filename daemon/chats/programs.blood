@@ -14,8 +14,12 @@ fn other_program(mut h: daemon.Host, id: str, runs: str, sandbox: Sandbox) -> da
     // (a copy that only answers, for somebody who may do nothing here: Claude's settings hold that in, and no other program's do)
     if h.chats.all[i].meta.asks { fail No { text: words.access.no_sandbox_program(h.chats.all[i].meta.model.clone() ?? "") } }
     let (told, _) = told_to(mut h, id)
+    let shell = bash_told(runs, h.bash)
+    // (Meta's, with the app's tools alone, runs no commands)
+    if shell != "" && h.chats.all[i].meta.app_tools.len() == 0 { told = if told == "" { shell } else { "$told\n\n$shell" } }
     let (rules, servers) = tools_for(h, id)
-    let more: Vec<(str, str)> = [(e.key.clone(), e.value.clone()) for e in h.chats.all[i].environment]
+    let more = bash_env(h)
+    for e in h.chats.all[i].environment { more.push((e.key.clone(), e.value.clone())) }
     if sandbox == .None { for e in shell_env(mut h, id) { more.push((e.0.clone(), e.1.clone())) } } else { daemon.tools.shell_gone(mut h, id) }
     let m = h.chats.all[i].meta.clone()
     let (cwd, model, effort) = (if m.cwd == "" { "." } else { m.cwd.clone() }, m.model.clone() ?? "", filled(m.effort))

@@ -107,6 +107,7 @@ pub fn ensure(mut h: daemon.Host, id: str) needs { daemon.Here } fails { No } {
     // its commands' environment isn't used: it also puts Plan and Accept Edits back to Manual)
     if held { command.clear = true; for e in plain_env(h.vars) { command.env.push((e.0.clone(), e.1.clone())) } }
     else { for k in h.vars.keys_view() { if kept_from_agents(k) { command.unset.push(k.clone()) } } }
+    for e in bash_env(h) { command.env.push((e.0.clone(), e.1.clone())) }
     if h.chats.all[i].meta.app_tools.len() > 0 { command.env.push(("ENABLE_TOOL_SEARCH", "false")) }
     for e in h.chats.all[i].environment { command.env.push((e.key.clone(), e.value.clone())) }
     if !held { for e in given { command.env.push((e.0.clone(), e.1.clone())) } }

@@ -1,0 +1,11 @@
+/// What's counted of what the host sends.
+namespace daemon.core
+
+test "what goes to whom is counted by its kind and chat" {
+    let h = daemon.Host.blank()
+    h.conns.push(daemon.Conn { id: 1, client: "baude" })
+    for line in ["{\"op\":\"ping\"}", "{\"op\":\"ping\"}", "{\"req\":4,\"op\":\"transcript\",\"session\":\"0123456789\",\"data\":\"♭♭\"}", "♭"] { h.conns[0].queue.push_back(.Text { line: line.clone() }) }
+    while daemon.next_line(mut h, 0) is .Some(_) {}
+    assert [(s.who.clone(), s.what.clone(), s.n) for s in h.sent] == [("baude", "ping", 2), ("baude", "transcript 01234567", 1), ("baude", "", 1)]
+    assert h.sent[0].bytes == 26
+}

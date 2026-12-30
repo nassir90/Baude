@@ -386,6 +386,8 @@ pub struct Host {
     pub viewers: Map<str, Vec<(u64, bool)>> = Map.new<str, Vec<(u64, bool)>>()
     /// Programs let go of whose end is still to be taken.
     orphans: Vec<i32> = []
+    pub sent: Vec<Sent> = []
+    pub sent_from: f64 = 0.0
     disk: Disk = Disk {}
     next: u64 = 16
 
@@ -753,8 +755,43 @@ pub fn drop_conn(mut h: Host, conn: u64) {
     gone(mut h, conn)
 }
 
-/// The next line of a connection's queue made: a listing says what there is now, not when it was queued.
+/// How much has gone to one app or host of one kind of thing, this hour: health.blood keeps it, for finding what fills a link.
+pub struct Sent { pub who: str, pub what: str, pub n: u64 = 0, pub bytes: u64 = 0 }
+/// So many kinds are told apart; what's past them is "other".
+const SENT_KINDS: u64 = 200
+
+fn count_sent(mut h: Host, i: u64, line: str) {
+    let head = line[0..std.text.floor_char_boundary(line, 400)]
+    let what = quoted_after(head, "\"op\":\"")
+    let chat = quoted_after(head, "\"session\":\"")
+    if chat != "" { what.push(" ${chat[0..std.text.floor_char_boundary(chat, 8)]}") }
+    let who = h.conns[i].client.clone()
+    if h.conns[i].origin is .Some(o) { if o.member != "" { who = "${who}@${o.member}" } }
+    let at = h.sent.find_index(|s| s.what == what && s.who == who)
+    if at is .None && h.sent.len() >= SENT_KINDS { what = "other"; at = h.sent.find_index(|s| s.what == what && s.who == who) }
+    let k = at ?? h.sent.len()
+    if k == h.sent.len() { h.sent.push(Sent { who, what }) }
+    h.sent[k].n += 1
+    h.sent[k].bytes += line.len
+}
+
+/// What stands after `mark`, to the next quotation mark: "" where it isn't there.
+fn quoted_after(text: str, mark: str) -> str {
+    let .Some(at) = std.text.find_sub_in(text, 0, text.len, mark) else { return "" }
+    let from = at + mark.len
+    let end = std.text.find_sub_in(text, from, text.len, "\"") ?? from
+    text[from..end].clone()
+}
+
+/// The next line of a connection's queue, counted.
 pub fn next_line(mut h: Host, i: u64) -> Option<str> {
+    let .Some(line) = made_line(mut h, i) else { return .None }
+    count_sent(mut h, i, line)
+    .Some(move line)
+}
+
+/// The next line of a connection's queue made: a listing says what there is now, not when it was queued.
+fn made_line(mut h: Host, i: u64) -> Option<str> {
     while h.conns[i].late.find_index(|l| h.disk.ready(l.waits)) is .Some(at) {
         let .Some(l) = h.conns[i].late.try_remove(at) else { break }
         if l.reply { return .Some(kept_or_not(h, l.line, l.waits)) }

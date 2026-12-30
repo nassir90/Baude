@@ -164,7 +164,13 @@ test "an answer that's lost: it stays shown, and is sent again as itself once th
     assert a.outgoing("here", "s1").len() == 1
     assert a.outbox.sends[0].unsure
     assert a.outbox.returned.len() == 0
-    a.tick(9000)
+    // (said only once it's been a while: most connections are back before that)
+    assert !a.says_unsure(a.outbox.sends[0]) && a.next_tick() <= a.now + 10000
+    let lost = a.now
+    a.tick(lost + 9000)
+    assert !a.says_unsure(a.outbox.sends[0])
+    a.tick(lost + 10000)
+    assert a.says_unsure(a.outbox.sends[0])
     a.opened("here")
     a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"takes_once\":true}}")
     let again = ""

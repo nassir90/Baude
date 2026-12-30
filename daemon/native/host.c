@@ -390,8 +390,18 @@ int64_t host_read(int32_t fd, uint8_t *into, size_t len) {
     return n < 0 ? (errno == EWOULDBLOCK ? -EAGAIN : err()) : n;
 }
 
+// How much of what a network socket's given waits in the system unsent (quick, below).
+#define UNSENT 65536
 int64_t host_write(int32_t fd, const uint8_t *from, size_t len) {
     ssize_t n;
+    // (a network's: write takes megabytes past UNSENT, but it isn't writable then. Elsewhere it has no such option)
+    int most = 0;
+    socklen_t is = sizeof most;
+    if (!getsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &most, &is) && most == UNSENT) {
+        struct pollfd p = {fd, POLLOUT, 0};
+        if (!poll(&p, 1, 0)) return -EAGAIN;
+        if (len > UNSENT) len = UNSENT;
+    }
     while ((n = write(fd, from, len)) < 0 && errno == EINTR) {}
     return n < 0 ? (errno == EWOULDBLOCK ? -EAGAIN : err()) : n;
 }
@@ -447,6 +457,14 @@ static int tcp_at(const char *ip, uint32_t port, struct sockaddr_storage *a, soc
     return -1;
 }
 
+// How much of what a network socket's given waits in the system unsent: a short answer, or a ping, can't go ahead of what's there,
+// and a slow way had seconds of it.
+static void quick(int fd) {
+    int on = 1, most = UNSENT;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &most, sizeof most);
+}
+
 // A socket on its way to a path, or (port not 0) an address in numbers: it's there once it can be written to, or not (host_there).
 int32_t host_dial(const char *to, size_t to_len, uint32_t port) {
     (void)to_len;
@@ -457,8 +475,7 @@ int32_t host_dial(const char *to, size_t to_len, uint32_t port) {
     int fd = socket(port ? t.ss_family : AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return err();
     ours(fd);
-    int on = 1;
-    if (port) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    if (port) quick(fd);
     if (connect(fd, port ? (struct sockaddr *)&t : (struct sockaddr *)&u, len) && errno != EINPROGRESS) {
         int why = err();
         close(fd);
@@ -517,8 +534,7 @@ int32_t host_accept(int32_t from, uint32_t local) {
 #endif
         if (who != getuid()) { close(fd); return -EPERM; }
     } else {
-        int on = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        quick(fd);
     }
     return fd;
 }

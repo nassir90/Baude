@@ -1392,7 +1392,7 @@ def unconfirmed_queue(p):
     p.say(words)
     p.until(lambda f: p.bubble(words, f), words)
     p.rig.link("near", "cut")
-    p.show("Not confirmed", 8)
+    p.show("Not confirmed", 16)
     p.settle(0.35, 3)
     p.shot(f"cancel-queue-{p.name}.png")
     cancel = next(t for t in p.now.texts if t.text == "Cancel" and t.rect.meets(p.pane))

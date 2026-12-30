@@ -69,7 +69,7 @@ fn mark(s: views.Model, seat: Seat, h: f32, previous: bool = false) -> u64 {
     m = mixed(m, bit(s.app.prefs.flag(.FullWidth)) * 2 + bit(s.app.prefs.flag_or(.CodeWrap, !s.look.touch)))
     if s.record { m = mixed(m, s.areas.record.meta.rev + 3) }
     if seat.area is .Record { m = mixed(m, bit(s.areas.record.store.full_width) + 5) }
-    for i in 0..s.app.outbox.sends.len() { m = mixed(m, bit(s.app.outbox.sends[i].unsure) + i + s.app.outbox.sends[i].said * 64) }
+    for i in 0..s.app.outbox.sends.len() { m = mixed(m, bit(s.app.says_unsure(s.app.outbox.sends[i])) + i + s.app.outbox.sends[i].said * 64) }
     if s.app.outbox.sends.len() > 0 { m = mixed(m, s.app.outbox.moved) }
     m
 }
@@ -160,7 +160,7 @@ const THREAD: f32 = 560.0
 
 fn sending_line(app: client.App, m: client.Outgoing, name: str) -> str {
     let progress = app.sending_said(m.id)
-    if progress != "" { progress } else if !m.unsure { "" } else if app.there(m.host) || m.at is .Has { words.unanswered.slow(name) } else { words.unanswered.lost(name) }
+    if progress != "" { progress } else if !app.says_unsure(m) { "" } else if app.there(m.host) || m.at is .Has { words.unanswered.slow(name) } else { words.unanswered.lost(name) }
 }
 
 /// Everything round the talk its rows need.

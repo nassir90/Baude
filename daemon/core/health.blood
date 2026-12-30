@@ -12,7 +12,7 @@ const STALLED: f64 = 10.0
 const BEAT: str = "heartbeat.json"
 
 /// What's to be looked at: `was` is the heartbeat the run before left, looked into once.
-pub struct Look { pub dir: str, pub host: i64, pub agents: Vec<i64>, pub was: str = "", pub now: f64 = 0.0 }
+pub struct Look { pub dir: str, pub host: i64, pub agents: Vec<i64>, pub was: str = "", pub now: f64 = 0.0, pub sent: str = "", pub whole: bool = false }
 
 /// What was found. `oom`: when the run before was killed.
 pub struct Health {
@@ -21,6 +21,17 @@ pub struct Health {
     pub host: Option<i64> = .None
     pub agents: Option<i64> = .None
     pub oom: Option<f64> = .None
+}
+
+/// What went to whom, the most first, a line each: bytes, how many, who, what. This hour's, and the hour's before.
+const SENT: str = "sent.txt"
+const SENT_BEFORE: str = "sent-before.txt"
+
+fn sent_said(mut h: daemon.Host) -> str {
+    if h.sent_from == 0.0 { h.sent_from = h.now }
+    h.sent.sort_by(|a, b| b.bytes.cmp(a.bytes))
+    let rows = std.text.join(["${s.bytes}\t${s.n}\t${s.who}\t${s.what}" for s in h.sent], "\n")
+    "in ${daemon.num(h.now - h.sent_from)} s\n$rows\n"
 }
 
 fn beat(dir: str, pid: i64) needs { daemon.Away } { daemon.keep("$dir/$BEAT", "{\"pid\":$pid,\"at\":${daemon.num(daemon.now())}}") }
@@ -33,7 +44,10 @@ fn begin_health(mut h: daemon.Host) needs { daemon.Starting } {
 fn look_at_health(mut h: daemon.Host, was: str) {
     let agents: Vec<i64> = []
     for c in h.chats.all { if c.agent is .Some(a) { let pid = h.pid_of(a.child); if pid > 0 { agents.push(pid) } } }
-    let _ = h.job("health", .Core { work: .Look { look: Look { dir: h.dir.clone(), host: h.pid, agents, was: was.clone(), now: h.now } } })
+    let sent = sent_said(mut h)
+    let whole = h.now - h.sent_from >= 3600.0
+    let _ = h.job("health", .Core { work: .Look { look: Look { dir: h.dir.clone(), host: h.pid, agents, was: was.clone(), now: h.now, sent, whole } } })
+    if whole { h.sent = []; h.sent_from = h.now }
 }
 
 /// A clean end: the next start knows this run wasn't killed.
@@ -49,6 +63,7 @@ fn looked(l: Look) -> Health needs { daemon.Away } {
         clear_halves(l.dir, l.now)
     }
     beat(l.dir, l.host)
+    daemon.keep("${l.dir}/${if l.whole { SENT_BEFORE } else { SENT }}", l.sent)
     let pids = l.agents.clone()
     pids.push(l.host)
     let m = daemon.accounts.look_at_machine(l.dir, pids, false)

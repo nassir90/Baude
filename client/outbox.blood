@@ -6,6 +6,8 @@ namespace client
 /// With no answer after this long it's sent again on the same connection, and twice that long the next time.
 const ANSWER_MS: u64 = 30000
 const LONGEST_MS: u64 = 480000
+/// How long a dropped connection may take to be back before what was on its way is said to be unconfirmed.
+const QUIET_MS: u64 = 10000
 /// What's kept of messages their hosts have: so many, and so much of them.
 const SAID_KEPT: u64 = 40
 const SAID_BYTES: u64 = 16000000
@@ -47,6 +49,8 @@ pub struct Outgoing {
     pub now: bool = false
     /// Given to its host, which hasn't said whether it has it: the quiet line under it, with Cancel.
     pub unsure: bool = false
+    /// Its connection dropped as it was on its way: nothing's said of that till then, as most are back and have it in a moment.
+    quiet: u64 = 0
     /// Spoken, its last words still to come: it's in sight, and goes once they're in. `said` counts them.
     pub hearing: bool = false
     pub said: u64 = 0
@@ -327,6 +331,9 @@ pub fn App.words_of(mut a: App, id: str, text: str, over: bool) -> bool {
     a.pump(host, chat)
     true
 }
+
+/// Whether it's said to be unconfirmed.
+pub fn App.says_unsure(a: App, m: Outgoing) -> bool { m.unsure && a.now >= m.quiet }
 
 /// Whether a new session's box has its chat on the way.
 pub fn App.starting_from(a: App, from: str) -> bool { a.outbox.starts.any(|s| s.from == from) }
@@ -892,6 +899,7 @@ fn App.outbox_lost(mut a: App, host: str) {
         if a.outbox.sends[i].host != host || !(a.outbox.sends[i].at is .Going) { continue }
         a.outbox.sends[i].at = .Ready
         a.outbox.sends[i].again = true
+        if !a.outbox.sends[i].unsure { a.outbox.sends[i].quiet = a.now + QUIET_MS; a.wake_by(a.now + QUIET_MS) }
         a.outbox.sends[i].unsure = true
     }
     for i in 0..a.outbox.starts.len() { if a.outbox.starts[i].host == host { a.outbox.starts[i].unsure = true; a.outbox.starts[i].req = 0 } }

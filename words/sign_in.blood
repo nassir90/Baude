@@ -40,4 +40,6 @@ pub fn cancelled() -> str { "Sign-in cancelled" }
 
 pub fn send_again() -> str { "Send again" }
 
+pub fn goes_on() -> str { "Continue where you left off: the sign-in had run out." }
+
 pub fn signs_out_there(host: str) -> str { "${host}'s Claude signs out there: run claude auth logout on it" }

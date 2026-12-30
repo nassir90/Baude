@@ -305,7 +305,7 @@ fn signs_in(mut c: Cell, mut r: kit.page.Row, k: client.ChatLoginCard, x: Around
     let b: Vec<Bit> = []
     if k.token { b.push(choice(l, words.subscriptions.replace_token(), .SignIn, .Some(true), false)) }
     else if a.again { b.push(choice(l, if x.first_time { words.sign_in.sign_in() } else { words.common.try_again() }, .SignIn, .Some(true), false)) }
-    if k.send_again { b.push(choice(l, words.sign_in.send_again(), .SendAgain, .Some(true), false)) }
+    if k.send_again { b.push(choice(l, if k.goes_on { words.common.r#continue() } else { words.sign_in.send_again() }, .SendAgain, .Some(true), false)) }
     if a.cancel { b.push(choice(l, words.common.cancel(), .SignStop, .None, false)) }
     if b.len() > 0 { c.items.push(Item { put: .Buttons, gap: 8.0, buttons: move b }) }
 }

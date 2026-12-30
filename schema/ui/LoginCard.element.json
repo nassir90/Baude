@@ -72,11 +72,12 @@
         },
         {
           "name": "button",
-          "shows": "One accent button under the line, left-aligned: \"Sign in\" (not signed in), \"Try Again\" (failed, cancelled) or \"Send again\" (signed in, when the failed turn was sent from this window; gone once pressed).",
+          "shows": "One accent button under the line, left-aligned: \"Sign in\" (not signed in), \"Try Again\" (failed, cancelled) or \"Send again\" (signed in after a turn failed for it; \"Continue\" where nobody typed what began that turn: a task's, another chat's, an answer in the Inbox; gone once pressed).",
           "copy": [
             "sign_in.sign_in",
             "common.try_again",
-            "sign_in.send_again"
+            "sign_in.send_again",
+            "common.continue"
           ],
           "actions": [
             {

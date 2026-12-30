@@ -98,13 +98,14 @@ fn login_of(s: views.Model, host: str, chat: str) -> (Option<client.ChatLoginCar
     let first = !own && s.app.talks[t].login is .Some(x) && x.state is .Needed
     if k.card.done && !own && error == 0 { return (none, false, 0) }
     k.send_again = k.send_again && error > 0 && s.app.outgoing(host, chat, "").len() == 0
+    k.goes_on = k.send_again && talk.last_typed() is .None
     if error > 0 && !k.card.done { let p = talk.piece(error - 1 - talk.first); if !(client.login_says(p.text, host_says) || own) { error = 0 } }
     (.Some(k), first, error)
 }
 
 fn login_mark(k: client.ChatLoginCard) -> u64 {
     let a = k.card
-    mixed(hashed("${a.title}|${a.before}|${a.url}|${a.note}"), bit(a.checking) + bit(a.cancel) * 2 + bit(a.again) * 4 + bit(k.send_again) * 8 + bit(a.code_box) * 16 + bit(k.token) * 32)
+    mixed(hashed("${a.title}|${a.before}|${a.url}|${a.note}"), bit(a.checking) + bit(a.cancel) * 2 + bit(a.again) * 4 + bit(k.send_again) * 8 + bit(a.code_box) * 16 + bit(k.token) * 32 + bit(k.goes_on) * 64)
 }
 
 /// Code is two thirds of what's in sight at most, in steps, so a window drawn larger doesn't lay it all out again at each point.

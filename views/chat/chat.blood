@@ -303,19 +303,15 @@ fn cell_of(s: views.Model, at: views.At, key: u64) -> Option<u64> { s.seats[s.se
 /// What the person said last, with its pictures.
 fn last_said(t: client.Talk) -> (str, Vec<client.Attachment>) {
     let files: Vec<client.Attachment> = []
-    let i = t.len()
-    while i > 0 {
-        i -= 1
-        let p = t.piece(i)
-        if !(p.sort is .User | .Pictures) { continue }
-        // (a message's pictures stand before its words)
-        let said = if p.sort is .User { p.text.clone() } else { "" }
-        let from = if p.sort is .User && i > 0 && t.piece(i - 1).sort is .Pictures { i - 1 } else { i }
-        let q = t.piece(from)
-        if q.sort is .Pictures { for k in q.n..q.n + q.count { files.push(client.Attachment { original: t.pictures[k].original.clone(), name: "picture ${k - q.n + 1}", media_type: t.pictures[k].media.clone(), data: t.pictures[k].data.clone() }) } }
-        return (move said, move files)
-    }
-    ("", move files)
+    let .Some(i) = t.last_typed() else { return (words.sign_in.goes_on(), move files) }
+    let p = t.piece(i)
+    // (a message's pictures stand before its words)
+    let said = if p.sort is .User { p.text.clone() } else { "" }
+    let from = if p.sort is .User && i > 0 && t.piece(i - 1).sort is .Pictures { i - 1 } else { i }
+    let q = t.piece(from)
+    if q.sort is .Pictures { for k in q.n..q.n + q.count { files.push(client.Attachment { original: t.pictures[k].original.clone(), name: "picture ${k - q.n + 1}", media_type: t.pictures[k].media.clone(), data: t.pictures[k].data.clone() }) } }
+    if said == "" && files.len() == 0 { said = words.sign_in.goes_on() }
+    (move said, move files)
 }
 
 /// For /login typed in the box.

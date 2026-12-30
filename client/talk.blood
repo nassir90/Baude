@@ -526,6 +526,20 @@ fn Talk.message(mut t: Talk, raw: str) -> bool {
     true
 }
 
+/// Where the message that began the last turn is, if a person typed it: its words, or its last pictures.
+pub fn Talk.last_typed(t: Talk) -> Option<u64> {
+    let i = t.len()
+    while i > 0 {
+        i -= 1
+        match t.piece(i).sort {
+            .User | .Pictures => { return .Some(i) }
+            .From | .Start | .Answer | .TaskNote | .Fold => { return .None }
+            _ => {}
+        }
+    }
+    .None
+}
+
 /// The operator whose message this is: "" when neither its host nor the message says.
 pub fn Talk.whose(t: Talk, p: Piece) -> str {
     if p.uuid != "" { if t.whose.get_cloned_str(p.uuid) is .Some(id) { return move id } }

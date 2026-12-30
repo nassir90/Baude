@@ -402,3 +402,11 @@ test "a command waited for has its own result, though Claude tells of its end fi
         assert behind.calls[0].output == "Count the crates" && behind.calls[0].end is .Some(_)
     }
 }
+
+test "what's sent again after a turn that failed is what a person typed, and only where that began the turn" {
+    let from = "<baude-sender name=\\'Tide\\' host=\\'h\\' session=\\'s\\' kind=\\'host\\'>A message from a task</baude-sender>\\n\\nLook for new boats."
+    let mine = talk([me("a", "Count the lamps"), reply("b", "Six."), me("c", "Again"), reply("d", "Six.")])
+    assert mine.piece(mine.last_typed() ?? 99).text == "Again"
+    assert talk([me("a", "Count the lamps"), reply("b", "Six."), me("c", from), reply("d", "Not signed in")]).last_typed() is .None
+    assert talk([reply("b", "Six.")]).last_typed() is .None
+}

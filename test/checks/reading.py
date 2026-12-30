@@ -599,6 +599,38 @@ def signed_out(p):
     p.gone("=Send again", 5)
 
 
+@check("6-348", web=True, own=True, s=60)
+def signed_out_for_another(p):
+    "Where the turn that failed for its sign-in was begun by another chat, once signed in the card's Continue tells its agent to go on, and sends nothing typed before"
+    chat = p.mine()
+    key = p.key_of_chat
+    old = p.fresh("SAY the oil is low")
+    p.say(old)
+    p.done()
+    p.go_to("Water the seedlings")          # (a Bot: it has the tool)
+    p.press(p.box)
+    p.type("TOOL mesh message_chat " + json.dumps({"sessions": [p.rig.ids.get(key, key)], "text": "Count the wicks, please signedout", "wait": False}))
+    p.key("cmd+enter")
+    p.until(lambda f: p.host_has("please signedout", chat=key) >= 1, "it in the other chat", 12)
+    p.go_to(chat)
+    said = lambda f: " ".join(l.text for l in p.read(f))
+    p.until(lambda f: "expired" in said(f) and f.find("=Sign in", inside=p.pane), "the card", 12)
+    p.press("=Sign in")
+    p.until(lambda f: "Open the sign-in page" in said(f), "the way to its page", 8)
+    p.press(p.until(lambda f: next((c for c in f.controls if c.role == "field" and p.pane.holds(c.rect.cx, c.rect.cy)), None), "a box for the code", 3))
+    p.type("made-up-code")
+    p.key("enter")
+    go = p.see("=Continue", 8, kind="control", inside=p.pane)
+    p.until(lambda f: "Signed in to Claude" in said(f), "that it's signed in", 8)
+    expect(not p.now.has("Send again", p.pane), "it offers to send again what nobody typed")
+    p.shot(f"signed-in-continue-{p.name}.png")
+    before = p.host_has(old, chat=key)
+    p.press("=Continue", inside=p.pane)
+    p.until(lambda f: p.host_has("the sign-in had run out", chat=key) == 1, "its agent told to go on", 8)
+    p.gone("=Continue", 5)
+    expect(p.host_has(old, chat=key) == before, "what was typed before went again")
+
+
 @check("P682-1", ways=(DARK,))
 def large_from_another(p):
     "A picture of nine million bytes on another machine, more than its host gives at once, comes whole and is shown"

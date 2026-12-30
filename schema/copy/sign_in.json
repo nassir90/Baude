@@ -20,6 +20,7 @@
     "failed": "Sign-in didn't finish",
     "cancelled": "Sign-in cancelled",
     "send_again": "Send again",
+    "goes_on": "Continue where you left off: the sign-in had run out.",
     "signs_out_there": "{$host}'s Claude signs out there: run claude auth logout on it"
   }
 }

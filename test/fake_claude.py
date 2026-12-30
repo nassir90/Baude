@@ -871,7 +871,7 @@ class Fake:
             text = text.rsplit("\n\n", 1)[-1]
         told = (text.startswith("<") or "\n<baude-" in text) and "task asks:" not in text       # (a task's question is worked by its words, as a person's)
         asked = text
-        if told: text = " ".join(x.upper() for x in re.findall(r"\bplease (ask|limit|work \d+)\b", text))
+        if told: text = " ".join(x.upper() for x in re.findall(r"\bplease (ask|limit|signedout|work \d+)\b", text))
         cues = [] if told and not text else [(name.lower(), [float(x) if "." in x else int(x) for x in nums.split()])
                                 for name, nums in re.findall(r"\b([A-Z]{3,})\b((?: \d+(?:\.\d+)?\b)*)", text) if hasattr(self, "do_" + name.lower())]
         if not cues and "search the web" in text.lower():

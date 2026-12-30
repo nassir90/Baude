@@ -1157,6 +1157,8 @@ pub struct ChatLoginCard {
     pub token: bool = false
     /// What the failed turn sent can be sent again.
     pub send_again: bool = false
+    /// Nobody typed what began it (a task's, another chat's, an answer in the Inbox): its agent has that, and is told to go on.
+    pub goes_on: bool = false
     /// Why, as Claude's error in the transcript says it too: that one isn't drawn (`login_says`).
     pub reason: str = ""
 }

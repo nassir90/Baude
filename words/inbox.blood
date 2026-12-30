@@ -74,6 +74,10 @@ pub fn dismiss_many_failed(n: str, why: str) -> str { "Couldn't dismiss ${n} of 
 
 pub fn withdrawn() -> str { "Withdrawn by its asker" }
 
+pub fn open_in_inbox() -> str { "Open in the Inbox" }
+
+pub fn not_kept() -> str { "The Inbox no longer has it" }
+
 pub fn answered_in_chat() -> str { "Answered in the Inbox" }
 
 pub fn send_comment_now() -> str { "Send to model now" }

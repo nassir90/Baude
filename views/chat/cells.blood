@@ -22,6 +22,8 @@ pub enum Act {
     File(u64)
     /// Who said it: their chat; the one a call started or wrote to.
     Who, Goes
+    /// The Inbox's ask a call made.
+    Mail
     Link
     /// A picture's file it read, in its own app.
     OpenFile

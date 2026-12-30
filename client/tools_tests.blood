@@ -483,3 +483,11 @@ test "a reply's links to artifacts read as their titles; code, pictures and othe
     assert client.titled_links("- ${other}\n", known) == "- [Claude artifact ↗](${other})\n"
     for same in ["```\n${url}\n```", "![p](${url})", "${url}/edit", "[one](https://a.b/?u=${url})", "no links", "`a ${url}"] { assert client.titled_links(same, known) == same || same.starts_with("`a") }
 }
+
+test "an ask is known by its title while its call waits" {
+    let one = wire.InboxAsk { id: "a", session: "s", at: 1.0, status: .Waiting, versions: [wire.InboxVersion { title: "Which bell" }] }
+    let asks: Vec<wire.InboxAsk> = [one.clone(), wire.InboxAsk { id: "b", at: 2.0, ..one.clone() }, wire.InboxAsk { id: "c", at: 3.0, session: "other", ..one.clone() }, wire.InboxAsk { id: "d", at: 4.0, status: .Answered, ..one.clone() }]
+    let input = "{\"title\":\" Which bell\",\"wait_s\":45}"
+    assert client.ask_raised(asks, "s", "mcp__chat__ask_user", input, []) == "b" && client.ask_raised(asks, "s", "mcp__chat__ask_user", input, ["b"]) == "a"
+    assert client.ask_raised(asks, "s", "mcp__chat__ask_user", "{\"title\":\"Else\"}", []) == "" && client.ask_raised(asks, "s", "mcp__chat__revise_ask", "{\"ask\":\"z\"}", []) == "z"
+}

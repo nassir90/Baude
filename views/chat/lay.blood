@@ -630,6 +630,7 @@ fn lay_card(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: l
     let under = pills > 0.0 && end - at - pills < 60.0 * l.text
     let named = if under { end - at } else { std.num.max<f32>(std.num.min<f32>(BODY * 22.0 * l.text, end - at - pills), 30.0) }
     let px = at + put(mut c, l, title, at, top, line, BODY, color, look.SANS_BOLD, named) + 8.0
+    mailed(mut c, l, ui.Rect.new(at, top, px - 8.0 - at, line))
     let (bx, head) = (if under { at } else { px }, if under { line * 2.0 + 2.0 } else { line })
     for n in 0..c.buttons.len() {
         let b = c.buttons[n].clone()
@@ -669,6 +670,12 @@ fn lay_card(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: l
     h
 }
 
+/// The name of a call that asked something in the Inbox opens that there.
+fn mailed(mut c: Cell, l: look.Look, title: ui.Rect) {
+    if !(c.kind is .Card) || c.post == "" || c.goes.id == "" { return }
+    c.bits.push(Bit { what: .Button, at: title, hover: tint(l, 0.08), radius: 4.0, act: .Mail, tip: words.inbox.open_in_inbox() })
+}
+
 /// The same on a phone: its name, its buttons at the right end, and what it's about under them, whole.
 priv fn lay_two(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names, back: u64, end: f32, pills: f32) -> f32 {
     let line = line_of(l)
@@ -682,6 +689,7 @@ priv fn lay_two(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, 
     let under = pills > 0.0 && end - at - pills < 60.0 * l.text
     let named = std.num.max<f32>(if under { end - at } else { end - at - pills }, 30.0)
     let tx = at + put(mut c, l, title, at, top, line, BODY, color, look.SANS_BOLD, named) + 8.0
+    mailed(mut c, l, ui.Rect.new(at, top, tx - 8.0 - at, line))
     let head = line
     let bx = if under { at } else { end - pills + 8.0 }
     if under { head += line + 2.0 }

@@ -1194,6 +1194,21 @@ pub fn ask_made(output: str) -> str {
     text_at(std.json.Cursor.new(text), "ask")
 }
 
+/// The Inbox's ask a call that hasn't answered yet has raised, "" if it's not there: one that waits for its answer says its id only then.
+/// It's the chat's newest that waits by that title, of those no other call made (`taken`).
+pub fn ask_raised(asks: Vec<wire.InboxAsk>, chat: str, name: str, input: str, taken: Vec<str>) -> str {
+    let c = std.json.Cursor.new(input)
+    if name == "mcp__chat__revise_ask" { return text_at(c, "ask") }          // (untyped: a tool's input, as the agent wrote it)
+    let title = text_at(c, "title").trim()          // (untyped: as above)
+    let found = ""
+    let at: f64 = -1.0
+    for a in asks {
+        if a.session != chat || !(a.status is .Waiting) || a.at < at || a.versions.len() == 0 || taken.contains(a.id) { continue }
+        if a.versions[0].title.trim() == title { found = a.id.clone(); at = a.at }
+    }
+    found
+}
+
 /// A page Claude published, or a link to one.
 pub struct Artifact {
     pub url: str

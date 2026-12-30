@@ -509,6 +509,12 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
             let _ = s.app.send_to(host, chat, text, move files)
             to_end(mut s, at)
         }
+        .Mail => {
+            let .Some(n) = cell_of(s, at, key) else { return }
+            let to = s.seats[i].chat.cells[n].goes.clone()
+            if !views.inbox.has_ask(s, to) { s.toast(at, words.inbox.not_kept()); return }
+            views.inbox.to_ask(mut s, at, to)
+        }
         .Goes => {
             let .Some(n) = cell_of(s, at, key) else { return }
             let to = s.seats[i].chat.cells[n].goes.clone()

@@ -230,8 +230,12 @@ fn gather(mut s: views.Model, at: views.At, h: f32) -> Around {
     x.inbox = views.inbox.turn(s)
     if s.app.talk_at(host, chat) is .Some(t) {
         for c in s.app.talks[t].talk.calls {
-            if !client.asks_person(c.name) || c.output == "" { continue }
-            let id = client.ask_made(c.output)
+            if !client.asks_person(c.name) { continue }
+            let id = ""
+            if c.output != "" { id = client.ask_made(c.output) }
+            else if c.state.running() && !c.state.interrupted() {
+                if s.app.host_at(host) is .Some(h) { id = client.ask_raised(s.app.hosts[h].inbox, chat, c.name, c.input, [p.ask.clone() for p in x.posts]) }
+            }
             if id == "" { continue }
             x.posts.retain(|p| p.ask != id)
             x.posts.push(Post { call: c.id.clone(), ask: id, live: false })

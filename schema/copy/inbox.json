@@ -37,6 +37,8 @@
     "dismiss_all_quietly_body": "Each is closed without an answer. Their askers aren't told.",
     "dismiss_many_failed": "Couldn't dismiss {$n} of them: {$why}",
     "withdrawn": "Withdrawn by its asker",
+    "open_in_inbox": "Open in the Inbox",
+    "not_kept": "The Inbox no longer has it",
     "answered_in_chat": "Answered in the Inbox",
     "send_comment_now": "Send to model now",
     "model_answering": "{$model} is answering…",

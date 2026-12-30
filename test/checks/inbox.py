@@ -1134,6 +1134,38 @@ def cards_in_chat(p):
     p.need("Answered in the Inbox", inside=p.pane)
 
 
+@check("7-131", own=True, ways=BOTH, web=True, s=80)
+def ask_shown_while_it_waits(p):
+    "An ask whose call waits for its answer is in its chat at once, not as a tool's call; its title opens it in the Inbox, and so does its name once it's answered"
+    chat = p.mine()
+    title = p.fresh("Which bell first")
+    def ask():
+        p.press(p.box)
+        p.type("TOOL chat ask_user " + json.dumps({"title": title, "body": "The small one is quicker.", "buttons": ["Small bell", "Great bell"], "wait_s": 45}))
+        p.key("cmd+enter")
+    ask()
+    b = p.see("=Great bell", 8, kind="control", inside=p.pane)
+    expect(not p.now.has('"status"', p.pane), "its call had come back already")          # (the stand-in agent says what came back)
+    expect(not p.now.has("Chat / Ask user", p.pane), "its call is shown as well")
+    p.shot(f"ask-waits-{p.name}.png")
+    t = max((l for l in p.now.lines if tidy(l.text).startswith(title) and l.rect.y < b.rect.y and l.seen.meets(p.pane)), key=lambda l: l.rect.y)
+    p.press((t.rect.x + 20, t.rect.cy))
+    p.until(lambda f: not p.now.has("TOOL chat", p.pane), "the Inbox", 4)
+    p.see(title, 3)
+    p.shot(f"ask-opened-{p.name}.png")
+    p.press(p.see("=Great bell", 4, kind="control"))
+    p.go_to(chat)
+    p.see("Answered in the Inbox", 8, inside=p.pane)
+    p.done(20)
+    p.shot(f"ask-answered-{p.name}.png")
+    n = p.see(title, 3, inside=p.pane, last=True)
+    n = max((l for l in p.now.lines if tidy(l.text).startswith(title) and l.rect.y < p.need("Answered in the Inbox", inside=p.pane).rect.y and l.seen.meets(p.pane)), key=lambda l: l.rect.y)
+    pane = p.pane          # (an answered ask has no box to find it by)
+    p.press((n.rect.x + 20, n.rect.cy))
+    p.until(lambda f: not f.has("TOOL chat", pane), "the Inbox again", 4)
+    p.see("The small one is quicker.", 4)
+
+
 @check("7-47", "4-61", "6-204", "3-60", web=True)
 def as_wide_as_said(p):
     "Full-width text takes the list, an ask's page and its reply to the window's sides at once; off, they're a narrow column."

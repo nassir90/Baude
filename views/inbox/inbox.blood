@@ -227,6 +227,14 @@ fn refresh(mut s: views.Model, at: views.At) {
     for i in 0..s.seats.len() { if s.seats[i].inbox.list.w > 0.0 || s.seats[i].inbox.page.w > 0.0 { lines(mut s, i); let _ = fit(mut s, i) } }
 }
 
+/// An ask on its page in the Inbox, from anywhere.
+pub fn to_ask(mut s: views.Model, at: views.At, item: client.Item) {
+    if !(s.here(at).area is .Inbox) { s.show(at, views.Page.of(.Inbox)) }
+    let did = with(mut s, { mut x, h => x.open_ask(h, item) })
+    carry(mut s, at, move did)
+    s.touch(.Inbox)
+}
+
 pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
     let did = client.Did.none()
     let n = now(s)

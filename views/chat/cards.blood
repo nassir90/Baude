@@ -65,6 +65,12 @@ fn card(host: str, mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, 
     if gives.view && x.agents.contains(t.id.clone()) { let b = pill(l, words.common.view(), .View, false, c.color); b.tip = words.tool_calls.view_tip(); c.buttons.push(move b) }
     if gives.output { c.buttons.push(pill(l, client.output_word(s.failed), .Output, c.open_out && !c.shuts_out, c.color)) }
     if x.changes.len() > 0 { kept_or_not(mut c, client.call_key(t.name, t.input), x.changes, l) }
+    if c.post != "" {
+        // (called by what it asked, which opens it)
+        let asked = client.text_at(std.json.Cursor.new(t.input), "title").trim()          // (untyped: a tool's input, as the agent wrote it)
+        c.goes = if x.post(t.id) is .Some(o) { client.Item.of(host, o.ask) } else { client.Item.of("", "") }
+        if asked != "" { c.title = asked.clone() }
+    }
     if c.post != "" { add(mut c, mut r, words_of(words.inbox.answered_in_chat(), l, ink(l, 0.55)), x.paper(), UNDER) }
     if c.open && has_input { let n = c.items.len(); given(mut c, mut r, t, x, l); c.inputs = Span { from: n + 1, to: c.items.len() } }
     if c.open_out && gives.output { let n = c.items.len(); gave(mut c, mut r, t, x, l); c.outputs = Span { from: n + 1, to: c.items.len() } }

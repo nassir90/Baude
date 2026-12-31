@@ -1,0 +1,12 @@
+namespace views.chat
+
+fn went(name: str) -> Shot { file_shot("h", "/k/$name", .Picture) }
+
+test "a picture that went as a file is the one its name says, those in the message the rest" {
+    let c = Cell { key: 1, kind: .Said }
+    assert in_order(c, ["a", "b"]) == ["a", "b"]
+    c.shows = [went("lamp.png"), went("image-2-lamp.png"), went("image-4-b.png")]
+    assert in_order(c, ["a", "b", "c"]) == ["a", "sent:h:/k/image-2-lamp.png", "b", "sent:h:/k/image-4-b.png", "c"]
+    c.shows = [went("image-9-lamp.png"), went("image-.png"), went("image-3.png")]
+    assert in_order(c, ["a"]) == ["a", ""]
+}

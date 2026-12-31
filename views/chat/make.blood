@@ -127,7 +127,32 @@ fn say(mut r: kit.page.Row, k: u64, text: str, live: bool, paper: kit.text.Paper
 const SENT: str = "sent:"
 
 /// The addresses of a cell's own pictures, but for the files among them.
-fn sent_with(c: Cell) -> Vec<str> { [ "${SENT}${x.key}" for x in c.shows if x.path == "" ] }
+fn sent_with(c: Cell) -> Vec<str> { in_order(c, [ "${SENT}${x.key}" for x in c.shows if x.path == "" ]) }
+
+/// Which picture of its message a file is, by the name it was sent under when the message could hold no more: 21 for
+/// image-21-lamp.png. 0 for any other.
+fn nth_picture(x: Shot) -> u64 {
+    let head = "image-"
+    if x.path == "" || !(x.sort is .Picture) || !x.name.starts_with(head) { return 0 }
+    let (n, at): (u64, u64) = (0, head.len)
+    while at < x.name.len && at < head.len + 4 && x.name.byte(at) >= 48 && x.name.byte(at) <= 57 { n = n * 10 + (x.name.byte(at) - 48).to_u64(); at += 1 }
+    if at < x.name.len && x.name.byte(at) == 45 { n } else { 0 }
+}
+
+/// A message's pictures as its words number them: those that went as files have the places their names say, those in the
+/// message itself the rest, in turn.
+fn in_order(c: Cell, move sent: Vec<str>) -> Vec<str> {
+    let files = [x.clone() for x in c.shows if nth_picture(x) > 0]
+    if files.is_empty() { return sent }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for n in 1..sent.len() + files.len() + 1 {
+        if files.find_index(|x| nth_picture(x) == n) is .Some(k) { out.push("${SENT}${files[k].key}") }
+        else if from < sent.len() { out.push(sent[from].clone()); from += 1 }
+        else { out.push("") }
+    }
+    out
+}
 
 fn add(mut c: Cell, mut r: kit.page.Row, move p: kit.text.Prose, paper: kit.text.Paper, gap: f32 = 0.0, x: f32 = 0.0, put: Put = .Prose, text: str = "", color: ui.Color = ui.Color.clear()) {
     r.parts.push(kit.page.Part { prose: move p, paper })
@@ -183,7 +208,8 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
             if i > 0 && t.piece(i - 1).sort is .Pictures { let q = t.piece(i - 1); for k in q.n..q.n + q.count { sent.push("${SENT}${t.pictures[k].key}") } }
             if c.who != "" { from(mut c, x.other(c.who, p.title)) }
             let ground = behind(l, if c.who != "" { theirs(c.color) } else { l.c.accent_bg_color.with_alpha(0.15) })
-            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { brought(mut c, host, p.text) }, false, kit.text.Paper { over: .Some(ground), ..paper }, sent)
+            let said = if x.prose { first_of(p.text, PROSE_MOST) } else { brought(mut c, host, p.text) }
+            say(mut r, 0, said, false, kit.text.Paper { over: .Some(ground), ..paper }, in_order(c, move sent))
             if x.reverts && p.uuid != "" && c.who == "" { c.buttons.push(round_button(l, .ViewRefresh, words.chat_turns.revert(), .Revert)) }
         }
         .From => {

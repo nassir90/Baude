@@ -158,7 +158,7 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
             // (of a long reply only the ones there)
             for p in c.page.rows[n].parts {
                 let down = c.page.top_of(n) + p.y
-                if !p.prose.live { for x in p.prose.pictures(-c.page.h / 2.0 - down, c.page.h * 1.5 - down) { if x.url.starts_with(SENT) { near.push(x.url[SENT.len..x.url.len].clone()) } else { written.push((x.url.clone(), down + x.at.y)) } } }
+                if !p.prose.live { for x in p.prose.pictures(-c.page.h / 2.0 - down, c.page.h * 1.5 - down) { if x.url.starts_with(SENT) { let key = x.url[SENT.len..x.url.len]; if key.starts_with("$host:/") { named.push(key[host.len + 1..key.len].clone()) } else { near.push(key.clone()) } } else { written.push((x.url.clone(), down + x.at.y)) } } }
             }
             n += 1
         }

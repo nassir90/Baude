@@ -856,6 +856,29 @@ def any_number_of_pictures(p):
     p.shot("composer-sixty-sent.png")
 
 
+@check("8-6", own=True, ways=(DARK, LIGHT), s=90)
+def named_past_what_fits(p):
+    "Pictures a message can't hold go as files, and its words still draw each of them where they name it"
+    if not os.environ.get("BAUDE_DAEMON"):
+        raise NotBuilt("a host that takes files (BAUDE_DAEMON)")
+    p.mine()
+    own = p.key_of_chat
+    many = [rough(f"heavy-{n}.png", 1500, 1000) for n in range(14)]
+    p.press(p.box)
+    p.verb("dropfiles Message <- " + " | ".join(map(str, many)))
+    p.need("Remove heavy-13.png", 60)
+    words = p.fresh("named")
+    p.type(words + " " + " ".join(f"one [Image {n}]" for n in range(1, 15)))
+    p.key("cmd+enter")
+    has = lambda: [r for r in p.rig.said(own) if words in json.dumps(r.get("message", "")) and r["type"] == "user"]
+    p.until(lambda f: has(), "the host to have it", 60)
+    drawn = lambda f: [x for x in f.raw["pic"] if x[0] > p.box.rect.x and x[2] < 20 and x[3] < 20 and x[1] < p.box.rect.y]
+    try:
+        p.until(lambda f: len(drawn(f)) == 14, "every picture drawn where it's named", 12)
+    finally:
+        p.shot("composer-named-past.png")
+
+
 def any_files():
     """A film, and a list in a file of a name with spaces: neither is a kind the model is shown."""
     film, note = picture("walk.png").with_name("walk.mp4"), TMP / "notes, to read.md"

@@ -60,7 +60,7 @@ pub struct Coming {
 fn files_root(dir: str, held: bool) -> str { if held { "${dir}-files" } else { "${dir}/attachments" } }
 
 /// Both folders of a chat's files: how it's contained may have changed since.
-fn files_folders(dir: str, id: str) -> Vec<str> { ["${files_root(dir, false)}/${id}", "${files_root(dir, true)}/${id}"] }
+pub fn files_folders(dir: str, id: str) -> Vec<str> { ["${files_root(dir, false)}/${id}", "${files_root(dir, true)}/${id}"] }
 
 priv fn attach_file(mut h: daemon.Host, who: daemon.Who, chat: str, m: daemon.Message) {
     let c = m.at()

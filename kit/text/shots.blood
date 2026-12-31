@@ -24,7 +24,7 @@ fn shots_in(mut r: Rich, mut links: Vec<Link>, shots: Vec<str>) {
         let at = from
         while u.style.atom == 0.0 && u.style.link == 0 && u.style.bg is .None && at < u.to {
             let .Some((n, end)) = shot_at(r.text, at) else { at += 1; continue }
-            if end > u.to || n > shots.len() { at += 1; continue }
+            if end > u.to || n > shots.len() || shots[n - 1] == "" { at += 1; continue }
             out.push(r.text[done..at], u.style)
             links.push(Link { url: shots[n - 1].clone(), picture: true, named: true })
             let side = std.f32.round(u.style.size * SHOT)

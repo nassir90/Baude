@@ -80,6 +80,8 @@ pub struct FileAsk {
     pub transcript: str = ""
     pub finder: Option<daemon.chats.Finder> = .None
     pub cwd: str = ""
+    /// Where the files sent with that chat's messages are.
+    pub sent: Vec<str> = []
 }
 
 pub fn file_ask(h: daemon.Host, who: daemon.Who, m: daemon.Message) -> FileAsk needs { std.sys.Env } {
@@ -90,7 +92,7 @@ pub fn file_ask(h: daemon.Host, who: daemon.Who, m: daemon.Message) -> FileAsk n
     let a = FileAsk { path: daemon.expand(daemon.text_at(c, "path")), offset: if from < 0 { 0 } else { from.to_u64() }, limit: limit.to_u64(), places: chats_places(h), any: h.member(who.conn) && h.allowed(who.conn, .HostRead, "") }
     let chat = daemon.text_at(c, "session")
     if chat == "" || !h.allowed(who.conn, .BaudeRead, chat) { return a }
-    for f in daemon.chats.folders(h) { if f.0 == chat { a.chat = chat.clone(); a.cwd = f.1.clone(); a.transcript = daemon.chats.transcript_of(h, chat); a.finder = daemon.chats.looked_for(h, chat) } }
+    for f in daemon.chats.folders(h) { if f.0 == chat { a.chat = chat.clone(); a.sent = daemon.chats.files_folders(h.dir, chat); a.cwd = f.1.clone(); a.transcript = daemon.chats.transcript_of(h, chat); a.finder = daemon.chats.looked_for(h, chat) } }
     a
 }
 
@@ -111,7 +113,7 @@ fn transcript_at(known: str, finder: Option<daemon.chats.Finder>) -> str needs {
 pub fn read_piece(a: FileAsk, mut linked: Linked) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     if !a.path.starts_with("/") { return file_error(a.path, words.host_errors.not_absolute()) }
     let real = daemon.real(a.path)
-    if !a.any && !a.places.has(real) {
+    if !a.any && !a.places.has(real) && !a.sent.any(|d: str| -> bool { daemon.under(real, daemon.real(d)) }) {
         let transcript = if a.chat != "" { transcript_at(a.transcript, a.finder) } else { "" }
         if transcript != "" { linked.read(transcript, a.cwd) }
         if a.chat == "" || !linked.has(a.path) {

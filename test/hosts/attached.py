@@ -30,6 +30,12 @@ def sent(t):
     if path.read_bytes() != data or stat.S_IMODE(path.stat().st_mode) != 0o600:
         t.bad.append("what's on the disk isn't what was sent, or others may read it")
     _is(t, "said again", ours.ask(piece(at[-1], sha256=hashlib.sha256(data).hexdigest())), have=len(data), path=str(path))
+    _is(t, "read for its chat", ours.ask({"op": "read_file", "session": s, "path": str(path), "limit": 9}), data=base64.b64encode(data[:9]).decode())
+    for what, more in (("another chat", {"session": t.id("clock")}), ("no chat", {})):
+        if "error" not in ours.ask({"op": "read_file", "path": str(path), "limit": 9, **more}):
+            t.bad.append(f"read for {what}")
+    if "error" not in ours.ask({"op": "read_file", "session": s, "path": f"{path.parent}/../../sessions/{s}.json", "limit": 9}):
+        t.bad.append("the host's own files are read by way of a chat's")
     _is(t, "no such chat", ours.ask({**piece(0), "session": "99999999-2222-4333-8444-555555555555"}), op="error")
     _is(t, "an id that isn't one", ours.ask({**piece(0), "id": "../x"}), op="error")
     _is(t, "not base64", ours.ask({**piece(0), "id": FILE[:-1] + "2", "data": "!"}), op="error")

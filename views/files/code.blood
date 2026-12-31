@@ -30,7 +30,8 @@ pub struct Code {
     /// Ctrl with the wheel: what isn't a whole step yet.
     turned: f32 = 0.0
     wheel_ns: u64 = 0
-    data: str = ""
+    /// It's here, but isn't text: how large it is.
+    unshown: Option<i64> = .None
 }
 
 pub enum CodeDo {
@@ -39,10 +40,12 @@ pub enum CodeDo {
     Box(ui.InputEvent)
     Blink(u64)
     Step(bool)
-    Find, Shut, Wrap, Show, Editor, Download, Class
+    Find, Shut, Wrap, Show, Editor, Open, Download, Class
     Go(u64)
 }
 
+/// Said of a file that isn't text, or is too much of it, under its name.
+const UNSHOWN: str = "Can't be shown here"
 const CODE_BAR: f32 = 36.0
 const FIND_BAR: f32 = 38.0
 
@@ -97,9 +100,9 @@ fn code_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
     s.windows[s.window(at)].going = .None
     let bytes = std.bytes.of_str(f.data)
     let raw: Vec<u8> = try { std.enc.base64_decode_vec(bytes.view_of(), .Standard)? } catch { _ => [] }
-    if f.truncated || !client.is_text(raw.view_of()) { s.seats[i].files.code.why = words.file_view.not_text(); return }
+    if f.truncated || !client.is_text(raw.view_of()) { s.seats[i].files.code.why = UNSHOWN; s.seats[i].files.code.unshown = .Some(f.size); return }
     s.seats[i].files.code.why = ""
-    s.seats[i].files.code.data = f.data.clone()
+    s.seats[i].files.code.unshown = .None
     take_text(mut s, i, std.text.from_utf8_lossy(raw.view_of()))
 }
 
@@ -252,7 +255,8 @@ fn code_did(mut s: views.Model, at: views.At, move d: CodeDo, mut cmds: ui.Cmds<
         }
         .Show => { let path = s.seats[i].files.code.path.clone(); show_in_files(mut s, at, path, false) }
         .Editor => edit_file(mut s, at, s.seats[i].files.code.path.clone(), s.seats[i].files.code.line)
-        .Download => s.app.call(.Files, at.tag("save"), .Save, "{\"name\":${client.quoted(name_of(s.seats[i].files.code.path))},\"data\":${client.quoted(s.seats[i].files.code.data)}}")
+        .Open => s.app.call(.Files, at.tag("open"), .Url, client.file_url(s.seats[i].files.code.path))
+        .Download => { let (host, path) = (s.seats[i].files.code.host.clone(), s.seats[i].files.code.path.clone()); download(mut s, at, host, path, chat_here(s, at, host)) }
         .Class => s.seats[i].files.code.class_shut = !s.seats[i].files.code.class_shut
         .Go(line) => code_go(mut s, i, line)
     }
@@ -414,7 +418,9 @@ fn draw_code(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
     v.col("code", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { bg: .Some(code_ground(l)), clip_children: true }) }) { mut v =>
         code_bar(s, at, room.w, mut v)
         if c.lines.lines.len() == 0 {
-            if c.why != "" || c.path == "" { v.col("said", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            if c.unshown is .Some(size) { unshown(s, at, size, room, mut v) }
+            else if c.reading { v.col("reading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "wheel", 24.0, code_faint(l, 0.55)) } }
+            else if c.why != "" || c.path == "" { v.col("said", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
                 let said = kit.wrap(l, if c.path == "" { words.code_view.empty() } else { c.why.clone() }, kit.TEXT, std.num.max<f32>(room.w - 48.0, 40.0))
                 for n in 0..said.len() { exact(l, mut v, "line ${n}", said[n], kit.TEXT, code_faint(l, 0.55)) }
             } }
@@ -426,22 +432,40 @@ fn draw_code(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
     }
 }
 
-/// The folder it's in, and the buttons.
+/// A file that isn't text: what it is, and the one thing to do with it.
+fn unshown(s: views.Model, at: views.At, size: i64, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    let wide = std.num.max<f32>(room.w - 48.0, 40.0)
+    v.col("unshown", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", kind_icon(c.path), 48.0, code_faint(l, 0.55))
+        let name = kit.cut(l, mut v, name_of(c.path), kit.TEXT, wide)
+        kit.text_mid(l, mut v, "name", name, kit.TEXT, l.c.window_fg_color, wide, l.line(kit.TEXT))
+        kit.text_mid(l, mut v, "said", "${client.file_size(std.num.max<i64>(size, 0).to_u64())} · $UNSHOWN", kit.SMALL, code_faint(l, 0.55), wide, l.line(kit.SMALL))
+        v.rect("gap", ui.Box { w: .Fixed(1.0), h: .Fixed(6.0) })
+        if own_file(s, c.host) { kit.button(l, s.kit, mut v, "open", kit.Button { label: words.common.open(), kind: .Suggested }, code_msg(at, .Open)) }
+        else { kit.button(l, s.kit, mut v, "save", kit.Button { label: words.file_view.download(), kind: .Suggested }, code_msg(at, .Download)) }
+    }
+}
+
+/// The folder it's in, and the buttons. It lies on the page, as other pages' bars do.
 fn code_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let c = s.seats[s.seat(at)].files.code
     let own = own_file(s, c.host)
-    v.row("bar", ui.Box { h: .Fixed(CODE_BAR - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(l.c.window_bg_color) }) }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed(CODE_BAR - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         let used = 20.0 + 30.0 * 4.0
         let folder = client.pretty_path(client.parent_path(c.path), home_of(s, c.host))
-        v.row("folder", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if c.path != "" { exact(l, mut v, "words", start_cut(l, folder, kit.SMALL, std.num.max<f32>(w - used - 6.0, 20.0)), kit.SMALL, look.mix(l.c.window_bg_color, l.c.window_fg_color, 0.55)) } }
-        bar_button(s, at, mut v, "find", .SystemSearch, words.code_view.find_tip(), c.finding, .Find)
-        bar_button(s, at, mut v, "wrap", .Wrap, words.code_view.wrap(), s.app.prefs.flag_or(.CodeWrap, !s.look.touch), .Wrap)
+        v.row("folder", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if c.path != "" { exact(l, mut v, "words", start_cut(l, folder, kit.SMALL, std.num.max<f32>(w - used - 6.0, 20.0)), kit.SMALL, code_faint(l, 0.55)) } }
+        // (nothing of it to look in, and what it can be done with is on the page)
+        let shown = c.unshown is .None
+        if shown { bar_button(s, at, mut v, "find", .SystemSearch, words.code_view.find_tip(), c.finding, .Find) }
+        if shown { bar_button(s, at, mut v, "wrap", .Wrap, words.code_view.wrap(), s.app.prefs.flag_or(.CodeWrap, !s.look.touch), .Wrap) }
         bar_button(s, at, mut v, "files", .Folder, words.code_view.show_in_files(), false, .Show)
-        if own { bar_button(s, at, mut v, "editor", .DocumentEdit, words.code_view.open_in_editor(), false, .Editor) }
+        if !shown {} else if own { bar_button(s, at, mut v, "editor", .DocumentEdit, words.code_view.open_in_editor(), false, .Editor) }
         else { bar_button(s, at, mut v, "download", .GoBottom, words.file_view.download(), false, .Download) }
     }
-    v.rect("under", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(look.mix(l.c.window_bg_color, l.c.borders, l.c.borders.a)) }) })
+    v.rect("under", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(look.mix(code_ground(l), l.c.borders, l.c.borders.a)) }) })
 }
 
 fn bar_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, tip: str, on: bool, move d: CodeDo) { kit.button(s.look, s.kit, mut v, key, kit.Button { icon, kind: .Flat, small: true, on, tip: tip.clone() }, code_msg(at, move d)) }

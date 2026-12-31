@@ -289,6 +289,7 @@ fn open_file(mut s: views.Model, at: views.At, f: Linked) {
         s.app.ask_file(f.host, .Chat, at.tag("file ${f.path}"), f.path, s.seats[s.seat(at)].chat.chat.clone(), 64000000)
         return
     }
+    if !(views.files.own_file(s, f.host)) && client.file_kind(f.path) is .Pack | .Model { let chat = s.seats[s.seat(at)].chat.chat.clone(); views.files.download(mut s, at, f.host, f.path, chat); return }
     if !f.is_html() && !f.is_media() && client.file_kind(f.path) is .Text && !ends_in(f.path, [".app"]) {
         // (settings.json's "code_viewer": false: this computer's in the person's editor; a Markdown file is still rendered)
         let own = f.host == client.HERE && s.look.mac && !(s.app.signed is .In) && !s.app.prefs.flag(.CodeViewer)

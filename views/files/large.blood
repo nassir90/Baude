@@ -571,6 +571,9 @@ priv fn giving_came(mut s: views.Model, at: views.At, id: str, wrote: bool, r: c
 /// The answer to one of those; true if it was.
 fn said(mut s: views.Model, r: client.Reply) -> bool {
     let (at, what) = views.asked(r.tag)
+    if what.starts_with("load ") { load_came(mut s, at, what[5..what.len], r); return true }
+    if what.starts_with("loaded ") { load_kept(mut s, at, what[7..what.len], r); return true }
+    if what == "unloaded" { return true }
     if what.starts_with("giving ") { giving_came(mut s, at, what[7..what.len], false, r); return true }
     if what.starts_with("given ") { giving_came(mut s, at, what[6..what.len], true, r); return true }
     if what.starts_with("original ") { original_came(mut s, at, what[9..what.len], r); return true }

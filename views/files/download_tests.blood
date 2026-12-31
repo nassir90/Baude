@@ -1,0 +1,52 @@
+namespace views.files
+
+fn coming(at: i64) -> views.Model {
+    let s = views.Model.new(7, false)
+    s.areas.files.loads.push(Load { id: "a", host: "h", path: "/parts/gate.step", session: "", offset: at, size: 9 })
+    s
+}
+
+fn piece_of(size: i64, data: str) -> client.Reply { client.Reply { area: .Files, tag: "", host: "h", op: "file", body: "{\"op\":\"file\",\"size\":${size},\"data\":\"${data}\"}" } }
+
+fn said_last(s: views.Model) -> str { let t = s.windows[0].toasts; if t.len() == 0 { "" } else { t[t.len() - 1].text.clone() } }
+
+test "a download goes on from where it had got to when its host's link drops, and stops when the host refuses" {
+    let s = coming(3)
+    let lost = client.Reply { area: .Files, tag: "", host: "h", op: "lost", body: "", error: "gone" }
+    load_came(mut s, views.At {}, "a", lost)
+    assert s.areas.files.loads.len() == 1 && s.areas.files.loads[0].offset == 3 && s.areas.files.loads[0].tries == 1 && said_last(s) == ""
+    load_came(mut s, views.At {}, "a", piece_of(9, "AAAA"))
+    assert s.areas.files.loads[0].offset == 6 && s.areas.files.loads[0].tries == 0
+    for _ in 0..LOAD_TRIES { load_came(mut s, views.At {}, "a", lost) }
+    assert s.areas.files.loads.len() == 1
+    load_came(mut s, views.At {}, "a", lost)
+    assert s.areas.files.loads.len() == 0 && said_last(s).contains("gone")
+    let s = coming(3)
+    load_came(mut s, views.At {}, "a", client.Reply { area: .Files, tag: "", host: "h", op: "err", body: "", error: "not there" })
+    assert s.areas.files.loads.len() == 0 && said_last(s).contains("not there")
+}
+
+test "how far a download has got is one notice, which changes where it stands" {
+    let s = coming(3)
+    s.areas.files.loads[0].size = 9
+    let kept = client.Reply { area: .Files, tag: "", host: "", op: "native", body: "{}" }
+    load_kept(mut s, views.At {}, "a", kept)
+    let n = s.windows[0].toasts[0].n
+    s.areas.files.loads[0].offset = 9
+    load_kept(mut s, views.At {}, "a", kept)
+    assert s.windows[0].toasts.len() == 1 && s.windows[0].toasts[0].n == n && said_last(s) == "Saved gate.step to Downloads"
+    s.toast(views.At {}, "Another")
+    assert s.windows[0].toasts.len() == 1 && s.windows[0].toasts[0].n != n
+}
+
+test "a file that changed while it was coming isn't kept, and an empty one is" {
+    let s = coming(3)
+    load_came(mut s, views.At {}, "a", piece_of(12, "AAAA"))
+    assert s.areas.files.loads.len() == 0 && said_last(s).contains(LOAD_CHANGED)
+    let s = coming(0)
+    s.areas.files.loads[0].size = -1
+    load_came(mut s, views.At {}, "a", piece_of(0, ""))
+    assert s.areas.files.loads[0].size == 0
+    load_kept(mut s, views.At {}, "a", client.Reply { area: .Files, tag: "", host: "", op: "native", body: "{\"path\":\"/d/gate (2).step\"}" })
+    assert s.areas.files.loads.len() == 0 && said_last(s) == "Saved gate (2).step to Downloads"
+}

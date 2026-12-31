@@ -1,0 +1,89 @@
+/// A file of another computer's saved here: the file itself, a piece at a time to the disk, whatever's shown of it and however large it is.
+namespace views.files
+
+/// One that's coming: how much of it is here.
+struct Load { id: str, host: str, path: str, session: str, offset: i64 = 0, size: i64 = -1, tries: u64 = 0 }
+
+@derive(std.Json)
+struct LoadPiece { id: str, name: str, offset: i64, size: i64, data: str }
+
+@derive(std.Json)
+struct LoadStop { id: str, stop: bool }
+
+@derive(std.Json)
+struct LoadKept { path: str = "" }
+
+/// Under what a host gives at once; less on a phone, which has it in memory twice.
+fn load_most(s: views.Model) -> i64 { if s.look.native { 786432 } else { 3145728 } }
+
+/// Saves a host's file to this computer's Downloads. `session`: the chat that names it.
+pub fn download(mut s: views.Model, at: views.At, host: str, path: str, session: str) {
+    s.toast(at, words.file_view.downloading(name_of(path)), "", .None, LOAD_SAID, "download")
+    if s.areas.files.loads.any(|x| x.host == host && x.path == path) { return }
+    s.areas.files.loads.push(Load { id: s.app.token(), host: host.clone(), path: path.clone(), session: session.clone() })
+    load_piece(mut s, at, s.areas.files.loads.len() - 1)
+}
+
+/// What's said of one on its way stays till there's more to say.
+const LOAD_SAID: u64 = 60000
+
+fn load_piece(mut s: views.Model, at: views.At, n: u64) {
+    let x = s.areas.files.loads[n].clone()
+    let ask = wire.ReadFile { path: .Some(x.path.clone()), limit: .Some(load_most(s)) }
+    if x.offset > 0 { ask.offset = .Some(x.offset) }
+    if x.session != "" { ask.session = .Some(x.session.clone()) }
+    let _ = s.app.ask(x.host, .Files, at.tag("load ${x.id}"), ask.write())
+}
+
+/// A piece of it came from its host: on to the disk.
+fn load_came(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
+    let .Some(n) = s.areas.files.loads.find_index(|x| x.id == id) else { return }
+    if r.error != "" {
+        // (a link that dropped comes back, and the rest is asked for from where it had got to)
+        if r.op != "lost" || s.areas.files.loads[n].tries >= LOAD_TRIES { load_missed(mut s, at, n, r.error); return }
+        s.areas.files.loads[n].tries += 1
+        s.later(at, LOAD_AGAIN_MS, .Files(.LoadAgain(id.clone())), "load $id")
+        return
+    }
+    let f = wire.File.read(std.json.Cursor.new(r.body))
+    if f.error != "" { load_missed(mut s, at, n, f.error); return }
+    let x = s.areas.files.loads[n].clone()
+    let end = x.offset + bytes_in(f.data)
+    if x.size >= 0 && x.size != f.size || end > f.size || end < f.size && end == x.offset { load_missed(mut s, at, n, LOAD_CHANGED); return }
+    s.areas.files.loads[n].size = f.size
+    s.areas.files.loads[n].offset = end
+    s.areas.files.loads[n].tries = 0
+    s.app.call(.Files, at.tag("loaded $id"), .Save, std.json.encode<LoadPiece>(LoadPiece { id: id.clone(), name: name_of(x.path), offset: x.offset, size: f.size, data: f.data.clone() }))
+}
+
+const LOAD_TRIES: u64 = 10
+const LOAD_AGAIN_MS: u64 = 2000
+
+fn load_again(mut s: views.Model, at: views.At, id: str) { if s.areas.files.loads.find_index(|x| x.id == id) is .Some(n) { load_piece(mut s, at, n) } }
+
+const LOAD_CHANGED: str = "it changed as it was read"
+
+/// It's on the disk: the next, or that was all of it.
+fn load_kept(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
+    let .Some(n) = s.areas.files.loads.find_index(|x| x.id == id) else { return }
+    if r.error != "" { load_missed(mut s, at, n, r.error); return }
+    let x = s.areas.files.loads[n].clone()
+    let name = name_of(x.path)
+    if x.offset < x.size {
+        s.toast(at, words.file_view.downloading_progress(name, client.file_size(x.offset.to_u64()), client.file_size(x.size.to_u64())), "", .None, LOAD_SAID, "download")
+        load_piece(mut s, at, n)
+        return
+    }
+    let _ = s.areas.files.loads.try_remove(n)
+    let kept = try { std.json.decode<LoadKept>(r.body)? } catch { _ => LoadKept {} }
+    let said = "Saved ${if kept.path != "" { name_of(kept.path) } else { name }} to Downloads"
+    if s.look.mac && kept.path != "" { s.toast(at, said, words.common.show(), .Some(.In(at, .Files(.Reveal(kept.path.clone())))), 8000, "download") } else { s.toast(at, said, "", .None, 4000, "download") }
+}
+
+fn load_missed(mut s: views.Model, at: views.At, n: u64, why: str) {
+    let x = s.areas.files.loads[n].clone()
+    let _ = s.areas.files.loads.try_remove(n)
+    // (what came of it isn't left behind)
+    if x.offset > 0 { s.app.call(.Files, at.tag("unloaded"), .Save, std.json.encode<LoadStop>(LoadStop { id: x.id.clone(), stop: true })) }
+    s.toast(at, words.file_view.download_failed(name_of(x.path), why))
+}

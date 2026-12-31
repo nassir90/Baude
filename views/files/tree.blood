@@ -182,6 +182,7 @@ fn open_here(mut s: views.Model, at: views.At, path: str) {
         return
     }
     if !(kind is .Text) && own_file(s, host) { s.app.call(.Files, at.tag("open"), .Url, client.file_url(path)); return }
+    if kind is .Pack | .Model { let chat = chat_here(s, at, host); download(mut s, at, host, path, chat); return }
     if client.is_markdown_file(path) { open_paper(mut s, at, host, path) } else { open_file(mut s, at, host, path, 0) }
 }
 
@@ -432,7 +433,7 @@ fn tree_head(s: views.Model, at: views.At, w: f32, folder: str, mut v: ui.View<v
 }
 
 fn kind_icon(name: str) -> look.Icon {
-    match client.file_kind(name) { .Picture => .ImageXGeneric, .Sound => .AudioXGeneric, .Video => .VideoXGeneric, .Paper => .XOfficeDocument, .Pack => .PackageXGeneric, .Text => .TextXGeneric }
+    match client.file_kind(name) { .Picture => .ImageXGeneric, .Sound => .AudioXGeneric, .Video => .VideoXGeneric, .Paper => .XOfficeDocument, .Pack | .Model => .PackageXGeneric, .Text => .TextXGeneric }
 }
 
 fn tree_row(s: views.Model, at: views.At, r: client.TreeRow, w: f32, mut v: ui.View<views.Msg>) {

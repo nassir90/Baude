@@ -380,3 +380,8 @@ test "prefetch stops at a long cut line, and its retry keeps the visible row at 
     let t = a.talks[0].talk
     assert t.pieces.len() == 3 && t.first + 1 == first && t.pieces[1].text == "Visible"
 }
+
+test "parts and drawings are models, whatever their names' case, and their words aren't read as code" {
+    for n in ["door.3mf", "gate.STEP", "gate.stp", "a.stl", "b.SLDPRT", "c.dwg", "d.f3d"] { assert client.file_kind(n) is .Model }
+    assert client.file_kind("a.zip") is .Pack && client.file_kind("a.rs") is .Text && client.file_kind("step") is .Text
+}

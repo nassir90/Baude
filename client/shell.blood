@@ -23,6 +23,8 @@ pub enum Do {
     /// after Android ended the app meanwhile comes as `shared` does, {files, to: {host, id}}, for that box.
     Pick
     /// Asks where to save, and saves. data: {name, text? | data?: base64}. answer: {path}, "" if cancelled.
+    /// Or some of a file, for Downloads, nothing asked: {id, name, offset, size, data: base64}, each after the last's answer; the last's says {path} ("" where a file has none).
+    /// One of a name that's there already is called another. {id, stop: true}: it won't be finished, and what came of it goes.
     Save
     /// Reads a file of this computer's. data: {path, most, at?: from how far in it}. answer: {data: base64, size}.
     /// With `attach`: made ready to go with a message, answer {name, size, media, data?, small?: base64 PNG at most 144 across, w, h}. A picture is one Claude takes (a

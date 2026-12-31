@@ -265,7 +265,49 @@ static void pick(uint32_t window, NSString *key, NSDictionary *d) {
     });
 }
 
+// A name in a folder that nothing has yet.
+static NSURL *unused(NSURL *folder, NSString *name) {
+    NSURL *to = [folder URLByAppendingPathComponent:name];
+    NSString *stem = name.stringByDeletingPathExtension, *end = name.pathExtension;
+    for (int n = 2; [NSFileManager.defaultManager fileExistsAtPath:to.path]; n++) {
+        NSString *other = [NSString stringWithFormat:@"%@ (%d)", stem, n];
+        to = [folder URLByAppendingPathComponent:end.length ? [other stringByAppendingPathExtension:end] : other];
+    }
+    return to;
+}
+
+// A file that comes a piece at a time, on its way to Downloads: it has its name once it's whole.
+static void save_piece(uint32_t window, NSString *key, NSDictionary *d) {
+    AWAY({
+        NSUUID *named = [[NSUUID alloc] initWithUUIDString:d[@"id"]];
+        NSString *name = [d[@"name"] lastPathComponent];
+        NSString *at = g_headless || g_quiet ? NSProcessInfo.processInfo.environment[@"BAUDE_SAVE"] : nil;
+        NSURL *folder = at.length ? [NSURL fileURLWithPath:at] : g_headless || g_quiet ? nil : [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+        if (!named || !folder) return refuse(window, key, @"there's nowhere here to save it");
+        NSURL *part = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@".%@.part", named.UUIDString]];
+        NSFileManager *files = NSFileManager.defaultManager;
+        if ([d[@"stop"] boolValue]) { [files removeItemAtURL:part error:nil]; return answer(window, key, nil); }
+        unsigned long long from = [d[@"offset"] unsignedLongLongValue], size = [d[@"size"] unsignedLongLongValue];
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:d[@"data"] ?: @"" options:0];
+        if (!data || from + data.length > size) return refuse(window, key, @"it didn't come whole");
+        NSError *e = nil;
+        if (from == 0 && ![NSData.data writeToURL:part options:0 error:&e]) return refuse(window, key, e.localizedDescription);
+        NSFileHandle *f = [NSFileHandle fileHandleForWritingToURL:part error:&e];
+        unsigned long long had = 0;
+        BOOL ok = f && [f seekToEndReturningOffset:&had error:&e] && had == from && [f writeData:data error:&e];
+        ok = [f closeAndReturnError:ok ? &e : nil] && ok;
+        NSURL *to = nil;
+        if (ok && from + data.length == size) {
+            to = unused(folder, name.length ? name : @"Untitled");
+            ok = [files moveItemAtURL:part toURL:to error:&e];
+        }
+        if (!ok) { [files removeItemAtURL:part error:nil]; return refuse(window, key, e.localizedDescription ?: @"it didn't come whole"); }
+        answer(window, key, to ? @{ @"path": to.path } : nil);
+    });
+}
+
 static void save(uint32_t window, NSString *key, NSDictionary *d) {
+    if (d[@"id"]) return save_piece(window, key, d);
     NSString *name = [d[@"name"] lastPathComponent] ?: @"";
     if (!name.length) name = @"Untitled";
     void (^write)(NSURL *) = ^(NSURL *to) {

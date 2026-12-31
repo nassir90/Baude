@@ -538,7 +538,10 @@ pub fn Model.shut_menus(mut s: Model, at: At) {
 pub fn Model.toast(mut s: Model, at: At, text: str, button: str = "", move does: Option<Msg> = .None, ms: u64 = 4000, same: str = "") {
     let w = s.window(at)
     s.windows[w].opened += 1
-    let t = views.frame.Toast { n: s.windows[w].opened, text: text.clone(), button: button.clone(), does: move does, at: s.app.now, until: s.app.now + ms, same: same.clone() }
+    // (one that says how far something's got changes where it stands, rather than fading over what it said before)
+    let there = s.windows[w].toasts.find_index(|t| same != "" && t.same == same)
+    let n = if there is .Some(k) { s.windows[w].toasts[k].n } else { s.windows[w].opened }
+    let t = views.frame.Toast { n, text: text.clone(), button: button.clone(), does: move does, at: s.app.now, until: s.app.now + ms, same: same.clone() }
     // (the newest takes the last one's place)
     s.windows[w].toasts.clear()
     if same == "" {

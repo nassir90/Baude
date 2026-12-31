@@ -145,7 +145,9 @@ final class Shell {
             // (the clipboard is read on the main thread, a picture in it isn't)
             case PASTE: main.post(() -> { ClipData c = clipboard().getPrimaryClip(); answered(work, tag, () -> pasted(c)); }); break;
             case PICK: main.post(() -> pick(tag, data)); break;
-            case SAVE: main.post(() -> save(tag, data)); break;
+            case SAVE:
+                if (data.startsWith("{\"id\":")) answered(work, tag, () -> piece(new JSONObject(data))); else main.post(() -> save(tag, data));
+                break;
             case READ:
                 answered(data.startsWith("{\"url\":") ? web : work, tag, () -> read(new JSONObject(data)));
                 break;
@@ -358,6 +360,43 @@ final class Shell {
     private JSONObject takenFor() {
         try { return new JSONObject(new String(java.nio.file.Files.readAllBytes(asked().toPath()), StandardCharsets.UTF_8)); }
         catch (IOException | JSONException e) { return new JSONObject(); }
+    }
+
+    /** Files on their way to the phone's Downloads, by their ids. */
+    private final java.util.Map<String, Uri> loads = new java.util.HashMap<>();
+
+    /** Some of a file for Downloads: it's seen there by other apps once it's whole. */
+    private JSONObject piece(JSONObject d) throws Exception {
+        ContentResolver to = in.getContentResolver();
+        String id = d.getString("id");
+        if (d.optBoolean("stop")) {
+            Uri gone = loads.remove(id);
+            if (gone != null) to.delete(gone, null, null);
+            return new JSONObject();
+        }
+        long from = d.getLong("offset"), size = d.getLong("size");
+        byte[] b = Base64.getDecoder().decode(d.getString("data"));
+        String name = d.getString("name"), kind = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ending(name));
+        android.content.ContentValues v = new android.content.ContentValues();
+        if (from == 0) {
+            v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, kind == null ? "application/octet-stream" : kind);
+            v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri made = to.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (made == null) throw new IOException("Downloads can't be written to");
+            loads.put(id, made);
+        }
+        Uri at = loads.get(id);
+        if (at == null || from + b.length > size) throw new IOException("it didn't come whole");
+        try {
+            try (java.io.OutputStream out = to.openOutputStream(at, from == 0 ? "w" : "wa")) { out.write(b); }
+            if (from + b.length < size) return new JSONObject();
+            v.clear();
+            v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+            to.update(at, v, null, null);
+            loads.remove(id);
+        } catch (IOException | RuntimeException e) { loads.remove(id); to.delete(at, null, null); throw e; }
+        return new JSONObject().put("path", "");
     }
 
     private void save(String tag, String data) {

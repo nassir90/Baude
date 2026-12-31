@@ -1,5 +1,5 @@
 """What was wrong in the first builds, and what today's Baude does otherwise since #2117: chats, messages, films, Meta's box."""
-import base64, contextlib, re, subprocess, sys
+import base64, contextlib, os, re, subprocess, sys
 from . import *
 from .accounts import with_folder
 from .files import tap
@@ -182,6 +182,46 @@ def far_films_in_files(p):
         return sum(c[1] > 120 > c[0] + 40 for c in spots), sum(c[0] > 120 > c[1] + 40 for c in spots)
     p.until(lambda f: min(colours(f)) > 3, "both first pictures", 20)
     p.shot("far-films-files.png")
+
+
+@check("10-6", own=True, s=120)
+def far_files_downloaded(p):
+    "Pressing a link to another host's 3MF or STEP file saves all of it to Downloads, a large one too, with no page of it; one of no known kind says so on its page, and Download there saves the file itself"
+    if sys.platform != "darwin":
+        return
+    out = p.rig.root / f"{p.name}-out"
+    out.mkdir(exist_ok=True)
+    p.quit()
+    p.more["BAUDE_SAVE"] = str(out)
+    p.start()
+    at = p.rig.root / "attic/home/projects/clock/parts"
+    at.mkdir(parents=True, exist_ok=True)
+    made = {"bracket.3mf": b"PK\x03\x04\x14\0\0\0" + os.urandom(181_000), "gate.step": b"ISO-10303-21;\nHEADER;\n" + b"#1=CARTESIAN_POINT('',(0.,1.,2.));\n" * 860_000, "latch.qqz": b"\0\1" + os.urandom(90_000)}
+    for name, data in made.items():
+        (at / name).write_bytes(data)
+    p.go_to("Four hundred turns upstairs")
+    p.say("SAY See " + " and ".join(f"[{n}]({at}/{n})" for n in made) + " there.")
+    p.show("there.", 15)
+    p.done()
+    def press(n):                               # (once no notice lies over it)
+        p.until(lambda f: not f.has("to Downloads") and any(n in w.text for l in p.read() for w in l.words), n, 12)
+        p.press(word_at(p, n))
+    whole = lambda n: (out / n).is_file() and (out / n).read_bytes() == made[n]
+    for n in ("bracket.3mf", "gate.step"):
+        press(n)
+        p.until(lambda f: whole(n), f"{n} saved whole", 30)
+        p.need(f"Saved {n} to Downloads", 5)
+        p.shot(f"far-{n}.png")
+    expect(sorted(x.name for x in out.iterdir()) == ["bracket.3mf", "gate.step"], f"there: {[x.name for x in out.iterdir()]}")
+    press("bracket.3mf")
+    p.until(lambda f: (out / "bracket (2).3mf").is_file(), "a second beside the first", 10)
+    p.need("Saved bracket (2).3mf to Downloads", 5)
+    press("latch.qqz")
+    p.until(lambda f: f.has("Can't be shown here"), "its page saying so", 8)
+    p.settle(0.3, 3)
+    p.shot("far-unshown.png")
+    p.press("=Download")
+    p.until(lambda f: whole("latch.qqz"), "latch.qqz saved whole", 10)
 
 
 @check("10-6", own=True, ways=(DARK,), s=60)

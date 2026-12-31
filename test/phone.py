@@ -4494,7 +4494,37 @@ def settings_switch(p):
     p.until(lambda f: switch(f) and switch(f).on == was, "tapped again, as it was", 5)
 
 
-PARTS.extend([meta_screen, settings_switch])
+def downloads(p):
+    "A link to a 3MF or STEP file pressed saves all of it to the phone's Downloads, one of several pieces too, and a second time beside the first"
+    made = {"bracket.3mf": b"PK\x03\x04" + os.urandom(181_000), "gate.step": b"ISO-10303-21;\n" + b"#1=CARTESIAN_POINT('',(0.,1.,2.));\n" * 90_000}
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        chat = p.rig.ids["scratch"]
+        at = pathlib.Path(h.chats()[chat]["cwd"])
+        at.mkdir(parents=True, exist_ok=True)
+        for name, data in made.items():
+            (at / name).write_bytes(data)
+            h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": f"SAY [{name}](./{name})"}})
+            time.sleep(3)
+    p.go("Repaint the hands")
+    def saved(as_name, data):
+        to = p.rig.root / "came"
+        to.unlink(missing_ok=True)
+        subprocess.run([str(ADB), "-s", p.serial, "pull", f"/sdcard/Download/{as_name}", str(to)], capture_output=True)
+        return to.is_file() and to.read_bytes() == data
+    def tap(name):
+        p.see(name)
+        link = max((l for l in p.now.lines if name in l.text), key=lambda l: l.rect.cy).rect
+        p.press((40, link.cy))
+    for name, data in made.items():
+        tap(name)
+        _till(lambda: saved(name, data), f"{name} isn't whole in Downloads", 30)
+        p.shot(f"phone-saved-{name}.png")
+    time.sleep(6)
+    tap("bracket.3mf")
+    _till(lambda: saved("bracket (1).3mf", made["bracket.3mf"]), "no second one beside the first", 20)
+
+
+PARTS.extend([meta_screen, settings_switch, downloads])
 
 
 if __name__ == "__main__":

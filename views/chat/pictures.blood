@@ -141,6 +141,8 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
     // Files shown under what names them.
     let faces: Vec<str> = []
     let named: Vec<str> = []
+    // Files an agent's reading.
+    let reads: Vec<str> = []
     {
         let c = s.seats[i].chat
         let n = c.page.row_at(1.0) ?? 0
@@ -154,6 +156,7 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
                 n += 1
                 continue
             }
+            if k < c.cells.len() { for x in c.cells[k].shows { if x.being_read(c.cells[k].kind) { reads.push(x.path.clone()) } } }
             if k < c.cells.len() { for b in c.cells[k].bits { if b.what is .Picture { if b.act is .Picture(m) { if m < c.cells[k].shows.len() { let x = c.cells[k].shows[m]; if x.path == "" { near.push(x.key.clone()) } else if x.sort is .Picture { named.push(x.path.clone()) } else if shown_small(s, host, x.sort) || x.sort is .Video && views.files.faced(s, host) { faces.push(x.path.clone()) } } } } } }
             // (of a long reply only the ones there)
             for p in c.page.rows[n].parts {
@@ -195,6 +198,9 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
         kept_near(mut s, key, t_ns)
         want_file(mut s, at, host, path)
     }
+    // (one that's read is on its card as it was then: its file, which may be another picture by the next time, isn't kept)
+    for path in s.seats[i].chat.reads { if !reads.contains(path) && !named.contains(path) { let key = file_key(host, path); let _ = s.areas.chat.files.remove(key); s.kit.pictures.drop(key) } }
+    s.seats[i].chat.reads = move reads
     for path in named {
         kept_near(mut s, file_key(host, path), t_ns)
         want_file(mut s, at, host, path, if host == client.HERE { LARGEST } else { LIGHT })

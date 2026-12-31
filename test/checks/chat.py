@@ -1,6 +1,8 @@
 """The transcript, beyond reading and sending: a chat whose agent sleeps, whose subscription is off, what its cards' text gives."""
 import json
 import re
+import subprocess
+import fake_claude
 from . import *
 from .reading import through
 
@@ -901,6 +903,37 @@ def dismissed_shown(p):
             expect("<baude" not in words and "<dismissed" not in words and "/>" not in words, f"a tag: {words[-300:]}")
         if not again:
             p.again()
+
+
+@check("5-44", web=False, ways=(DARK,), s=60)
+def jpeg_being_read(p):
+    "A JPEG an agent reads is on its card at once, though the result waits for a command beside it, from outside the chat's folder too; and still once it's come"
+    if sys.platform != "darwin":
+        return
+    at = p.rig.root / "elsewhere"
+    at.mkdir(exist_ok=True)
+    (at / "a.png").write_bytes(fake_claude.picture(998, 2576))
+    subprocess.run(["sips", "-s", "format", "jpeg", str(at / "a.png"), "--out", str(at / "all_4.jpg")], check=True, capture_output=True)
+    p.go_to("Repaint the hands")
+    p.done()
+    pics = lambda f, least: [x for x in f.raw["pic"] if p.pane.holds(x[0] + x[2] / 2, x[1] + min(x[3], 80) / 2) and x[3] > least]
+    p.say(f"BESIDE {at}/all_4.jpg 12")
+    try:                                        # (small on the closed run's line, then on its card)
+        p.until(lambda f: pics(f, 30), "the picture on the run's line while it's read", 6)
+        p.press("2 tool calls")
+        p.need("Wait for the kiln", 4)
+        p.scroll(p.pane, 3000)
+        p.until(lambda f: pics(f, 300), "the picture on its card while it's read", 4)
+        expect(not p.now.has("Seen."), "it came only with the result")
+    finally:
+        p.settle(0.4, 3)
+        p.shot("jpeg-being-read.png")
+    was = pics(p.now, 300)[-1][2:4]
+    p.need("Seen.", 25)
+    p.settle(0.4, 4)
+    p.shot("jpeg-read.png")
+    now = [x[2:4] for x in pics(p.now, 60)]
+    expect(now == [was], f"{was} while it was read, {now} after")
 
 
 @check("5-44", web=False, own=True, s=70)

@@ -233,19 +233,23 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
             c.spins = false
             let seen: Vec<str> = []
             for k in i..i + c.many {
-                let s = state_of(t.calls[t.piece(k).n], x)
-                if s.failed { failed += 1 } else if s.interrupted() { stopped += 1 }
-                if s.running() && !s.interrupted() { c.spins = true }
+                let how = state_of(t.calls[t.piece(k).n], x)
+                if how.failed { failed += 1 } else if how.interrupted() { stopped += 1 }
+                if how.running() && !how.interrupted() { c.spins = true }
                 let m = t.piece(k).n
                 let path = t.calls[m].file_read()
                 // (each file once, however often it was read)
                 if path != "" { if seen.contains(path) { continue }; seen.push(path.clone()) }
                 if t.calls[m].pictures.len() > 0 { for n in 0..(if path == "" { t.calls[m].pictures.len() } else { 1 }) { shot(mut c, t.calls[m].pictures[n]) } }
-                else if media_of(path) is .Some(sort) && sort is .Video | .Sound && !s.failed && !s.running() && !s.interrupted() { c.shows.push(file_shot(host, path, sort)) }
+                else if being_read(s, host, t.calls[m], x) is .Some(shot) { c.shows.push(shot.clone()) }
+                else if media_of(path) is .Some(sort) && sort is .Video | .Sound && !how.failed && !how.running() && !how.interrupted() { c.shows.push(file_shot(host, path, sort)) }
             }
             c.title = client.run_line(c.many, failed, stopped)
         }
-        .Card => card(host, mut c, mut r, t.calls[p.n], x, l)
+        .Card => {
+            card(host, mut c, mut r, t.calls[p.n], x, l)
+            if being_read(s, host, t.calls[p.n], x) is .Some(shot) { c.shows.push(shot.clone()); c.items.push(Item { put: .Pictures, gap: UNDER, count: 1 }) }
+        }
         .Session | .Told => meshed(s, host, chat, mut c, mut r, t.calls[p.n], x, l)
         .Compaction => {
             let m = t.marks[p.n]
@@ -356,6 +360,15 @@ fn faced(mut c: Cell, s: views.Model, host: str, chat: str, name: str, bot: bool
 fn note_line() -> kit.text.How { kit.text.How { line: NOTE * kit.text.LEAD } }
 /// Lines as far apart as an answer's, in what a card says.
 fn body_line() -> kit.text.How { kit.text.How { line: BODY * kit.text.LEAD } }
+
+/// The picture an agent is reading, from its file: the result, which has it too, waits for every call made beside it.
+fn being_read(s: views.Model, host: str, t: client.Call, x: Around) -> Option<Shot> {
+    let state = state_of(t, x)
+    if t.name != "Read" || t.pictures.len() > 0 || !state.running() || state.interrupted() { return .None }
+    let path = t.file_read()
+    if !(media_of(path) is .Some(.Picture)) || s.areas.chat.files.lookup(file_key(host, path)) is .Some(.Gone) { return .None }
+    .Some(file_shot(host, path, .Picture))
+}
 
 fn shot(mut c: Cell, p: client.Picture) { c.shows.push(Shot { key: p.key.clone(), w: p.w, h: p.h }) }
 

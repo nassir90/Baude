@@ -82,6 +82,8 @@ pub struct Seat {
     on: bool = false
     host: str = ""
     chat: str = ""
+    /// The pictures' files its agent's reading, of those in sight.
+    reads: Vec<str> = []
     /// Whose page it's on: a chat's, or Meta's.
     area: client.Area = .Chat
     /// What it's drawn in, where that isn't its page itself.

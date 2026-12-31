@@ -89,10 +89,18 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
 /// A file a call read or a message brought, to be shown.
 fn file_shot(host: str, path: str, sort: Media) -> Shot { Shot { key: file_key(host, path), name: views.files.name_of(path), path: path.clone(), sort } }
 
+/// Whether it's a picture an agent is reading, drawn from its file (`make.being_read`).
+fn Shot.being_read(x: Shot, kind: Kind) -> bool { x.path != "" && x.sort is .Picture && kind is .Card | .Run }
+
 /// Each file's shape, as far as it's known yet.
 fn shaped(s: views.Model, mut c: Cell) {
     for k in 0..c.shows.len() {
         if c.shows[k].path == "" { continue }
+        // (one that's being read is as large as it'll be once its result has it)
+        if c.shows[k].being_read(c.kind) {
+            if s.kit.pictures.size(c.shows[k].key) is .Some(z) { c.shows[k].w = z.w; c.shows[k].h = z.h }
+            continue
+        }
         c.shows[k].w = s.areas.chat.shapes.get(c.shows[k].key) ?? match c.shows[k].sort { .Video => 16.0 / 9.0, .Pdf => 0.77, _ => 4.0 / 3.0 }
         c.shows[k].h = 1.0
     }

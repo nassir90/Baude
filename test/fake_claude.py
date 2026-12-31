@@ -26,6 +26,7 @@ it's sent. Words in capitals are what it does, in order, each with its numbers; 
   READS 6        reads 6 large files, its context 8,000 tokens fuller after each, 0.7 s apart
   WEBQUOTED      searches the web for words in quotes, with links, bold and a long line in what's found
   RETRY          the API refuses twice, then goes on    FAIL          the turn ends in an API error
+  BESIDE path 3  reads that JPEG beside a command that takes 3 s
   SHELF          reads four pictures, one of them twice, a film and a sound
   FAILSDUMB      the turn fails before a word is said, its result alone saying why
   TOOLONG        the turn ends as the prompt is too long
@@ -382,6 +383,17 @@ class Fake:
         t = self.call("Read", {"file_path": os.path.join(os.getcwd(), "docs/tower.png")})
         self.pause(0.1)
         self.back(t, [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(picture(640, 420)).decode()}}])
+
+    def do_beside(self, path, seconds=3):
+        """A picture read beside a command that takes a while: neither has its result till both have, as Claude Code sends them."""
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode()
+        a = self.call("Bash", {"command": "sleep 50", "description": "Wait for the kiln"})
+        b = self.call("Read", {"file_path": path})
+        self.pause(float(seconds))
+        self.back(a, "")
+        self.back(b, [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}])
+        self.say("Seen.")
 
     def do_tools(self, n=12):
         here = os.getcwd()
@@ -890,6 +902,10 @@ class Fake:
             cues = [("web", [])]
         if " SAY " in f" {text}":
             self.say(text.split("SAY ", 1)[1].split("\n\n<app_index>", 1)[0], 0)
+            self.ended("done")
+            return
+        if beside := re.search(r"\bBESIDE (\S+) (\d+)", text):
+            self.do_beside(*beside.groups())
             self.ended("done")
             return
         try:

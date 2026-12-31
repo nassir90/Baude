@@ -1,9 +1,8 @@
 // A picture of a screen, laid over that screen: a part of it is chosen, and drawn on, before it's given. The app in front stays in front.
 // Texts written on it are real boxes (typed, pasted and spoken into: the app gives what's heard to `mark_hear`), and go with it as words
 // too; letters put on it go A, B, C (or 1, 2, 3), each keeping its name.
-#import "native.h"
+#import "mark.h"
 
-typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX, TEXT, LETTER };
 #define GRIP 9.0
 #define LEAST 12.0
 // (a text's box: its room around the words, how wide it begins, and how narrow it goes)
@@ -41,13 +40,6 @@ static double words_high(NSLayoutManager *m) {
     return ceil(MAX([m usedRectForTextContainer:c].size.height, [m defaultLineHeightForFont:note_font()]));
 }
 
-@interface Stroke : NSObject <NSCopying>
-@property Tool tool;
-@property(strong) NSMutableArray<NSValue *> *at;
-@property(copy) NSString *text;                         // (a text's words; a letter's name)
-@property double wide;                                  // (a text's box: as wide as it may be, or as it was made by its edge)
-@property bool sized;
-@end
 @implementation Stroke
 - (id)copyWithZone:(NSZone *)z {
     Stroke *s = [[Stroke allocWithZone:z] init];
@@ -56,12 +48,20 @@ static double words_high(NSLayoutManager *m) {
     s.text = self.text;
     s.wide = self.wide;
     s.sized = self.sized;
+    s.from = self.from;
+    s.to = self.to;
+    s.lane = self.lane;
     return s;
 }
 // A text's box: where it is, as wide as it was made and as high as its words.
 - (NSRect)box {
     NSPoint a = self.at.firstObject.pointValue;
     if (self.tool == LETTER) return NSMakeRect(a.x - DISC, a.y - DISC, DISC * 2, DISC * 2);
+    if (self.tool != TEXT) {
+        double l = a.x, r = a.x, t = a.y, b = a.y;
+        for (NSValue *v in self.at) { NSPoint p = v.pointValue; l = MIN(l, p.x); r = MAX(r, p.x); t = MIN(t, p.y); b = MAX(b, p.y); }
+        return NSInsetRect(NSMakeRect(l, t, r - l, b - t), -3, -3);
+    }
     NSTextStorage *words __attribute__((objc_precise_lifetime)) = laid(self.text ?: @"", self.wide - PAD_X * 2);
     NSLayoutManager *m = layout(words);
     // (till its edge is pulled it's as wide as its words, and as high)
@@ -131,49 +131,16 @@ static double words_high(NSLayoutManager *m) {
 - (void)draw { [self draw:true]; }
 @end
 
-@interface MarkPanel : NSPanel
-@end
 @implementation MarkPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-@class Marking;
 // The box a text's typed in: Esc and ↩ leave it, ⇧↩ breaks the line.
 @interface NoteField : NSTextView
 @property(weak) Marking *on;
 @end
 
-@interface Marking : NSView <NSTextViewDelegate>
-@property Tool tool;
-@property bool numbers;                                 // (the letters tool puts 1, 2, 3)
-@property NSRect part;                                  // (none yet: empty, and all of it goes)
-@property(strong) NSMutableArray<Stroke *> *strokes;
-@property(strong) NSMutableArray<NSArray<Stroke *> *> *past, *ahead;
-@property(strong) Stroke *now;
-@property NSPoint from;
-@property NSRect was;
-@property int pulls;                                    // (which edges a drag has hold of: 1 left, 2 right, 4 top, 8 bottom; 16 all of it; 0 a new one)
-@property bool dragged, cropping;
-@property(strong) Stroke *held;                         // (a text or letter that's pressed: moved, or a text made wider)
-@property bool widening;
-@property NSPoint heldAt;
-@property double heldWide;
-@property(strong) Stroke *chosen;                       // (a letter pressed: Delete takes it away)
-@property(strong) Stroke *editing;                      // (the text that has the keys, its words as they were, and the field they're typed in)
-@property(copy) NSString *before;
-@property NSPoint beforeAt;
-@property double beforeWide;
-@property(strong) NoteField *field;
-@property NSRange heard;                                // (what's being said into it, not yet whole)
-@property(strong) NSArray<NSButton *> *tools;
-@property(strong) NSButton *whole, *letters;
-@property(strong) NSView *bar;
-@property(copy) void (^done)(bool give);
-@property(copy) void (^keys)(bool on);                  // (a text has the keys, or let them go: what's said goes there, or back)
-- (void)leave;
-- (void)hear:(NSString *)t said:(bool)said;
-@end
 
 @implementation NoteField
 - (void)keyDown:(NSEvent *)e {
@@ -191,12 +158,22 @@ static double words_high(NSLayoutManager *m) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:self.tool == TEXT ? NSCursor.IBeamCursor : NSCursor.crosshairCursor]; }
 
-- (void)drawRect:(NSRect)dirty {
-    (void)dirty;
-    for (Stroke *s in self.strokes) [s draw:s != self.editing];
+- (void)readied:(void (^)(bool on))keys {
+    self.strokes = [NSMutableArray array];
+    self.past = [NSMutableArray array];
+    self.ahead = [NSMutableArray array];
+    self.keys = keys;
+}
+- (bool)there:(Stroke *)s { (void)s; return true; }
+- (void)began:(Stroke *)s { (void)s; }
+- (bool)with:(Stroke *)a at:(Stroke *)b { (void)a; (void)b; return true; }
+- (NSDictionary *)noted:(Stroke *)s as:(NSDictionary *)d { (void)s; return d; }
+
+- (void)drawMarks {
+    for (Stroke *s in self.strokes) if ([self there:s]) [s draw:s != self.editing];
     [self.now draw];
     for (Stroke *s in @[ self.editing ?: NSNull.null, self.chosen ?: NSNull.null ]) {
-        if (![s isKindOfClass:Stroke.class]) continue;
+        if (![s isKindOfClass:Stroke.class] || ![self there:s]) continue;
         // (which is in hand; a text's right edge makes it wider or narrower)
         NSRect r = NSInsetRect([s box], -3, -3);
         NSBezierPath *e = s.tool == LETTER ? [NSBezierPath bezierPathWithOvalInRect:r] : [NSBezierPath bezierPathWithRoundedRect:r xRadius:8 yRadius:8];
@@ -214,6 +191,10 @@ static double words_high(NSLayoutManager *m) {
             [g stroke];
         }
     }
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    [self drawMarks];
     bool chosen = !NSIsEmptyRect(self.part);
     NSBezierPath *dim = [NSBezierPath bezierPathWithRect:self.bounds];
     if (chosen) { [dim appendBezierPathWithRect:self.part]; dim.windingRule = NSWindingRuleEvenOdd; }
@@ -257,6 +238,7 @@ static double words_high(NSLayoutManager *m) {
 // The text or letter at `p`, the one on top first.
 - (Stroke *)markAt:(NSPoint)p {
     for (Stroke *s in self.strokes.reverseObjectEnumerator) {
+        if (![self there:s]) continue;
         if (s.tool == TEXT && NSPointInRect(p, NSInsetRect([s box], -4, -4))) return s;
         if (s.tool == LETTER && hypot(p.x - [s box].origin.x - DISC, p.y - [s box].origin.y - DISC) < DISC + 4) return s;
     }
@@ -358,12 +340,12 @@ static double words_high(NSLayoutManager *m) {
         NSString *by = @"";
         double best = NEAR;
         for (Stroke *l in self.strokes) {
-            if (l.tool != LETTER) continue;
+            if (l.tool != LETTER || ![self with:s at:l]) continue;
             NSPoint c = l.at.firstObject.pointValue;
             double d = hypot(MAX(0, MAX(NSMinX(b) - c.x, c.x - NSMaxX(b))), MAX(0, MAX(NSMinY(b) - c.y, c.y - NSMaxY(b)))) - DISC;
             if (d < best) { best = d; by = l.text; }
         }
-        [out addObject:@{ @"text": t, @"letter": by, @"x": @((mid.x - NSMinX(r)) / NSWidth(r)), @"y": @((mid.y - NSMinY(r)) / NSHeight(r)) }];
+        [out addObject:[self noted:s as:@{ @"text": t, @"letter": by, @"x": @((mid.x - NSMinX(r)) / NSWidth(r)), @"y": @((mid.y - NSMinY(r)) / NSHeight(r)) }]];
     }
     return out;
 }
@@ -405,6 +387,7 @@ static double words_high(NSLayoutManager *m) {
         double line = [[NSLayoutManager new] defaultLineHeightForFont:note_font()];
         s.at = [NSMutableArray arrayWithObject:[NSValue valueWithPoint:NSMakePoint(MAX(0, MIN(p.x - PAD_X, NSWidth(self.bounds) - s.wide)), MAX(0, p.y - PAD_Y - line / 2))]];
         [self.strokes addObject:s];
+        [self began:s];
         [self edit:s];
         // (as it was before it was made: undone, it's gone)
         [self.past replaceObjectAtIndex:self.past.count - 1 withObject:[self.past.lastObject subarrayWithRange:NSMakeRange(0, [self.past.lastObject count] - 1)]];
@@ -468,7 +451,7 @@ static double words_high(NSLayoutManager *m) {
         return;
     }
     if (self.now) {
-        if (self.now.at.count > 1 || self.now.tool == LETTER) { [self remember]; [self.strokes addObject:self.now]; }
+        if (self.now.at.count > 1 || self.now.tool == LETTER) { [self remember]; [self.strokes addObject:self.now]; [self began:self.now]; }
         self.now = nil;
     }
     // (a click beside it, not a choice: all of it again)
@@ -606,6 +589,34 @@ static Marking *marks_view(void) { return g_marks.contentView.subviews.lastObjec
 bool marking(void) { return g_marks != nil; }
 // Ended from the voice card: given as it is, or left.
 void mark_end(bool give) { if (g_marks) marks_view().done(give); }
+@implementation MarkGround
+- (BOOL)isFlipped { return YES; }
+@end
+MarkPanel *mark_panel(NSScreen *on) {
+    MarkPanel *p = [[MarkPanel alloc] initWithContentRect:on.frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    p.releasedWhenClosed = NO;
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.hidesOnDeactivate = NO;
+    p.canHide = NO;
+    p.level = NSPopUpMenuWindowLevel;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    return p;
+}
+void mark_shown(MarkPanel *p, Marking *m, NSScreen *on, bool seen) {
+    g_marks = p;
+    [p setFrame:on.frame display:YES];
+    if (seen) [p makeKeyAndOrderFront:nil];
+    [p makeFirstResponder:m];
+    card_level();
+}
+void mark_gone(void) {
+    MarkPanel *was = g_marks;
+    g_marks = nil;
+    [was orderOut:nil];
+    card_level();
+}
+
 // What's heard while a text has the keys; `said`: the phrase is whole.
 void mark_hear(NSString *text, bool said) { if (g_marks) [marks_view() hear:text said:said]; }
 
@@ -661,21 +672,13 @@ void mark_drive(NSDictionary *d) {
 void mark_up(CGImageRef picture, NSScreen *on, bool seen, void (^keys)(bool on), void (^given)(CGImageRef, NSArray *notes)) {
     if (g_marks || !on) return given(NULL, @[]);
     NSRect room = NSMakeRect(0, 0, on.frame.size.width, on.frame.size.height);
-    MarkPanel *p = g_marks = [[MarkPanel alloc] initWithContentRect:on.frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
-    p.releasedWhenClosed = NO;
-    p.hidesOnDeactivate = NO;
-    p.canHide = NO;
-    p.level = NSPopUpMenuWindowLevel;
-    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    MarkPanel *p = mark_panel(on);
     NSView *all = [[NSView alloc] initWithFrame:room], *under = [[NSView alloc] initWithFrame:room];
     under.wantsLayer = YES;
     under.layer.contentsGravity = kCAGravityResize;
     under.layer.contents = (__bridge id)picture;
     Marking *m = [[Marking alloc] initWithFrame:room];
-    m.strokes = [NSMutableArray array];
-    m.past = [NSMutableArray array];
-    m.ahead = [NSMutableArray array];
-    m.keys = keys;
+    [m readied:keys];
     [m tooled];
     [all addSubview:under];
     [all addSubview:m];
@@ -689,13 +692,9 @@ void mark_up(CGImageRef picture, NSScreen *on, bool seen, void (^keys)(bool on),
         CGImageRef made = give ? [x made:picture] : NULL;
         NSArray *notes = give ? [x notes] : @[];
         CGImageRelease(picture);
-        MarkPanel *was = g_marks;
-        g_marks = nil;
-        [was orderOut:nil];
+        mark_gone();
         given(made, notes);
         if (made) CGImageRelease(made);
     };
-    [p setFrame:on.frame display:YES];
-    if (seen) [p makeKeyAndOrderFront:nil];
-    [p makeFirstResponder:m];
+    mark_shown(p, m, on, seen);
 }

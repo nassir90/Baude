@@ -196,6 +196,43 @@ pub fn note_mark(n: u64, letter: str, x: f64, y: f64, text: str) -> str {
     "${note_head(n)}${at}: ${t}]"
 }
 
+/// The same on a recording, there from `from` till `to` (seconds): it follows the recording's name.
+pub fn film_note(letter: str, x: f64, y: f64, text: str, from: f64, to: f64) -> str {
+    let t = note_words(text)
+    if t == "" { return "" }
+    let at = if letter != "" { words.speech.shot_by_letter(letter) } else { place_on(x, y) }
+    "[${film_time(from)}${FILM_TO}${film_time(to)}, ${at}: ${t}]"
+}
+
+const FILM_TO: str = " - "
+
+/// "0:06.2", as the recording's lanes say it.
+fn film_time(t: f64) -> str {
+    let tenths = std.f64.round(std.num.max<f64>(t, 0.0) * 10.0).to_u64()
+    let s = tenths / 10 % 60
+    "${tenths / 600}:${if s < 10 { "0" } else { "" }}${s}.${tenths % 10}"
+}
+
+/// A recording taken out of the box: its name's out of the words, and what was written on it, which follows it.
+pub fn unfilmed(text: str, name: str) -> str {
+    let mark = "[${name}]"
+    let .Some(a) = std.text.find_sub_in(text, 0, text.len, mark) else { return text.clone() }
+    let b = a + mark.len
+    while b + 2 < text.len && text.byte(b) == 32 && text.byte(b + 1) == 91 {
+        let .Some(end) = std.text.find_sub_in(text, b, text.len, "]") else { break }
+        // (a time after its bracket: a note's)
+        let inside = text[b + 2..end]
+        let .Some(gap) = std.text.find_sub_in(inside, 0, inside.len, FILM_TO) else { break }
+        let timed = gap > 0 && gap <= 9
+        for i in 0..gap { let c = inside.byte(i); if !(c >= 48 && c <= 58 || c == 46) { timed = false; break } }
+        if !timed { break }
+        b = end + 1
+    }
+    let from = if a > 0 && text.byte(a - 1) == 32 { a - 1 } else { a }
+    if from == 0 && b < text.len && text.byte(b) == 32 { b += 1 }
+    "${text[0..from]}${text[b..text.len]}"
+}
+
 /// Which ninth of a picture a place is in, in words.
 pub fn place_on(x: f64, y: f64) -> str {
     match third(y) * 3 + third(x) {

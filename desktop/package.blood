@@ -16,7 +16,7 @@ Package {
     ffi: Ffi {
         symbols: ["getuid", "getpid", "usleep", "native_*"]
         macos: Link {
-            c_sources: ["native/relay.c", "native/core.m", "native/before.m", "native/link.m", "native/app.m", "native/more.m", "native/film.m", "native/pages.m", "native/picture.m", "native/web.m", "native/fetch.m", "native/ime.m", "native/notes.m", "native/speech.m", "native/card.m", "native/shot.m", "native/record.m", "native/mark.m", "native/models.m", "native/opus.m", "native/side.m", "native/saved.m", "native/update.m", "native/quits.m", "native/terms.m", "native/logo.m", "native/sign_ins.m", "native/route.m", "native/bots.m", "native/lent.m", "native/scene.m", "native/folders.m"]
+            c_sources: ["native/relay.c", "native/core.m", "native/before.m", "native/link.m", "native/app.m", "native/more.m", "native/film.m", "native/pages.m", "native/picture.m", "native/web.m", "native/fetch.m", "native/ime.m", "native/notes.m", "native/speech.m", "native/card.m", "native/shot.m", "native/record.m", "native/reel.m", "native/mark.m", "native/models.m", "native/opus.m", "native/side.m", "native/saved.m", "native/update.m", "native/quits.m", "native/terms.m", "native/logo.m", "native/sign_ins.m", "native/route.m", "native/bots.m", "native/lent.m", "native/scene.m", "native/folders.m"]
             libs: ["sqlite3"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]

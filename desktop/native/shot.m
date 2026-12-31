@@ -31,7 +31,7 @@ static void given(uint32_t window, NSString *key, CGImageRef i, NSArray *notes) 
 }
 
 // A text on it has the keys, or let them go: what's said goes there, or back in the box.
-static void keys(bool on) { tell(0, @"speech", @{ @"what": @"note", @"on": @(on) }); }
+void mark_keys(bool on) { tell(0, @"speech", @{ @"what": @"note", @"on": @(on) }); }
 
 // A test's picture, the screen's size: dark, with a light window on it and a darker bar along its top.
 static CGImageRef pretend_screen(NSSize z) {
@@ -57,7 +57,7 @@ static void pretended(uint32_t window, NSString *key) {
     if (getenv("BAUDE_SHOT_MARK")) return on_main(^{
         if (marking() || !NSScreen.mainScreen) return answer(window, key, @{});
         CGImageRef i = pretend_screen(NSScreen.mainScreen.frame.size);
-        mark_up(i, NSScreen.mainScreen, false, ^(bool on) { keys(on); }, ^(CGImageRef made, NSArray *notes) {
+        mark_up(i, NSScreen.mainScreen, false, ^(bool on) { mark_keys(on); }, ^(CGImageRef made, NSArray *notes) {
             if (!made) return answer(window, key, @{});
             CGImageRetain(made);
             AWAY({ given(window, key, made, notes); CGImageRelease(made); });
@@ -110,7 +110,7 @@ void screen_shot(uint32_t window, NSString *key, uint32_t on) {
             on_main(^{
                 NSScreen *there = NSScreen.mainScreen;
                 for (NSScreen *x in NSScreen.screens) if ([x.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == at.displayID) there = x;
-                mark_up(i, there, true, ^(bool on) { keys(on); }, ^(CGImageRef made, NSArray *notes) {
+                mark_up(i, there, true, ^(bool on) { mark_keys(on); }, ^(CGImageRef made, NSArray *notes) {
                     card_level();
                     if (!made) return answer(window, key, @{});
                     // (written away from the drawing: a large one takes a while)

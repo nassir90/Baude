@@ -13,6 +13,16 @@ test "frames are taken evenly, a scene's change in place of the nearest, and no 
     assert frame_times(0.0, []).len() == 1
 }
 
+test "where the person marked a recording a frame is taken, in place of an even one" {
+    assert marks_of("baude-marks 2.50 7.00") == [2.5, 7.0] && marks_of("a holiday 2.50").len() == 0 && marks_of("baude-marks x 3.00 3.05").len() == 1
+    let even = frame_times(10.0, [3.1])
+    let got = with_marked(even, [2.5, 7.0, 11.0], 10.0)
+    assert got.len() == even.len() && got.any(|x| x.0 == 2.5 && x.2) && got.any(|x| x.0 == 7.0 && x.2) && got.any(|x| x.0 == 3.1 && x.1)
+    for i in 1..got.len() { assert got[i - 1].0 <= got[i].0 }
+    let many = with_marked(frame_times(600.0, []), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0], 600.0)
+    assert many.len() <= FRAMES_MOST && many.count(|x| x.2) == 16
+}
+
 test "a time is said in minutes and seconds" {
     assert time_said(0.0) == "0:00.0" && time_said(5.24) == "0:05.2" && time_said(62.0) == "1:02.0" && time_said(3723.0) == "1:02:03.0"
 }

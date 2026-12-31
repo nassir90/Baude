@@ -65,7 +65,10 @@ int32_t host_film_probe(const uint8_t *path, uint64_t path_len, int64_t scenes_m
                 had = true;
             }
         }
-        int n = snprintf((char *)into, (size_t)room, "{\"length\":%.3f,\"w\":%ld,\"h\":%ld,\"sound\":%s,\"scenes\":[%s]}", length, w, h, sound ? "true" : "false", scenes.UTF8String);
+        // (only what a Mac of ours wrote there: nothing in it to be escaped)
+        NSString *comment = @"";
+        for (AVMetadataItem *m in asset.metadata) if ([m.identifier isEqual:AVMetadataIdentifieriTunesMetadataUserComment] && [m.stringValue hasPrefix:@"baude-marks "] && ![m.stringValue rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"baude-mrks 0123456789."] invertedSet]].length) comment = m.stringValue;
+        int n = snprintf((char *)into, (size_t)room, "{\"length\":%.3f,\"w\":%ld,\"h\":%ld,\"sound\":%s,\"scenes\":[%s],\"comment\":\"%s\"}", length, w, h, sound ? "true" : "false", scenes.UTF8String, comment.UTF8String);
         return n < 0 || (uint64_t)n >= room ? -1 : n;
     }
 }

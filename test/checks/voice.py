@@ -754,6 +754,66 @@ def card_records(p):
     expect(not chips(p.now), "one that was left is attached")
 
 
+@check("13-22", own=True, s=120)
+def card_records_marks(p):
+    "A recording that's ended is played over the screen and marked: what's written on it is in the film while it's there, and follows its name with when; taken off it all goes; sent from the card while it's open, it goes with what's marked"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    film = p.rig.root / "a part.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x400:d=6", "-pix_fmt", "yuv420p", str(film)], check=True)
+    p.more["BAUDE_FILM_FILE"] = str(film)
+    p.more["BAUDE_SHOT_MARK"] = "1"
+    p.again()
+    p.mine()
+    wire = p.rig.root / "apps" / p.name / "wire"
+    marks = lambda: (re.findall(r"! marks (.+)$", wire.read_text(errors="replace"), re.M) or [""])[-1]
+    def mark(want, **d):
+        p.verb("call Speech " + json.dumps({"do": "mark", **d}))
+        p.until(lambda f: re.fullmatch(want, marks()), f"{want!r} on the recording, not {marks()!r}", 5)
+    listen(p)
+    p.verb('shell front {"on":false}')
+    p.speak("watch the menu")
+    box_has(p, "watch the menu")
+    on_card(p, "record")
+    p.rest(1)
+    on_card(p, "shot")
+    p.rest(1)
+    mark(r" \|  \| typing", tool="t", click=[200, 100])
+    p.speak("it opens twice")
+    p.until(lambda f: "it opens twice | typing" in marks(), f"the words in the text, not {marks()!r}", 8)
+    mark(r".*it opens twice \| -", key="esc")
+    drawn = p.rig.root / "apps" / p.name / "marking.png"
+    mark(r".*", picture=str(drawn))
+    p.until(lambda f: drawn.exists() and drawn.stat().st_size > 0, "the editor drawn", 5)
+    shots = pathlib.Path(__file__).resolve().parents[2] / ".tmp/shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shutil.copy(drawn, shots / "card-recording-marked.png")
+    mark(r"off", key="enter")
+    box_like(p, r"watch the menu \[Recording [-0-9]+ at [.0-9]+\.mp4\] \[0:00\.0 - 0:03\.0, [a-z ]+: it opens twice\]")
+    p.verb('shell front {"on":true}')
+    chips = lambda f: [c for c in f.controls if "Remove Recording" in (c.value or "")]
+    p.until(lambda f: len(chips(f)) == 1, "the recording in the box", 8)
+    p.press(chips(p.now)[0])
+    box_has(p, "watch the menu")
+    p.verb('shell front {"on":false}')
+    words = p.fresh("sent with it")
+    p.speak(words)
+    box_has(p, f"watch the menu {words}")
+    on_card(p, "record")
+    p.rest(0.5)
+    on_card(p, "shot")
+    p.rest(1)
+    mark(r".* \| typing", tool="t", click=[200, 100])
+    mark(r".*look here \| typing", type="look here")
+    mark(r".*look here \| -", key="enter")
+    # (the card's own press gives what's marked as well: test/card_test.m)
+    on_card(p, "send")
+    mark(r"off", key="enter")
+    p.until(lambda f: p.host_has(words) == 1, "the host to have it", 20)
+    said = json.dumps(next(r["message"]["content"] for r in p.rig.said(p.key_of_chat) if r.get("type") == "user" and words in json.dumps(r["message"]["content"])))
+    expect("look here]" in said and "Attached file: [Recording" in said and "(marked by the person)" in said, f"it says {said[-500:]}")
+    del p.more["BAUDE_SHOT_MARK"], p.more["BAUDE_FILM_FILE"]
+
+
 @check("10-27", "10-28", own=True, s=120)
 def card_shot_notes(p):
     "On the card's screenshot a letter, an arrow and texts are put, one by A and spoken into; they're drawn in the picture and follow its name in the box, and what's said after goes in the box again"

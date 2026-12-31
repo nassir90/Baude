@@ -89,11 +89,14 @@ void screen_shot(uint32_t window, NSString *key, uint32_t on);
 bool may_see_screen(uint32_t window, NSString *key);
 void screen_film(uint32_t window, NSString *key, NSScreen *there);
 bool filming(void);
-void film_end(bool give);
+// `sent`: it goes as it was recorded; else it can be marked first (reel.m).
+void film_end(bool give, bool sent);
 bool marking(void);
 void mark_end(bool give);
 void card_level(void);
 void mark_up(CGImageRef picture, NSScreen *on, bool seen, void (^keys)(bool on), void (^given)(CGImageRef, NSArray *notes));
+void mark_keys(bool on);
+void reel_up(NSString *path, NSScreen *on, bool seen, void (^keys)(bool on), void (^given)(NSString *path, NSArray *notes));
 void mark_hear(NSString *text, bool said);
 void mark_drive(NSDictionary *d);
 NSString *mark_state(void);

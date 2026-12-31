@@ -21,7 +21,7 @@ const SCENES_UP_TO: f64 = 900.0
 pub struct Film { pub name: str, pub path: str }
 
 /// What was found of one: how long it is, how large, and what can be said of it.
-pub struct Probed { pub length: f64 = 0.0, pub w: u64 = 0, pub h: u64 = 0, pub sound: bool = false }
+pub struct Probed { pub length: f64 = 0.0, pub w: u64 = 0, pub h: u64 = 0, pub sound: bool = false, pub marks: Vec<f64> = [] }
 
 /// Whether a message may name a video sent with it: then it's looked at before its agent has it.
 pub fn names_film(line: str) -> bool {
@@ -46,6 +46,36 @@ pub fn films_in(text: str, root: str, chat: str) -> Vec<Film> {
         if path.contains("/../") || out.any(|f| f.path == path) { continue }
         out.push(Film { name, path })
     }
+    out
+}
+
+/// The times a recording's marks are said to be at, by the Mac that drew them in (desktop/native/reel.m): seconds, a space between.
+pub fn marks_of(comment: str) -> Vec<f64> {
+    let head = "baude-marks "
+    if !comment.starts_with(head) { return [] }
+    let out: Vec<f64> = []
+    let rest = comment[head.len..comment.len].clone()
+    for x in rest.split(" ") {
+        let t = std.num.parse_f64(x) ?? -1.0
+        if t >= 0.0 && out.len() < FRAMES_MOST && !out.any(|o| std.f64.abs(o - t) < 0.1) { out.push(t) }
+    }
+    out
+}
+
+/// Those with one at each time something's marked, in place of the even one nearest it: what the person pointed at is seen.
+pub fn with_marked(times: Vec<(f64, bool)>, marks: Vec<f64>, length: f64) -> Vec<(f64, bool, bool)> {
+    let out: Vec<(f64, bool, bool)> = [(x.0, x.1, false) for x in times]
+    for t in marks {
+        if t >= length { continue }
+        let near: Option<u64> = .None
+        for i in 0..out.len() {
+            if out[i].1 || out[i].2 { continue }
+            if near is .Some(n) && std.f64.abs(out[n].0 - t) <= std.f64.abs(out[i].0 - t) { continue }
+            near = .Some(i)
+        }
+        if near is .Some(n) { out[n] = (t, false, true) } else if out.len() < FRAMES_MOST { out.push((t, false, true)) }
+    }
+    out.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
     out
 }
 
@@ -91,7 +121,7 @@ fn probed(probe: str, film: str) -> Option<Probed> needs { std.sys.Process, std.
     if ran.code != 0 { return .None }
     let c = daemon.cursor(ran.text())
     let p = Probed {}
-    if daemon.node_at(c, "format") is .Some(f) { p.length = std.num.parse_f64(daemon.text_at(f, "duration")) ?? 0.0 } // (untyped: ffprobe's JSON)
+    if daemon.node_at(c, "format") is .Some(f) { p.length = std.num.parse_f64(daemon.text_at(f, "duration")) ?? 0.0; if daemon.node_at(f, "tags") is .Some(t) { p.marks = marks_of(daemon.text_at(t, "comment")) } } // (untyped: ffprobe's JSON)
     if daemon.node_at(c, "streams") is .Some(list) {
         let it = list
         while daemon.next_of(mut it) is .Some(s) {
@@ -127,7 +157,7 @@ fn av_probed(film: str) -> Option<(Probed, Vec<f64>)> needs { daemon.OnDisk } {
     let said = daemon.film_probe(film, (SCENES_UP_TO * 1000.0).to_i64(), 120)
     if said == "" { return .None }
     let c = daemon.cursor(said)
-    let p = Probed { length: daemon.num_at(c, "length"), w: std.num.max<i64>(daemon.int_at(c, "w"), 0).to_u64(), h: std.num.max<i64>(daemon.int_at(c, "h"), 0).to_u64(), sound: daemon.flag_at(c, "sound") } // (untyped: native/films.m's own)
+    let p = Probed { length: daemon.num_at(c, "length"), w: std.num.max<i64>(daemon.int_at(c, "w"), 0).to_u64(), h: std.num.max<i64>(daemon.int_at(c, "h"), 0).to_u64(), sound: daemon.flag_at(c, "sound"), marks: marks_of(daemon.text_at(c, "comment")) } // (untyped: native/films.m's own)
     let scenes: Vec<f64> = []
     if daemon.node_at(c, "scenes") is .Some(list) { let it = list; while daemon.next_of(mut it) is .Some(x) { scenes.push(daemon.as_num(x) ?? -1.0) } } // (untyped: native/films.m's own)
     if p.w == 0 { .None } else { .Some((p, scenes)) }
@@ -188,22 +218,23 @@ fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home
     if ffmpeg is .None && mac is .None {
         return [text_block("$head\n${f.name} ($size) is a video, and no frames of it could be taken: ${host} has no ffmpeg. Ask the person what it shows, or take frames with another tool if there is one.\n$tail")]
     }
-    let p: Option<Probed> = if mac is .Some((x, _)) { .Some(x) } else if probe is .Some(x) { probed(x, f.path) } else { .None }
+    let p: Option<Probed> = if mac is .Some((x, _)) { .Some(x.clone()) } else if probe is .Some(x) { probed(x, f.path) } else { .None }
     let length = if p is .Some(x) { x.length } else { 0.0 }
     let scenes: Vec<f64> = if mac is .Some((_, s)) { s.clone() } else if ffmpeg is .Some(ff) && length > 0.0 { scenes_of(ff, f.path, length) } else { [] }
-    let times = frame_times(length, scenes)
+    let marks: Vec<f64> = if p is .Some(x) { x.marks.clone() } else { [] }
+    let times = with_marked(frame_times(length, scenes), marks, length)
     let by = if ffmpeg is .Some(_) { "ffmpeg" } else { "AVFoundation" }
     let folder = "${daemon.parent(f.path)}/.${daemon.base_name(f.path)}.frames"
     try { std.sys.Fs.create_dir_mode(folder, 0o700)? } catch { _ => {} }
     let frames: Vec<str> = []
     let said: Vec<str> = []
     for n in 0..times.len() {
-        let (t, scene) = times[n]
+        let (t, scene, marked) = times[n]
         let to = "$folder/${n + 1}.jpg"
         let made = if ffmpeg is .Some(ff) { frame_at(ff, f.path, t, to) } else { daemon.film_frame(f.path, std.f64.round(t * 1000.0).to_i64(), FRAME_SIDE.to_i64(), to) && daemon.is_file(to) }
         if !made { continue }
         let bytes = try { std.sys.Fs.read(to)? } catch { _ => continue }
-        frames.push(text_block("<baude-frame>${time_said(t)}${if scene { " (the scene changes)" } else { "" }}: $to</baude-frame>"))
+        frames.push(text_block("<baude-frame>${time_said(t)}${if marked { " (marked by the person)" } else if scene { " (the scene changes)" } else { "" }}: $to</baude-frame>"))
         frames.push("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"${std.enc.base64_str(bytes.view_of(), .Standard)}\"}}") // (untyped: an agent's content block)
         said.push(time_said(t))
     }

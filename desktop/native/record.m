@@ -1,6 +1,6 @@
 // A part of the screen filmed while the person speaks: the voice card's screenshot button, held, asks for it, and nothing else. The part
 // is dragged out over the screen; the button, or the one beside that part, ends it. It's an MP4 in a file of its own, without sound: what's
-// said is in the words. Left, it's answered with no file.
+// said is in the words. Ended, it can be played and marked (reel.m). Left, it's answered with no file.
 #import "native.h"
 #import <AVFoundation/AVFoundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -148,11 +148,11 @@ NSRect film_part(NSRect r, NSSize room, double scale, size_t *w, size_t *h) {
     [NSColor.systemRedColor setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 8.5, 8.5) xRadius:2 yRadius:2] fill];
 }
-- (void)mouseUp:(NSEvent *)e { if (NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds)) film_end(true); }
+- (void)mouseUp:(NSEvent *)e { if (NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds)) film_end(true, false); }
 - (BOOL)isAccessibilityElement { return YES; }
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityButtonRole; }
 - (NSString *)accessibilityLabel { return @"Stop recording"; }
-- (BOOL)accessibilityPerformPress { film_end(true); return YES; }
+- (BOOL)accessibilityPerformPress { film_end(true, false); return YES; }
 @end
 
 // Under the part's right end; inside it where the screen ends there.
@@ -187,7 +187,8 @@ static NSPanel *panel_over(NSRect r, NSView *v, NSInteger level) {
 @property(strong) FilmFile *to;
 @property(strong) dispatch_queue_t frames;
 @property(strong) NSArray<NSPanel *> *panels;
-@property bool ends;
+@property bool ends, sent;
+@property(strong) NSScreen *there;
 @end
 
 static Filming *g_film;
@@ -201,7 +202,14 @@ static void over_with(Filming *x, NSString *path, NSString *why) {
     if (g_film == x) { put_away(); g_film = nil; card_level(); }
     if (!path) { NSString *dir = x.path.stringByDeletingLastPathComponent; if (dir.length) [NSFileManager.defaultManager removeItemAtPath:dir error:nil]; }
     if (why) return refuse(x.window, x.key, why);
-    answer(x.window, x.key, path ? @{ @"path": path } : @{});
+    if (!path) return answer(x.window, x.key, @{});
+    bool tests = g_headless || g_quiet;
+    if (x.sent || (tests && !getenv("BAUDE_SHOT_MARK"))) return answer(x.window, x.key, @{ @"path": path });
+    reel_up(path, x.there, !tests, ^(bool on) { mark_keys(on); }, ^(NSString *made, NSArray *notes) {
+        if (made) return answer(x.window, x.key, @{ @"path": made, @"notes": notes });
+        [NSFileManager.defaultManager removeItemAtPath:path.stringByDeletingLastPathComponent error:nil];
+        answer(x.window, x.key, @{});
+    });
 }
 
 // (a folder of its own, as a screenshot's: nobody else's to read)
@@ -224,7 +232,7 @@ NSString *film_path(void) {
     if (f) [self.to frame:f at:CMSampleBufferGetPresentationTimeStamp(b)];
 }
 // (ended from macOS's own menu, or the screen's gone: what there is of it is given)
-- (void)stream:(SCStream *)s didStopWithError:(NSError *)no { (void)s; (void)no; on_main(^{ if (g_film == self) { self.from = nil; film_end(true); } }); }
+- (void)stream:(SCStream *)s didStopWithError:(NSError *)no { (void)s; (void)no; on_main(^{ if (g_film == self) { self.from = nil; film_end(true, false); } }); }
 
 - (void)finish:(bool)give {
     if (self.ends) return;
@@ -286,9 +294,10 @@ NSString *film_path(void) {
 @end
 
 // Ended: given, or left. While its part's still being chosen there's nothing to give.
-void film_end(bool give) {
+void film_end(bool give, bool sent) {
     Filming *x = g_film;
     if (!x) return;
+    x.sent |= sent;
     if (g_headless || g_quiet) {
         // (a test's: a file of its own, never the person's screen)
         const char *made = getenv("BAUDE_FILM_FILE");
@@ -306,6 +315,7 @@ void screen_film(uint32_t window, NSString *key, NSScreen *there) {
     Filming *x = g_film = [Filming new];
     x.window = window;
     x.key = key;
+    x.there = there;
     if (g_headless || g_quiet) return;
     PartView *v = [PartView new];
     NSPanel *p = panel_over(there.frame, v, NSPopUpMenuWindowLevel);
@@ -313,7 +323,7 @@ void screen_film(uint32_t window, NSString *key, NSScreen *there) {
     v.done = ^(NSRect r) {
         if (g_film != x || x.ends) return;
         put_away();
-        if (NSIsEmptyRect(r)) film_end(false); else [x take:r on:there];
+        if (NSIsEmptyRect(r)) film_end(false, false); else [x take:r on:there];
     };
     [p setFrame:there.frame display:YES];
     [p makeKeyAndOrderFront:nil];

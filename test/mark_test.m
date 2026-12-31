@@ -1,5 +1,6 @@
 // A screenshot chosen a part of and drawn on, by made-up events. It's never shown, and of no screen: test/card.py.
 #import "../desktop/native/mark.m"
+void card_level(void) {}
 static int bad;
 static void is(bool ok, NSString *what) { printf("%s %s\n", ok ? "ok  " : "FAIL", what.UTF8String); bad += !ok; }
 static Marking *view(void) { return g_marks.contentView.subviews.lastObject; }

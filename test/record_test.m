@@ -12,6 +12,8 @@ void refuse(uint32_t w, NSString *k, NSString *why) { (void)w; (void)k; g_no = w
 void on_main(void (^what)(void)) { what(); }
 void card_level(void) {}
 bool marking(void) { return false; }
+void mark_keys(bool on) { (void)on; }
+void reel_up(NSString *path, NSScreen *on, bool seen, void (^keys)(bool), void (^given)(NSString *, NSArray *)) { (void)path; (void)on; (void)seen; (void)keys; (void)given; }
 bool may_see_screen(uint32_t w, NSString *k) { (void)w; (void)k; return false; }
 
 static int bad;
@@ -94,11 +96,11 @@ int main(void) { @autoreleasepool {
     screen_film(1, @"k", NSScreen.mainScreen);
     is(filming() == (NSScreen.mainScreen != nil), @"one's being taken");
     if (filming()) {
-        film_end(true);
+        film_end(true, false);
         is(!filming() && [g_got[@"path"] hasSuffix:@".mp4"] && [NSFileManager.defaultManager fileExistsAtPath:g_got[@"path"]], @"ended, its file is given");
         if (g_got[@"path"]) [NSFileManager.defaultManager removeItemAtPath:[g_got[@"path"] stringByDeletingLastPathComponent] error:nil];
         screen_film(1, @"k", NSScreen.mainScreen);
-        film_end(false);
+        film_end(false, false);
         is(!filming() && !g_got[@"path"], @"left, there's none");
     }
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];

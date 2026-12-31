@@ -450,3 +450,16 @@ test "a finger on the microphone is offered what a held key is, at twice the tim
     let _ = ear_look(mut e, "", 4010)
     assert e.on[0].listening()
 }
+
+test "what's written on a recording follows its name with when it's there, and goes with it" {
+    let name = "Recording 2026-01-02 at 03.04.05.mp4"
+    let a = client.film_note("", 0.5, 0.1, "opens [twice]", 6.0, 8.04)
+    assert a == "[0:06.0 - 0:08.0, top: opens (twice)]"
+    assert client.film_note("B", 0.5, 0.1, "here", 59.96, 125.5) == "[1:00.0 - 2:05.5, at B: here]"
+    assert client.film_note("B", 0.5, 0.1, "  ", 0.0, 1.0) == ""
+    let all = "look [${name}] ${a} [1:00.0 - 2:05.5, at B: here] and [Image 1] too"
+    assert client.unfilmed(all, name) == "look and [Image 1] too"
+    assert client.unfilmed("[${name}] ${a} next", name) == "next"
+    assert client.unfilmed("[${name}] [see this - or that]", name) == "[see this - or that]"
+    assert client.unfilmed("look [${name}]", name) == "look" && client.unfilmed("look", name) == "look"
+}

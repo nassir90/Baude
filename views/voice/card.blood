@@ -204,7 +204,7 @@ fn card_pressed(mut s: views.Model, press: str) {
     if press == "open" { come_forward(mut s); return }
     // (a recording ends with the button that began it; sent, it goes along; cancelled, it's left)
     if filming(s) && (press is "shot" | "record" | "send" | "end") {
-        film_over(mut s, press == "end")
+        film_over(mut s, press == "end", press == "send")
         if press is "shot" | "record" { return }
     }
     if press == "shot" && s.areas.voice.carded { s.app.call(.Voice, CARD_SHOT, .Speech, "{\"do\":\"shot\"}"); return }  // (untyped: shell speech commands)

@@ -2,11 +2,11 @@
 """How fast the app is, on the heavy host; over a limit it fails.
 
     python3 -I test/speed.py                 all of it, about a minute
-    python3 -I test/speed.py start typing    only those: start switch far typing scroll streaming growing idle memory
+    python3 -I test/speed.py start typing    only those: start switch far typing scroll page streaming growing idle memory
 
 What a frame costs is the app's own processor time, so a busy machine changes it little; times on the clock are taken several times and the best kept.
 """
-import concurrent.futures as futures, json, os, pathlib, subprocess, sys, time
+import concurrent.futures as futures, json, os, pathlib, re, subprocess, sys, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import rig as rigs
@@ -148,6 +148,56 @@ def scroll(rig):
     p.kill()
 
 
+def page(rig):
+    """A Bot's memory as long as one gets: scrolled as it is, all of it new, and with a change in every line."""
+    from checks.memory import memory as opened_memory
+    from heavy import prose
+    import random
+    r = random.Random(5)
+    line = lambda: " ".join(prose(r, r.randrange(4, 26)) + r.choice(["", " `tools/lamp.py --all`", " **By dusk.**", " [People](People.md)", " Recieved by Tuvalkeeper at the harbur."]) for _ in range(r.randrange(1, 6)))
+    lines = ["# Juniper", "", "I look after the lamps.", ""] + [x for i in range(100) for x in ([f"## Part {i // 18 + 1}", ""] if i % 18 == 0 else []) + ["- " + line()]]
+    text = "\n".join(lines) + "\n"
+    if os.environ.get("SPEED_PAGE"):         # (a page of one's own, only on this machine)
+        text = "# Juniper\n\nI look after the lamps.\n\n" + pathlib.Path(os.environ["SPEED_PAGE"]).read_text()
+    docs = rig.root / "data/baude/server/bots/Juniper/docs"
+    home, marks = docs / "Home.md", docs.parent / "docs.seen.json"
+    was = {f: f.read_text() for f in (home, docs.parent / "memory.seen.md", marks)}
+    top = "# Juniper\n\nI look after the lamps.\n\n"
+    links = "- [Fresh](Fresh.md)\n- [Mended](Mended.md)\n\n"
+    try:
+        for f in (home, docs.parent / "memory.seen.md"):
+            f.write_text(text.replace(top, top + links))
+        for name in ("Fresh", "Mended"):
+            (docs / f"{name}.md").write_text(text.replace("Juniper", name))
+        marks.write_text(json.dumps({**json.loads(was[marks]), "Fresh.md": "# Fresh\n", "Mended.md": re.sub(r" the ", " a ", text.replace("Juniper", "Mended"))}))
+        p = app(rig, "page")
+        panel = opened_memory(p)
+        for what, link in (("as it is", ""), ("all of it new", "Fresh"), ("a change in every line", "Mended")):
+            if link:
+                p.scroll(panel, -100000)
+                p.rest(0.3)
+                if link == "Mended":
+                    p.key("cmd+[")
+                p.press(p.need(link, kind="text", inside=panel))
+                p.until(lambda f: f.has("Fresh" if link == "Fresh" else "Mended", panel) and f.has("Accept"), link, 5)
+                p.settle(0.3, 4)
+            w = p.watch()
+            for dy in (2500, 2500, -2000):
+                p.fling(panel, dy)
+                p.rest(0.2)
+            c = costs(w)
+            expect(len(c) > 150, f"three flings on the page {what} drew {len(c)} frames: it stuck")
+            say(f"scrolling a memory of {len(text) // 1000} KB, {what}: half its frames", part(c, 0.5), FRAME, ids=("D-40",))
+            say("   95 of 100", part(c, 0.95), 16, ids=("D-40",))
+            say("   the slowest", max(c, default=0), 50, ids=("D-40",))
+        p.kill()
+    finally:
+        for f, x in was.items():
+            f.write_text(x)
+        for name in ("Fresh", "Mended"):
+            (docs / f"{name}.md").unlink(missing_ok=True)
+
+
 def streaming(rig):
     p = app(rig, "streaming")
     p.mine()
@@ -257,7 +307,7 @@ def memory(rig):
     p.kill()
 
 
-ALL = {"start": start, "switch": switch, "far": far, "typing": typing, "scroll": scroll, "streaming": streaming, "growing": growing, "idle": idle, "memory": memory}
+ALL = {"start": start, "switch": switch, "far": far, "typing": typing, "scroll": scroll, "page": page, "streaming": streaming, "growing": growing, "idle": idle, "memory": memory}
 
 
 def main(argv):

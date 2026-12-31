@@ -450,6 +450,19 @@ def on_a_phone(p):
     p.settle(0.3, 5)
 
 
+@check("D-40", ways=(DARK,), own=True)
+def a_misspelt_word(p):
+    "A right press on a misspelt word of a page has what it could be instead; the one picked takes its place, and is on the host"
+    page = given(p, "Home.md", home(p).read_text().replace("I look after the lamps.", "I look after the lamps.\n\nThey recieve oil at dusk."))
+    panel = memory(p)
+    at = p.need("They recieve oil", kind="text", inside=panel)
+    p.rest(1.5)                                 # (looked through once the page is open)
+    p.right((at.rect.x + 50, at.rect.cy))
+    p.press(p.need("receive", 3))
+    p.until(lambda f: f.has("They receive oil", panel), "the word put right", 3)
+    p.until(lambda f: "They receive oil" in page.read_text(), "it on the host", 6)
+
+
 def given(p, name, seen, now=None):
     """One of Juniper's pages, on a host of the check's own: as it was last looked through, and as it's now."""
     docs = home(p).parent

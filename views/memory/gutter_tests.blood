@@ -37,3 +37,26 @@ test "phone gutters for Shared docs and bot memory" {
         assert r.x == edge && r.x + r.w == 360.0 - edge
     }
 }
+
+test "what the checker said of a page that was here before marks nothing on the one that is" {
+    let l = views.Model.new(7, false).look
+    let t = Sheet {}
+    let _ = t.put(l, "One", client.Tracked { kept: "They recieve oil" }, 1, .None, true, true, ground(l), 0, |_name| false, 340.0, 640.0)
+    let .Some(first) = t.to_spell() else { assert false; return }
+    let _ = t.put(l, "Two", client.Tracked { kept: "D | Bm | B\u{266D}+, high" }, 1, .None, true, true, ground(l), 0, |_name| false, 340.0, 640.0)
+    let .Some(second) = t.to_spell() else { assert false; return }
+    // (from inside the flat's bytes)
+    t.spelt(l, "spelt ${first.0}", ";0,1,0,", [])
+    assert t.e.slips.len() == 0
+    t.spelt(l, "spelt ${second.0}", ";11,14,0,;4,6,0,", [])
+    assert t.e.slips.len() == 1 && t.e.slips[0].from == 4
+}
+
+test "a wheel over what a change puts in is the page's, all of it in sight" {
+    let l = views.Model.new(7, false).look
+    let t = Sheet {}
+    let _ = t.put(l, "One", client.Tracked.of("one\ntwo\n", "one\nthree\n"), 1, .None, true, true, ground(l), 0, |_name| false, 340.0, 640.0)
+    assert t.greens.len() == 1
+    let wheel = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 30.0, precise: true }, x: 10.0, y: 5.0, rect: ui.Rect.new(0.0, 0.0, 340.0, 20.0), mods: ui.Mods {}, time_ns: 0 }
+    assert t.greens[0].e.wants(wheel)
+}

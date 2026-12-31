@@ -158,6 +158,7 @@ bool ime_takes(NSWindow *w, NSEvent *e);
 void ime_pretend(uint32_t window, NSDictionary *d);
 // What's wrong in a text: `;from,to,grammar,fix|fix` of each, in its bytes. On the main thread.
 void spelling(NSString *text, void (^said)(NSString *));
+NSString *guesses(NSString *line, uint64_t from, uint64_t to);
 
 // Blood's own, in pkg/ui/mac/shell_mac.m.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);

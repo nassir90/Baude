@@ -171,7 +171,7 @@ fn Edit.spelt(mut e: Edit, said: str) -> bool {
         let f = std.text.splitn(parts[i], ",", 4)
         if f.len() < 4 { continue }
         let n = numbers("${f[0]},${f[1]}")
-        if n.len() < 2 || n[1] > e.text.len || n[0] >= n[1] { continue }
+        if n.len() < 2 || n[1] > e.text.len || n[0] >= n[1] || !e.text.is_char_boundary(n[0]) || !e.text.is_char_boundary(n[1]) { continue }
         let s = Span { from: n[0], to: n[1] }
         // The word that's being written isn't wrong yet.
         if e.anchor == e.caret && e.caret == s.to && e.focused { continue }

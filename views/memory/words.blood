@@ -62,6 +62,37 @@ fn Sheet.pressed(mut t: Sheet) {
     t.slip = move slip
 }
 
+/// What the word its menu is on could be instead, asked for as the menu opens: a page has hundreds marked, and the Mac's guesses
+/// take 6 ms and more a word. The answer goes to `Sheet.guessed`.
+pub fn ask_guesses(mut s: views.Model, at: views.At, area: client.Area) {
+    let k = s.seat(at)
+    let ask = if area is .Record { s.seats[k].record.sheet.to_guess() } else { s.seats[k].memory.sheet.to_guess() }
+    if ask is .Some(q) { s.app.call(area, at.tag("guessed ${q.0}"), .Notes, "{\"do\":\"spell\",\"text\":${client.quoted(q.1)},\"from\":${q.2},\"to\":${q.3}}") }  // (untyped: the shell's own spelling call, as `spelt` beside it)
+}
+
+/// The text's count, the word's line, and from where to where in it the word is.
+fn Sheet.to_guess(t: Sheet) -> Option<(u64, str, u64, u64)> {
+    let .Some(s) = t.slip else { return .None }
+    if s.grammar || s.fixes.len() > 0 || t.slipped == "" || t.e.rules.read_only { return .None }
+    let (a, z) = (s.from, s.to)
+    while a > 0 && t.e.text.byte(a - 1) != 10 { a -= 1 }
+    while z < t.e.text.len && t.e.text.byte(z) != 10 { z += 1 }
+    .Some((t.e.rev, t.e.text[a..z].clone(), s.from - a, s.to - a))
+}
+
+/// What came of it (`guessed REV`), as the checker says a page's: `;from,to,0,word|word` of the line.
+pub fn Sheet.guessed(mut t: Sheet, what: str, said: str) {
+    let rev = try { std.num.parse_u64(what[8..what.len])? } catch { _ => return }
+    let .Some(q) = t.to_guess() else { return }
+    if rev != q.0 { return }
+    for x in said.split(";") {
+        let f = std.text.splitn(x, ",", 4)
+        if f.len() < 4 || f[0] != "${q.2}" { continue }
+        if t.slip is .Some(s) { t.slip = .Some(kit.Slip { fixes: [w.clone() for w in f[3].split("|") if w != ""], ..s.clone() }) }
+        return
+    }
+}
+
 /// Words that are right after all lose their marks.
 pub fn Sheet.let_be(mut t: Sheet, fine: Vec<str>) {
     if fine.len() == 0 || t.e.slips.len() == 0 { return }
@@ -92,17 +123,22 @@ pub fn look_at_spelling(mut s: views.Model, at: views.At, area: client.Area) {
 /// Its marks were off till now.
 pub fn Sheet.look_again(mut t: Sheet) { t.unspelt = true }
 
-/// Which text it is, and the text.
+/// Which time of asking it is, and the text.
 fn Sheet.to_spell(mut t: Sheet) -> Option<(u64, str)> {
     if !t.unspelt || !t.e.rules.spell || t.e.rules.read_only { return .None }
     t.unspelt = false
     if t.e.text.len == 0 || t.e.text.len > SPELLS { return .None }
-    .Some((t.e.rev, t.e.text.clone()))
+    t.asks += 1
+    t.asked_rev = t.e.rev
+    .Some((t.asks, t.e.text.clone()))
 }
 
-/// What the checker said of the text as it was then (`spelt REV`).
+/// What the checker said of the text as it was then (`spelt ASK`).
 pub fn Sheet.spelt(mut t: Sheet, l: look.Look, what: str, said: str, fine: Vec<str>) {
-    let rev = try { std.num.parse_u64(what[6..what.len])? } catch { _ => return }
+    let ask = try { std.num.parse_u64(what[6..what.len])? } catch { _ => return }
+    // (about a page that was here before)
+    if ask != t.asks { return }
+    let rev = t.asked_rev
     // (written in since: asked again)
     if rev != t.e.rev { t.unspelt = true; return }
     let _ = t.e.apply(l, ui.InputEvent { kind: .Text { text: "\u{10FFFD}~${rev},${t.e.text.len},0,${t.e.text.len}${said}\u{10FFFD}" }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 })

@@ -346,7 +346,7 @@ static void shows(uint32_t window, NSString *key, NSDictionary *d) {
 }
 
 // {do: show, chat?, host?, notebook?}: from Baude, any time. {do: open} → {folder, text, broken} or {running: another's process}. {do: save, text, pages: [[path, text]]}. {do: aside}: what couldn't be
-// read is kept under another name. {do: zip, data}: the notebooks as Export makes them, in place of the zip before. {do: learn, word}: into this person's own dictionary. {do: spell, text} → {text}: what's wrong in it. {do: took, n, yes}: the answer to `notes`.
+// read is kept under another name. {do: zip, data}: the notebooks as Export makes them, in place of the zip before. {do: learn, word}: into this person's own dictionary. {do: spell, text} → {text}: what's wrong in it; with {from, to}, what that word of it could be instead. {do: took, n, yes}: the answer to `notes`.
 void notes(uint32_t window, NSString *key, NSData *raw) {
     dispatch_async(queue(), ^{ @autoreleasepool {
         NSDictionary *d = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
@@ -355,6 +355,9 @@ void notes(uint32_t window, NSString *key, NSData *raw) {
         if ([what isEqualToString:@"show"]) return shows(window, key, d);
         if ([what isEqualToString:@"spell"]) {
             NSString *text = [d[@"text"] isKindOfClass:NSString.class] ? d[@"text"] : @"";
+            NSNumber *from = d[@"from"], *to = d[@"to"];
+            if ([from isKindOfClass:NSNumber.class] && [to isKindOfClass:NSNumber.class])
+                return dispatch_async(dispatch_get_main_queue(), ^{ answer(window, key, @{ @"text": guesses(text, from.unsignedLongLongValue, to.unsignedLongLongValue) }); });
             dispatch_async(dispatch_get_main_queue(), ^{ spelling(text, ^(NSString *said) { answer(window, key, @{ @"text": said }); }); });
             return;
         }

@@ -143,6 +143,9 @@ void ime_begin(Class view) {
 
 // ---- Spelling ----
 
+// What the text looked at last is in.
+static NSString *g_language;
+
 static uint64_t bytes_to(NSString *s, NSUInteger unit) { return [[s substringToIndex:unit] lengthOfBytesUsingEncoding:NSUTF8StringEncoding]; }
 
 // One thing wrong as `Edit.spelt` reads it, or nil.
@@ -153,8 +156,9 @@ static NSString *slip(NSString *text, uint64_t base, NSRange r, bool grammar, NS
     return [NSString stringWithFormat:@";%llu,%llu,%d,%@", base + bytes_to(text, r.location), base + bytes_to(text, NSMaxRange(r)), grammar, [few componentsJoinedByString:@"|"]];
 }
 
-// What the checker found goes to the box in as many pieces as it takes, each about a stretch of the text.
-static void told(NSView *v, uint64_t rev, uint64_t size, uint64_t base, NSString *text, NSArray<NSTextCheckingResult *> *all, NSString *language, NSInteger tag) {
+// What the checker found goes to the box in as many pieces as it takes, each about a stretch of the text. What a word could be instead isn't in it:
+// a guess holds the main thread up for 6 ms and more, and only a word's menu has them (`guesses`).
+static void told(NSView *v, uint64_t rev, uint64_t size, uint64_t base, NSString *text, NSArray<NSTextCheckingResult *> *all) {
     Typing *t = v ? typing_of(v) : nil;
     if (!t || t->rev != rev || t->size != size || t->marked.length) return;
     NSMutableString *out = [NSMutableString string];
@@ -171,7 +175,7 @@ static void told(NSView *v, uint64_t rev, uint64_t size, uint64_t base, NSString
         if ([out lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 400) flush(base + bytes_to(text, NSMaxRange(r)));
     };
     for (NSTextCheckingResult *r in [all sortedArrayUsingComparator:^(NSTextCheckingResult *a, NSTextCheckingResult *b) { return a.range.location < b.range.location ? NSOrderedAscending : NSOrderedDescending; }]) {
-        if (r.resultType == NSTextCheckingTypeSpelling) add(r.range, false, [NSSpellChecker.sharedSpellChecker guessesForWordRange:r.range inString:text language:language inSpellDocumentWithTag:tag]);
+        if (r.resultType == NSTextCheckingTypeSpelling) add(r.range, false, nil);
         else for (NSDictionary *d in r.grammarDetails) {
             NSRange in = [d[NSGrammarRange] rangeValue];
             add(NSMakeRange(r.range.location + in.location, in.length), true, d[NSGrammarCorrections]);
@@ -200,34 +204,38 @@ static void spell(NSView *view, Typing *t) {
         [NSSpellChecker.sharedSpellChecker requestCheckingOfString:text range:NSMakeRange(0, text.length) types:NSTextCheckingTypeSpelling | NSTextCheckingTypeGrammar options:nil
             inSpellDocumentWithTag:tag completionHandler:^(NSInteger n, NSArray<NSTextCheckingResult *> *all, NSOrthography *o, NSInteger words) {
                 (void)n; (void)words;
-                dispatch_async(dispatch_get_main_queue(), ^{ told(weak, rev, size, base, text, all, o.dominantLanguage, tag); });
+                dispatch_async(dispatch_get_main_queue(), ^{ g_language = o.dominantLanguage; told(weak, rev, size, base, text, all); });
             }];
     });
 }
 
-// A whole page's, as it's opened: `said` has it in one piece. A few words' guesses at a time, so a page full of names holds nobody up.
-static void guess(NSString *text, NSArray<NSTextCheckingResult *> *all, NSUInteger i, NSString *language, NSInteger tag, NSMutableString *out, void (^said)(NSString *)) {
-    for (NSUInteger to = MIN(i + 8, all.count); i < to; i++) {
-        NSTextCheckingResult *r = all[i];
-        if (r.resultType == NSTextCheckingTypeSpelling) {
-            NSArray *fixes = i < 300 ? [NSSpellChecker.sharedSpellChecker guessesForWordRange:r.range inString:text language:language inSpellDocumentWithTag:tag] : nil;
-            [out appendString:slip(text, 0, r.range, false, fixes) ?: @""];
-        } else for (NSDictionary *d in r.grammarDetails) {
-            NSRange in = [d[NSGrammarRange] rangeValue];
-            [out appendString:slip(text, 0, NSMakeRange(r.range.location + in.location, in.length), true, d[NSGrammarCorrections]) ?: @""];
-        }
-    }
-    if (i >= all.count) return said(out);
-    dispatch_async(dispatch_get_main_queue(), ^{ guess(text, all, i, language, tag, out, said); });
-}
+// A whole page's, as it's opened: `said` has it in one piece.
 void spelling(NSString *text, void (^said)(NSString *)) {
     static NSInteger tag;
     if (!tag) tag = [NSSpellChecker uniqueSpellDocumentTag];
     [NSSpellChecker.sharedSpellChecker requestCheckingOfString:text range:NSMakeRange(0, text.length) types:NSTextCheckingTypeSpelling | NSTextCheckingTypeGrammar options:nil
         inSpellDocumentWithTag:tag completionHandler:^(NSInteger n, NSArray<NSTextCheckingResult *> *all, NSOrthography *o, NSInteger words) {
             (void)n; (void)words;
-            dispatch_async(dispatch_get_main_queue(), ^{ guess(text, all, 0, o.dominantLanguage, tag, [NSMutableString string], said); });
+            NSMutableString *out = [NSMutableString string];
+            for (NSTextCheckingResult *r in all) {
+                if (r.resultType == NSTextCheckingTypeSpelling) [out appendString:slip(text, 0, r.range, false, nil) ?: @""];
+                else for (NSDictionary *d in r.grammarDetails) {
+                    NSRange in = [d[NSGrammarRange] rangeValue];
+                    [out appendString:slip(text, 0, NSMakeRange(r.range.location + in.location, in.length), true, d[NSGrammarCorrections]) ?: @""];
+                }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ g_language = o.dominantLanguage; said(out); });
         }];
+}
+// What the word from byte `from` to `to` of a line could be instead, as `spelling` says it; "" for a line that hasn't those.
+NSString *guesses(NSString *line, uint64_t from, uint64_t to) {
+    NSData *all = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (from >= to || to > all.length) return @"";
+    NSString *before = [[NSString alloc] initWithData:[all subdataWithRange:NSMakeRange(0, from)] encoding:NSUTF8StringEncoding];
+    NSString *word = [[NSString alloc] initWithData:[all subdataWithRange:NSMakeRange(from, to - from)] encoding:NSUTF8StringEncoding];
+    if (!before || !word) return @"";
+    NSRange r = NSMakeRange(before.length, word.length);
+    return slip(line, 0, r, false, [NSSpellChecker.sharedSpellChecker guessesForWordRange:r inString:line language:g_language inSpellDocumentWithTag:0]) ?: @"";
 }
 
 // ---- What Blood calls ----

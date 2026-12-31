@@ -227,7 +227,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             let did = s.seats[i].memory.sheet.hear(l, move ev)
             let fine = s.areas.memory.fine.clone()
             s.seats[i].memory.sheet.let_be(fine)
-            if did is .Menu { .. } { if spot is .Some(p) { hang(at, views.menu(at, .Memory, "text"), p, mut cmds) } }
+            if did is .Menu { .. } { if spot is .Some(p) { ask_guesses(mut s, at, .Memory); hang(at, views.menu(at, .Memory, "text"), p, mut cmds) } }
             let follows = typed && !(did is .List(_) | .Escape | .Follow(_))
             sheet_did(mut s, at, b, move did)
             if follows && s.seated(at) && s.seats[s.seat(at)].memory.book == .Some(b) { follow_names(mut s, at, was) }
@@ -367,6 +367,13 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let l = page_look(s)
         let did = s.seats[i].memory.sheet.paste(l, client.pasted_words(r.body))
         sheet_did(mut s, at, b, move did)
+        return
+    }
+    if what.starts_with("guessed ") {
+        if r.error != "" || !s.seated(at) { return }
+        let i = s.seat(at)
+        s.seats[i].memory.sheet.guessed(what, client.text_at(std.json.Cursor.new(r.body), "text"))  // (untyped: the shell's own spelling call, as `spelt` beside it)
+        s.touch(.Memory)
         return
     }
     if what.starts_with("spelt ") {

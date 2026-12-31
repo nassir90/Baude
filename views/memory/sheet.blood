@@ -107,6 +107,10 @@ pub struct Sheet {
     slipped: str = ""
     /// Its text came from outside, and nobody has looked at its spelling yet.
     unspelt: bool = false
+    /// How many times the checker was asked, and the text's count (`e.rev`) as it was the last time: a page just opened counts from 0
+    /// again, so an answer about the one before is told by the first.
+    asks: u64 = 0
+    asked_rev: u64 = 0
     /// Goes up as other places are marked by its owner's find.
     finds: u64 = 0
     /// Room over the text that goes along with it, for its owner to draw in: `top`.
@@ -150,6 +154,7 @@ pub fn Sheet.put(mut t: Sheet, l: look.Look, name: str, tracked: client.Tracked,
         t.tables.clear()
         t.name = name.clone()
         t.turn = turn
+        t.slip = .None
         t.quiet = true
         t.unspelt = true
         t.kept = tracked.kept.clone()
@@ -270,6 +275,8 @@ fn Sheet.dress(mut t: Sheet, l: look.Look, tracked: client.Tracked, current: Opt
     for g in mut greens {
         let under = g.h.to_u64()
         g.e.rules.read_only = true
+        // (the wheel over it goes to the page, which nothing under it would hear: the whole of it in sight, it has nothing of its own to roll)
+        g.e.rules.rolls = true
         g.e.shape = kit.edit.Shape { width: t.w, size: t.e.shape.size, line: t.e.shape.line, pad_x: t.e.shape.pad_x, pad_y: 0.0, signs: .OnLine, page: true, ground: .Some(ground) }
         let mine = kit.edit.lines_of(g.e.text)
         g.e.tint(tinted(g.e.text, mine, [(0, g.e.text.len)], green, false, l, ground, here))

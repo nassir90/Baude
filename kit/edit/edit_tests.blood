@@ -979,3 +979,30 @@ test "a picture's name is one small square in the box, and its words when it's s
     e.catch_up("why is this grey [Image 1] and here")
     assert e.value() == "why is this grey [Image 1] and here" && e.shot_spots(l()).len() == 1
 }
+
+test "what scrolls has the whole box, and its end keeps off the buttons" {
+    let e = box("|", PLAIN, 20)
+    e.fit(l())
+    let (line, pad) = (e.laid.line, e.shape.pad_y)
+    e.shape.corner_w = 42.0
+    e.shape.corner_h = line + pad + 9.0
+    e.shape.most = line * 6.0
+    let _ = press(mut e, "'a' enter 'b' enter 'c' enter 'd' enter 'e' enter 'f' enter 'g' enter 'aaa bbb ccc ddd'")
+    // At its end the last word's off the buttons and the row over them ends where they start.
+    assert e.height() == line * 6.0 && e.laid.shown == e.height() - pad * 2.0
+    let last = e.caret_rect(l())
+    assert last.x < e.shape.width - 42.0 && last.y + last.h <= e.height() && last.y >= e.height() - e.shape.corner_h
+    assert e.scroll == e.laid.over()
+    // Up a little and there are words down to its foot; a caret by the buttons goes over them, one far from them stays.
+    e.select(0, 0)
+    e.laid.follow = true
+    e.fit(l())
+    assert e.scroll == 0.0 && e.laid.count() == 9
+    e.scroll = 0.0
+    let r = e.rect_of(l(), 8)
+    assert r.y + r.h > e.height() - e.shape.corner_h
+    e.select(8, 8)
+    e.laid.follow = true
+    e.fit(l())
+    assert e.scroll == 0.0
+}

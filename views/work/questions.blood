@@ -384,6 +384,7 @@ fn side_card(s: views.Model, at: views.At, key: u64, e: kit.Edit, busy: bool, mu
     let y = std.num.clamp<f32>(last.y + last.h / 2.0 - ROUND / 2.0, ROUND_IN, tall - ROUND - ROUND_IN)
     v.stack("box", ui.Box { w: .Fixed(e.shape.width + 2.0), h: .Fixed(tall + 2.0), pad: ui.Insets.all(1.0), style: st }) { mut v =>
         e.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { msg(at, .Side(.Edit(key, move ev))) })
+        e.veil(mut v, l.boxed())
         v.row("corner", ui.Box { w: .Fixed(e.shape.width), h: .Fixed(tall), justify: .End, pad: ui.Insets { left: 0.0, top: y, right: ROUND_IN, bottom: 0.0 } }) { mut v =>
             let off = !busy && e.value().trim() == ""
             let tip = if busy { words.composer.stop() } else { words.side_questions.ask_tip(if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() }) }

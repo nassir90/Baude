@@ -1,6 +1,10 @@
 /// A box's text drawn: what's in sight of it, flat on one node that has the keys and the pointer.
 namespace kit.edit
 
+/// How far beside the buttons, and over them, the words under them fade out.
+const VEIL: f32 = 28.0
+const VEIL_TOP: f32 = 10.0
+
 /// (a sign that isn't shown has no shade: what's after it starts its own)
 fn shaded(r: kit.text.Rich, p: kit.text.Piece, c: ui.Color) -> bool { let st = r.runs[p.run.to_u64()].style; st.bg == .Some(c) && (st.atom <= 0.0 || st.atom >= 0.1) }
 
@@ -97,8 +101,7 @@ pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint
     let sh = e.shape
     let ground = sh.ground ?? l.c.view_bg_color
     let ink = kit.edit.over(ground, sh.color ?? l.c.view_fg_color)
-    let foot = e.laid.height - e.laid.shown - sh.pad_y * 2.0
-    let tall = if foot > 0.5 { sh.pad_y + e.laid.shown } else { e.laid.height }
+    let tall = e.laid.height
     // (rows that go along sideways are cut at the text's edge, others only at the box's)
     let cut = if e.laid.gutter > 0.0 || !e.rules.lines || sh.code { std.num.max<f32>(sh.pad_x + e.laid.gutter - 2.0, 0.0) } else { 0.0 }
     let wide = sh.width - cut - if cut > 0.0 { sh.pad_x - 2.0 } else { 0.0 }
@@ -125,6 +128,35 @@ pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint
     if sh.masked { v.describe(0, dots) } else { v.describe(if e.rules.read_only { ui.READ_ONLY } else { 0u8 }, if e.atoms.len() == 0 { e.text } else { e.expand(0, e.text.len) }) }
     labelled(mut v, v.scope_id().child(key), at, if e.name != "" { e.name } else { hint })
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> { if e.wants(ev) || e.points(l, ev) is .Some(_) { .Send(send(move ev)) } else { .Pass } })
+}
+
+/// The words that go on under the box's buttons fade out before them. Drawn over the box's text and the pictures in it, and
+/// under the buttons; not there once it's scrolled to its end, where the last row ends beside them. `round`: the box's corners.
+pub fn Edit.veil<Msg>(e: Edit, mut v: ui.View<Msg>, round: f32, ground: Option<ui.Color> = .None) {
+    let sh = e.shape
+    let left = e.laid.over() - e.scroll
+    if sh.corner_w <= 0.0 || left < 0.5 { return }
+    let much = std.num.min<f32>(left / std.num.max<f32>(e.laid.line, 1.0), 1.0)
+    let paper = ground ?? sh.ground ?? ui.Color.clear()
+    let (w, h, side) = (sh.width, e.laid.height, kit.edit.VEIL)
+    let (solid, x) = (sh.corner_w, std.num.max<f32>(sh.width - sh.corner_w - kit.edit.VEIL, 0.0))
+    let steps = kit.edit.VEIL_TOP.to_u64()
+    let top = h - sh.corner_h - kit.edit.VEIL_TOP
+    v.stack("veil", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true, radius: round }) }) { mut v =>
+        // (a row a point, each darker than the one over it, then the rest)
+        for k in 0..steps + 1 {
+            let a = if k == steps { much } else { much * (k + 1).to_f32() / (steps + 1).to_f32() }
+            let tall = if k == steps { sh.corner_h } else { 1.0 }
+            let y = top + k.to_f32()
+            if y < 0.0 { continue }
+            v.stack_at("in", k, ui.Box { w: .Fixed(w), h: .Fixed(y + tall), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.row("row", ui.Box { w: .Fixed(side + solid), h: .Fixed(tall) }) { mut v =>
+                    v.rect("fade", ui.Box { w: .Fixed(side), h: .Fixed(tall), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: paper.with_alpha(0.0), to: paper.with_alpha(a), vertical: false }) }) })
+                    v.rect("rest", ui.Box { w: .Fixed(solid), h: .Fixed(tall), style: v.style(ui.Style { bg: .Some(paper.with_alpha(a)) }) })
+                }
+            }
+        }
+    }
 }
 
 fn Edit.numbers<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, ground: ui.Color, ink: ui.Color, tall: f32) {

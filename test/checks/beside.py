@@ -3,6 +3,7 @@ import pathlib
 from checks import *
 from checks.dialogs import pick
 from checks.settings import general
+from checks.composer import picture
 
 
 def near(a, b, by=2):
@@ -146,6 +147,32 @@ def over_the_corner(p):
     expect(tall[1] - tall[0] >= line + 4, f"a second line makes it {tall[1] - tall[0]:.1f} taller, a third {line:.1f}")
     first, plus = text(p, "aaa"), max((t for t in p.now.texts if t.icon == "list-add"), key=lambda t: t.rect.y)
     expect(first.rect.y < plus.rect.y - 8, "its first line isn't over its buttons")
+
+
+@check("6-356", ways=(DARK, LIGHT), s=60)
+def under_the_buttons(p):
+    "A draft that scrolls has the whole box: its words, and the pictures among them, go on down to its foot and fade out behind its buttons; at its end the last line is beside them"
+    p.mine()
+    p.press(p.box)
+    p.type(" ".join(f"word{n}" + (f" [Image {n // 60}]" if n % 60 == 0 and n else "") for n in range(400)) + " ending")
+    for n in range(6):
+        p.verb(f"dropfiles Message <- {picture(f'under{n}.png')}")
+        p.need(f"Remove under{n}.png", 4)
+    p.settle(0.5, 6)
+    box = p.box.rect
+    plus = max((t for t in p.now.texts if t.icon == "list-add" and t.rect.meets(box)), key=lambda t: t.rect.x).rect
+    words = lambda: [t for t in p.now.texts if t.rect.meets(box) and "word" in t.text or t.text.endswith("ending")]
+    last = max(words(), key=lambda t: t.rect.y)
+    p.shot("under-buttons-end.png")
+    expect(last.rect.right <= plus.x and abs(last.rect.cy - plus.cy) < 8, f"its last line is at {last.rect}, the buttons at {plus}")
+    p.scroll(box, -60)
+    p.settle(0.4, 5)
+    p.shot("under-buttons-between.png")
+    low = max(words(), key=lambda t: t.rect.y)
+    expect(low.rect.bottom > plus.y + 4 and low.rect.y < box.bottom, f"its words end at {low.rect.bottom}, over the buttons at {plus.y}")
+    look = p.pixels()
+    paper = look(box.right - 4, plus.cy)[:3]
+    expect(near(look(plus.x - 3, plus.cy)[:3], paper, 14), "words show through beside the +")
 
 
 @check("3-17", ways=(DARK, LIGHT), s=60)

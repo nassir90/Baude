@@ -30,7 +30,7 @@ pub struct Shape {
     pub most: f32 = 0.0
     /// With `most`: this many rows are in sight as tall as they're drawn, headings and the room round them, up to twice `most`.
     pub rows: u64 = 0
-    /// Room at the lower right that the last row keeps off: the box's buttons.
+    /// Room at the lower right for the box's buttons: the last row keeps off it, and what scrolls goes on under it (`Edit.veil`).
     pub corner_w: f32 = 0.0
     pub corner_h: f32 = 0.0
     pub signs: Signs = .Faint
@@ -110,7 +110,7 @@ pub struct Laid {
     /// The box, and what of it shows text.
     pub height: f32 = 0.0
     pub shown: f32 = 0.0
-    /// All of the text.
+    /// All of the text, and what's kept free under it for the corner.
     pub tall: f32 = 0.0
     pub wide: f32 = 0.0
     /// One plain row.
@@ -687,7 +687,9 @@ pub fn Edit.part(mut e: Edit, from: f32, tall: f32) {
 fn Edit.show(mut e: Edit, l: look.Look) {
     let r = e.laid.rect(l, e.caret, e.before)
     let give = std.num.max<f32>(e.shape.pad_y - RIM, 0.0)
-    if r.y < e.scroll - give { e.scroll = r.y + give } else if r.y + r.h > e.scroll + e.laid.shown + give { e.scroll = r.y + r.h - e.laid.shown - give }
+    // (near the buttons it's kept over them, but for the last row, which ends beside them)
+    let hid = if e.shape.corner_w > 0.0 && e.laid.row_of(e.caret, e.before) + 1 == e.laid.count() { e.laid.tall - r.y - r.h + give } else if e.shape.corner_w > 0.0 && r.x > e.inner() - e.shape.corner_w - kit.edit.VEIL { std.num.clamp<f32>(e.shape.corner_h + kit.edit.VEIL_TOP - e.shape.pad_y + give, 0.0, std.num.max<f32>(e.laid.shown - r.h, 0.0)) } else { 0.0 }
+    if r.y < e.scroll - give { e.scroll = r.y + give } else if r.y + r.h + hid > e.scroll + e.laid.shown + give { e.scroll = r.y + r.h + hid - e.laid.shown - give }
     if !e.rules.lines || e.shape.code {
         let w = e.inner()
         if r.x < e.across { e.across = std.num.max<f32>(r.x - 24.0, 0.0) } else if r.x + 2.0 > e.across + w { e.across = r.x + 2.0 - w }
@@ -773,7 +775,9 @@ fn Edit.lay_lines(mut e: Edit, l: look.Look, pen: kit.edit.Pen) {
         let last = paras[z].laid.lines.len() - 1
         let room = inner - sh.corner_w - paras[z].dx
         let w = paras[z].laid.lines[last].w
-        if w > room {
+        // (nor is a line without end laid again for its last word)
+        if w > room && paras[z].rich.text.len > kit.edit.HUGE { foot = sh.corner_h }
+        else if w > room {
             let was = paras[z].laid.lines[last].from.to_u64()
             let h = paras[z].laid.h
             let how = kit.edit.how(sh, false)
@@ -784,27 +788,24 @@ fn Edit.lay_lines(mut e: Edit, l: look.Look, pen: kit.edit.Pen) {
             let from = paras[z].laid.lines[now].from.to_u64()
             let grown = paras[z].laid.h - h
             let split = now != last + 1 || from <= was || !kit.edit.apart(paras[z].rich.text, from) || paras[z].laid.lines[now].w > room
-            if split || y + grown + over > most {
+            if split {
                 kit.edit.again(mut paras[z], std.num.max<f32>(inner - paras[z].dx, 1.0), l, how, 0)
                 foot = sh.corner_h
             } else { y += grown }
         }
         if foot == 0.0 && (count > 1 || paras[z].laid.lines.len() > 1) { under = over }
-        if y + under > most { foot = sh.corner_h; under = 0.0 }
     }
     e.laid.paras = move paras
     e.laid.was = e.text.clone()
     e.laid.here = here
     e.laid.stale = false
+    // (what's under the text scrolls with it: all of the box shows words, and only its end keeps off the corner)
+    y += foot + under
     e.laid.tall = y
     e.laid.wide = wide
     let least = std.num.max<f32>(sh.least - sh.pad_y * 2.0, 0.0)
-    least = std.num.max<f32>(least - under, 0.0)
-    if foot > 0.0 { least = std.num.max<f32>(least - foot, 0.0); most = std.num.max<f32>(most - foot, e.laid.line) }
-    // (what scrolls over the strip stops between two rows)
-    if foot > 0.0 && y > most { most = std.f32.floor(most / e.laid.line) * e.laid.line; foot = cap - sh.pad_y * 2.0 - most }
     e.laid.shown = std.num.clamp<f32>(y, std.num.min<f32>(least, most), most)
-    e.laid.height = e.laid.shown + sh.pad_y * 2.0 + foot + under
+    e.laid.height = e.laid.shown + sh.pad_y * 2.0
 }
 
 namespace kit.edit

@@ -129,6 +129,7 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
             v.row("words", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: ui.Insets { left: MARK, ..over } }) { mut v =>
                 e.draw(mut v, l, "text", first_line(words.meta.send_tip(words.meta_settings.title(), send_key(l))), |move ev: ui.InputEvent| -> views.Msg { .In(at, .Meta(.Edit(move ev))) })
             }
+            v.row("veiled", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: ui.Insets { left: MARK, ..over } }) { mut v => e.veil(mut v, l.boxed()) }
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
                 let c = corner(s, at)
                 if c.adds {

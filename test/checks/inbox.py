@@ -462,6 +462,29 @@ def ask_in_chat(p):
     p.need("Yes, at four", inside=pane)
 
 
+@check("6-356", s=60)
+def long_drafts(p):
+    "A long reply in the Inbox, and a long draft to Meta, go on down to their box's foot when they're scrolled, as a chat's does"
+    from checks.meta import open_meta
+    page = whole(p)
+    at = find_ask(p, page, "What shall the sign say?")
+    p.press((at.rect.x + 10, at.rect.cy))
+    p.rest(0.5)
+    def down(name):
+        p.type(" ".join(f"word{n}" for n in range(500)))
+        p.settle(0.5, 6)
+        box = p.now.field.rect
+        p.scroll(box, -60)
+        p.settle(0.4, 5)
+        p.shot(f"long-draft-{name}.png")
+        low = max((l for l in p.now.lines if box.holds(l.seen.cx, l.seen.cy) and "word" in l.text), key=lambda l: l.rect.y)
+        expect(low.rect.bottom > box.bottom - 14, f"in {name} its words end at {low.rect.bottom}, the box at {box.bottom}")
+    down("reply")
+    open_meta(p)
+    p.press(p.box)
+    down("meta")
+
+
 @check("D-37", "7-45", web=True)
 def reply(p):
     "An ask is answered by typing straight in, over as many lines as it takes; Enter sends there"

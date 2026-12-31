@@ -689,7 +689,7 @@ fn taken_out(mut s: views.Model, k: u64, n: u64) -> Option<client.Attachment> {
     for j in 0..s.areas.composer.held[k].files.len() { if j <= n && s.areas.composer.held[k].files[j].media_type.starts_with("image/") { nth += 1 } }
     let f = s.areas.composer.held[k].files.try_remove(n)?
     let was = s.areas.composer.held[k].draft.text.clone()
-    let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else if f.is_paste() { was.replace("[${f.name}]", "") } else { was.clone() }
+    let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else if f.is_paste() || f.name.starts_with("Recording ") { was.replace(" [${f.name}]", "").replace("[${f.name}]", "") } else { was.clone() }
     if text != was { s.areas.composer.held[k].draft.typed(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0); put_text(mut s, k) }
     .Some(move f)
 }
@@ -708,6 +708,9 @@ pub fn take_file(mut s: views.Model, host: str, chat: str, path: str) -> Option<
 pub fn pictures_of(s: views.Model, host: str, chat: str) -> Vec<client.Attachment> {
     if s.areas.composer.at(host, chat) is .Some(k) { s.areas.composer.held[k].files.filter(|f| f.media_type.starts_with("image/")) } else { [] }
 }
+
+/// All the files in a chat's box.
+pub fn files_there(s: views.Model, host: str, chat: str) -> Vec<client.Attachment> { if s.areas.composer.at(host, chat) is .Some(k) { s.areas.composer.held[k].files.clone() } else { [] } }
 
 /// What was heard for that chat and never sent, after what's in its box.
 pub fn keep_said(mut s: views.Model, host: str, chat: str, text: str) {

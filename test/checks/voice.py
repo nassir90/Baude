@@ -1,6 +1,6 @@
 """Speaking into a box. What's said comes from test/speech.py: no microphone, no model, no sound."""
 from checks import *
-import contextlib, pathlib, shutil, sys
+import contextlib, pathlib, re, shutil, subprocess, sys
 from voice_host import Provider, Through
 from fake_voice import ASKED
 from checks.composer import picture as png
@@ -580,6 +580,13 @@ def card_has(p, *words, s=4):
     p.until(lambda f: all(w in card(p) for w in words), f"{words} on the card, not {card(p)!r}", s)
 
 
+def box_like(p, like):
+    try:
+        p.until(lambda f: re.fullmatch(like, p.box.value or ""), f"the box saying {like}", 8)
+    except Wrong:
+        raise Wrong(f"the box says {p.box.value!r}, not {like}; the card: {card(p)!r}")
+
+
 def on_card(p, what):
     p.verb("shell speech " + json.dumps({"what": "card", "press": what}))
 
@@ -694,6 +701,57 @@ def card_screenshot(p):
     card_has(p, "Allow Baude to record the screen")
     p.rest(1)
     box_has(p, "nothing here")
+
+
+@check("13-21", own=True, s=120)
+def card_records(p):
+    "The card's screenshot button, held, records a part of the screen: it's named among the words where it began, dictation goes on, ended it's attached; taken off its name goes too; sent meanwhile the message waits and takes it along; left, nothing's attached"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    film = p.rig.root / "a part.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x200:d=1", "-pix_fmt", "yuv420p", str(film)], check=True)
+    p.more["BAUDE_FILM_FILE"] = str(film)
+    p.again()
+    a = p.mine()
+    listen(p)
+    p.verb('shell front {"on":false}')
+    card_has(p, a, "shot send")
+    p.speak("watch the menu")
+    box_has(p, "watch the menu")
+    on_card(p, "record")
+    # (it's named after what was heard by then: the press is to be there before the next words)
+    p.rest(1)
+    p.speak("it opens twice")
+    box_has(p, "watch the menu it opens twice")
+    on_card(p, "shot")
+    named = r"watch the menu \[Recording [-0-9]+ at [.0-9]+\.mp4\] it opens twice"
+    box_like(p, named)
+    p.verb('shell front {"on":true}')
+    chips = lambda f: [c for c in f.controls if "Remove Recording" in (c.value or "")]
+    p.until(lambda f: len(chips(f)) == 1, "the recording in the box", 8)
+    p.settle(0.4, 5)
+    p.shot("card-recording.png")
+    p.press(chips(p.now)[0])
+    box_has(p, "watch the menu it opens twice")
+    p.verb('shell front {"on":false}')
+    words = p.fresh("sent with it")
+    p.speak(words)
+    box_has(p, f"watch the menu it opens twice {words}")
+    on_card(p, "record")
+    p.rest(0.5)
+    on_card(p, "send")
+    p.until(lambda f: p.host_has(words) == 1, "the host to have it", 20)
+    said = json.dumps(next(r["message"]["content"] for r in p.rig.said(p.key_of_chat) if r.get("type") == "user" and words in json.dumps(r["message"]["content"])))
+    expect(re.search(r"\[Recording [^]]+\.mp4\]", said) and "Attached file: [Recording" in said, f"it says {said[-500:]}")
+    box_has(p, "")
+    p.speak("left out")
+    box_has(p, "left out")
+    on_card(p, "record")
+    p.rest(0.3)
+    on_card(p, "end")
+    p.rest(0.8)
+    p.verb('shell front {"on":true}')
+    box_has(p, "left out")
+    expect(not chips(p.now), "one that was left is attached")
 
 
 @check("10-27", "10-28", own=True, s=120)

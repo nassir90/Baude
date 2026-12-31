@@ -11,7 +11,8 @@ NSData *picture_round(NSData *any) { return any; }
 NSWindow *window_of(uint32_t n) { (void)n; return nil; }
 NSString *came_with(NSString *name) { return name; }
 uint32_t app_front(void) { return 0; }
-static bool g_marking, g_given, g_left;
+static bool g_marking, g_given, g_left, g_filming;
+bool filming(void) { return g_filming; }
 bool marking(void) { return g_marking; }
 void mark_end(bool give) { g_marking = false; if (give) g_given = true; else g_left = true; }
 
@@ -58,6 +59,28 @@ int main(void) { @autoreleasepool {
     at(NSEventTypeLeftMouseDown, 189, h - 45);
     at(NSEventTypeLeftMouseUp, 189, h - 45);
     is([g_told isEqual:@"shot"], @"the screenshot's button, just before the one that sends");
+    Card *c = (Card *)g_card.contentView;
+    void (^wait)(double) = ^(double s) { [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; };
+    g_told = @"";
+    at(NSEventTypeLeftMouseDown, 189, h - 45);
+    wait(0.1);
+    is(c.grown == 0, @"held a moment, it's as it was");
+    wait(0.5);
+    is(c.grown == 1 && c.grownBox.size.width == 70, @"held on, it grows into Record");
+    at(NSEventTypeLeftMouseUp, 189, h - 45);
+    is([g_told isEqual:@"record"] && c.grown == 0, @"let go of, it records, and is small again");
+    g_told = @"";
+    at(NSEventTypeLeftMouseDown, 189, h - 45);
+    wait(0.6);
+    at(NSEventTypeLeftMouseUp, 189, h + 60);
+    is(!g_told.length && c.grown == 0, @"let go of off it, nothing's recorded");
+    g_filming = true;
+    at(NSEventTypeLeftMouseDown, 189, h - 45);
+    wait(0.6);
+    is(c.grown == 0, @"while it records it doesn't grow");
+    at(NSEventTypeLeftMouseUp, 189, h - 45);
+    is([g_told isEqual:@"shot"], @"and a press ends it");
+    g_filming = false;
     is(g_card.level == NSFloatingWindowLevel, @"over the apps");
     g_marking = true; card_level();
     is(g_card.level > NSPopUpMenuWindowLevel, @"over a screenshot that's being marked too");

@@ -287,6 +287,12 @@ void speak(uint32_t window, NSString *key, NSDictionary *d) {
     NSString *what = d[@"do"] ?: @"";
     if ([what isEqual:@"card"]) { card(d); return answer(window, key, nil); }
     if ([what isEqual:@"shot"]) return on_main(^{ screen_shot(window, key, card_screen()); });
+    if ([what isEqual:@"record"]) return on_main(^{
+        NSScreen *there = NSScreen.mainScreen;
+        for (NSScreen *x in NSScreen.screens) if ([x.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == card_screen()) there = x;
+        screen_film(window, key, there);
+    });
+    if ([what isEqual:@"recorded"]) { bool leave = [d[@"leave"] boolValue]; on_main(^{ film_end(!leave); }); return answer(window, key, nil); }
     // (what's on it is noted for a test as it changes: test/checks/voice.py waits for it)
     if ([what isEqual:@"note"]) { NSString *t = d[@"text"] ?: @""; bool said = [d[@"said"] boolValue]; on_main(^{ mark_hear(t, said); if (g_headless || g_quiet) note([@"! marks " stringByAppendingString:mark_state()]); }); return answer(window, key, nil); }
     if ([what isEqual:@"mark"]) { if (g_headless || g_quiet) on_main(^{ mark_drive(d); note([@"! marks " stringByAppendingString:mark_state()]); }); return answer(window, key, nil); }

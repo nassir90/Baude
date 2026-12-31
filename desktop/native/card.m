@@ -8,6 +8,11 @@
 #define PAD 11.0
 #define FACE 44.0
 #define BUTTON 28.0
+// (the microphone's own: client/dictation.blood, views/voice/boxes.blood)
+#define HOLD 0.19
+#define GROWS 0.17
+// (as far as its word needs, short of the button before it)
+#define GROWN 42.0
 
 @interface Card : NSView
 @property(strong) NSDictionary *d;
@@ -17,6 +22,9 @@
 @property(strong) NSString *held;
 @property NSPoint from, was;
 @property bool moves;
+/// The screenshot's button, held: how far it's grown out into Record, 0 to 1. Let go of on it, that's what it does.
+@property double grown;
+@property(strong) NSTimer *grows;
 @end
 
 @interface CardPanel : NSPanel
@@ -119,13 +127,39 @@ static NSImage *small_square(NSString *path, double side) {
     NSMutableArray *out = [NSMutableArray array];
     if (!status) { [out addObject:@{ @"do": @"pause", @"x": @(x), @"y": @(y), @"tip": [self.d[@"paused"] boolValue] ? @"Resume transcription" : @"Pause transcription" }]; x += BUTTON + 6; }
     [out addObject:@{ @"do": @"end", @"x": @(x), @"y": @(y), @"tip": status ? @"Dismiss" : @"Cancel transcription" }];
-    if (!status && [self.d[@"shot"] boolValue]) [out addObject:@{ @"do": @"shot", @"x": @(WIDE - PAD - BUTTON - ([self.d[@"send"] boolValue] ? BUTTON + 6 : 0)), @"y": @(y), @"tip": @"Add a screenshot" }];
+    if (!status && [self.d[@"shot"] boolValue]) [out addObject:@{ @"do": @"shot", @"x": @(WIDE - PAD - BUTTON - ([self.d[@"send"] boolValue] ? BUTTON + 6 : 0)), @"y": @(y), @"tip": filming() ? @"Stop recording" : @"Add a screenshot" }];
     if (!status && [self.d[@"send"] boolValue]) [out addObject:@{ @"do": @"send", @"x": @(WIDE - PAD - BUTTON), @"y": @(y), @"tip": @"Send" }];
     return out;
 }
 static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue], [b[@"y"] doubleValue], BUTTON, BUTTON); }
+// (it grows to the left: its right edge stays under the pointer)
+- (NSRect)grownBox {
+    NSRect r = NSZeroRect;
+    for (NSDictionary *b in self.buttons) if ([b[@"do"] isEqual:@"shot"]) r = box_of(b);
+    r.origin.x -= GROWN * self.grown;
+    r.size.width += GROWN * self.grown;
+    return r;
+}
+- (void)holds {
+    [self.grows invalidate];
+    self.grown = 0;
+    if (filming() || marking() || ![self.held isEqual:@"shot"]) return;
+    NSTimeInterval from = NSProcessInfo.processInfo.systemUptime;
+    __weak Card *me = self;
+    self.grows = [NSTimer timerWithTimeInterval:1 / 60.0 repeats:YES block:^(NSTimer *t) {
+        double in = (NSProcessInfo.processInfo.systemUptime - from - HOLD) / GROWS;
+        if (!me || in >= 1) [t invalidate];
+        if (in <= 0) return;
+        in = MIN(in, 1);
+        me.grown = in * in * (3 - 2 * in);
+        me.needsDisplay = YES;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.grows forMode:NSRunLoopCommonModes];
+}
+- (void)shrinks { [self.grows invalidate]; self.grows = nil; self.grown = 0; self.needsDisplay = YES; }
 
 - (NSString *)at:(NSPoint)p {
+    if (self.grown > 0 && NSPointInRect(p, self.grownBox)) return @"shot";
     for (NSDictionary *b in self.buttons) if (NSPointInRect(p, box_of(b))) return b[@"do"];
     return NSPointInRect(p, NSMakeRect(PAD, PAD, FACE, FACE)) ? @"face" : @"";
 }
@@ -172,6 +206,10 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
         [[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7] fill];
         if ([what isEqual:@"end"]) [self glyph:d[@"close"] in:r ink:red size:16];
         else if ([what isEqual:@"send"]) [self glyph:d[@"return"] in:r ink:[self ink:@"accent_ink" alpha:1] size:16];
+        else if ([what isEqual:@"shot"] && filming()) {
+            [red setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 8.5, 8.5) xRadius:2 yRadius:2] fill];
+        }
         else if ([what isEqual:@"shot"]) {
             // (four corners, as full screen has)
             NSBezierPath *p = [NSBezierPath bezierPath];
@@ -192,6 +230,23 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
             [accent setFill];
             for (int i = 0; i < 2; i++) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMidX(r) - 5 + i * 7, NSMidY(r) - 6.5, 3, 13) xRadius:1 yRadius:1] fill];
         }
+    }
+    if (self.grown > 0) {
+        NSRect r = self.grownBox;
+        NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7];
+        [[self ink:@"ground" alpha:1] setFill];
+        [p fill];
+        [[accent colorWithAlphaComponent:0.2] setFill];
+        [p fill];
+        [NSGraphicsContext saveGraphicsState];
+        [p addClip];
+        NSAttributedString *record = [[NSAttributedString alloc] initWithString:@"Record" attributes:[self words:NSFontWeightRegular ink:accent cut:false]];
+        double all = 10 + 6 + record.size.width, at = NSMidX(r) - all / 2;
+        if (self.grown <= 0.3) at = NSMidX(r) - 5;
+        [red setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(at, NSMidY(r) - 5, 10, 10)] fill];
+        if (self.grown > 0.3) [record drawAtPoint:NSMakePoint(at + 16, NSMidY(r) - record.size.height / 2)];
+        [NSGraphicsContext restoreGraphicsState];
     }
     if ([d[@"status"] length]) {
         NSDictionary *how = [self words:NSFontWeightRegular ink:ink cut:false];
@@ -233,6 +288,7 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
     self.from = on_screen(e);
     self.was = NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame));
     self.moves = false;
+    [self holds];
 }
 // It's taken hold of anywhere, and moved by us: the system's own drag loses the place each time the words change its height.
 - (void)mouseDragged:(NSEvent *)e {
@@ -242,11 +298,14 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
     if (!self.moves && self.held.length && ![self.held isEqual:@"face"] && [[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:self.held]) return;
     if (!self.moves && hypot(dx, dy) < 4) return;
     self.moves = true;
+    [self shrinks];
     [self.window setFrameTopLeftPoint:NSMakePoint(self.was.x + dx, self.was.y + dy)];
 }
 - (void)mouseUp:(NSEvent *)e {
-    NSString *on = self.held;
+    NSString *on = self.held, *now = [self at:[self convertPoint:e.locationInWindow fromView:nil]];
+    bool record = self.grown > 0;
     self.held = nil;
+    [self shrinks];
     if (self.moves) {
         self.moves = false;
         fitted((CardPanel *)self.window, self.window.frame);
@@ -254,7 +313,8 @@ static NSPoint on_screen(NSEvent *e) { return e.CGEvent ? NSPointFromCGPoint(CGE
         g_is_put = true;
         return;
     }
-    if (!on || ![[self at:[self convertPoint:e.locationInWindow fromView:nil]] isEqual:on]) return;
+    if (!on || ![now isEqual:on]) return;
+    if (record) on = @"record";
     // (anywhere but on a button is on whose it is: Baude comes forward there)
     bool button = on.length && ![on isEqual:@"face"];
     // (over a screenshot that's being marked: sent, it goes as it is; cancelled, it's left; and Baude would come forward under it)
@@ -296,7 +356,11 @@ static void fitted(CardPanel *p, NSRect r) {
 }
 
 // (over a screenshot that's being marked too: the words are still coming in)
-void card_level(void) { g_card.level = marking() ? NSPopUpMenuWindowLevel + 1 : NSFloatingWindowLevel; }
+void card_level(void) {
+    g_card.level = marking() || filming() ? NSPopUpMenuWindowLevel + 1 : NSFloatingWindowLevel;
+    // (its button says what it does now)
+    g_card.contentView.needsDisplay = YES;
+}
 
 static void show(NSDictionary *d) {
     if (![d[@"on"] boolValue]) { [g_card orderOut:nil]; g_card = nil; return; }

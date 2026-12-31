@@ -77,16 +77,21 @@ static void pretended(uint32_t window, NSString *key) {
     CGImageRelease(i);
 }
 
-// `on`: the screen it's of. macOS asks the person the first time; after a no only its settings can allow it.
+// macOS asks the person the first time; after a no only its settings can allow it. False: they've been told so.
+bool may_see_screen(uint32_t window, NSString *key) {
+    if (CGPreflightScreenCaptureAccess()) return true;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if ([d boolForKey:@"asked-screen"]) on_main(^{ [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]]; });
+    else { [d setBool:YES forKey:@"asked-screen"]; CGRequestScreenCaptureAccess(); }
+    refuse(window, key, @"Allow Baude to record the screen in System Settings, then open it again");
+    return false;
+}
+
+// `on`: the screen it's of.
 void screen_shot(uint32_t window, NSString *key, uint32_t on) {
     if (g_headless || g_quiet) return pretended(window, key);
     if (marking()) return answer(window, key, @{});
-    if (!CGPreflightScreenCaptureAccess()) {
-        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-        if ([d boolForKey:@"asked-screen"]) on_main(^{ [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]]; });
-        else { [d setBool:YES forKey:@"asked-screen"]; CGRequestScreenCaptureAccess(); }
-        return refuse(window, key, @"Allow Baude to record the screen in System Settings, then open it again");
-    }
+    if (!may_see_screen(window, key)) return;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *all, NSError *no) {
         SCDisplay *at = nil;
         for (SCDisplay *x in all.displays) if (!at || x.displayID == on) at = x;

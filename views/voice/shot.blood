@@ -2,7 +2,7 @@
 namespace views.voice
 
 /// One that's being taken: which, which words it's among, and the box it's for.
-struct Shot { n: u64, to: u64, at: views.At, into: Into, host: str, chat: str, since: u64, call: bool = false }
+struct Shot { n: u64, to: u64, at: views.At, into: Into, host: str, chat: str, since: u64, call: bool = false, film: bool = false }
 
 /// One taken in a call: its file, what's written on it (beside which letter, or where on it), since when, and whether the call's voice was told.
 struct CallShot { path: str, notes: Vec<(str, f64, f64, str)>, since: u64, told: bool = false }
@@ -16,31 +16,43 @@ const SHOT_SAYS: u64 = 8000
 /// Whether that box can have a picture. Meta's has where it is, in quotes, as a file picked for it.
 fn shoots(s: views.Model, to: Into) -> bool { match to { .Chat | .Meta => true, .Note => false, .Reply(key) => views.inbox.takes_pictures(s, key) } }
 
-fn shoot(mut s: views.Model) {
+/// `film`: a part of the screen recorded, till it's ended.
+fn shoot(mut s: views.Model, film: bool = false) {
     let v = s.areas.voice
     if v.ears.on.len() == 0 || !v.ears.on[0].listening() || !shoots(s, v.into) { return }
     let (to, at, into, host, chat, since) = (v.ears.on[0].to, v.at, v.into.clone(), v.host.clone(), v.chat.clone(), s.now())
     s.areas.voice.shots += 1
     let n = s.areas.voice.shots
     s.areas.voice.ears.on[0].mark(n)
-    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since })
+    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since, film })
     s.areas.voice.shot_said = ""
-    s.app.call(.Voice, "shot ${n}", .Speech, "{\"do\":\"shot\"}")  // (untyped: shell speech commands)
+    s.app.call(.Voice, "shot ${n}", .Speech, taking_of(film))
 }
+
+fn taking_of(film: bool) -> str { if film { "{\"do\":\"record\"}" } else { "{\"do\":\"shot\"}" } }  // (untyped: shell speech commands)
+
+/// A part of the screen is being recorded, or chosen.
+fn filming(s: views.Model) -> bool { s.areas.voice.taking.any(|x| x.film) }
+/// It ends: attached, or left.
+fn film_over(mut s: views.Model, leave: bool = false) { s.app.call(.Voice, "filmed", .Speech, "{\"do\":\"recorded\",\"leave\":${leave}}") }  // (untyped: shell speech commands)
+
+/// What a recording's called in the words, by its file: pictures alone are numbered.
+fn film_mark(path: str) -> str { "[${client.leaf_of(path)}]" }
+fn is_film(path: str) -> bool { path.ends_with(".mp4") }
 
 // ---- in a call
 
 /// A call's goes with what's said next, to its chat or Meta: only the Mac can take one of the whole screen.
 fn call_shoots(s: views.Model) -> bool { s.look.mac && !s.look.touch && !s.app.phone.here && s.areas.voice.call.len() > 0 }
 
-fn call_shoot(mut s: views.Model) {
+fn call_shoot(mut s: views.Model, film: bool = false) {
     if !call_shoots(s) { return }
     let (to, at, into, host, chat, since) = (s.areas.voice.call[0].to, s.areas.voice.call_at, s.areas.voice.call_to.clone(), s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone(), s.now())
     s.areas.voice.shots += 1
     let n = s.areas.voice.shots
-    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since, call: true })
+    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since, call: true, film })
     s.areas.voice.shot_said = ""
-    s.app.call(.Voice, "shot ${n}", .Speech, "{\"do\":\"shot\"}")  // (untyped: shell speech commands)
+    s.app.call(.Voice, "shot ${n}", .Speech, taking_of(film))
 }
 
 /// It's here: attached to the chat's box, or Meta's, where it's seen and can be taken off again till it goes.
@@ -62,18 +74,23 @@ fn call_pictures(s: views.Model) -> Vec<client.Attachment> {
     if s.areas.voice.call_to is .Meta { s.areas.meta.files.filter(|f| f.media_type.starts_with("image/")) } else { views.composer.pictures_of(s, s.areas.voice.call_host, s.areas.voice.call_chat) }
 }
 
+/// All the files of that box, recordings too.
+fn call_files(s: views.Model) -> Vec<client.Attachment> {
+    if s.areas.voice.call_to is .Meta { s.areas.meta.files.clone() } else { views.composer.files_there(s, s.areas.voice.call_host, s.areas.voice.call_chat) }
+}
+
 /// What's said waits for one that's being taken, or read.
 fn call_shooting(s: views.Model) -> bool {
     let v = s.areas.voice
     let now = s.now()
-    if v.taking.any(|x| x.call && now < x.since + SHOT_DRAWN) { return true }
-    let here = call_pictures(s)
+    if v.taking.any(|x| x.call && (x.film || now < x.since + SHOT_DRAWN)) { return true }
+    let here = call_files(s)
     v.shown.any(|x| now < x.since + SHOT_WAITS && !x.told && !here.any(|f| f.path == x.path))
 }
 
 /// Those here by now: the voice is told of each once, and what was said meanwhile goes.
 fn call_shown(mut s: views.Model) {
-    let here = call_pictures(s)
+    let here = call_files(s)
     let fresh = false
     let now = s.now()
     for x in mut s.areas.voice.shown { if !x.told && here.any(|f| f.path == x.path) { x.told = true; fresh = true } }
@@ -88,7 +105,7 @@ fn call_shown(mut s: views.Model) {
 fn call_marks(s: views.Model) -> str {
     let out = ""
     let here = call_pictures(s)
-    for x in s.areas.voice.shown { if here.find_index(|f| f.path == x.path) is .Some(i) { out.push(" ${client.picture_mark(i + 1)}") } }
+    for x in s.areas.voice.shown { if is_film(x.path) { out.push(" ${film_mark(x.path)}") } else if here.find_index(|f| f.path == x.path) is .Some(i) { out.push(" ${client.picture_mark(i + 1)}") } }
     out
 }
 
@@ -98,10 +115,16 @@ fn with_shots(mut s: views.Model, host: str, chat: str, text: str) -> (str, Vec<
     let said = text.clone()
     let meta = s.areas.voice.call_to is .Meta
     let here = if meta { call_pictures(s) } else { [] }
+    let pictures: u64 = 0
     for x in move std.mem.replace(mut s.areas.voice.shown, []) {
         let n: u64 = 0
+        if is_film(x.path) {
+            if meta { if s.areas.meta.files.any(|f| f.path == x.path) { said.push(" ${film_mark(x.path)}") } }
+            else if views.composer.take_file(mut s, host, chat, x.path) is .Some(f) { files.push(move f); said.push(" ${film_mark(x.path)}") }
+            continue
+        }
         if meta { n = if here.find_index(|f| f.path == x.path) is .Some(i) { i + 1 } else { 0 } }
-        else if views.composer.take_file(mut s, host, chat, x.path) is .Some(f) { files.push(move f); n = files.len() }
+        else if views.composer.take_file(mut s, host, chat, x.path) is .Some(f) { files.push(move f); pictures += 1; n = pictures }
         if n == 0 { continue }
         said.push(" ${client.picture_mark(n)}")
         for o in x.notes { let t = client.note_mark(n, o.0, o.1, o.2, o.3); if t != "" { said.push(" ${t}") } }
@@ -120,7 +143,7 @@ fn card_pictures(s: views.Model) -> Vec<client.Attachment> {
 /// A message being sent waits for the picture that belongs to it.
 fn shooting(s: views.Model, now: u64) -> bool {
     let v = s.areas.voice
-    if v.taking.any(|x| now < x.since + SHOT_DRAWN) { return true }
+    if v.taking.any(|x| x.film || now < x.since + SHOT_DRAWN) { return true }
     v.shot_at != 0 && now < v.shot_at + SHOT_WAITS && match v.into { .Chat => views.composer.takes_in(s, v.host, v.chat), .Reply(key) => views.inbox.takes_in(s, key), _ => false }
 }
 
@@ -145,8 +168,8 @@ fn shot_came(mut s: views.Model, r: client.Reply) {
     // (a new session's box may have become its chat's meanwhile)
     let (host, chat) = if on { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) } else { (x.host.clone(), x.chat.clone()) }
     let (said, n) = match x.into {
-        .Chat => { let n = views.composer.pictures_in(s, host, chat) + 1; views.composer.give_picture(mut s, host, chat, path); (client.picture_mark(n), n) }
-        .Reply(key) => { let n = views.inbox.pictures_in(s, key) + 1; views.inbox.give_picture(mut s, x.at, key, path); (client.picture_mark(n), n) }
+        .Chat => { let n = views.composer.pictures_in(s, host, chat) + 1; views.composer.give_picture(mut s, host, chat, path); (if x.film { film_mark(path) } else { client.picture_mark(n) }, n) }
+        .Reply(key) => { let n = views.inbox.pictures_in(s, key) + 1; views.inbox.give_picture(mut s, x.at, key, path); (if x.film { film_mark(path) } else { client.picture_mark(n) }, n) }
         _ => (client.quoted(path), 0u64)
     }
     // (what's written on it is said after its name, for the model to read as well)

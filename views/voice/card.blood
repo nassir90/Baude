@@ -202,9 +202,14 @@ fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()
     if press == "open" && s.areas.voice.carded { surfaces(mut s, true); return }
     if press == "open" { come_forward(mut s); return }
+    // (a recording ends with the button that began it; sent, it goes along; cancelled, it's left)
+    if filming(s) && (press is "shot" | "record" | "send" | "end") {
+        film_over(mut s, press == "end")
+        if press is "shot" | "record" { return }
+    }
     if press == "shot" && s.areas.voice.carded { s.app.call(.Voice, CARD_SHOT, .Speech, "{\"do\":\"shot\"}"); return }  // (untyped: shell speech commands)
-    if press == "shot" && s.areas.voice.call.len() > 0 { call_shoot(mut s); return }
-    if press == "shot" { shoot(mut s); float(mut s); return }
+    if (press is "shot" | "record") && s.areas.voice.call.len() > 0 { call_shoot(mut s, press == "record"); return }
+    if press is "shot" | "record" { shoot(mut s, press == "record"); float(mut s); return }
     if press == "end" {
         if s.areas.voice.carded { let _ = meta_leaves(mut s) }
         else if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }

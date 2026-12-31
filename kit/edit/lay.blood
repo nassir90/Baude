@@ -354,7 +354,10 @@ fn style(p: Pen, line: LineLook, is: Is) -> kit.text.Style {
 fn head_scale(level: u8) -> f32 { (if level <= 1 { 22.0 } else if level == 2 { 18.0 } else if level == 3 { 16.0 } else { 15.0 }) / 12.0 }
 
 /// How wide an atom's chip is, unscaled.
-fn chip(l: look.Look, a: kit.Atom, size: f32) -> f32 { (l.wide(a.label, size, look.SANS_SEMIBOLD) + if a.icon.len > 0 { size * l.text + 3.0 } else { 0.0 } + 10.0) / l.text + 2.0 }
+fn chip(l: look.Look, a: kit.Atom, size: f32) -> f32 { if a.shot > 0 { shot_side(l, size) / l.text } else { (l.wide(a.label, size, look.SANS_SEMIBOLD) + if a.icon.len > 0 { size * l.text + 3.0 } else { 0.0 } + 10.0) / l.text + 2.0 } }
+
+/// A picture's square as drawn, a point at each side its own.
+pub fn shot_side(l: look.Look, size: f32) -> f32 { std.f32.round(size * kit.text.SHOT * l.text) }
 
 /// `from..to` of the text in its looks.
 fn write(e: kit.Edit, l: look.Look, pen: Pen, line: LineLook, marks: Vec<Mark>, hide: bool, from: u64, to: u64) -> kit.text.Rich {

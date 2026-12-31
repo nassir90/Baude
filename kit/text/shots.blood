@@ -1,0 +1,39 @@
+/// Pictures sent with a message, where its words name them: [Image 1] is a small square of the first.
+namespace kit.text
+
+const NAMED: str = "[Image "
+
+/// How large the square is to the letters beside it: no taller than their line.
+pub const SHOT: f32 = 1.4
+
+/// The number in a name that starts at `at`, and where the name ends.
+pub fn shot_at(text: str, at: u64) -> Option<(u64, u64)> {
+    if !std.text.matches_at(text, at, NAMED) { return .None }
+    let (n, to): (u64, u64) = (0, at + NAMED.len)
+    while to < text.len && to < at + NAMED.len + 4 && text.byte(to) >= 48 && text.byte(to) <= 57 { n = n * 10 + (text.byte(to) - 48).to_u64(); to += 1 }
+    if n == 0 || to >= text.len || text.byte(to) != 93 { return .None }
+    .Some((n, to + 1))
+}
+
+fn shots_in(mut r: Rich, mut links: Vec<Link>, shots: Vec<str>) {
+    if !r.text.contains(NAMED) { return }
+    let out = Rich {}
+    let from: u64 = 0
+    for u in r.runs {
+        let done = from
+        let at = from
+        while u.style.atom == 0.0 && u.style.link == 0 && u.style.bg is .None && at < u.to {
+            let .Some((n, end)) = shot_at(r.text, at) else { at += 1; continue }
+            if end > u.to || n > shots.len() { at += 1; continue }
+            out.push(r.text[done..at], u.style)
+            links.push(Link { url: shots[n - 1].clone(), picture: true, named: true })
+            let side = std.f32.round(u.style.size * SHOT)
+            out.push(r.text[at..end], Style { link: links.len().to_u32(), atom: side, tall: side, ..u.style })
+            at = end
+            done = end
+        }
+        out.push(r.text[done..u.to], u.style)
+        from = u.to
+    }
+    r = move out
+}

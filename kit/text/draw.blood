@@ -372,7 +372,7 @@ pub fn Prose.pictures(p: Prose, top: f32, bottom: f32) -> Vec<Shown> {
         if b.sort is .Picture {
             let lead = if b.flows.len() > 0 && b.flows[0].rich.text != "" { b.flows[0].laid.h + 4.0 } else { 0.0 }
             out.push(Shown { url: b.name.clone(), alt: b.alt.clone(), block: i, at: ui.Rect.new(b.x, b.y + lead, b.shown.w, b.shown.h), known: b.size.w > 0.0 })
-        } else if b.sort is .Table {
+        } else if b.sort is .Table || p.shots.len() > 0 {
             for f in b.flows {
                 for n in 0..f.laid.lines.len() {
                     let (from, to) = f.laid.pieces_of(n)
@@ -381,8 +381,9 @@ pub fn Prose.pictures(p: Prose, top: f32, bottom: f32) -> Vec<Shown> {
                         let st = f.rich.runs[q.run.to_u64()].style
                         if st.atom == 0.0 || st.link == 0 || !p.links[st.link.to_u64() - 1].picture { continue }
                         let line = f.laid.lines[n]
-                        let tall = std.num.min<f32>(st.tall * 1.0, line.h)
-                        out.push(Shown { url: p.links[st.link.to_u64() - 1].url.clone(), alt: f.rich.text[q.from.to_u64()..q.to.to_u64()].clone(), block: i, at: ui.Rect.new(b.x + f.x + q.x - b.over_x, b.y + f.y + line.y + (line.h - tall) / 2.0, q.w, tall), known: st.tall > EM })
+                        let own = p.links[st.link.to_u64() - 1].named
+                        let tall = std.num.min<f32>(if own { q.w } else { st.tall * 1.0 }, line.h)
+                        out.push(Shown { url: p.links[st.link.to_u64() - 1].url.clone(), alt: f.rich.text[q.from.to_u64()..q.to.to_u64()].clone(), block: i, at: ui.Rect.new(b.x + f.x + q.x - b.over_x, b.y + f.y + line.y + (line.h - tall) / 2.0, q.w, tall), known: own || st.tall > EM })
                     }
                 }
             }

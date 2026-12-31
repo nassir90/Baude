@@ -67,7 +67,8 @@ fn Html.letters(mut h: Html, p: Prose, r: Rich, lo: u64, hi: u64, marked: bool) 
         if st.link > 0 {
             let link = p.links[st.link.to_u64() - 1]
             // (a tag is its address, as in `Prose.text`; words that only became a link here are what was written)
-            if st.atom > 0.0 && whole { said = if link.made { "#${said}" } else { link.url.clone() } }
+            if link.named {}
+            else if st.atom > 0.0 && whole { said = if link.made { "#${said}" } else { link.url.clone() } }
             else if !link.made && link.url != "" && link.url != said { want.push("a href=\"${escaped(link.url)}\""); h.rich = true }
         }
         if marked && st.atom == 0.0 {

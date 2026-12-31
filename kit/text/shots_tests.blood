@@ -1,0 +1,21 @@
+namespace kit.text.tests
+
+test "a message's words show the pictures they name, small and square" {
+    let p = kit.text.Prose.naming("Look [Image 2] and [Image 1], not [Image 3] nor `[Image 1]` [Image 1, at A: cut off]", ["one", "two"])
+    let _ = p.fit(400.0, page(), kit.text.Paper {}, kit.text.Names {})
+    let all = p.pictures(0.0, 1000.0)
+    assert all.len() == 2 && all[0].url == "two" && all[1].url == "one"
+    for x in all { assert x.known && x.at.w == x.at.h && x.at.w > 8.0 }
+    // No taller than its line, and copied as its words.
+    let q = kit.text.Prose.new("Look and, not nor c")
+    let _ = q.fit(400.0, page(), kit.text.Paper {}, kit.text.Names {})
+    assert p.blocks[0].flows[0].laid.lines[0].h == q.blocks[0].flows[0].laid.lines[0].h
+    let n = p.blocks[0].flows[0].rich.text.len.to_u32()
+    assert p.text(kit.text.Place { block: 0, at: 0 }, kit.text.Place { block: 0, at: n }).starts_with("Look [Image 2] and [Image 1], not [Image 3]")
+}
+
+test "without pictures the words are left as they are" {
+    assert prose("See [Image 1]").pictures(0.0, 1000.0).len() == 0
+    assert kit.text.shot_at("[Image 12]", 0) == .Some((12, 10))
+    assert kit.text.shot_at("[Image ]", 0) is .None && kit.text.shot_at("[Image 0]", 0) is .None && kit.text.shot_at("[Image 1", 0) is .None
+}

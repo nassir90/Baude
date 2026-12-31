@@ -107,6 +107,7 @@ fn pin(mut s: views.Model, host: str, chat: str, move a: client.Ready) {
     show_picture(mut s, file, small, w, h)
     s.areas.composer.held[k].files.push(move file)
     s.areas.composer.held[k].failed = ""
+    pictured(mut s, host, chat)
     due_in(mut s, 0)
 }
 
@@ -247,6 +248,41 @@ fn dragged(mut s: views.Model, body: str) {
     take_files(mut s, host, chat, c)
     let at = s.seats[i].at
     s.focus(at.window, box_id(at))
+}
+
+/// The pictures a box's words name, each small where it's named; a press on one is the box's.
+pub fn named_pictures(s: views.Model, e: kit.Edit, files: Vec<client.Attachment>, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let spots = e.shot_spots(l)
+    if spots.len() == 0 { return }
+    let pictures = files.filter(|f| f.media_type.starts_with("image/"))
+    let clip = v.style(ui.Style { clip_children: true })
+    let cut = v.style(ui.Style { radius: 3.0, clip_children: true })
+    let lit = v.style(ui.Style { bg: .Some(l.c.accent_bg_color.with_alpha(0.45)), radius: 3.0 })
+    v.stack("named", ui.Box { w: .Fixed(e.shape.width), h: .Fixed(e.height()), style: clip }) { mut v =>
+        for k in 0..spots.len() {
+            let (n, r, picked) = spots[k]
+            if n > pictures.len() || r.y + r.h < 0.0 || r.y > e.height() { continue }
+            v.stack_at("at", k, ui.Box { w: .Fixed(r.x + r.w), h: .Fixed(r.y + r.h), pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                kit.picture(s.kit.pictures, mut v, "named", picture_key(pictures[n - 1]), r.w, r.h, false, cut)
+                if picked { v.rect("lit", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: lit }) }
+            }
+        }
+    }
+}
+
+/// Which of a box's files its `n`th picture is.
+pub fn nth_picture(files: Vec<client.Attachment>, n: u64) -> Option<u64> {
+    let have: u64 = 0
+    for i in 0..files.len() { if files[i].media_type.starts_with("image/") { have += 1; if have == n { return .Some(i) } } }
+    .None
+}
+
+/// Every place that shows that box knows how many pictures it has.
+fn pictured(mut s: views.Model, host: str, chat: str) {
+    let n = pictures_in(s, host, chat)
+    let l = s.look.clone()
+    for i in shown_in(s, host, chat) { s.seats[i].composer.edit.pictured(l, n) }
 }
 
 // ---- the strip

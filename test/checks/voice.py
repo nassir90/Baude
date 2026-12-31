@@ -664,6 +664,10 @@ def card_screenshot(p):
     expect("button not lit [Image 1]" in json.dumps(said) and "[Image 2]" in json.dumps(said), f"it says {json.dumps(said)[-500:]}")
     expect(sum(b.get("type") == "image" for b in said) == 2, f"{[b.get('type') for b in said]} went")
     box_has(p, "")
+    p.verb('shell front {"on":true}')
+    p.rest(1.5)
+    p.shot("card-screenshots-sent.png")
+    p.verb('shell front {"on":false}')
     p.more["BAUDE_SHOT_LEFT"] = "1"
     p.again()
     p.mine()
@@ -755,13 +759,13 @@ def floats_a_call(p):
     on_card(p, "open")
     p.until(lambda f: p.box.value == "" and f.find(a), "the call's chat", 5)
     p.until(lambda f: card(p) == "", "the card gone, its chat in sight", 5)
-    p.need("Voice on", 3)
+    p.need(ON, 3)
     p.mine()
     card_has(p, a)
     on_card(p, "end")
     p.until(lambda f: card(p) == "", "the card gone")
     p.until(lambda f: p.spoken()[-1]["do"] == "stop", "the microphone off", 3)
-    p.gone("Voice on", 2)
+    p.gone(ON, 2)
 @contextlib.contextmanager
 def with_codex(p, by=Provider):
     """A chat of its own that's on Codex, at a host that's signed in to it."""
@@ -874,6 +878,43 @@ def codex_gives_up(p):
         p.see("Install Codex on the voice provider", 4)
         quiet(p)
         p.need(START)
+
+
+@check("6-354", own=True, s=90)
+def screenshot_in_a_call(p):
+    "In a GPT Realtime call the card has the screenshot button too: the voice is told, what's said next takes the picture to the chat, named after the words, and it's in no box after"
+    if not isinstance(p, Desktop) or sys.platform != "darwin": return
+    with with_codex(p) as by:
+        there = p.key_of_chat
+        p.press(p.need(START))
+        p.need("Checking Codex auth…", 6)
+        by.tell("connected", "connected")
+        p.until(lambda f: by.heard > 10, "the microphone's sound at the host", 6)
+        p.verb('shell front {"on":false}')
+        p.until(lambda f: "shot" in card(p) and "send" not in card(p), "the call's card with its camera", 5)
+        on_card(p, "shot")
+        p.until(lambda f: any(x.get("shown") is True for x in by.had), "the voice told of it", 6)
+        card_has(p, "[Image 1]")
+        p.verb('shell front {"on":true}')
+        chips = lambda f: [c for c in f.controls if "Remove Screenshot" in (c.value or "")]
+        p.until(lambda f: len(chips(f)) == 1, "it in the chat's box", 5)
+        p.shot("call-screenshot-waits.png")
+        words = p.fresh("why is this one grey")
+        by.tell("said", words)
+        by.tell("transcript", words)
+        p.until(lambda f: p.host_has(words, chat=there) == 1, "the turn in the chat", 10)
+        said = next(r["message"]["content"] for r in p.rig.said(there) if r.get("type") == "user" and words in json.dumps(r["message"]["content"]))
+        expect(f"{words} [Image 1]" in json.dumps(said) and sum(b.get("type") == "image" for b in said) == 1, f"it went as {json.dumps(said)[:400]}")
+        p.until(lambda f: not chips(f), "nothing left in the box", 5)
+        p.until(lambda f: any("short answer" in x.get("text", "") for x in by.had), "its answer given to be said", 15)
+        p.rest(0.5)
+        p.shot("call-screenshot-sent.png")
+        more = p.fresh("and without one")
+        by.tell("said", more)
+        p.until(lambda f: p.host_has(more, chat=there) == 1, "the next turn", 12)
+        said = next(r["message"]["content"] for r in p.rig.said(there) if r.get("type") == "user" and more in json.dumps(r["message"]["content"]))
+        expect("[Image" not in json.dumps(said) and "base64" not in json.dumps(said), "it went twice")
+        p.press(ON)
 
 
 @check("6-312", s=60)

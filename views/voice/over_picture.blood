@@ -44,7 +44,7 @@ fn panel_says(s: views.Model) -> str {
 /// Its caption, whether it's paused, and whether it has ↵.
 fn panel_now(s: views.Model) -> (str, bool, bool) {
     let v = s.areas.voice
-    if v.call.len() > 0 { return (v.call[0].caption(), v.call[0].muted, false) }
+    if v.call.len() > 0 { return ("${v.call[0].caption()}${call_marks(s)}".trim().clone(), v.call[0].muted, false) }
     if v.ears.on.len() == 0 { return ("", false, false) }
     (v.ears.on[0].recent(s.now()), v.ears.on[0].muted, !only_heard(v.into))
 }
@@ -87,7 +87,7 @@ fn over_card(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
     let who = about(s, host, chat, named(to))
     let line = std.f32.ceil(kit.TEXT * l.text * 1.25)
     let inner = CARD_W - CARD_PAD * 2.0
-    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, caption, kit.TEXT, inner) }
+    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, unbroken(caption), kit.TEXT, inner) }
     // (always the newest lines)
     while words.len() > 2 { let _ = words.try_remove(0) }
     let said = if words.len() == 0 { 0.0 } else { CARD_GAP + line * words.len().to_f32() }
@@ -155,7 +155,33 @@ fn card_words(s: views.Model, at: views.At, words: Vec<str>, ink: ui.Color, line
     let style = v.style(ui.Style { color: .Some(ink), font: l.font(kit.TEXT) })
     v.col("said", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
         v.on_click(.In(at, .Voice(.Chats)))
-        for i in 0..words.len() { v.text_box("line ${i}", words[i], .Fixed(w), .Fixed(line), style) }
+        for i in 0..words.len() {
+            if !words[i].contains(NAME) { v.text_box("line ${i}", words[i], .Fixed(w), .Fixed(line), style); continue }
+            v.row("line ${i}", ui.Box { w: .Fixed(w), h: .Fixed(line), align: .Center }) { mut v => with_pictures(s, words[i], line, style, mut v) }
+        }
+    }
+}
+
+/// How a picture's name begins there: with a space that no line ends at.
+const NAME: str = "[Image\u{a0}"
+fn unbroken(caption: str) -> str { caption.replace("[Image ", NAME) }
+
+/// A line of the card's with the pictures it names as small squares.
+fn with_pictures(s: views.Model, words: str, line: f32, style: ui.StyleId, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let pictures = card_pictures(s)
+    let cut = v.style(ui.Style { radius: 3.0, clip_children: true })
+    let (at, nth): (u64, u64) = (0, 0)
+    loop {
+        let to = std.text.find_sub_in(words, at, words.len, NAME) ?? words.len
+        if to > at { v.text_box("words ${nth}", words[at..to], .Fixed(std.f32.ceil(l.wide(words[at..to], kit.TEXT))), .Fixed(line), style) }
+        if to == words.len { return }
+        let end = (std.text.find_sub_in(words, to, words.len, "]") ?? (words.len - 1)) + 1
+        let n = try { std.num.parse_i64(words[to + NAME.len..end - 1])?.to_u64() } catch { _ => 0 }
+        if n > 0 && n <= pictures.len() { kit.picture(s.kit.pictures, mut v, "picture ${nth}", views.composer.picture_key(pictures[n - 1]), line, line, false, cut) }
+        else { v.text_box("name ${nth}", words[to..end], .Fixed(std.f32.ceil(l.wide(words[to..end], kit.TEXT))), .Fixed(line), style) }
+        at = end
+        nth += 1
     }
 }
 

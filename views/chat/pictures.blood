@@ -55,6 +55,7 @@ fn file_key(host: str, path: str) -> str { "${host}:${path}" }
 
 /// The key a written picture's bytes are under; "" where there can't be any.
 fn written_key(s: views.Model, host: str, chat: str, url: str) -> str {
+    if url.starts_with(SENT) { return url[SENT.len..url.len].clone() }
     let (folder, home) = folder_of(s, host, chat)
     let path = file_meant(url, folder, home)
     if path == "" { "" } else { file_key(host, path) }
@@ -157,7 +158,7 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
             // (of a long reply only the ones there)
             for p in c.page.rows[n].parts {
                 let down = c.page.top_of(n) + p.y
-                if !p.prose.live { for x in p.prose.pictures(-c.page.h / 2.0 - down, c.page.h * 1.5 - down) { written.push((x.url.clone(), down + x.at.y)) } }
+                if !p.prose.live { for x in p.prose.pictures(-c.page.h / 2.0 - down, c.page.h * 1.5 - down) { if x.url.starts_with(SENT) { near.push(x.url[SENT.len..x.url.len].clone()) } else { written.push((x.url.clone(), down + x.at.y)) } } }
             }
             n += 1
         }
@@ -446,6 +447,8 @@ fn picture(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At
 
 /// Where written pictures' nodes start among a row's.
 const WRITTEN: u64 = 200000
+/// And those of the pictures its words name.
+const NAMED: u64 = 300000
 
 /// The pictures written in a row's words, over the room its prose left them. A press on one is the page's.
 fn written(s: views.Model, at: views.At, seat: Seat, i: u64, l: look.Look, ground: ui.Color, mut v: ui.View<views.Msg>) {
@@ -467,10 +470,17 @@ fn written(s: views.Model, at: views.At, seat: Seat, i: u64, l: look.Look, groun
 }
 
 fn written_in(s: views.Model, at: views.At, seat: Seat, p: kit.page.Part, k: u64, left: f32, top: f32, l: look.Look, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    let nth: u64 = 0
     for x in p.prose.pictures(0.0, 1000000.0) {
+        nth += 1
         if !x.known || x.at.w <= 0.0 { continue }
         let key = written_key(s, seat.host, seat.chat, x.url)
         if key == "" { continue }
+        if x.url.starts_with(SENT) {
+            // (cut square and edged, as those at the end of a call's line are)
+            place(mut v, NAMED + k * 1000 + nth, ui.Rect.new(left + x.at.x + 1.0, top + x.at.y + 1.0, x.at.w - 2.0, x.at.h - 2.0)) { mut v => picture(s, mut v, l, at, key, x.at.w - 2.0, x.at.h - 2.0, 3.0, false, ground, look.mix(ground, l.c.borders.with_alpha(1.0), l.c.borders.a), x.alt, .None) }
+            continue
+        }
         let n = WRITTEN + k * 1000 + x.block
         place(mut v, n, ui.Rect.new(left + x.at.x, top + x.at.y, x.at.w, x.at.h)) { mut v => picture(s, mut v, l, at, key, x.at.w, x.at.h, 6.0, true, ground, ui.Color.clear(), x.alt, .None) }
     }

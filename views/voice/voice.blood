@@ -95,6 +95,9 @@ pub struct State {
     /// Screenshots asked for on it, those not here yet, when the last came, and why one didn't, till when.
     shots: u64 = 0
     taking: Vec<Shot> = []
+    /// Those of a call, till they've gone with what's said next; and what's been said while one was still being taken.
+    shown: Vec<CallShot> = []
+    said_first: Vec<(str, str, str, bool)> = []
     shot_at: u64 = 0
     shot_said: str = ""
     shot_till: u64 = 0

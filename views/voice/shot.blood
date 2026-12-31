@@ -2,7 +2,10 @@
 namespace views.voice
 
 /// One that's being taken: which, which words it's among, and the box it's for.
-struct Shot { n: u64, to: u64, at: views.At, into: Into, host: str, chat: str, since: u64 }
+struct Shot { n: u64, to: u64, at: views.At, into: Into, host: str, chat: str, since: u64, call: bool = false }
+
+/// One taken in a call: its file, what's written on it (beside which letter, or where on it), since when, and whether the call's voice was told.
+struct CallShot { path: str, notes: Vec<(str, f64, f64, str)>, since: u64, told: bool = false }
 
 /// How long a message waits for one: it may be being drawn on; and for its file to be read.
 const SHOT_DRAWN: u64 = 600000
@@ -25,6 +28,95 @@ fn shoot(mut s: views.Model) {
     s.app.call(.Voice, "shot ${n}", .Speech, "{\"do\":\"shot\"}")  // (untyped: shell speech commands)
 }
 
+// ---- in a call
+
+/// A call's goes with what's said next, to its chat or Meta: only the Mac can take one of the whole screen.
+fn call_shoots(s: views.Model) -> bool { s.look.mac && !s.look.touch && !s.app.phone.here && s.areas.voice.call.len() > 0 }
+
+fn call_shoot(mut s: views.Model) {
+    if !call_shoots(s) { return }
+    let (to, at, into, host, chat, since) = (s.areas.voice.call[0].to, s.areas.voice.call_at, s.areas.voice.call_to.clone(), s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone(), s.now())
+    s.areas.voice.shots += 1
+    let n = s.areas.voice.shots
+    s.areas.voice.taking.push(Shot { n, to, at, into, host, chat, since, call: true })
+    s.areas.voice.shot_said = ""
+    s.app.call(.Voice, "shot ${n}", .Speech, "{\"do\":\"shot\"}")  // (untyped: shell speech commands)
+}
+
+/// It's here: attached to the chat's box, or Meta's, where it's seen and can be taken off again till it goes.
+fn call_shot_came(mut s: views.Model, x: Shot, c: std.json.Cursor, path: str) {
+    let notes: Vec<(str, f64, f64, str)> = []
+    if client.node_at(c, "notes") is .Some(list) {
+        let e = list
+        while client.next_of(mut e) is .Some(o) { notes.push((client.text_at(o, "letter"), client.num_at(o, "x"), client.num_at(o, "y"), client.text_at(o, "text"))) }  // (untyped: shell speech commands)
+    }
+    // (a new session has its chat by now, or the call has gone on in another)
+    let on = s.areas.voice.call.len() > 0 && s.areas.voice.call[0].to == x.to
+    let (host, chat) = if on { (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone()) } else { (x.host.clone(), x.chat.clone()) }
+    if x.into is .Meta { views.meta.give_files(mut s, "{\"files\":[${client.quoted(path)}]}") } else { views.composer.give_picture(mut s, host, chat, path) }  // (untyped: the shell's own)
+    if on { s.areas.voice.shown.push(CallShot { path: path.clone(), notes: move notes, since: s.now() }); talk(mut s) }
+}
+
+/// The pictures of the box a call's shots are in.
+fn call_pictures(s: views.Model) -> Vec<client.Attachment> {
+    if s.areas.voice.call_to is .Meta { s.areas.meta.files.filter(|f| f.media_type.starts_with("image/")) } else { views.composer.pictures_of(s, s.areas.voice.call_host, s.areas.voice.call_chat) }
+}
+
+/// What's said waits for one that's being taken, or read.
+fn call_shooting(s: views.Model) -> bool {
+    let v = s.areas.voice
+    let now = s.now()
+    if v.taking.any(|x| x.call && now < x.since + SHOT_DRAWN) { return true }
+    let here = call_pictures(s)
+    v.shown.any(|x| now < x.since + SHOT_WAITS && !x.told && !here.any(|f| f.path == x.path))
+}
+
+/// Those here by now: the voice is told of each once, and what was said meanwhile goes.
+fn call_shown(mut s: views.Model) {
+    let here = call_pictures(s)
+    let fresh = false
+    let now = s.now()
+    for x in mut s.areas.voice.shown { if !x.told && here.any(|f| f.path == x.path) { x.told = true; fresh = true } }
+    // (taken off again, or never to be had)
+    s.areas.voice.shown.retain(|x| here.any(|f| f.path == x.path) || !x.told && now < x.since + SHOT_WAITS)
+    if fresh && is_codex(s) { to_host(mut s, wire.VoiceSpeak { shown: .Some(true) }) }
+    if s.areas.voice.said_first.len() == 0 || call_shooting(s) { return }
+    for (host, chat, text, at_once) in move std.mem.replace(mut s.areas.voice.said_first, []) { said(mut s, host, chat, text, at_once) }
+}
+
+/// The names of a call's shots, as they'll stand after what's said next.
+fn call_marks(s: views.Model) -> str {
+    let out = ""
+    let here = call_pictures(s)
+    for x in s.areas.voice.shown { if here.find_index(|f| f.path == x.path) is .Some(i) { out.push(" ${client.picture_mark(i + 1)}") } }
+    out
+}
+
+/// What's said, with the call's shots: out of the box they're in and named after the words, what's written on them too. (Meta takes its box's itself.)
+fn with_shots(mut s: views.Model, host: str, chat: str, text: str) -> (str, Vec<client.Attachment>) {
+    let files: Vec<client.Attachment> = []
+    let said = text.clone()
+    let meta = s.areas.voice.call_to is .Meta
+    let here = if meta { call_pictures(s) } else { [] }
+    for x in move std.mem.replace(mut s.areas.voice.shown, []) {
+        let n: u64 = 0
+        if meta { n = if here.find_index(|f| f.path == x.path) is .Some(i) { i + 1 } else { 0 } }
+        else if views.composer.take_file(mut s, host, chat, x.path) is .Some(f) { files.push(move f); n = files.len() }
+        if n == 0 { continue }
+        said.push(" ${client.picture_mark(n)}")
+        for o in x.notes { let t = client.note_mark(n, o.0, o.1, o.2, o.3); if t != "" { said.push(" ${t}") } }
+    }
+    (said, files)
+}
+
+/// The pictures the card's words name, in order.
+fn card_pictures(s: views.Model) -> Vec<client.Attachment> {
+    let v = s.areas.voice
+    if v.call.len() > 0 { return call_pictures(s) }
+    if v.ears.on.len() == 0 { return [] }
+    match v.into { .Chat => views.composer.pictures_of(s, v.host, v.chat), .Reply(key) => views.inbox.pictures_of(s, key), _ => [] }
+}
+
 /// A message being sent waits for the picture that belongs to it.
 fn shooting(s: views.Model, now: u64) -> bool {
     let v = s.areas.voice
@@ -35,16 +127,18 @@ fn shooting(s: views.Model, now: u64) -> bool {
 fn shot_came(mut s: views.Model, r: client.Reply) {
     let .Some(i) = s.areas.voice.taking.find_index(|x| "shot ${x.n}" == r.tag) else { return }
     let .Some(x) = s.areas.voice.taking.try_remove(i) else { return }
-    let on = s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].to == x.to
+    let on = !x.call && s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].to == x.to
     let now = s.now()
     let c = std.json.Cursor.new(r.body)
     let path = client.text_at(c, "path")  // (untyped: shell speech commands)
+    if x.call && r.error == "" && path != "" { call_shot_came(mut s, x, c, path); return }
     if r.error != "" || path == "" {
         if on { s.areas.voice.ears.on[0].fill(x.n, "", now) }
         // (left without one: that's all)
         s.areas.voice.shot_said = r.error.clone()
         s.areas.voice.shot_till = now + SHOT_SAYS
         if r.error != "" { s.toast(resting(s), r.error) }
+        if x.call { talk(mut s); return }
         look(mut s)
         return
     }

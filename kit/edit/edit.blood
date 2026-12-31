@@ -53,9 +53,9 @@ pub struct Rules {
     pub mac: bool = true
 }
 
-/// One character to the caret, shown as a chip, sent as `text`.
+/// One character to the caret, shown as a chip, sent as `text`. `shot`: a small square for the caller's picture of that number.
 @derive(Eq)
-pub struct Atom { pub text: str, pub label: str, pub icon: str = "" }
+pub struct Atom { pub text: str, pub label: str, pub icon: str = "", pub shot: u64 = 0 }
 
 /// What the caller has to do about an event.
 @derive(Eq, Show)
@@ -123,6 +123,8 @@ pub struct Edit {
     /// What a phone's keyboard is composing: words that are in the text already, as they were at `rev`.
     marked: Option<(Span, u64)> = .None
     pub atoms: Vec<Atom> = []
+    /// How many pictures go with the text: [Image 1] up to that many is an atom.
+    pub shots: u64 = 0
     /// Marked by find, the one that's gone to, and what the platform's checker found (`Rules.spell`).
     pub found: Vec<Span> = []
     pub found_at: u64 = 0
@@ -199,12 +201,13 @@ fn clean(text: str, lines: bool) -> str {
 /// Another text, from outside: a draft, a name to change. The caret is at its end and there's nothing to undo.
 pub fn Edit.set(mut e: Edit, text: str) {
     let t = clean(text, e.rules.lines)
-    e.text = if e.rules.markdown { kit.edit.with_bullets(t) } else { move t }
+    t = if e.rules.markdown { kit.edit.with_bullets(t) } else { move t }
+    e.atoms = []
+    e.text = e.folded(t)
     e.anchor = e.text.len
     e.caret = e.text.len
     e.before = false
     e.composing = .None
-    e.atoms = []
     e.done = []
     e.undone = []
     e.joined = false
@@ -220,6 +223,7 @@ pub fn Edit.set(mut e: Edit, text: str) {
 pub fn Edit.follow(mut e: Edit, text: str) {
     let t = clean(text, e.rules.lines)
     if e.rules.markdown { t = kit.edit.with_bullets(t) }
+    t = e.folded(t)
     if t == e.text || e.expand(0, e.text.len) == t { return }
     let head = std.bytes.common_prefix_len(e.text, t)
     head = std.num.min(e.text.floor_char_boundary(head), t.floor_char_boundary(head))
@@ -288,7 +292,7 @@ fn carried_steps(all: Vec<Step>, from: u64, to: u64, put: u64, again: bool) -> V
 /// all one step, `run` telling one dictation from another, and what's typed meanwhile is a step of its own.
 pub fn Edit.say(mut e: Edit, l: look.Look, text: str, run: u64) -> str {
     let last = e.at_last()
-    if e.says != run { e.says = run; e.said = 0; e.unspace(text) }
+    if e.says != run { e.says = run; e.said = 0; let was = e.folded(text); e.unspace(was) }
     let rev = e.rev
     e.follow(text)
     let changed = e.rev != rev
@@ -375,6 +379,52 @@ fn Edit.expand(e: Edit, from: u64, to: u64) -> str {
         i += n
     }
     out.push(e.text[at..to])
+    out
+}
+
+/// `t` with what names a picture in it an atom, the same one for the same name.
+fn Edit.folded(mut e: Edit, t: str) -> str {
+    if e.shots == 0 || !t.contains("[Image ") { return t.clone() }
+    let out = std.text.with_capacity(t.len)
+    let (at, done): (u64, u64) = (0, 0)
+    while at < t.len {
+        let .Some((n, end)) = kit.text.shot_at(t, at) else { at += 1; continue }
+        if n > e.shots { at = end; continue }
+        let k = e.atoms.find_index(|a| a.shot == n) ?? e.atoms.len()
+        if k == e.atoms.len() { e.atoms.push(Atom { text: t[at..end].clone(), label: "${n}", shot: n }) }
+        out.push(t[done..at])
+        out.push(std.text.from_scalar(ATOM + k.to_u32()))
+        at = end
+        done = end
+    }
+    out.push(t[done..t.len])
+    out
+}
+
+/// So many pictures go with it now: those its words name already are shown there too.
+pub fn Edit.pictured(mut e: Edit, l: look.Look, n: u64) {
+    if e.shots == n { return }
+    let more = n > e.shots
+    e.shots = n
+    if more && e.text.contains("[Image ") { let v = e.value(); e.catch_up(v); e.fit(l) }
+}
+
+/// Where the pictures its words name are, from the box's corner: which, the place, and whether it's in what's selected.
+pub fn Edit.shot_spots(e: Edit, l: look.Look) -> Vec<(u64, ui.Rect, bool)> {
+    let out: Vec<(u64, ui.Rect, bool)> = []
+    if e.shots == 0 || !e.atoms.any(|a| a.shot > 0) { return out }
+    let s = e.selection()
+    let i: u64 = 0
+    while i < e.text.len {
+        if e.atom_at(i) is .Some(n) {
+            if e.atoms[n].shot > 0 {
+                let r = e.rect_of(l, i)
+                let side = kit.edit.shot_side(l, e.shape.size) - 2.0
+                out.push((e.atoms[n].shot, ui.Rect.new(r.x + 1.0, r.y + (r.h - side) / 2.0, side, side), s.from <= i && s.to > i))
+            }
+            i += 4
+        } else { i += 1 }
+    }
     out
 }
 

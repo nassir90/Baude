@@ -163,6 +163,8 @@ pub struct VoiceSpeak {
     pub stop: Option<bool> = .None
     /// One base64 encoded mono Opus packet of 20 ms for a forwarded call.
     pub opus: Option<str> = .None
+    /// The person has shown the chat's agent a picture, which goes with what they ask next: a forwarded call's voice, which can't see it, is told so.
+    pub shown: Option<bool> = .None
 }
 
 pub fn VoiceSpeak.read(c: std.json.Cursor) -> VoiceSpeak {
@@ -176,6 +178,7 @@ pub fn VoiceSpeak.read(c: std.json.Cursor) -> VoiceSpeak {
         else if f.key_eq("text") { r.text = if null(v) { .None } else { .Some(str_of(v)) } }
         else if f.key_eq("stop") { r.stop = if null(v) { .None } else { .Some(flag_of(v)) } }
         else if f.key_eq("opus") { r.opus = if null(v) { .None } else { .Some(str_of(v)) } }
+        else if f.key_eq("shown") { r.shown = if null(v) { .None } else { .Some(flag_of(v)) } }
     }
     r
 }
@@ -190,6 +193,7 @@ pub fn VoiceSpeak.write(r: VoiceSpeak) -> str {
     if r.text is .Some(x) { member(mut o, "text"); quote(mut o, x) }
     if r.stop is .Some(x) { member(mut o, "stop"); o.push(if x { "true" } else { "false" }) }
     if r.opus is .Some(x) { member(mut o, "opus"); quote(mut o, x) }
+    if r.shown is .Some(x) { member(mut o, "shown"); o.push(if x { "true" } else { "false" }) }
     o.push("}")
     o
 }

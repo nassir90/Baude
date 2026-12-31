@@ -233,7 +233,7 @@ class Between:
 
     def __init__(self, to):
         self.dir = tempfile.mkdtemp(prefix="bb-mac-", dir="/tmp")
-        self.to, self.now, self.came = to, None, 0
+        self.to, self.now, self.came, self.all = to, None, 0, []
         self.s = socket.socket(socket.AF_UNIX)
         self.s.bind(self.dir + "/host.sock")
         self.s.listen(8)
@@ -253,6 +253,7 @@ class Between:
                 continue
             self.came += 1
             self.now = (a, b, threading.Lock())
+            self.all.append(self.now)
             threading.Thread(target=self.pass_on, args=(a, b, None), daemon=True).start()
             threading.Thread(target=self.pass_on, args=(b, a, self.now[2]), daemon=True).start()
 

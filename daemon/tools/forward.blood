@@ -42,6 +42,8 @@ struct Forward {
     passed: str = ""
     hushed: Vec<i64> = []
     says: Vec<str> = []
+    /// A picture was shown to the chat's agent, and the voice isn't told yet.
+    shown: bool = false
     /// A reply asked for: since when, and its words till they've been asked for twice.
     since: Option<u64> = .None
     words: Option<str> = .None
@@ -178,6 +180,12 @@ fn append_speech(mut h: daemon.Host, i: u64, text: str) {
 /// What waits to be said, once it's up.
 fn forward_says(mut h: daemon.Host, i: u64) {
     if !h.tools.forwards[i].ready { return }
+    if std.mem.replace(mut h.tools.forwards[i].shown, false) {
+        h.tools.forwards[i].id += 1
+        let id = h.tools.forwards[i].id
+        h.tools.forwards[i].hushed.push(id)
+        h.write(h.tools.forwards[i].codex, codex_shown(id, h.tools.forwards[i].thread))
+    }
     for text in move std.mem.take(mut h.tools.forwards[i].says) {
         phase(mut h, i, "waiting_for_audio")
         append_speech(mut h, i, text)
@@ -200,7 +208,9 @@ fn speak_forward(mut h: daemon.Host, who: daemon.Who, i: u64, x: wire.VoiceSpeak
     h.reply_line(who, wire.VoiceSpoken {}.write())
     let n = h.tools.forwards[i].n
     if x.stop == .Some(true) { forward_over(mut h, n, ""); return }
-    h.tools.forwards[i].says.push(x.text.clone() ?? "")
+    if x.shown == .Some(true) { h.tools.forwards[i].shown = true }
+    // (a voice that can't be told goes on without: an older Codex refuses it)
+    if x.text.clone() is .Some(text) { h.tools.forwards[i].says.push(text) } else if x.shown is .None { h.tools.forwards[i].says.push("") }
     forward_says(mut h, i)
 }
 

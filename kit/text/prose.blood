@@ -23,6 +23,8 @@ pub struct Link {
     pub tip: str = ""
     /// The line over a picture, which says where it's from.
     pub over: bool = false
+    /// It stands for a name among the words (`Prose.shots`), which is what's copied.
+    pub named: bool = false
 }
 
 /// A text inside a block: the whole of a paragraph, one cell of a table.
@@ -162,6 +164,8 @@ pub struct Prose {
     pub live: bool = false
     /// Its pictures' own sizes, by address, once known.
     pub sizes: Map<str, ui.Size> = Map.new<str, ui.Size>()
+    /// The addresses of what its words call [Image 1], [Image 2] and so on: each is a small square picture where it's named.
+    pub shots: Vec<str> = []
     /// Its words were given as they look, not read as Markdown: one paragraph, laid so.
     given: Option<How> = .None
     /// What it took so far, for the tests.
@@ -191,6 +195,9 @@ struct Stamp { made: bool = false, dark: bool = false, text: f32 = 0.0, size: f3
 struct Room { width: f32 = 0.0, wrap: bool = false, whole: bool = false, most: f32 = 0.0, wide: bool = false }
 
 pub fn Prose.new(move src: str, live: bool = false) -> Prose { Prose { src: move src, live } }
+
+/// The same whose words name pictures: `shots`.
+pub fn Prose.naming(move src: str, move shots: Vec<str>, live: bool = false) -> Prose { Prose { src: move src, live, shots: move shots } }
 
 /// Words that aren't Markdown, in the looks they have: a heading, a card's value. They keep those looks, so make them again
 /// when the window's look changes.
@@ -307,6 +314,7 @@ struct Reader {
     ahead: u64 = 0
     behind: u64 = 0
     out: Vec<Block>
+    shots: Vec<str>
     /// The space under the block that stands before these, where they say it.
     before: Option<f32> = .None
 }
@@ -444,6 +452,7 @@ fn Reader.words(mut r: Reader, k: u64, said: [u8], style: Style, mut ins: md.Inl
     let pictures: Vec<(str, str)> = []
     ins.parse(said) { ev => ink.hear(ev, mut rich, mut r.links, mut pictures) }
     own_links(mut rich, mut r.links, names, l, style)
+    if r.shots.len() > 0 { shots_in(mut rich, mut r.links, r.shots) }
     if names.reds.len() > 0 { redden(mut rich, names.reds, l) }
     trim(mut rich)
     if rich.text.len == 0 && pictures.len() == 0 { r.out.truncate(k); return }
@@ -513,6 +522,7 @@ fn Reader.cell(mut r: Reader, said: [u8], align: Align, style: Style, mut ins: m
         rich.push(if alt == "" { "\u{fffc}" } else { alt }, Style { link: r.links.len().to_u32(), atom: EM, tall: EM, ..style })
     }
     own_links(mut rich, mut r.links, names, l, style)
+    if r.shots.len() > 0 { shots_in(mut rich, mut r.links, r.shots) }
     if names.reds.len() > 0 { redden(mut rich, names.reds, l) }
     if rich.runs.len() == 0 { rich.runs.push(Run { to: 0, style }) }
     Flow { rich: move rich, align }

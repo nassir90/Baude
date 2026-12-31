@@ -270,13 +270,14 @@ fn did_on(mut s: views.Model, at: views.At, move did: kit.page.Did, mut cmds: ui
     match move did {
         .Nothing => {}
         .Copy { text } => s.app.call(.Chat, at.tag("copied"), .Copy, text)
+        .Link { url, row, part, .. } if url.starts_with(SENT) => if picture_at(s, at, row, part, url) is .Some((key, by, q)) { open_picture(mut s, at, key, by, q) }
         .Link { url, over: true, .. } => open_outside(mut s, at, url)
         .Link { url, x, y, .. } => { let r = s.seats[s.seat(at)].chat.room; follow_link(mut s, at, url, ui.Rect.new(r.x + x, r.y + y - 8.0, 1.0, 16.0)) }
         .Picture { row, part, url } => if picture_at(s, at, row, part, url) is .Some((key, by, q)) { open_picture(mut s, at, key, by, q) }
         .Menu { row, part, url, picture, x, y, ns } => {
             let r = s.seats[s.seat(at)].chat.room
             let about = About { url: url.clone() }
-            if picture { if picture_at(s, at, row, part, url) is .Some((key, by, q)) { about.picture = key; about.by = by; about.from = q } }
+            if picture || url.starts_with(SENT) { about.url = if picture { url.clone() } else { "" }; if picture_at(s, at, row, part, url) is .Some((key, by, q)) { about.picture = key; about.by = by; about.from = q } }
             hang(mut s, at, move about, r.x + x, r.y + y, ns, mut cmds)
         }
     }
@@ -289,10 +290,12 @@ fn picture_at(s: views.Model, at: views.At, row: u64, part: u32, url: str) -> Op
     let p = part.to_u64()
     if key == "" || row >= c.page.rows.len() || p >= c.page.rows[row].parts.len() { return .None }
     let q = c.page.rows[row].parts[p]
+    let nth: u64 = 0
     for x in q.prose.pictures(0.0, 1000000.0) {
+        nth += 1
         if x.url != url { continue }
         let r = ui.Rect.new(c.room.x + q.x + x.at.x, c.room.y + c.page.top_of(row) + q.y + x.at.y, x.at.w, x.at.h)
-        return .Some((move key, picture_id(s, at, c.page.rows[row].key, WRITTEN + p * 1000 + x.block), r))
+        return .Some((move key, picture_id(s, at, c.page.rows[row].key, if url.starts_with(SENT) { NAMED + p * 1000 + nth } else { WRITTEN + p * 1000 + x.block }), r))
     }
     .None
 }

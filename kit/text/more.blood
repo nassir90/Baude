@@ -145,7 +145,7 @@ fn read_prefix(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: N
     p.links.truncate(t.link)
     let r = Reader {
         size: paper.size, em: paper.size * l.text / EM, ink, quiet: look.mix(paper.ground(l), ink, 0.85), accent: l.c.accent_color, shade: shade(l, paper), holds: [], bars: [], lists: 0, mark: "", mark_x: 0.0, task: 0, due: false,
-        from: 0, links: std.mem.replace(mut p.links, []), number: t.number, out: []
+        from: 0, links: std.mem.replace(mut p.links, []), number: t.number, out: [], shots: p.shots.clone()
     }
     let e = End { next: Tail { at: t.at, block: old, link: t.link, number: t.number, gap: t.gap } }
     let all: [u8] = p.src

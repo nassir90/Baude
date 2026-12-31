@@ -1,6 +1,7 @@
 // The voice card: over whatever app is in front while Baude listens, and never in the way of its keys. All it shows is told to it
 // (views/voice/card.blood), and what's pressed on it is told back, as `speech` {what: "card", press}.
 #import "native.h"
+#import <ImageIO/ImageIO.h>
 
 #define WIDE 248.0
 // (its edge is one of them)
@@ -31,6 +32,34 @@ static NSPoint g_put;
 static bool g_is_put;
 static void fitted(CardPanel *p, NSRect r);
 
+// A picture's file cut square and small, its corners round: made once.
+static NSImage *small_square(NSString *path, double side) {
+    static NSMutableDictionary<NSString *, NSImage *> *made;
+    if (!made) made = [NSMutableDictionary dictionary];
+    if (!path.length) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@ %.1f", path, side];
+    if (made[key]) return made[key];
+    CGImageSourceRef from = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!from) return nil;
+    NSDictionary *how = @{ (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @256 };
+    CGImageRef whole = CGImageSourceCreateThumbnailAtIndex(from, 0, (__bridge CFDictionaryRef)how);
+    CFRelease(from);
+    if (!whole) return nil;
+    double w = CGImageGetWidth(whole), h = CGImageGetHeight(whole), s = MIN(w, h);
+    CGImageRef cut = CGImageCreateWithImageInRect(whole, CGRectMake((w - s) / 2, (h - s) / 2, s, s));
+    CGImageRelease(whole);
+    if (!cut) return nil;
+    id kept = CFBridgingRelease(cut);
+    NSImage *i = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:3 yRadius:3] addClip];
+        CGContextSetInterpolationQuality(NSGraphicsContext.currentContext.CGContext, kCGInterpolationHigh);
+        CGContextDrawImage(NSGraphicsContext.currentContext.CGContext, r, (__bridge CGImageRef)kept);
+        return YES;
+    }];
+    if (made.count > 64) [made removeAllObjects];
+    return made[key] = i;
+}
+
 @implementation Card
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
@@ -51,14 +80,33 @@ static void fitted(CardPanel *p, NSRect r);
     return @{ NSFontAttributeName: [self font:w], NSForegroundColorAttributeName: c, NSParagraphStyleAttributeName: p };
 }
 
+// What's heard, each [Image 1] in it a small square of that picture.
+- (NSAttributedString *)said:(NSColor *)ink {
+    NSString *all = self.d[@"caption"] ?: @"";
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:all attributes:[self words:NSFontWeightRegular ink:ink cut:false]];
+    NSArray *of = self.d[@"images"];
+    if (![of isKindOfClass:NSArray.class] || !of.count) return out;
+    static NSRegularExpression *names;
+    if (!names) names = [NSRegularExpression regularExpressionWithPattern:@"\\[Image (\\d{1,3})\\]" options:0 error:nil];
+    for (NSTextCheckingResult *m in [names matchesInString:all options:0 range:NSMakeRange(0, all.length)].reverseObjectEnumerator) {
+        NSInteger n = [all substringWithRange:[m rangeAtIndex:1]].integerValue;
+        NSImage *i = n > 0 && n <= (NSInteger)of.count ? small_square((NSString *)of[n - 1], self.line) : nil;
+        if (!i) continue;
+        NSTextAttachment *a = [NSTextAttachment new];
+        a.image = i;
+        a.bounds = NSMakeRect(0, round([self font:NSFontWeightRegular].descender), self.line - 1, self.line - 1);
+        NSMutableAttributedString *one = [[NSAttributedString attributedStringWithAttachment:a] mutableCopy];
+        [one addAttributes:[self words:NSFontWeightRegular ink:ink cut:false] range:NSMakeRange(0, one.length)];
+        [out replaceCharactersInRange:m.range withAttributedString:one];
+    }
+    return out;
+}
+
 // ---- where things are
 
 - (double)captionHeight {
-    NSString *said = self.d[@"caption"];
-    if (!said.length) return 0;
-    double h = [said boundingRectWithSize:NSMakeSize(WIDE - PAD * 2, 10000) options:NSStringDrawingUsesLineFragmentOrigin
-                               attributes:[self words:NSFontWeightRegular ink:NSColor.blackColor cut:false]].size.height;
-    return ceil(h);
+    if (![self.d[@"caption"] length]) return 0;
+    return ceil([[self said:NSColor.blackColor] boundingRectWithSize:NSMakeSize(WIDE - PAD * 2, 100000) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height);
 }
 - (double)tall {
     double said = MIN(self.captionHeight, self.line * 2);
@@ -157,7 +205,7 @@ static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue],
         NSRect r = NSMakeRect(PAD, self.bounds.size.height - PAD - most, WIDE - PAD * 2, most);
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(r);
-        [d[@"caption"] drawWithRect:NSMakeRect(PAD, NSMaxY(r) - all, WIDE - PAD * 2, all) options:NSStringDrawingUsesLineFragmentOrigin attributes:[self words:NSFontWeightRegular ink:ink cut:false]];
+        [[self said:ink] drawWithRect:NSMakeRect(PAD, NSMaxY(r) - all, WIDE - PAD * 2, all) options:NSStringDrawingUsesLineFragmentOrigin context:nil];
         [NSGraphicsContext restoreGraphicsState];
     }
 }

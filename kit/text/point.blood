@@ -174,7 +174,7 @@ pub fn Prose.text(p: Prose, from: Place, to: Place) -> str {
                 out.push(f.rich.text[at..start])
                 // (a bare #12 found to be one is what was written)
                 let link = p.links[st.link.to_u64() - 1]
-                if link.made { out.push("#"); out.push(f.rich.text[start..f.rich.runs[n].to]) } else { out.push(link.url) }
+                if link.named { out.push(f.rich.text[start..f.rich.runs[n].to]) } else if link.made { out.push("#"); out.push(f.rich.text[start..f.rich.runs[n].to]) } else { out.push(link.url) }
                 at = f.rich.runs[n].to
             }
             // (a picture is where it's from, however much of that there was room for)

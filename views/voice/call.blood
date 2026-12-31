@@ -139,6 +139,9 @@ fn hang_up(mut s: views.Model) {
     if s.areas.voice.call.len() == 0 { return }
     let heard = s.areas.voice.call[0].unsent()
     let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+    // (said while a screenshot was still being taken, and not gone yet)
+    for x in move std.mem.replace(mut s.areas.voice.said_first, []) { heard = if heard == "" { x.2.clone() } else { "${x.2} ${heard}" } }
+    s.areas.voice.shown.clear()
     if heard != "" && s.areas.voice.call_to is .Chat { views.composer.keep_said(mut s, host, chat, heard) }
     if is_codex(s) { s.areas.voice.call[0].codex.flush(); recorded(mut s); hang_up_there(mut s) }
     s.areas.voice.call.clear()
@@ -182,6 +185,7 @@ fn talk(mut s: views.Model) {
         let why = codex_goes_on(mut s, now)
         if why != "" { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
     }
+    call_shown(mut s)
     let request = asks(mut s, host, chat)
     s.areas.voice.call[0].hushed(meta && !aloud(s))
     for x in s.areas.voice.call[0].look(now, s.areas.voice.starting != "", request) {
@@ -243,13 +247,15 @@ fn said(mut s: views.Model, host: str, chat: str, text: str, at_once: bool) {
     }
     if waits && seen is .None { s.toast(at, "Review the request in the voice chat"); return }
     if waits && !busy { s.toast(at, "Review the pending request first"); return }
+    if call_shooting(s) { s.areas.voice.said_first.push((host.clone(), chat.clone(), text.clone(), at_once)); return }
     if !busy { s.areas.voice.call[0].resume() }
+    let (text, files) = with_shots(mut s, host, chat, text)
     if s.areas.voice.call_to is .Meta {
         let at = s.areas.voice.call_at
         // (said before Meta's done with the last: it goes into that turn, not after it)
         if !views.meta.say_spoken(mut s, at, text, busy, aloud(s)) { s.areas.voice.call[0].not_sent() }
     }
-    else if chat == "" { s.areas.voice.starting = views.composer.start_said(mut s, s.areas.voice.call_at, text) } else { let _ = s.app.send_to(host, chat, text, [], busy && at_once) }
+    else if chat == "" { s.areas.voice.starting = views.composer.start_said(mut s, s.areas.voice.call_at, text, files) } else { let _ = s.app.send_to(host, chat, text, files, busy && at_once) }
 }
 
 /// What the chat's agent has said since it was last looked at, given to be read aloud.

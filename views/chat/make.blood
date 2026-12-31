@@ -114,13 +114,20 @@ fn solid(l: look.Look, over: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color,
 fn plain(text: str, size: f32, color: ui.Color, face: u8 = look.SANS) -> kit.text.Rich { kit.text.Rich.plain(text.clone(), kit.text.Style { size, face, color }) }
 
 /// A prose of the row, made or, when it's Markdown there already, brought up to date.
-fn say(mut r: kit.page.Row, k: u64, text: str, live: bool, paper: kit.text.Paper) {
+fn say(mut r: kit.page.Row, k: u64, text: str, live: bool, paper: kit.text.Paper, move shots: Vec<str> = []) {
+    if k < r.parts.len() && r.parts[k].prose.shots != shots { r.parts[k].prose = kit.text.Prose.naming(text.clone(), shots.clone(), live) }
     if k < r.parts.len() {
         r.parts[k].prose.say(text)
         r.parts[k].prose.live = live
         r.parts[k].paper = paper
-    } else { r.parts.push(kit.page.Part { prose: kit.text.Prose.new(text.clone(), live), paper }) }
+    } else { r.parts.push(kit.page.Part { prose: kit.text.Prose.naming(text.clone(), shots, live), paper }) }
 }
+
+/// What stands before the key of a picture sent with a message, as the address of its name among the words: [Image 1].
+const SENT: str = "sent:"
+
+/// The addresses of a cell's own pictures, but for the files among them.
+fn sent_with(c: Cell) -> Vec<str> { [ "${SENT}${x.key}" for x in c.shows if x.path == "" ] }
 
 fn add(mut c: Cell, mut r: kit.page.Row, move p: kit.text.Prose, paper: kit.text.Paper, gap: f32 = 0.0, x: f32 = 0.0, put: Put = .Prose, text: str = "", color: ui.Color = ui.Color.clear()) {
     r.parts.push(kit.page.Part { prose: move p, paper })
@@ -172,9 +179,11 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
     match c.kind {
         .Said => {
             c.about = ""
+            let sent: Vec<str> = []
+            if i > 0 && t.piece(i - 1).sort is .Pictures { let q = t.piece(i - 1); for k in q.n..q.n + q.count { sent.push("${SENT}${t.pictures[k].key}") } }
             if c.who != "" { from(mut c, x.other(c.who, p.title)) }
             let ground = behind(l, if c.who != "" { theirs(c.color) } else { l.c.accent_bg_color.with_alpha(0.15) })
-            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { brought(mut c, host, p.text) }, false, kit.text.Paper { over: .Some(ground), ..paper })
+            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { brought(mut c, host, p.text) }, false, kit.text.Paper { over: .Some(ground), ..paper }, sent)
             if x.reverts && p.uuid != "" && c.who == "" { c.buttons.push(round_button(l, .ViewRefresh, words.chat_turns.revert(), .Revert)) }
         }
         .From => {
@@ -189,7 +198,7 @@ fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, 
         }
         .Start => {
             if i > 0 && t.piece(i - 1).sort is .Pictures { let q = t.piece(i - 1); for k in q.n..q.n + q.count { shot(mut c, t.pictures[k]) } }
-            say(mut r, 0, if x.prose { p.text.clone() } else { brought(mut c, host, p.text) }, false, paper)
+            say(mut r, 0, if x.prose { p.text.clone() } else { brought(mut c, host, p.text) }, false, paper, sent_with(c))
         }
         .Reply => say(mut r, 0, client.titled_links(p.text, t.artifacts), i >= t.pieces.len(), paper)
         .Thinking => say(mut r, 0, p.text, i >= t.pieces.len(), kit.text.Paper { fade: 0.62, ..paper })
@@ -378,14 +387,14 @@ fn waiting(host: str, mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look)
             if k >= x.sends.len() { return }
             let s = x.sends[k]
             for p in s.pictures { shot(mut c, p) }
-            say(mut r, 0, brought(mut c, host, unmarked(s.text)), false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
+            say(mut r, 0, brought(mut c, host, unmarked(s.text)), false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() }, sent_with(c))
             c.tail = s.unsure.clone()
             if c.tail != "" { c.buttons.push(cancel_button(l)) }
         }
         .Queued => {
             if k >= x.queued.len() { return }
             if k < x.shots.len() { for p in x.shots[k] { shot(mut c, p) } }
-            say(mut r, 0, brought(mut c, host, unmarked(x.queued[k].text)), false, paper)
+            say(mut r, 0, brought(mut c, host, unmarked(x.queued[k].text)), false, paper, sent_with(c))
             c.many = bit(x.asleep)
             let q = x.queued[k]
             let said = if q.sender is .Some(w) { if w.kind is .Operator { w.operator.clone() ?? "" } else { "-" } } else if x.sent.contains(q.id) { x.you.clone() } else { "" }

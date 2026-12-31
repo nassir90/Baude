@@ -198,6 +198,7 @@ fn open_box(mut s: views.Model, at: views.At, host: str, chat: str) {
     // (it's the same node for every chat: one that has the keys isn't told so again)
     e.focused = s.windows[s.window(at)].focused == box_id(at)
     e.name = words.composer.label()
+    e.pictured(s.look, pictures_in(s, host, chat))
     if e.value() != text { e.catch_up(text) }
     e.shape = shape(s.look, s.seats[i].composer.edit.shape.width, corner_w(s, at))
     e.fit(s.look)
@@ -260,6 +261,9 @@ fn put_text(mut s: views.Model, k: u64) {
     let to = s.areas.composer.held[k].draft.to.clone()
     let text = s.areas.composer.held[k].draft.text.clone()
     for i in shown_in(s, to.host, if to.id == NEW { "" } else { to.id }) {
+        let n = pictures_in(s, s.seats[i].composer.host, s.seats[i].composer.chat)
+        let l = s.look.clone()
+        s.seats[i].composer.edit.pictured(l, n)
         if s.seats[i].composer.edit.value() == text { continue }
         s.seats[i].composer.edit.catch_up(text)
         s.seats[i].composer.edit.fit(s.look)
@@ -485,14 +489,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Unpin(n) => {
             let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
             let k = held(mut s, host, chat)
-            let (many, nth) = (pictures_in(s, host, chat), 0u64)
-            for j in 0..s.areas.composer.held[k].files.len() { if j <= n && s.areas.composer.held[k].files[j].media_type.starts_with("image/") { nth += 1 } }
-            if s.areas.composer.held[k].files.try_remove(n) is .Some(f) {
-                let was = s.areas.composer.held[k].draft.text.clone()
-                let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else if f.is_paste() { was.replace("[${f.name}]", "") } else { was.clone() }
-                if text != was { s.areas.composer.held[k].draft.typed(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0); put_text(mut s, k) }
-                s.app.file_unwanted(host, chat, f)
-            }
+            if taken_out(mut s, k, n) is .Some(f) { s.app.file_unwanted(host, chat, f) }
             due_in(mut s, 0)
             s.focus(at.window, box_id(at))
         }
@@ -516,6 +513,7 @@ fn done(mut s: views.Model, at: views.At, move did: kit.Did, mut cmds: ui.Cmds<v
         .Copy { text, cut } => { s.app.call(.Composer, "copy", .Copy, text); if cut { wrote(mut s, i) } }
         .Paste => s.app.call(.Composer, at.tag("paste\n${s.seats[i].composer.host}\n${s.seats[i].composer.chat}"), .Paste, "")
         .Link { to, .. } => s.app.call(.Composer, "url", .Url, to)
+        .Atom { n } => { let e = s.seats[i].composer.edit; if n < e.atoms.len() { if nth_picture(files_of(s, at), e.atoms[n].shot) is .Some(k) { s.seats[i].composer.look = .Some(k); s.touch(.Composer) } } }
         _ => {}
     }
 }
@@ -678,9 +676,37 @@ fn start(mut s: views.Model, at: views.At, text: str, files: Vec<client.Attachme
 // ---- spoken into (views/voice)
 
 /// A call's first words begin the session. Which start it is, as `views.voice.begun` is told.
-pub fn start_said(mut s: views.Model, at: views.At, text: str) -> str {
-    let _ = start(mut s, at, text, [], false)
+pub fn start_said(mut s: views.Model, at: views.At, text: str, files: Vec<client.Attachment>) -> str {
+    let _ = start(mut s, at, text, files, false)
     s.seats[s.seat(at)].composer.opening.clone()
+}
+
+/// The `n`th thing attached is out of the `k`th box, and its name out of the words there.
+fn taken_out(mut s: views.Model, k: u64, n: u64) -> Option<client.Attachment> {
+    let to = s.areas.composer.held[k].draft.to.clone()
+    let (host, chat) = (to.host.clone(), if to.id == NEW { "" } else { to.id.clone() })
+    let (many, nth) = (pictures_in(s, host, chat), 0u64)
+    for j in 0..s.areas.composer.held[k].files.len() { if j <= n && s.areas.composer.held[k].files[j].media_type.starts_with("image/") { nth += 1 } }
+    let f = s.areas.composer.held[k].files.try_remove(n)?
+    let was = s.areas.composer.held[k].draft.text.clone()
+    let text = if f.media_type.starts_with("image/") { client.unmarked(was, nth, many) } else if f.is_paste() { was.replace("[${f.name}]", "") } else { was.clone() }
+    if text != was { s.areas.composer.held[k].draft.typed(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0); put_text(mut s, k) }
+    .Some(move f)
+}
+
+/// The file of that path out of a chat's box, to go with what's said in a call instead.
+pub fn take_file(mut s: views.Model, host: str, chat: str, path: str) -> Option<client.Attachment> {
+    let k = s.areas.composer.at(host, chat)?
+    let n = s.areas.composer.held[k].files.find_index(|f| f.path == path)?
+    let f = taken_out(mut s, k, n)?
+    due_in(mut s, 0)
+    s.touch(.Composer)
+    .Some(move f)
+}
+
+/// The pictures in a chat's box, in the order its words name them.
+pub fn pictures_of(s: views.Model, host: str, chat: str) -> Vec<client.Attachment> {
+    if s.areas.composer.at(host, chat) is .Some(k) { s.areas.composer.held[k].files.filter(|f| f.media_type.starts_with("image/")) } else { [] }
 }
 
 /// What was heard for that chat and never sent, after what's in its box.
@@ -740,6 +766,8 @@ pub fn ready(s: views.Model, host: str, chat: str) -> bool {
 pub fn put_said(mut s: views.Model, at: views.At, text: str, run: u64) -> str {
     let i = s.seat(at)
     let l = s.look.clone()
+    let n = pictures_in(s, s.seats[i].composer.host, s.seats[i].composer.chat)
+    s.seats[i].composer.edit.pictured(l, n)
     let has = s.seats[i].composer.edit.say(l, text, run)
     wrote(mut s, i)
     has

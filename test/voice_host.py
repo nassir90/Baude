@@ -11,8 +11,15 @@ class Provider(Between):
         super().__init__(to)
 
     def pass_on(self, a, b, lock):
-        a = Sieve(a, self.takes if lock is None else self.gives)
+        # (the app has more than one line here: what's said back goes down the one that asked)
+        mine = next((x for x in self.all if x[0] is a), None)
+        a = Sieve(a, (lambda line: self.takes_on(mine, line)) if lock is None else self.gives)
         super().pass_on(a, b, lock)
+
+    def takes_on(self, mine, line):
+        if b'"voice_' in line and mine:
+            self.now = mine
+        return self.takes(line)
 
     def takes(self, line):
         """What the app says, but what the stand-in answers itself."""

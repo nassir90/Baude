@@ -33,6 +33,10 @@
     "opus": {
       "type": "string",
       "description": "One base64 encoded mono Opus packet of 20 ms for a forwarded call."
+    },
+    "shown": {
+      "type": "boolean",
+      "description": "The person has shown the chat's agent a picture, which goes with what they ask next: a forwarded call's voice, which can't see it, is told so."
     }
   },
   "required": [

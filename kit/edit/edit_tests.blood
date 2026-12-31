@@ -955,3 +955,27 @@ test "a finger held on what's selected keeps it, and beside it takes the word th
         assert show(e) == "one two| three"
     }
 }
+
+test "a picture's name is one small square in the box, and its words when it's sent or copied" {
+    let e = kit.Edit.new("", CHAT)
+    e.shots = 1
+    assert e.say(l(), "why is this [Image 1] grey [Image 2]", 1) == "why is this [Image 1] grey [Image 2]"
+    assert e.text.len == "why is this  grey [Image 2]".len + 4
+    let spots = e.shot_spots(l())
+    assert spots.len() == 1 && spots[0].0 == 1 && spots[0].1.w == spots[0].1.h && spots[0].1.w > 8.0 && !spots[0].2
+    // (the second has come: its name's there already)
+    e.pictured(l(), 2)
+    assert e.shot_spots(l()).len() == 2 && e.value() == "why is this [Image 1] grey [Image 2]" && e.at_last()
+    // One key takes it out whole, and brings it back.
+    let _ = press(mut e, "back")
+    assert e.value() == "why is this [Image 1] grey "
+    let _ = press(mut e, "cmd+z")
+    assert e.value() == "why is this [Image 1] grey [Image 2]"
+    assert press(mut e, "cmd+a cmd+c") is .Copy { text, .. } && text == "why is this [Image 1] grey [Image 2]"
+    assert e.shot_spots(l())[0].2
+    // Said on, and one taken off elsewhere.
+    assert e.say(l(), "why is this [Image 1] grey [Image 2] and here", 1) == "why is this [Image 1] grey [Image 2] and here"
+    e.pictured(l(), 1)
+    e.catch_up("why is this grey [Image 1] and here")
+    assert e.value() == "why is this grey [Image 1] and here" && e.shot_spots(l()).len() == 1
+}

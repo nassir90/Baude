@@ -5,6 +5,8 @@ namespace daemon.tools
 const VOICE_INSTRUCTIONS: str = "You are the voice interface for Baude. Never run tools or start tasks. Baude handles the chat and all actions."
 const VOICE_PROMPT: str = "You are Baude's voice interface. The active chat receives the user's speech automatically and supplies answers. Listen silently until Baude supplies the reply. Never acknowledge or answer transcript fragments. Never execute tasks, never claim approval and never delegate. Speak the provided chat replies naturally."
 const CALL_INSTRUCTIONS: str = "You are speaking in Baude. You must use your native delegation to Codex for every request to switch, transfer, connect or hand over to Meta Shell, a bot or a chat. These are software operations, never a request to disconnect this audio transport. Send the original request to Codex as a task immediately. Never answer a transfer request yourself. Never say you are switching, never end the session to perform a transfer. For example, when asked to hand over to Meta Shell, delegate a task to Codex to invoke the Baude voice tool with action meta. The active chat or Meta has a voice tool to hand the call to any chat or bot by its name or title in one step (switch), back to whoever handed it over (back), to the Meta shell (meta), or end the call. Bots and Meta can also control Baude windows and panes with the frame tool. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly. Prior messages are chat history for context. Do not speak or act on them until the user speaks. "
+/// Told when the person has shown a picture: the chat's agent has it, the voice hasn't.
+const SHOWN: str = "The user has just taken a screenshot. It goes to the active agent with the user's next request; you cannot see it. Delegate the user's next request to Codex at once, in their own words, and every later question about what is on the screen. Never say that you cannot see it. Say nothing about this message."
 const CODEX_READY: str = "{\"method\":\"initialized\"}\n"
 const CODEX_ACCOUNT: str = "{\"id\":2,\"method\":\"account/read\",\"params\":{}}\n"
 
@@ -80,6 +82,7 @@ fn codex_call(thread: str, sdp: str) -> str {
 }
 
 fn codex_speech(id: i64, thread: str, text: str) -> str { "{\"id\":$id,\"method\":\"thread/realtime/appendSpeech\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"text\":${daemon.quoted(text)}}}\n" }
+fn codex_shown(id: i64, thread: str) -> str { "{\"id\":$id,\"method\":\"thread/realtime/appendText\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"role\":\"developer\",\"text\":${daemon.quoted(SHOWN)}}}\n" }
 fn codex_stop(id: i64, thread: str) -> str { "{\"id\":$id,\"method\":\"thread/realtime/stop\",\"params\":{\"threadId\":${daemon.quoted(thread)}}}\n" }
 /// `id`: its request's number, as it was written.
 fn codex_refusal(id: str) -> str { "{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Use the Baude chat for actions\"}}\n" }

@@ -53,10 +53,10 @@ fn float(mut s: views.Model) {
         let c = s.areas.voice.call[0]
         let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
         let carded = s.areas.voice.carded
-        let telling = carded && now < s.areas.voice.shot_till && s.areas.voice.shot_said != ""
-        let words = if telling { s.areas.voice.shot_said.clone() } else if carded { meta_says(s, c.caption()) } else { c.caption() }
+        let telling = now < s.areas.voice.shot_till && s.areas.voice.shot_said != ""
+        let words = if telling { s.areas.voice.shot_said.clone() } else if carded { meta_says(s, c.caption()) } else { "${c.caption()}${call_marks(s)}".trim().clone() }
         let answers = carded && !telling && c.caption() == "" && s.areas.voice.answer.trim() != ""
-        if unseen(s) || !s.look.touch && in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(words, c.muted), "", named(s.areas.voice.call_to), carded, answers) }
+        if unseen(s) || !s.look.touch && in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(words, c.muted), "", named(s.areas.voice.call_to), carded || call_shoots(s), answers) }
     } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
         let d = s.areas.voice.ears.on[0]
         // (why there's no screenshot, for as long as that takes to read)
@@ -150,6 +150,8 @@ fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, capti
     w.field_str("camera", look.Icon.CameraPhoto.glyph())
     // (what the assistant's card says when the button's held on a locked phone, before Baude's asked anything: Assistant.java)
     w.field_str("locked", words.voice.card_locked())
+    // (what [Image 1] and on are, for a card that draws them)
+    if caption.contains("[Image ") { w.key("images"); w.begin_array(); for f in card_pictures(s) { w.str(f.path) }; w.end_array() }  // (untyped: shell speech commands)
     w.end_object()
     let rest = w.finish()
     // (Baude's own size, without Android's Font size: the phone's card grows by Android's own curve itself, as Baude's view isn't
@@ -201,6 +203,7 @@ fn card_pressed(mut s: views.Model, press: str) {
     if press == "open" && s.areas.voice.carded { surfaces(mut s, true); return }
     if press == "open" { come_forward(mut s); return }
     if press == "shot" && s.areas.voice.carded { s.app.call(.Voice, CARD_SHOT, .Speech, "{\"do\":\"shot\"}"); return }  // (untyped: shell speech commands)
+    if press == "shot" && s.areas.voice.call.len() > 0 { call_shoot(mut s); return }
     if press == "shot" { shoot(mut s); float(mut s); return }
     if press == "end" {
         if s.areas.voice.carded { let _ = meta_leaves(mut s) }

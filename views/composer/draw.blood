@@ -230,6 +230,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
                 if other is .Some(e) { e.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Edit(move ev))) }) }
                 else { c.edit.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Edit(move ev))) }) }
             }
+            named_pictures(s, if other is .Some(e) { e } else { c.edit }, files, mut v)
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET + std.num.max<f32>(letters(l) - BUTTON, 0.0) / 2.0 } }) { mut v =>
                 let ink = on_view(l, l.c.window_fg_color)
                 let x = corner(s, at)

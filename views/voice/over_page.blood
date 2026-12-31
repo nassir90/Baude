@@ -71,7 +71,7 @@ pub fn over_page(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<vie
     let who = about(s, host, chat, named(to))
     let line = std.f32.ceil(kit.TEXT * l.text * 1.25)
     let inner = CARD_W - CARD_PAD * 2.0
-    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, caption, kit.TEXT, inner) }
+    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, unbroken(caption), kit.TEXT, inner) }
     while words.len() > 2 { let _ = words.try_remove(0) }
     let said = if words.len() == 0 { 0.0 } else { CARD_GAP + line * words.len().to_f32() }
     let h = CARD_PAD * 2.0 + std.num.max<f32>(FACE, line + 4.0 + CARD_BUTTON) + said

@@ -576,7 +576,7 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
                 if c.bot != "" { kit.face(l, s.kit, mut v, "it", c.bot, FACE, bot_picture(c.item.host, c.item.id, c.picture)) }
                 let rest = title_room(inner, c.bot)
                 let model = if pending { Source {} } else { s.areas.inbox.sources[n].clone() }
-                let space: (f32, f32) = if model.shared { (0.0, 0.0) } else { model_space(l, model, rest - 8.0, title_min(l, c.title)) }
+                let space = model_space(l, model, rest - 8.0, title_min(l, c.title))
                 if space.0 > 0.0 { rest -= space.0 + 8.0 }
                 found_line(s, mut v, "title", c.title, kit.TEXT, kit.ink(l), rest, look.SANS)
                 model_name(l, model, space, mut v)

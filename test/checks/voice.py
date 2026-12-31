@@ -286,6 +286,47 @@ def follows_the_chat(p):
     box_has(p, "and this the second")
 
 
+@check("6-353", own=True, ways=(DARK,), s=90)
+def goes_on_in_the_inbox(p):
+    "The Inbox opened while a chat's box is spoken into: it's listened on, on the card, which sends; back in the chat its box has the words; and another chat opened has the next"
+    a = p.mine()
+    key = p.key_of_chat
+    listen(p)
+    p.speak("before the inbox")
+    p.until(lambda f: "before the" in p.box.value, "words in the box")
+    n = len(p.spoken())
+    p.press("Inbox", inside=Rect(0, 100, p.side.right, 300))
+    p.see("Search the Inbox", 5, role="field")
+    card_has(p, a, "send")
+    p.speak("and in it")
+    card_has(p, "and in it")
+    p.shot(f"voice-inbox-{p.name}.png")
+    expect(not [x for x in p.spoken()[n:] if x["do"] == "stop"], "the microphone went off")
+    p.go_to(a)
+    p.until(lambda f: card(p) == "", "the card gone")
+    p.need(ON)
+    box_has(p, "before the inbox and in it")
+    p.press("Inbox", inside=Rect(0, 100, p.side.right, 300))
+    p.see("Search the Inbox", 5, role="field")
+    card_has(p, a, "send")
+    on_card(p, "send")
+    p.until(lambda f: p.host_has("before the inbox and in it", chat=key) == 1, "the host to have it", 8)
+    p.speak("left for later")
+    card_has(p, "left for later")
+    b = p.mine()
+    p.need(ON)
+    p.until(lambda f: card(p) == "", "the card gone")
+    p.speak("this is the other")
+    box_has(p, "this is the other")
+    p.press("Inbox", inside=Rect(0, 100, p.side.right, 300))
+    card_has(p, b)
+    on_card(p, "end")
+    p.until(lambda f: card(p) == "", "the card gone")
+    p.go_to(a)
+    quiet(p)
+    box_has(p, "left for later")
+
+
 @check("6-318", "5-54", s=60)
 def says_why(p):
     "Without its models it says where to install them and nothing's opened; any other failure is said as it is, the words kept"
@@ -1408,3 +1449,30 @@ def pause_really_pauses(p):
     finally:
         for k in ("BAUDE_MIC", "BAUDE_SPEECH", "BAUDE_VOICE_DIR"): p.more.pop(k, None)
         p.again()
+
+
+@check("6-349", s=60)
+def picks_tinyasr(p):
+    "English dictation with tinyasr, including the last words, and where to get it"
+    p.mine()
+    name = "CPU / tinyasr (English)"
+    p.hold(p.need(START), 0.7)
+    p.need(name, 4)
+    p.rest(0.3)
+    p.shot("tinyasr-picker.png")
+    p.press(p.need(name))
+    p.rest(0.3)
+    p.key("esc")
+    listen(p)
+    expect([x for x in p.spoken() if x["do"] == "dictate"][-1]["input"] == "tinyasr", "another model heard")
+    p.speak("close the door")
+    box_has(p, "close the")
+    p.press(ON)
+    box_has(p, "close the door")
+    p.speak(missing=name)
+    p.press(p.box)
+    down(p, 0.45)
+    p.press(p.need("=Dependencies", 5))
+    p.see(name, 5)
+    p.rest(0.5)
+    p.shot("tinyasr-settings.png")

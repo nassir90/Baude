@@ -16,8 +16,8 @@ What `rust/voice` and the Rust app's use of it do, in the order the owner meets 
 | `desktop/native/speech.m` | The microphone, the sound that's played, and the helper's process. |
 | `desktop/native/card.m` | The card over other apps: shows what `views/voice/card.blood` says and tells what's pressed on it. |
 | `views/voice/shot.blood`, `desktop/native/shot.m`, `mark.m` | The card's screenshot: the picture of the screen the card's on, without the card, laid over that screen to choose a part of and draw on (the card stays over it, and its send gives the picture as it is), then attached to the box and named `[Image 1]` among the words where it was taken. Texts written on it (T) are typed, pasted and spoken into while they have the keys, and follow its name in the box: `[Image 1, at A: …]` by a letter (L, or N for numbers) beside it, else `[Image 1, top left: …]`. macOS asks once whether Baude may. |
-| `desktop/native/models.m` | Which models are here, and getting them: `--install-voice-models cpu`, `parakeet-v2` or `parakeet-v3`, in a terminal, as `rust/voice/models.sh`. `BAUDE_VOICE_LIST` names a test's own files. |
-| `desktop/speech/` | The helper, `baude-speech`: finds speech (Silero), hears words (NeMo streaming, Parakeet, Whisper), reads aloud (Pocket). A program of its own, so a model of 600 MB, or a crash in one, isn't in the app. Links sherpa-onnx 2.0.4, as the Rust app does. |
+| `desktop/native/models.m` | Which models are here, and getting them: `--install-voice-models cpu`, `tinyasr`, `parakeet-v2` or `parakeet-v3`, in a terminal, as `rust/voice/models.sh`. `BAUDE_VOICE_LIST` names a test's own files. |
+| `desktop/speech/` | The helper, `baude-speech`: finds speech (Silero), hears words (NeMo streaming, tinyasr, Parakeet, Whisper), reads aloud (Pocket). A program of its own, so a model of 600 MB, or a crash in one, isn't in the app. Links sherpa-onnx 2.0.4, as the Rust app does. |
 | `client/codex_call.blood`, `views/voice/codex.blood` | A Codex call: what the host says of it, and what's sent there. `desktop/native/opus.m` packs and opens its sound with the Mac's own Opus. |
 | The host | A Codex call: `voice_call`, `voice_speak`, `voice_event`. The app only sends and plays its sound. |
 
@@ -42,7 +42,7 @@ In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit
 
 | in | |
 |---|---|
-| `{do: "dictate", to, input}` | Hear for `to`, a number, with `input` (`streaming`, `parakeet-v3`, `parakeet-v2`, `whisper`, `parakeet-mlx`, `whisper-mlx`). |
+| `{do: "dictate", to, input}` | Hear for `to`, a number, with `input` (`streaming`, `tinyasr`, `parakeet-v3`, `parakeet-v2`, `whisper`, `parakeet-mlx`, `whisper-mlx`). |
 | `{do: "route", to}` | What's said from here on is another's. The phrase being said ends here. |
 | `{do: "onward", to}` | What it was heard for is sent: the words being said go whole with that, and what's said after them is `to`'s. The sound isn't cut. |
 | `{do: "stop"}` | No more sound: finish what was said. |
@@ -68,3 +68,6 @@ In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit
 The app gets the same lines as `speech` news, and three of the shell's own: `{what: "receiving", on}`, the microphone gives sound; `{what: "speaking", on}`, a reply's being heard; `{what: "gone", text}`, the helper ended.
 
 `desktop/speech/build.sh` links the library the Rust app's build left on this computer and fetches nothing. `library.sha256` is the one looked through: its archives name no function that opens a connection or starts a program but `popen`, in Kaldi's file reader, for paths ending in `|`; ours never do.
+
+
+For tinyasr, `TINYASR_SRC` names a local clone of [tinyasr](https://github.com/dkaraush/tinyasr) (by default `../tinyasr/src` beside this work copy). The build takes only the sources of the commit in `build.sh`, checks the archive against `tinyasr.sha256`, then builds offline. Without the clone or Cargo the helper reports the choice missing. Install in Dependencies gets the English-capable en-ru-uk model and its own Silero under `tinyasr/`: the shared Silero still marks Baude's pauses but isn't the version tinyasr can read. A live session per phrase, language `en`, gives captions and revises them at the end. Its own end-of-turn events never send.

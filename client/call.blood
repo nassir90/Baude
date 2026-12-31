@@ -11,14 +11,14 @@ pub enum VoiceOut {
 }
 
 @derive(Copy, Eq, Show)
-pub enum VoiceIn { Streaming, ParakeetV3, ParakeetV2, Whisper }
+pub enum VoiceIn { Streaming, ParakeetV3, ParakeetV2, Whisper, TinyAsr }
 
 /// As the helper and a kept choice have it (Rust's names).
-pub fn VoiceIn.key(i: VoiceIn) -> str { match i { .Streaming => "streaming", .ParakeetV3 => "parakeet-v3", .ParakeetV2 => "parakeet-v2", .Whisper => "whisper" } }
-pub fn VoiceIn.label(i: VoiceIn) -> str { match i { .Streaming => "CPU / NeMo Streaming", .ParakeetV3 => "CPU / Parakeet TDT v3", .ParakeetV2 => "CPU / Parakeet TDT v2", .Whisper => "CPU / Whisper Base" } }
+pub fn VoiceIn.key(i: VoiceIn) -> str { match i { .Streaming => "streaming", .ParakeetV3 => "parakeet-v3", .ParakeetV2 => "parakeet-v2", .Whisper => "whisper", .TinyAsr => "tinyasr" } }
+pub fn VoiceIn.label(i: VoiceIn) -> str { match i { .Streaming => "CPU / NeMo Streaming", .ParakeetV3 => "CPU / Parakeet TDT v3", .ParakeetV2 => "CPU / Parakeet TDT v2", .Whisper => "CPU / Whisper Base", .TinyAsr => "CPU / tinyasr (English)" } }
 
 pub fn voice_names() -> Vec<str> { ["alba", "marius", "anna", "fantine", "javert", "cosette", "jean", "eponine", "azelma"] }
-pub fn voice_inputs() -> Vec<VoiceIn> { [.Streaming, .ParakeetV3, .ParakeetV2, .Whisper] }
+pub fn voice_inputs() -> Vec<VoiceIn> { [.Streaming, .ParakeetV3, .ParakeetV2, .Whisper, .TinyAsr] }
 
 // ---- what was chosen
 

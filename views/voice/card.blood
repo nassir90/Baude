@@ -15,7 +15,6 @@ const ANSWER: u64 = 400
 /// A dialog or a page of the whole window is over the box that's spoken into: neither it nor its microphone can be reached. (A large picture
 /// has a card of its own: over_picture.blood.)
 fn covered(s: views.Model) -> bool {
-    if s.look.touch { return false }
     let v = s.areas.voice
     let (at, to) = if v.call.len() > 0 { (v.call_at, v.call_to.clone()) } else { (v.at, v.into.clone()) }
     let .Some(i) = s.windows.find_index(|w| w.id == at.window) else { return false }
@@ -30,7 +29,8 @@ fn covered(s: views.Model) -> bool {
 }
 
 /// It can't be seen here what's heard: another app's in front, or something of this one's.
-fn unseen(s: views.Model) -> bool { s.areas.voice.behind || covered(s) }
+/// (A phone's own pages have a card of the app's over them: over_page.blood.)
+fn unseen(s: views.Model) -> bool { s.areas.voice.behind || !s.look.touch && (covered(s) || unboxed(s)) }
 
 /// Something was opened or closed, perhaps.
 pub fn looked_over(mut s: views.Model) {
@@ -56,7 +56,7 @@ fn float(mut s: views.Model) {
         let telling = carded && now < s.areas.voice.shot_till && s.areas.voice.shot_said != ""
         let words = if telling { s.areas.voice.shot_said.clone() } else if carded { meta_says(s, c.caption()) } else { c.caption() }
         let answers = carded && !telling && c.caption() == "" && s.areas.voice.answer.trim() != ""
-        if unseen(s) || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(words, c.muted), "", named(s.areas.voice.call_to), carded, answers) }
+        if unseen(s) || !s.look.touch && in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, or_paused(words, c.muted), "", named(s.areas.voice.call_to), carded, answers) }
     } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
         let d = s.areas.voice.ears.on[0]
         // (why there's no screenshot, for as long as that takes to read)
@@ -75,9 +75,9 @@ fn float(mut s: views.Model) {
 
 /// The one over a picture is drawn again as what it says changes; what's just been said goes from it by itself.
 fn panel_drawn(mut s: views.Model) {
-    let says = panel_says(s)
-    if says != s.areas.voice.panel_said { s.areas.voice.panel_said = says; s.touch(.Files) }
-    if s.areas.voice.panel != 0 && !s.areas.voice.behind && s.areas.voice.ears.on.len() > 0 { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
+    let says = if paged(s) { page_says(s) } else { panel_says(s) }
+    if says != s.areas.voice.panel_said { s.areas.voice.panel_said = says; s.touch(.Files); if s.look.touch { s.touch(.Frame) } }
+    if (s.areas.voice.panel != 0 || paged(s)) && !s.areas.voice.behind && s.areas.voice.ears.on.len() > 0 { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
 }
 
 /// The app in front pictured for the card, given to Meta's box, or why it couldn't be: said on the card for a while.
@@ -187,7 +187,7 @@ fn come_forward(mut s: views.Model) {
     let to = if calling { s.areas.voice.call_to.clone() } else { s.areas.voice.into.clone() }
     let (host, chat) = if calling { (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone()) } else { (s.areas.voice.host.clone(), s.areas.voice.chat.clone()) }
     let window = s.window_for(s.front_window())
-    if !calling && s.areas.voice.ears.on.len() > 0 { window = s.window_for(s.areas.voice.at.window) }
+    if !calling && s.areas.voice.ears.on.len() > 0 { window = s.window_for(s.areas.voice.at.window); if unboxed(s) { s.show(views.At { window }, views.Page.chat(host, chat)) } }
     else if in_sight(s, host, chat) is .Some(at) { window = at.window }
     else if to is .Meta { s.show(views.At { window }, views.Page.of(.Meta)) }
     else if chat != "" { s.show(views.At { window }, views.Page.chat(host, chat)) }

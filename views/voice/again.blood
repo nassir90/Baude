@@ -28,7 +28,7 @@ fn comes_back(s: views.Model) -> bool {
     v.into is .Chat && v.chat != "" && v.ears.on.len() > 0 && in_view(s, v.at, v.host, v.chat)
 }
 fn in_view(s: views.Model, at: views.At, host: str, chat: str) -> bool {
-    if !s.seated(at) || !views.composer.is_open(s, at) { return false }
+    if !s.seated(at) || at.pane == views.composer.AWAY || !views.composer.is_open(s, at) { return false }
     let (h, c) = views.composer.whose(s, at)
     let w = s.windows[s.window(at)]
     h == host && c == chat && !w.only && w.over.len() == 0

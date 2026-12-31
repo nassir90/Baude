@@ -25,10 +25,11 @@ public final class VoiceService extends Service {
     private static JSONObject words;
     private static boolean paused;
 
+    /** Its owner can see that it listens and stop it: in the notification, or on the card over other apps. */
     private static boolean visible(Context in) {
         NotificationManager all = in.getSystemService(NotificationManager.class);
         NotificationChannel channel = all.getNotificationChannel(CHANNEL);
-        return all.areNotificationsEnabled() && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE)
+        return (android.provider.Settings.canDrawOverlays(in) || all.areNotificationsEnabled() && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE))
             && in.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 

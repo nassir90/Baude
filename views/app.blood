@@ -161,9 +161,10 @@ pub fn Model.as_emission(mut s: Model, home: str, start: str) {
 fn Model.listed(s: Model) -> Page { if s.record { Page.of(.Record, "list") } else { Page.of(.Sidebar) } }
 
 /// What's still to be written down, as the app's about to end: carry out what it asks for once more.
-pub fn Model.ending(mut s: Model) {
+pub fn Model.ending(mut s: Model, behind: bool = false) {
     views.record.save(mut s, true)
-    views.voice.ending(mut s)
+    // (a phone's app put behind another listens on: its box has each word as it's heard, and the shell ends it where it can't)
+    if !behind { views.voice.ending(mut s) }
     views.composer.ending(mut s)
     views.inbox.ending(mut s)
     views.memory.ending(mut s)

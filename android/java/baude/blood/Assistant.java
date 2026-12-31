@@ -60,6 +60,8 @@ public final class Assistant extends VoiceInteractionService {
     /** What's on the card, said by Baude (views/voice/card.blood); off: it goes. */
     static void card(Context in, JSONObject said) {
         Session s = showing;
+        // (Baude listens behind another app with no assistant's card up: its own card is over that app)
+        FloatingCard.said(in.getApplicationContext(), s == null ? said : null);
         if (s == null) return;
         // (kept only from this card, which is always Meta's: it's what's shown at the next press, on a locked phone too)
         if (said.optBoolean("on")) AssistCard.keep(in, said);

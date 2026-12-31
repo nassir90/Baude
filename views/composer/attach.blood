@@ -167,7 +167,7 @@ fn picked(mut s: views.Model, r: client.Reply) {
     let (host, chat) = (to[0..cut].clone(), to[std.num.min<u64>(cut + 1, to.len)..to.len].clone())
     if r.error != "" { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = r.error.clone(); s.touch(.Composer); return }
     take_files(mut s, host, chat, std.json.Cursor.new(r.body))
-    for i in shown_in(s, host, chat) { let at = s.seats[i].at; s.focus(at.window, box_id(at)) }
+    for i in shown_in(s, host, chat) { let at = s.seats[i].at; if at.pane != AWAY { s.focus(at.window, box_id(at)) } }
 }
 
 /// {files: [{path, name, data?}]}: those with bytes of their own are in at once.

@@ -27,6 +27,9 @@ pub enum Msg {
     Does(str)
     Chats
     Goes(str, str)
+    /// The card over a phone's page: dragged, and one of its buttons ("open": its chat).
+    CardDrag(f32, f32, ui.DragKind)
+    CardDoes(str)
 }
 
 /// Something of the picker's.
@@ -55,6 +58,12 @@ pub struct State {
     /// What was let go of just now opens the picker.
     opens: bool = false
     behind: bool = false
+    /// How far the card over a phone's page was dragged from its place, and how far it was as the drag began.
+    off: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    off_from: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    off_held: bool = false
+    /// It was asked, once while the app runs, whether the card may be over other apps.
+    asked_over: bool = false
     /// The call, one at most, its own chat, and where in that chat's transcript it's read to.
     call: Vec<client.Spoken> = []
     call_at: views.At = views.At {}
@@ -187,6 +196,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Does(what) => panel_does(mut s, at.window, what)
         .Chats => open_chats(mut s, at, mut cmds)
         .Goes(host, chat) => moves(mut s, at, host, chat)
+        .CardDrag(dx, dy, kind) => card_drag(mut s, at.window, dx, dy, kind)
+        .CardDoes(what) => { s.areas.voice.off_held = false; card_pressed(mut s, what); s.touch(.Frame) }
     }
 }
 
@@ -392,6 +403,7 @@ fn look(mut s: views.Model) {
     if s.areas.voice.ears.on.len() > 0 { take(mut s, now) }
     for x in s.areas.voice.ears.settle(now) { settled(mut s, x) }
     for x in s.areas.voice.ears.land(now) { if x.host == "" && x.chat == METAS { landed(mut s, x) } else { views.composer.landed(mut s, x) } }
+    if !unboxed(s) && s.areas.voice.came != .Some(views.At { pane: views.composer.AWAY, ..s.areas.voice.at }) { views.composer.let_away(mut s) }
     ask(mut s)
     let next = s.areas.voice.ears.wake(now)
     if next == 0 { s.not_later(LOOK) } else { let at = resting(s); s.later(at, next - std.num.min<u64>(now, next), .Voice(.Look), LOOK) }
@@ -406,7 +418,7 @@ fn ask(mut s: views.Model) {
         let data = match x {
             .Begin(to) => "{\"do\":\"dictate\",\"to\":${to},\"input\":\"${input_of(s).key()}\"${mic_notice(s, false)}}"
             .Route(to) => "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}"
-            .Onward(to) => if s.look.mac { "{\"do\":\"onward\",\"to\":${to}}" } else { "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}" }  // (untyped: shell speech commands)
+            .Onward(to) => if s.look.mac && !s.app.phone.here { "{\"do\":\"onward\",\"to\":${to}}" } else { "{\"do\":\"route\",\"to\":${to}${mic_notice(s, false)}}" }  // (untyped: shell speech commands)
             .Stop => "{\"do\":\"stop\"}"
             .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
         }
@@ -420,6 +432,9 @@ fn input_of(s: views.Model) -> client.VoiceIn { let v = s.areas.voice; if !only_
 /// A box shows another chat, or went: nothing need have been heard for the microphone to go along.
 pub fn box_moved(mut s: views.Model) { if s.areas.voice.ears.on.len() > 0 { look_soon(mut s) } }
 
+/// The box spoken into is out of sight: the window shows a page with none.
+fn unboxed(s: views.Model) -> bool { s.areas.voice.at.pane == views.composer.AWAY && s.areas.voice.into is .Chat && s.areas.voice.ears.on.len() > 0 }
+
 /// The chat in front has changed: what's said goes in its box from here on, and the one left keeps its own.
 fn follow(mut s: views.Model, now: u64) {
     let at = s.areas.voice.at
@@ -428,10 +443,20 @@ fn follow(mut s: views.Model, now: u64) {
         if !there(s, at, to) { let _ = s.areas.voice.ears.stop("") }
         return
     }
-    // (Meta's page came where the chat was: heard of here before its box has the keys)
-    if !(s.seated(at) && views.composer.is_open(s, at)) && s.windows.find_index(|w| w.id == at.window) is .Some(w) {
-        let n = s.windows[w].now()
-        if s.windows[w].page_at(n).area is .Meta { comes(mut s, views.At { window: at.window, pane: n }, .Meta); if s.areas.voice.into is .Meta { return } }
+    if unboxed(s) || !(s.seated(at) && views.composer.is_open(s, at)) {
+        let w = s.windows.find_index(|w| w.id == at.window)
+        let front = views.At { window: at.window, pane: if w is .Some(i) { s.windows[i].now() } else { 0 } }
+        // (Meta's page came where the chat was: heard of here before its box has the keys)
+        if w is .Some(i) { if s.windows[i].page_at(front.pane).area is .Meta { comes(mut s, front, .Meta); if s.areas.voice.into is .Meta { return } } }
+        let (host, chat) = (s.areas.voice.host.clone(), s.areas.voice.chat.clone())
+        if views.composer.in_front(s, host, chat) is .Some(to) { at = to }
+        else if s.areas.voice.ears.on[0].listening() && s.seated(front) && views.composer.is_open(s, front) { at = front }
+        else if w is .Some(_) && !views.composer.read_only(s, host, chat) && (chat == "" || s.app.session(host, chat) is .Some(_)) {
+            // (no box is in front: it goes on into the chat's own, and the card says so)
+            if !unboxed(s) { s.areas.voice.at = views.composer.hold_away(mut s, at, host, chat) }
+            return
+        }
+        s.areas.voice.at = at
     }
     let there = s.seated(at) && views.composer.is_open(s, at)
     let (host, chat) = if there { views.composer.whose(s, at) } else { ("", "") }
@@ -566,7 +591,9 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.host != client.SHELL { return }
     if h.op == "front" {
+        let was = s.areas.voice.behind
         s.areas.voice.behind = !client.flag_at(std.json.Cursor.new(h.body), "on")
+        if was && !s.areas.voice.behind { back_in_front(mut s) }
         if s.areas.voice.behind { s.areas.voice.space = false; s.areas.voice.enter = false; if drop_stale(mut s) { look(mut s) } }
         float(mut s)
         return

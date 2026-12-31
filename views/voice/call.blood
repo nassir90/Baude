@@ -224,8 +224,7 @@ fn in_sight(s: views.Model, host: str, chat: str) -> Option<views.At> {
         for i in 0..s.windows.len() { for x in s.sight(i) { if x.1.area is .Meta { return .Some(views.At { window: s.windows[i].id, pane: x.0 }) } } }
         return .None
     }
-    for x in s.seats { if x.composer.open && x.composer.host == host && x.composer.chat == chat { return .Some(x.at) } }
-    .None
+    views.composer.in_front(s, host, chat)
 }
 
 fn said(mut s: views.Model, host: str, chat: str, text: str, at_once: bool) {

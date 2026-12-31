@@ -13,6 +13,18 @@ if [ "$HAS" != "$WANT" ]; then echo "the library in $LIB isn't the one that was 
 set --
 for l in sherpa-onnx-c-api sherpa-onnx-core kaldi-hmm-gmm-core kaldi-native-io-core kaldi-decoder-core sherpa-onnx-kaldifst-core sherpa-onnx-fstfar sherpa-onnx-fstlookahead \
          sherpa-onnx-fstngram sherpa-onnx-fst kaldi-native-fbank-core kissfft-float onnxruntime ssentencepiece_core utf8proc; do set -- "$@" "$LIB/lib$l.a"; done
+SRC=${TINYASR_SRC:-../../../tinyasr/src}
+if [ -d "$SRC" ] && command -v cargo >/dev/null; then
+    mkdir -p ../../.tmp
+    TMP=$(mktemp -d "$PWD/../../.tmp/tinyasr.XXXXXXXX")
+    trap 'rm -rf "$TMP"' EXIT
+    git -C "$SRC" archive c2e03f26442ab2e4b9e14c3919a85eede2f86d84 Cargo.toml src include LICENSE > "$TMP/source.tar"
+    (cd "$TMP" && shasum -a 256 -c - < "$OLDPWD/tinyasr.sha256" && tar xf source.tar &&
+        RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/target" cargo build --release --offline --features c-api)
+    set -- "$@" -DTINYASR -I"$TMP/include" "$TMP/target/release/libtinyasr.a"
+else
+    echo "building without tinyasr (needs cargo and the checkout in $SRC)" >&2
+fi
 clang -O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=14.0 speech.m "$@" -lc++ -framework Foundation -Wl,-dead_strip -o "$OUT.new"
 strip -x "$OUT.new" 2>/dev/null
 codesign --force --sign - "$OUT.new" 2>/dev/null

@@ -1,5 +1,5 @@
 {
-  "description": "Settings rows only the phone has: whether it's light or dark (Appearance), the size rows' buttons, and whether Baude is the phone's digital assistant.",
+  "description": "Settings rows only the phone has: whether it's light or dark (Appearance), the size rows' buttons, whether Baude is the phone's digital assistant, and whether its voice card may be over other apps.",
   "messages": {
     "appearance": "Appearance",
     "follow_system": "Follow System",
@@ -13,6 +13,11 @@
     "assistant_old": "Baude is chosen, but the phone still runs it the old way until it restarts. Restart the phone, or choose Baude again here",
     "assistant_power": "Baude is the digital assistant. One step left: in Android's settings, set Press and hold power button to Digital assistant",
     "assistant_set": "Set up",
-    "assistant_change": "Change"
+    "assistant_change": "Change",
+    "over_apps": "Voice controls over other apps",
+    "over_apps_on": "While Baude listens and another app is open, a card shows what's heard, with Pause, Cancel and Send",
+    "over_apps_off": "Not allowed by Android. Choose Allow, then Baude, then Allow display over other apps",
+    "over_apps_allow": "Allow",
+    "over_apps_ask": "Show voice controls over other apps?"
   }
 }

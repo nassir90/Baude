@@ -50,7 +50,7 @@ final class Phone {
             int held = Settings.Global.getInt(in.getContentResolver(), "power_button_long_press", 5);
             state = !runs ? "old" : held != 5 ? "power" : "on";
         }
-        try { wire.says("assistant", new JSONObject().put("state", state)); } catch (JSONException never) { }
+        try { wire.says("assistant", new JSONObject().put("state", state).put("over", Settings.canDrawOverlays(in))); } catch (JSONException never) { }
     }
 
     /** Android's page where the digital assistant is chosen: the assistant role can't be asked for (its `requestable` is false). */
@@ -73,6 +73,12 @@ final class Phone {
             case "used": in.getSystemService(android.content.pm.ShortcutManager.class).reportShortcutUsed(asked.getString("session")); break;
             case "read": read(); break;
             case "assistant": assistantPage(); break;
+            case "over apps": {
+                android.net.Uri us = android.net.Uri.parse("package:" + in.getPackageName());
+                try { in.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, us).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                catch (android.content.ActivityNotFoundException none) { in.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, us).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                break;
+            }
             case "share":
                 if (!line.isEmpty()) {
                     Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line);

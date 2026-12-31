@@ -146,7 +146,7 @@ test "crowded Inbox chat rows and grouped sources" {
     let sample = std.mem.replace(mut s.areas.inbox.list, client.Inbox {})
     arrange(mut s, mut sample)
     assert s.areas.inbox.order.len() == 5 && s.areas.inbox.order[0] == "workshop-build-machine-03.example"
-    assert s.areas.inbox.sources[0].host == "machine-03" && !s.areas.inbox.sources[0].shared
+    assert s.areas.inbox.sources[0].host == "machine-03"
     assert s.areas.inbox.sources[0].model == "Astra"
     assert sample.running[0].item.id == "8" && sample.running[1].item.id == "13"
     assert s.areas.inbox.sources.filter(|x| x.heading).len() == 5
@@ -204,20 +204,15 @@ test "crowded Inbox chat rows and grouped sources" {
                 let first = ui.key("crowd").child("running").index(n).child("row").index(0).child("it").child("first")
                 let .Some(title) = scene.rect_of(first.child("title")) else { assert false; return }
                 if c.depth == 0 && title.x != face_space(c.bot) { errors.push("$w $size inset title $n") }
-                if !a.shared {
-                    if scene.rect_of(first.child("model")) is .Some(m) {
-                        if m.x < title.x + title.w || m.x + m.w > width - 12.0 { errors.push("$w $size title / model / dot $n") }
-                        if title.w < title_min(s.look, c.title) && scene.rect_of(first.child("model").child("name")) is .Some(_) { errors.push("$w $size model crowds title $n") }
-                    }
+                if scene.rect_of(first.child("model")) is .Some(m) {
+                    if m.x < title.x + title.w || m.x + m.w > width - 12.0 { errors.push("$w $size title / model / dot $n") }
+                    if title.w < title_min(s.look, c.title) && scene.rect_of(first.child("model").child("name")) is .Some(_) { errors.push("$w $size model crowds title $n") }
                 }
                 if a.heading {
                     let root = ui.key("crowd").child("caption").index(n).child("source")
                     let .Some(host) = scene.rect_of(root.child("host")) else { assert false; return }
                     if host.right() > width || host.h > fold_h(s.look) { errors.push("$w $size clipped host $n") }
-                    if a.shared {
-                        let .Some(model) = scene.rect_of(root.child("model")) else { assert false; return }
-                        if model.right() > host.x || (model.y + model.h / 2.0 - host.y - host.h / 2.0).abs() > 1.0 { errors.push("$w $size model / host $n") }
-                    }
+                    if scene.rect_of(root.child("model")) is .Some(_) { errors.push("$w $size a model over the chat $n") }
                 }
             }
         }

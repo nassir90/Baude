@@ -27,6 +27,7 @@ codesign --force --sign - "$NEW/Contents/MacOS/$NAME"
 # What hears speech, where the library it's made with is on this computer.
 rm -f desktop/baude-speech
 sh desktop/speech/build.sh
+cp desktop/speech/LICENSE-tinyasr "$R/"
 if [ -x desktop/baude-speech ]; then cp desktop/baude-speech "$NEW/Contents/MacOS/baude-speech"; fi
 # A Bot's browser, which a host finds in the app that's installed there and starts (daemon/tools/companion.blood).
 ./sandboxed-blood build apps/emission --release -o out/emission-app

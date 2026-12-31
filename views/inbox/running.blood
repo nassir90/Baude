@@ -1,4 +1,4 @@
-/// Running has one group per host. Its place is held while a hand is on the list.
+/// Running has one group per host, headed by its name; each chat's model is on its own line. Its place is held while a hand is on the list.
 namespace views.inbox
 
 struct Group {
@@ -12,7 +12,6 @@ struct Group {
 struct Source {
     heading: bool = false
     host: str = ""
-    shared: bool = false
     model: str = ""
     mark: look.Icon = .None
 }
@@ -83,12 +82,11 @@ fn arrange(mut s: views.Model, mut x: client.Inbox) {
         let many = names.len() > 1
         let host = if many { distinctive(names, next.len()) } else { "" }
         next.push(g.host.clone())
-        let common = many && g.rows.all(|r| r.model == g.rows[0].model)
         for n in 0..g.rows.len() {
             let r = g.rows[n]
             let model = if r.model == "" { "" } else { views.frame.models_of(s, r.item.host).name(r.model) }
             let mark = if model == "" { look.Icon.None } else { look.Icon.named(client.model_icon(r.model, model)) }
-            sources.push(Source { heading: many && n == 0, host: host.clone(), shared: common, model: brief_model(model), mark })
+            sources.push(Source { heading: many && n == 0, host: host.clone(), model: brief_model(model), mark })
         }
         x.running.append_move(move g.rows)
     }
@@ -116,10 +114,8 @@ fn model_name(l: look.Look, a: Source, space: (f32, f32), mut v: ui.View<views.M
 fn source(s: views.Model, at: views.At, n: u64, w: f32, mut v: ui.View<views.Msg>) {
     let a = s.areas.inbox.sources[n]
     let l = s.look
-    let space: (f32, f32) = if a.shared { model_space(l, a, w - 8.0, std.num.min<f32>(kit.tag_w(l, a.host, w), w * 0.6)) } else { (0.0, 0.0) }
     v.row("source", ui.Box { w: .Fixed(w), h: .Fixed(fold_h(l)), gap: 8.0, align: .Center }) { mut v =>
-        model_name(l, a, space, mut v)
-        kit.tag(l, mut v, "host", a.host, w - space.0 - 8.0)
+        kit.tag(l, mut v, "host", a.host, w - 8.0)
     }
     let c = s.areas.inbox.list.running[n]
     kit.opens(s.kit, mut v, views.menu(at, .Inbox, "running", name_of(c.item)), .Pointer)

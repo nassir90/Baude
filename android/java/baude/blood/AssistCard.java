@@ -22,7 +22,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** The voice card on the phone: what desktop/native/card.m draws on a Mac, drawn the same from the same words (views/voice/card.blood,
- * {do: "card"}), in the assistant's session over whatever app is in front. A press is told as card.m tells it: pause, end, or open (on
+ * {do: "card"}), in the assistant's session over whatever app is in front, or in a window of its own (FloatingCard). A press is told as card.m tells it: pause, end, or open (on
  * the face or the name). Until Baude has said what's on it, it's the last card it said, with nothing heard yet. */
 final class AssistCard extends View {
     /** card.m's measures, in points: a point is a fifth larger than Android's dp here, as Baude's own views are. */
@@ -50,6 +50,13 @@ final class AssistCard extends View {
     }
 
     void onPress(Pressed p) { pressed = p; }
+
+    /** Dragged: how far from where the finger went down, in pixels, and whether it's let go of. */
+    interface Dragged { void dragged(float dx, float dy, boolean done); }
+    private Dragged dragged;
+    private float downX, downY;
+    private boolean dragging;
+    void onDrag(Dragged d) { dragged = d; }
 
     /** What Baude says is on it; kept, so the next press shows the same at once. */
     void show(JSONObject said) {
@@ -148,13 +155,15 @@ final class AssistCard extends View {
     private String[] buttons() {
         // (over the lock: only ×, nothing that would open Baude or reach Meta)
         if (!d.optString("status").isEmpty() || d.optBoolean("behind_lock")) return new String[] { "end" };
+        // (over other apps by itself: what a dictation says can be sent by hand; its shot is only the assistant's to take)
+        if (dragged != null) return new String[] { "pause", "end", d.optBoolean("send") ? "send" : "up" };
         return d.optBoolean("shot") ? new String[] { "pause", "end", "shot", "up" } : new String[] { "pause", "end", "up" };
     }
     private RectF box(int i) {
         String[] b = buttons();
         float y = PAD * pt + line() + 4 * pt, x;
         int right = b.length - 1 - i;
-        if (b[i].equals("up") || b[i].equals("shot")) x = getWidth() - (PAD + BUTTON + right * (BUTTON + 6)) * pt;
+        if (b[i].equals("up") || b[i].equals("shot") || b[i].equals("send")) x = getWidth() - (PAD + BUTTON + right * (BUTTON + 6)) * pt;
         else x = (PAD + FACE + 10 + i * (BUTTON + 6)) * pt;
         return new RectF(x, y, x + BUTTON * pt, y + BUTTON * pt);
     }
@@ -223,8 +232,9 @@ final class AssistCard extends View {
             RectF r = box(i);
             boolean lit = b[i].equals(held);
             int base = b[i].equals("end") ? red : accent;
-            paint.setColor((base & 0xffffff) | ((int) ((lit ? 0.2f : 0.1f) * 255) << 24));
+            paint.setColor(b[i].equals("send") ? ink("accent_ground", lit ? 0.85f : 1) : (base & 0xffffff) | ((int) ((lit ? 0.2f : 0.1f) * 255) << 24));
             c.drawRoundRect(r, 7 * pt, 7 * pt, paint);
+            if (b[i].equals("send")) { glyph(c, d.optString("return"), r, ink("accent_ink", 1)); continue; }
             if (b[i].equals("end")) glyph(c, d.optString("close", "\ue0b7"), r, red);
             else if (b[i].equals("shot")) glyph(c, d.optString("camera"), r, accent);
             else if (b[i].equals("up")) {
@@ -272,14 +282,23 @@ final class AssistCard extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: held = at(e.getX(), e.getY()); invalidate(); return true;
+            case MotionEvent.ACTION_DOWN: held = at(e.getX(), e.getY()); downX = e.getRawX(); downY = e.getRawY(); dragging = false; invalidate(); return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (dragged == null) return true;
+                float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                if (!dragging && Math.hypot(dx, dy) < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) return true;
+                if (!dragging) { dragging = true; held = null; invalidate(); }
+                dragged.dragged(dx, dy, false);
+                return true;
+            }
             case MotionEvent.ACTION_UP:
+                if (dragging) { dragging = false; dragged.dragged(e.getRawX() - downX, e.getRawY() - downY, true); return true; }
                 String on = held;
                 held = null;
                 invalidate();
                 if (on != null && on.equals(at(e.getX(), e.getY()))) pressed.pressed(on);
                 return true;
-            case MotionEvent.ACTION_CANCEL: held = null; invalidate(); return true;
+            case MotionEvent.ACTION_CANCEL: if (dragging) { dragging = false; dragged.dragged(e.getRawX() - downX, e.getRawY() - downY, true); } held = null; invalidate(); return true;
             default: return true;
         }
     }

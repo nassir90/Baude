@@ -52,6 +52,7 @@ fn general(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
             switch(s, at, mut v, w - 2.0, "speaks", words.meta_settings.speaks(), words.meta_settings.speaks_about(), s.app.prefs.flag(.MetaSpeaks), .MetaSpeaks)
         }
         if s.app.phone.here && s.areas.settings.assistant is .Some(state) { views.parts.rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, state, mut v) }
+        if s.app.phone.here && s.areas.settings.over_apps is .Some(may) { views.parts.rule(s.look, mut v, "rule over"); over_apps(s, at, w - 2.0, may, mut v) }
     }
     group(s, mut v, "looks", "", w) { mut v => looks(s, at, w - 2.0, mut v) }
     if s.record { group(s, mut v, "record", "", w) { mut v => views.record.last_rows(s, at, w - 2.0, mut v) } } else if s.app.updates.here { group(s, mut v, "build", "", w) { mut v => build(s, at, w - 2.0, mut v) } }
@@ -91,6 +92,16 @@ fn assistant(s: views.Model, at: views.At, w: f32, state: str, mut v: ui.View<vi
     let about = match state { "on" => words.phone_settings.assistant_is(), "old" => words.phone_settings.assistant_old(), "power" => words.phone_settings.assistant_power(), _ => words.phone_settings.assistant_not() }
     views.parts.row(l, mut v, "assistant", w, words.phone_settings.assistant(), about, 0.0, { mut _v => {} }, wide, { mut v =>
         kit.answer(l, s.kit, mut v, "go", name, if on { .Plain } else { .Suggested }, wide, msg(at, .Assistant))
+    })
+}
+
+/// Whether the voice card is over other apps while Baude listens behind them, which Android allows on a page of its own.
+fn over_apps(s: views.Model, at: views.At, w: f32, may: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let name = if may { words.phone_settings.assistant_change() } else { words.phone_settings.over_apps_allow() }
+    let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
+    views.parts.row(l, mut v, "over apps", w, words.phone_settings.over_apps(), if may { words.phone_settings.over_apps_on() } else { words.phone_settings.over_apps_off() }, 0.0, { mut _v => {} }, wide, { mut v =>
+        kit.answer(l, s.kit, mut v, "go", name, if may { .Plain } else { .Suggested }, wide, msg(at, .OverApps))
     })
 }
 

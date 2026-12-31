@@ -1,0 +1,120 @@
+/// On a phone, the voice card over the app's own page while the box that's spoken into isn't on it (the chat list, the Inbox, Settings): what
+/// card.m shows over other apps on a Mac, dragged where it's wanted. Its name, face and words are the way back to the chat.
+namespace views.voice
+
+/// From the page's foot, clear of the round button there.
+const OVER_FOOT: f32 = 72.0
+const CARD_EDGE: f32 = 8.0
+
+/// It's up: what's listened to has no place on the page in front.
+fn paged(s: views.Model) -> bool {
+    let v = s.areas.voice
+    if !s.look.touch || v.behind || going(s) == 0 { return false }
+    if covered(s) { return true }
+    if v.call.len() == 0 { return unboxed(s) }
+    // (a chat's box has the call's own line over it: call.blood)
+    if in_sight(s, v.call_host, v.call_chat) is .Some(_) { return false }
+    let w = s.window(v.call_at)
+    let front = views.At { window: s.windows[w].id, pane: s.windows[w].now() }
+    !(s.seated(front) && views.composer.is_open(s, front))
+}
+
+fn page_says(s: views.Model) -> str {
+    let (caption, paused, _) = panel_now(s)
+    let (_, host, chat) = panel_whose(s)
+    "page ${going(s)} ${paused} ${host}/${chat} ${caption}"
+}
+
+fn still(dx: f32, dy: f32) -> bool { std.f32.abs(dx) + std.f32.abs(dy) <= 6.0 }
+
+fn card_drag(mut s: views.Model, window: u32, dx: f32, dy: f32, kind: ui.DragKind) {
+    if kind is .Start { s.areas.voice.off_from = s.areas.voice.off }
+    s.areas.voice.off_held = kind is .Start | .Move
+    if kind is .Move && still(dx, dy) && s.areas.voice.off == s.areas.voice.off_from { return }
+    let from = s.areas.voice.off_from
+    s.areas.voice.off = ui.Size { w: from.w + dx, h: from.h + dy }
+    // (let go of past an edge, it's taken hold of again where it's seen)
+    if kind is .End {
+        let room = s.windows[s.window(views.At { window })].room
+        let (x, y) = card_spot(s, room)
+        let (x0, y0) = card_home(s, room)
+        s.areas.voice.off = ui.Size { w: x - x0, h: y - y0 }
+    }
+    s.touch(.Frame)
+}
+
+pub fn card_up(s: views.Model) -> bool { paged(s) }
+
+/// It's under the finger: the stroke is its own, and scrolls nothing.
+pub fn card_held(s: views.Model) -> bool { s.areas.voice.off_held && paged(s) }
+
+/// Where it is till it's dragged. Its top stays as words come and go, for a finger that's on its way to a button: with two lines of them it
+/// reaches down to its foot.
+fn card_home(s: views.Model, room: ui.Size) -> (f32, f32) { ((room.w - CARD_W) / 2.0, room.h - s.edges.bottom - OVER_FOOT - card_full(s)) }
+fn card_full(s: views.Model) -> f32 { let line = std.f32.ceil(kit.TEXT * s.look.text * 1.25); CARD_PAD * 2.0 + std.num.max<f32>(FACE, line + 4.0 + CARD_BUTTON) + CARD_GAP + line * 2.0 }
+
+fn card_spot(s: views.Model, room: ui.Size) -> (f32, f32) {
+    let (x, y) = card_home(s, room)
+    let off = s.areas.voice.off
+    let (left, top) = (s.edges.left + CARD_EDGE, s.edges.top + CARD_EDGE)
+    let right = std.num.max<f32>(room.w - s.edges.right - CARD_EDGE - CARD_W, left)
+    let low = std.num.max<f32>(room.h - s.edges.bottom - CARD_EDGE - card_full(s), top)
+    (std.f32.round(std.num.clamp<f32>(x + off.w, left, right)), std.f32.round(std.num.clamp<f32>(y + off.h, top, low)))
+}
+
+/// Drawn over the window's page and what's open over that.
+pub fn over_page(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if !paged(s) || going_window(s) != at.window { return }
+    let l = s.look
+    let (to, host, chat) = panel_whose(s)
+    let (caption, paused, sends) = panel_now(s)
+    let who = about(s, host, chat, named(to))
+    let line = std.f32.ceil(kit.TEXT * l.text * 1.25)
+    let inner = CARD_W - CARD_PAD * 2.0
+    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, caption, kit.TEXT, inner) }
+    while words.len() > 2 { let _ = words.try_remove(0) }
+    let said = if words.len() == 0 { 0.0 } else { CARD_GAP + line * words.len().to_f32() }
+    let h = CARD_PAD * 2.0 + std.num.max<f32>(FACE, line + 4.0 + CARD_BUTTON) + said
+    let ground = l.c.dialog_bg_color
+    let ink = kit.glaze_on(l, ground, l.c.window_fg_color, l.c.window_fg_color.a)
+    let edge = v.style(ui.Style { bg: .Some(look.mix(ground, l.c.rule, l.c.rule.a)), radius: look.RADIUS_COMPOSER, blocks_input: true })
+    let paper = v.style(ui.Style { bg: .Some(ground), radius: look.RADIUS_COMPOSER - 1.0, clip_children: true })
+    let (x, y) = card_spot(s, room)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("voice_page", ui.Box { w: .Fixed(x + CARD_W), h: .Fixed(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: layer }) { mut v =>
+        v.stack("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(h) }) { mut v =>
+            kit.shadow(l, mut v, CARD_W, h, look.RADIUS_COMPOSER, false)
+            v.stack("edge", ui.Box { w: .Fixed(CARD_W), h: .Fixed(h), pad: ui.Insets.all(1.0), style: edge }) { mut v =>
+                v.col("paper", ui.Box { w: .Fixed(CARD_W - 2.0), h: .Fixed(h - 2.0), gap: CARD_GAP, pad: ui.Insets.all(CARD_PAD - 1.0), style: paper }) { mut v =>
+                    card_holds(at, mut v)
+                    card_top(s, at, who, paused, sends, ink, ground, line, mut v, true)
+                    if words.len() > 0 {
+                        let style = v.style(ui.Style { color: .Some(ink), font: l.font(kit.TEXT) })
+                        v.col("said", ui.Box { w: .Fixed(inner), h: .Hug }) { mut v =>
+                            card_holds(at, mut v)
+                            for i in 0..words.len() { v.text_box("line ${i}", words[i], .Fixed(inner), .Fixed(line), style) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pressed, its chat; dragged, it goes along. The name and the words have it as their own: a button beside them takes a finger's press a
+/// little past its edge, and × isn't to have what's meant for them.
+fn card_holds(at: views.At, mut v: ui.View<views.Msg>) {
+    v.on_click(.In(at, .Voice(.CardDoes("open"))))
+    // (a press that hasn't moved is one: a drag has the finger from its start)
+    v.on_drag { ev => .Some(.In(at, .Voice(if ev.kind is .End && still(ev.dx, ev.dy) { .CardDoes("open") } else { .CardDrag(ev.dx, ev.dy, ev.kind) }))) }
+}
+
+/// The window whose page it's over.
+fn going_window(s: views.Model) -> u32 { let v = s.areas.voice; if v.call.len() > 0 { s.windows[s.window(v.call_at)].id } else { s.windows[s.window(v.at)].id } }
+
+/// Back from another app, with the microphone on the while: where Android doesn't let the card be over other apps, it's asked for, once.
+fn back_in_front(mut s: views.Model) {
+    if s.areas.voice.asked_over || going(s) == 0 || s.areas.voice.carded || s.areas.settings.over_apps != .Some(false) { return }
+    s.areas.voice.asked_over = true
+    s.toast(resting(s), words.phone_settings.over_apps_ask(), words.phone_settings.over_apps_allow(), .Some(.In(resting(s), .Settings(.OverApps))), 10000)
+}

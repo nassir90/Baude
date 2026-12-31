@@ -6,6 +6,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "sherpa.h"
+#ifdef TINYASR
+#include "tinyasr.h"
+#endif
 
 #define RATE 16000
 #define WINDOW 512
@@ -58,6 +61,13 @@ static NSString *const DETECTOR = @"Silero VAD", *const SPEAKS = @"CPU / Pocket 
 // with when nobody's chosen. Every input is looked for: one that isn't would be found out as the first phrase ends.
 static NSString *missing(NSString **input) {
     if (!(*input).length) *input = has_transducer(STREAMING) ? @"streaming" : @"whisper";
+    if ([*input isEqual:@"tinyasr"]) {
+#ifdef TINYASR
+        if (!there(@"tinyasr", @[ @"en-ru-uk.tzf", @"silero_vad.onnx" ]))
+#endif
+            return @"CPU / tinyasr (English)";
+        return there(@"", @[ @"silero_vad.onnx" ]) ? nil : DETECTOR;
+    }
     if (!there(@"", @[ @"silero_vad.onnx" ])) return DETECTOR;
     if ([*input isEqual:@"streaming"]) return has_transducer(STREAMING) ? nil : @"CPU / NeMo Streaming";
     if ([*input isEqual:@"whisper"]) return has_whisper() ? nil : @"CPU / Whisper Base";
@@ -395,6 +405,66 @@ static void given(NSString *text) {
     [g_sends removeObjectAtIndex:0];
 }
 
+#ifdef TINYASR
+static tinyasr_models *g_tiny;
+static tinyasr_session *g_live;
+static NSMutableArray *g_fixed;
+static NSArray *g_open;
+static double g_until;
+
+static NSString *tiny_start(void) {
+    char error[512] = {0};
+    if (!g_tiny) g_tiny = tinyasr_load_file(C(at(@"tinyasr", @"en-ru-uk.tzf")), C(at(@"tinyasr", @"silero_vad.onnx")), error, sizeof error);
+    if (!g_tiny) return @(error);
+    g_live = tinyasr_session_new(g_tiny, "en", NULL, 0, 0, error, sizeof error);
+    g_fixed = [NSMutableArray array];
+    g_open = @[];
+    g_until = -1;
+    return g_live ? nil : @(error);
+}
+
+// A live pass can revise even the number of words. Keep a send's place in seconds.
+static void tiny_hear(Listening *l, const float *p, size_t n, Piece x, size_t ahead) {
+    if (x == ONWARD) { [g_cuts addObject:@(g_heard + ahead)]; return; }
+    if (!g_live) {
+        NSString *why = tiny_start();
+        if (why) return fail(l, g_to, why);
+    }
+    g_heard += n;
+    bool end = x == END;
+    const char *json = end ? tinyasr_session_finish(g_live) : tinyasr_session_push(g_live, p, n);
+    NSArray *events = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:nil];
+    for (NSDictionary *event in events) {
+        if ([event[@"type"] isEqual:@"commit"]) { [g_fixed addObjectsFromArray:event[@"words"]]; g_open = @[]; }
+        if ([event[@"type"] isEqual:@"partial"]) g_open = [event[@"open"] arrayByAddingObjectsFromArray:event[@"tail"]];
+    }
+    if (!end && !events.count && !g_cuts.count) return;
+    NSArray *all = end ? g_fixed : [g_fixed arrayByAddingObjectsFromArray:g_open];
+    NSUInteger i = 0;
+    while (i < all.count && [all[i][@"start"] doubleValue] <= g_until) i++;
+    while (g_cuts.count) {
+        size_t cut = g_cuts[0].unsignedLongValue;
+        if (!end && g_heard < cut + KNOWN) return;
+        g_until = (double)cut / RATE;
+        NSUInteger from = i;
+        while (i < all.count && [all[i][@"start"] doubleValue] <= g_until) i++;
+        given([[[all subarrayWithRange:NSMakeRange(from, i - from)] valueForKey:@"text"] componentsJoinedByString:@" "]);
+        [g_cuts removeObjectAtIndex:0];
+        g_partial = nil;
+    }
+    NSString *t = [[[all subarrayWithRange:NSMakeRange(i, all.count - i)] valueForKey:@"text"] componentsJoinedByString:@" "];
+    if (end) {
+        given(t);
+        tinyasr_session_free(g_live);
+        g_live = NULL;
+        phrase_begins();
+    } else if (t.length && ![t isEqual:g_partial]) {
+        g_partial = t;
+        say(g_to, @"partial", t);
+    }
+}
+#endif
+
 // Its recording up to there goes with the message, as heard, or as it's written already.
 static bool part(Listening *l, size_t at, NSString *text) {
     size_t n = g_audio.length / sizeof(float);
@@ -418,6 +488,9 @@ static void decode(Listening *l, NSData *sound, Piece x, int64_t next, size_t ah
     size_t n = sound.length / sizeof(float);
     bool over = x == END, streams = [l.input isEqual:@"streaming"];
     if (x == ONWARD) { [g_sends addObject:@(g_gone + g_audio.length / sizeof(float) + ahead)]; [g_nexts addObject:@(next)]; }
+#ifdef TINYASR
+    if ([l.input isEqual:@"tinyasr"]) return tiny_hear(l, p, n, x, ahead);
+#endif
     if (!streams) [g_audio appendData:sound];
     NSArray<Words *> *heard = g_online ? captions(p, n, x, ahead) : @[];
     if (streams) {
@@ -557,16 +630,26 @@ static void asked(NSDictionary *d) {
             atomic_store(&g_turn, 0);
             speak(l->to, 0, @"", l.voice);
         }
+        int64_t first = l->to;
         g_on = l;
         say(l->to, @"open", nil);
         // (read while the microphone starts and the first words are said)
         dispatch_async(decoder(), ^{ @autoreleasepool {
             phrase_begins();
-            g_to = l->to;
+            g_to = first;
+#ifdef TINYASR
+            tinyasr_session_free(g_live);
+            g_live = NULL;
+            if ([l.input isEqual:@"tinyasr"]) {
+                NSString *bad = tiny_start();
+                if (bad) fail(l, first, bad);
+                return;
+            }
+#endif
             NSString *bad = has_transducer(STREAMING) ? load_online() : nil;
             if (bad && [l.input isEqual:@"streaming"]) fail(l, l->to, bad);
         } });
-        if ([l.input isEqual:@"streaming"]) return;
+        if ([l.input isEqual:@"streaming"] || [l.input isEqual:@"tinyasr"]) return;
         // (beside the captions, not before them: Parakeet takes a second or more, many on a busy computer. That it can't be read is said at once, not as
         // the first phrase ends)
         tell(@{ @"what": @"loading", @"on": @YES });

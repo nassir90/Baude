@@ -109,35 +109,37 @@ fn over_card(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
     }
 }
 
-fn card_top(s: views.Model, at: views.At, who: About, paused: bool, sends: bool, ink: ui.Color, ground: ui.Color, line: f32, mut v: ui.View<views.Msg>) {
+fn card_top(s: views.Model, at: views.At, who: About, paused: bool, sends: bool, ink: ui.Color, ground: ui.Color, line: f32, mut v: ui.View<views.Msg>, paged: bool = false) {
     let l = s.look
     let wide = CARD_W - CARD_PAD * 2.0 - FACE - 10.0
     v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         kit.face(l, s.kit, mut v, "face", who.who, FACE, who.photo)
         v.col("side", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.0 }) { mut v =>
             v.row("title", ui.Box { w: .Fixed(wide), h: .Fixed(line), gap: 4.0, align: .Center }) { mut v =>
-                v.on_click(.In(at, .Voice(.Chats)))
-                kit.line(l, mut v, "name", who.name, kit.TEXT, ink, wide - kit.icon_size(l, 12.0) - 4.0, look.SANS_SEMIBOLD)
-                v.space()
-                kit.icon(l, mut v, "down", .GoDown, 12.0, kit.glaze_on(l, ground, l.c.window_fg_color, 0.55))
+                if paged { card_holds(at, mut v) } else { v.on_click(.In(at, .Voice(.Chats))) }
+                kit.line(l, mut v, "name", who.name, kit.TEXT, ink, if paged { wide } else { wide - kit.icon_size(l, 12.0) - 4.0 }, look.SANS_SEMIBOLD)
+                if !paged {
+                    v.space()
+                    kit.icon(l, mut v, "down", .GoDown, 12.0, kit.glaze_on(l, ground, l.c.window_fg_color, 0.55))
+                }
             }
             v.row("does", ui.Box { w: .Fixed(wide), h: .Fixed(CARD_BUTTON), gap: 6.0, align: .Center }) { mut v =>
                 let accent = l.c.accent_bg_color
-                card_button(s, at, "pause", if paused { "Resume transcription" } else { "Pause transcription" }, if paused { .MediaPlaybackStart } else { .None }, accent, look.mix(ground, accent, 0.1), look.mix(ground, accent, 0.2), mut v)
-                card_button(s, at, "end", "Cancel transcription", .WindowClose, l.c.destructive_color, look.mix(ground, l.c.destructive_color, 0.1), look.mix(ground, l.c.destructive_color, 0.2), mut v)
+                card_button(s, at, "pause", if paused { "Resume transcription" } else { "Pause transcription" }, if paused { .MediaPlaybackStart } else { .None }, accent, look.mix(ground, accent, 0.1), look.mix(ground, accent, 0.2), mut v, paged)
+                card_button(s, at, "end", "Cancel transcription", .WindowClose, l.c.destructive_color, look.mix(ground, l.c.destructive_color, 0.1), look.mix(ground, l.c.destructive_color, 0.2), mut v, paged)
                 v.space()
-                if sends { card_button(s, at, "send", "Finish dictation and send", .Return, l.c.accent_fg_color, l.c.accent_bg_color, look.mix(ground, l.c.accent_bg_color, 0.85), mut v) }
+                if sends { card_button(s, at, "send", "Finish dictation and send", .Return, l.c.accent_fg_color, l.c.accent_bg_color, look.mix(ground, l.c.accent_bg_color, 0.85), mut v, paged) }
             }
         }
     }
 }
 
 /// One of its buttons, by what it does. Without an icon: the pause's two bars.
-fn card_button(s: views.Model, at: views.At, does: str, tip: str, icon: look.Icon, ink: ui.Color, rest: ui.Color, over: ui.Color, mut v: ui.View<views.Msg>) {
+fn card_button(s: views.Model, at: views.At, does: str, tip: str, icon: look.Icon, ink: ui.Color, rest: ui.Color, over: ui.Color, mut v: ui.View<views.Msg>, paged: bool = false) {
     let l = s.look
     let box = v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), radius: l.control(7.0), transition: .Snap })
     v.row(does, ui.Box { w: .Fixed(CARD_BUTTON), h: .Fixed(CARD_BUTTON), gap: 4.0, align: .Center, justify: .Center, style: box }) { mut v =>
-        v.on_click(.In(at, .Voice(.Does(does.clone()))))
+        v.on_click(.In(at, .Voice(if paged { .CardDoes(does.clone()) } else { .Does(does.clone()) })))
         if icon is .None {
             let bar = v.style(ui.Style { bg: .Some(ink), radius: 1.0 })
             v.rect("one", ui.Box { w: .Fixed(3.0), h: .Fixed(13.0), style: bar })

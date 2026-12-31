@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         away = false;
+        FloatingCard.look();
         shell.films.away(false);
         shell.front(true);
         shell.updates.back();
@@ -125,6 +126,7 @@ public final class MainActivity extends Activity {
         away = true;
         left = android.os.SystemClock.elapsedRealtime();
         shell.speech.away();
+        FloatingCard.look();
         shell.films.away(true);
         shell.front(false);
         // (Android may end it any time from here, and says nothing then)

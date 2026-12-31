@@ -55,6 +55,7 @@ NSArray *models_here(void) {
     };
     row(@"silero-vad", @"Silero VAD", @"cpu", @"silero_vad.onnx", has(@"", @[ @"silero_vad.onnx" ]));
     row(@"nemo-streaming", @"CPU / NeMo Streaming", @"cpu", STREAMING, has(STREAMING, transducer));
+    row(@"tinyasr", @"CPU / tinyasr (English)", @"tinyasr", @"tinyasr", has(@"tinyasr", @[ @"en-ru-uk.tzf", @"silero_vad.onnx" ]));
     row(@"parakeet-v3", @"CPU / Parakeet TDT v3", @"parakeet-v3", PARAKEET3, has(PARAKEET3, transducer));
     row(@"parakeet-v2", @"CPU / Parakeet TDT v2", @"parakeet-v2", PARAKEET2, has(PARAKEET2, transducer));
     row(@"whisper-base", @"CPU / Whisper Base", @"cpu", WHISPER, has(WHISPER, @[ @"base.en-encoder.int8.onnx", @"base.en-decoder.int8.onnx", @"base.en-tokens.txt" ]));
@@ -92,6 +93,11 @@ static NSArray<NSDictionary *> *wanted(NSString *kind) {
     if ([kind isEqual:@"parakeet-v3"]) return parakeet(PARAKEET3, @"47ae16ffe8296c615b38407145d645adf5f9e8c0", @[
         @"269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8", @"0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
         @"cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98", @"d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" ]);
+    if ([kind isEqual:@"tinyasr"]) return @[ vad,
+        one(@"tinyasr/silero_vad.onnx.gz", @"4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+            @"https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/silero_vad.onnx.gz"),
+        one(@"tinyasr/en-ru-uk.tzf.gz", @"5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+            @"https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-ru-uk.tzf.gz") ];
     if (![kind isEqual:@"cpu"]) return nil;
     NSDictionary *(^voice)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *hash, NSString *at) { return one([name stringByAppendingString:@".wav"], hash, [VOICES stringByAppendingString:at]); };
     return @[
@@ -192,6 +198,26 @@ static NSString *hash_of(NSString *path) {
         if (rename(self.part.fileSystemRepresentation, self.to.fileSystemRepresentation) != 0) return @(strerror(errno));
         came = true;
     }
+    if ([self.name hasSuffix:@".gz"]) {
+        NSString *out = self.to.stringByDeletingPathExtension;
+        if (![NSFileManager.defaultManager createFileAtPath:self.part contents:nil attributes:nil]) return @"couldn't create the model file";
+        NSTask *t = [NSTask new];
+        t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/gzip"];
+        t.arguments = @[ @"-dc", self.to ];
+        t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        NSError *e = nil;
+        NSFileHandle *file = [NSFileHandle fileHandleForWritingToURL:[NSURL fileURLWithPath:self.part] error:&e];
+        if (!file) return e.localizedDescription;
+        t.standardOutput = file;
+        if ([t launchAndReturnError:&e]) [t waitUntilExit];
+        [file closeFile];
+        if (!e && !t.terminationStatus && !rename(self.part.fileSystemRepresentation, out.fileSystemRepresentation)) {
+            [NSFileManager.defaultManager removeItemAtPath:self.to error:nil];
+            return nil;
+        }
+        [NSFileManager.defaultManager removeItemAtPath:self.part error:nil];
+        return e.localizedDescription ?: @"it couldn't be unpacked";
+    }
     if (![self.name hasSuffix:@".tar.bz2"]) {
         // (one of a model's own files, where its archive was got before: what's left of that is only in the way)
         NSString *model = self.name.stringByDeletingLastPathComponent;
@@ -242,6 +268,7 @@ static NSString *get_all(NSArray<NSDictionary *> *files, void (^far)(NSUInteger,
 // About how many MB a file is: how far along the whole is goes by these.
 static double weight(NSDictionary *f) {
     NSString *name = f[@"name"];
+    if ([name hasSuffix:@".tzf.gz"]) return 33;
     if ([name hasPrefix:STREAMING]) return 100;
     if ([name hasPrefix:POCKET]) return 94;
     if ([name hasPrefix:WHISPER]) return 199;
@@ -278,7 +305,7 @@ int models_install(void) {
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     if (args.count < 2 || ![args[1] isEqual:INSTALL]) return -1;
     NSArray<NSDictionary *> *files = args.count == 3 ? wanted(args[2]) : nil;
-    if (!files.count) { fprintf(stderr, "Expected %s cpu, parakeet-v2 or parakeet-v3\n", INSTALL.UTF8String); return 2; }
+    if (!files.count) { fprintf(stderr, "Expected %s cpu, tinyasr, parakeet-v2 or parakeet-v3\n", INSTALL.UTF8String); return 2; }
     NSString *stopped = get_all(files, nil, ^(Getting *g, NSString *why) {
         printf("%s%s %s  %s\n", isatty(1) ? "\r\033[K" : "", g.nth.UTF8String, g.name.UTF8String, why ? "failed" : "installed");
         fflush(stdout);

@@ -16,6 +16,8 @@ pub enum Msg {
     StartAgain
     /// A phone's own page where its digital assistant is chosen.
     Assistant
+    /// And where it's let show the voice card over other apps.
+    OverApps
     Flag(client.Flag, bool)
     /// Show in Applications.
     Listed(bool)
@@ -58,6 +60,8 @@ pub struct State {
     /// Whether Baude's the phone's digital assistant (Phone.java): "on", "none", "old" (chosen, run the old way till a restart), or
     /// "power" (chosen, the power button not yet set to it).
     assistant: Option<str> = .None
+    /// Whether Android lets Baude's voice card be over other apps; none where it hasn't said.
+    pub over_apps: Option<bool> = .None
     /// The themes this computer has, once its host has said; why the one picked can't be used.
     themes: Vec<wire.Theme> = []
     /// `App.themes_changed` as they were last asked for.
@@ -140,6 +144,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .StartAgain if s.record => views.dialogs.restart_app(mut s)
         .StartAgain => s.app.call(.Settings, "again", .Phone, client.PhoneAsk { does: "restart" }.text())
         .Assistant => s.app.call(.Settings, "assistant", .Phone, client.PhoneAsk { does: "assistant" }.text())
+        .OverApps => s.app.call(.Settings, "over apps", .Phone, client.PhoneAsk { does: "over apps" }.text())
         .Flag(f, on) => { s.app.prefs.set_flag(f, on); s.app.keep_prefs(); s.looks += 1; views.dialogs.updates_tick(mut s) }
         .Listed(on) => views.dialogs.launcher_set(mut s, on)
         .Step(of, up) => { s.app.prefs.step_scale(of, up); s.app.keep_prefs(); s.looks += 1 }
@@ -310,7 +315,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     s.looks += 1
 }
 pub fn heard(mut s: views.Model, h: client.Heard) {
-    if h.host == client.SHELL && h.op == "assistant" { s.areas.settings.assistant = .Some(client.text_at(std.json.Cursor.new(h.body), "state")); s.touch(.Frame) }  // (untyped: our own shell's message, MainActivity/Phone.java)
+    if h.host == client.SHELL && h.op == "assistant" { let c = std.json.Cursor.new(h.body); s.areas.settings.assistant = .Some(client.text_at(c, "state")); s.areas.settings.over_apps = .Some(client.flag_at(c, "over")); s.touch(.Frame) }  // (untyped: our own shell's message, MainActivity/Phone.java)
 }
 pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
     let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())

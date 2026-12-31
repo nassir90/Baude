@@ -94,6 +94,34 @@ test "on a phone the microphone moves nothing in the box: what's sent or stopped
 }
 
 
+test "on a phone a dictation goes on over the chat list, on a card there, whose press brings its chat back" {
+    let s = joined()
+    s.look.touch = true
+    s.windows[0].room = ui.Size { w: 400.0, h: 860.0 }
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    s.areas.voice.ears.press("", 1000, false, false, true)
+    s.areas.voice.ears.on[0].begun = true
+    s.areas.voice.ears.on[0].open = true
+    s.areas.voice.at = views.At { window: s.windows[0].id, ..CHAT }
+    s.areas.voice.run = 1
+    s.areas.voice.host = "here"
+    s.areas.voice.chat = "s1"
+    assert s.windows[0].narrow()
+    let cmds = ui.Cmds.new<views.Msg>()
+    views.frame.on(mut s, views.At {}, .Home, mut cmds)
+    views.voice.on(mut s, views.At {}, .Look, mut cmds)
+    assert s.windows[0].at_home
+    assert s.areas.voice.ears.on.len() == 1
+    assert s.areas.voice.at.pane == views.composer.AWAY
+    assert views.voice.card_up(s)
+    views.voice.on(mut s, views.At {}, .CardDrag(0.0, 0.0, .Start), mut cmds)
+    assert views.voice.card_held(s)
+    views.voice.on(mut s, views.At {}, .CardDoes("open"), mut cmds)
+    assert !s.windows[0].at_home
+    views.voice.on(mut s, views.At {}, .Look, mut cmds)
+    assert !views.voice.card_up(s) && views.voice.listens(s, CHAT)
+}
+
 test "a lost draft reply wakes the composer again without another keystroke" {
     let s = joined()
     s.show(CHAT, views.Page.chat("here", "s1"))

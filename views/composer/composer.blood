@@ -223,6 +223,31 @@ fn close_box(mut s: views.Model, at: views.At) {
     send_draft(mut s, ask)
 }
 
+/// A place in no pane: the box of a chat that's still dictated into while the window shows something with none.
+pub const AWAY: u32 = views.work.THREADS - 1
+
+/// That chat's box, held there out of sight: where it is.
+pub fn hold_away(mut s: views.Model, from: views.At, host: str, chat: str) -> views.At {
+    let at = views.At { window: from.window, pane: AWAY }
+    if !s.seated(at) { s.seats.push(views.Seat { at }) }
+    // (a new session's model and the rest, as picked where it was)
+    if s.seated(from) { let i = s.seat(at); s.seats[i].frame.draft = s.seats[s.seat(from)].frame.draft.clone() }
+    open_box(mut s, at, host, chat)
+    at
+}
+
+/// Nobody speaks into it any more: its words are its chat's, as in any box that's left.
+pub fn let_away(mut s: views.Model) {
+    let all = [x.at for x in s.seats if x.at.pane == AWAY]
+    for at in all { close_box(mut s, at); s.seats.retain(|x| x.at != at) }
+}
+
+/// Where a chat's box is on screen.
+pub fn in_front(s: views.Model, host: str, chat: str) -> Option<views.At> {
+    for i in shown_in(s, host, chat) { if s.seats[i].at.pane != AWAY { return .Some(s.seats[i].at) } }
+    .None
+}
+
 /// The seats a chat's box is shown in.
 fn shown_in(s: views.Model, host: str, chat: str) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -928,7 +953,7 @@ fn news(mut s: views.Model) {
         show_all(mut s, k)
         let shown = shown_in(s, g.host, g.chat)
         if g.why != "" { if shown.len() > 0 { s.areas.composer.held[k].failed = g.why.clone() } else { s.toast(views.At {}, g.why) } }
-        for i in shown { s.seats[i].composer.opening = ""; let at = s.seats[i].at; s.focus(at.window, box_id(at)) }
+        for i in shown { s.seats[i].composer.opening = ""; let at = s.seats[i].at; if at.pane != AWAY { s.focus(at.window, box_id(at)) } }
     }
     for t in move std.mem.replace(mut s.app.outbox.told, []) { s.toast(views.At {}, t) }
     keep_all(mut s)
@@ -987,6 +1012,7 @@ pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
 /// The chat was opened or pressed: its box has the keys.
 pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
     open_box(mut s, at, page.host, page.id)
+    views.voice.box_moved(mut s)
     s.focus(at.window, if read_only(s, page.host, page.id) { views.place(at, .Chat) } else { box_id(at) })
 }
 

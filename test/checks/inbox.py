@@ -1,6 +1,7 @@
 """The Inbox: answering asks, their pages, what waits and what runs. D-36 to D-39, D-9, D-43."""
 import collections, contextlib, json, os, re, time
 from checks import *
+import re
 from checks import composer
 
 
@@ -975,6 +976,23 @@ def running(p):
     p.scroll(right(p), 20000)
     p.rest(0.6)
     p.lack("Order bulbs", 1, inside=right(p))
+
+
+@check("6-350", ways=(DARK,), own=True, s=60)
+def model_on_its_row(p):
+    "With chats at work on two hosts, a chat's model is on its own line, never on a line over it"
+    tell(p, "Sweep the attic stairs", "STEPS 200 0.5", "attic")
+    inbox(p)
+    row = reach(p, "Sweep the attic", kind="text").rect
+    p.rest(1)
+    page = right(p)
+    row = p.see("Sweep the attic", kind="text", inside=page).rect
+    names = [l for l in p.now.lines if l.rect.meets(page) and re.search("Opus|Sonnet|Haiku|Fable", l.text)]
+    p.shot(f"running-models-{p.name}.png")
+    expect([l for l in names if abs(l.rect.cy - row.cy) < 8 and l.rect.x > row.right], f"no model on its row: {[(l.text, l.rect) for l in names]}")
+    heads = [t for t in p.now.lines if t.rect.meets(page) and t.text.strip().lower() in ("workshop", "attic")]
+    expect(len(heads) == 2, f"the hosts over them are {[t.text for t in heads]}")
+    expect(not [l for l in names for h in heads if abs(l.rect.cy - h.rect.cy) < 8], "a model stands beside its host, over the chats")
 
 
 @check("P825-1", "P779-1", ways=(Way(True, (390, 780)),), web="only")

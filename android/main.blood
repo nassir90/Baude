@@ -436,7 +436,7 @@ priv fn said(mut s: App, data: [u8], split: u64) {
     let op = std.text.from_utf8_lossy(data[0..split])
     let c = std.json.Cursor.new(data[split..data.len()])
     // (it may be ended from here on without a word)
-    if op == "leaving" { s.model.app.leaving(); s.model.ending() }
+    if op == "leaving" { s.model.app.leaving(); s.model.ending(true) }
     if op == "shared" { s.given = .Some(std.text.from_utf8_lossy(data[split..data.len()])) }
     if op == "opened" { s.pressed = .Some((client.text_at(c, "area"), client.text_at(c, "host"), client.text_at(c, "id"))) } // (untyped: from before the rule)
     // (put away it draws nothing, so nothing else tells its hosts that this chat is in front no more, and they'd keep it quiet)
@@ -847,7 +847,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     if kind == ui.engine.EV_TICK && (s.owed || s.model.ahead) { flags = flags | 1 | (if news_waits(s, now_ns) { 0u32 } else { REQ_AHEAD }) }
     if (kind == ui.engine.EV_DOWN || kind == ui.android.EV_PINCH) && views.by_hand(s.model) && views.files.pannable(s.model, views.FIRST) { flags = flags | REQ_PAN }
     if held { flags = flags | REQ_HELD }
-    if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model) || s.model.areas.memory.docs.holding()) { flags = flags | ui.android.REQ_CAPTURE }
+    if kind == ui.engine.EV_DOWN && (views.by_hand(s.model) || views.chat.holds_thumb(s.model) || s.model.areas.memory.docs.holding() || views.voice.card_held(s.model)) { flags = flags | ui.android.REQ_CAPTURE }
     if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }
 }
 

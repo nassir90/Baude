@@ -8,6 +8,7 @@
     python3 -I test/phone_speech/check.py recents
     python3 -I test/phone_speech/check.py permission
     python3 -I test/phone_speech/check.py assist       the power button held, with Baude the digital assistant: its card over other apps
+    python3 -I test/phone_speech/check.py over         a dictation goes on over the chat list, and in a card over other apps
     python3 -I test/phone_speech/check.py meta
     python3 -I test/phone_speech/check.py lone         another app's dictation with Baude's recogniser the phone's, and with nothing to pass it to
 """
@@ -159,6 +160,7 @@ def run(rig, serial, mode):
         phone._by_ssh(p, port, keys, fingerprint, fresh=True)
         p.see("Juniper", 50)
         if mode == "meta": talks_with_meta(p)
+        elif mode == "over": goes_over(p)
         else: dictate(p, mode)
 
 
@@ -228,6 +230,88 @@ def dictate(p, mode):
     stop(p, mode, "Water the seedlings", "Stop dictating")
     p.until(lambda f: f.find("Water the seedlings") and phone._in_box(f, "Lantern 22"), "background words in the same box")
     p.shot("voice-draft.png")
+
+
+def floating(p):
+    """The card over another app: where it is on the screen, or None."""
+    m = re.search(r"Window #\d+ Window\{[^}]*Baude voice card\}.*?\n(?=  Window #|\Z)", p.sh("dumpsys window windows"), re.S)
+    f = m and re.search(r"\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", m.group(0))
+    return tuple(int(n) for n in f.groups()) if f else None
+
+
+def goes_over(p):
+    """Dictating into a chat's box, then back to the chat list: it goes on, on a card there, which is dragged and pauses, and its name is the way
+    back. Home with Android not letting Baude over other apps: it goes on, and back in Baude it's offered. Allowed: over the home screen and
+    another app a card, dragged and kept where it's left; a tap opens the chat; and what's said there is sent from it."""
+    over = f"appops set {p.app} SYSTEM_ALERT_WINDOW "
+    p.sh(over + "deny")
+    chat = "Repaint the hands"
+    p.go(chat)
+    microphone(p)
+    p.until(lambda f: phone._in_box(f, "Lantern 1"), "dictation in the chat")
+    p.key("back")
+    f = p.until(lambda f: f.find("Inbox") and f.find("Cancel transcription") and f, "the card over the chat list", 8)
+    assert active(p) and note(p), "the microphone went off with the chat left"
+    p.until(lambda f: f.find("Lantern 2"), "what's heard on the card", 15)
+    p.shot("over-list.png")
+    was = p.now.find("Cancel transcription").rect
+    p.sh(f"input swipe {p.px(was.cx + 60, was.cy)} {p.px(was.cx + 60, was.cy - 250)} 600")
+    now = p.until(lambda f: f.find("Cancel transcription") and abs(f.find("Cancel transcription").rect.cy - was.cy + 250) < 40 and f, "the card dragged up").find("Cancel transcription").rect
+    p.press("Pause transcription")
+    p.see("Resume transcription", 5)
+    p.press("Resume transcription")
+    p.see("Pause transcription", 5)
+    time.sleep(1)
+    f = p.until(lambda f: f.find("Cancel transcription") and f, "the card")
+    now = f.find("Cancel transcription").rect
+    p.shot("over-list-dragged.png")
+    p.press((now.cx + 10, now.cy - 26))          # (its name)
+    p.until(lambda f: phone._in_box(f, "Lantern 1") and not f.find("Cancel transcription"), "the chat again, its words in its box, no card")
+    assert active(p)
+    p.key("home")
+    time.sleep(2)
+    assert active(p) and not floating(p), f"not allowed over other apps: microphone {active(p)}, card {floating(p)}"
+    p.sh(f"am start -W -n {p.app}/.MainActivity")
+    p.see("Show voice controls over other apps?", 6)
+    p.shot("over-asked.png")
+    p.press("=Allow")
+    phone._till(lambda: "settings" in focus(p).lower(), lambda: "Allow didn't open Android's page: " + focus(p), 8)
+    time.sleep(1); p.shot("over-android.png")
+    p.sh(over + "allow")
+    p.key("home")
+    phone._till(lambda: floating(p), "no card over the home screen", 8)
+    time.sleep(6)
+    p.shot("over-home.png")
+    a = floating(p)
+    x, y = (a[0] + a[2]) // 2, a[1] + 40
+    p.sh(f"input swipe {x} {y} {x - 60} {y - 900} 700")
+    b = floating(p)
+    assert abs(a[1] - 900 - b[1]) < 60, f"dragged from {a} to {b}"
+    p.sh("am start -W -a android.intent.action.DIAL")      # (Android hides every such card over its own Settings)
+    time.sleep(1)
+    assert floating(p), "no card over the dialer"
+    p.shot("over-dialer.png")
+    pt = 420 / 160 * 1.2
+    b = floating(p)
+    tap(p, (b[2] - 60, b[1] + 40))
+    p.until(lambda f: phone._in_box(f, "Lantern 1"), "the chat from the card")
+    assert p.app in focus(p) and not floating(p) and active(p)
+    p.key("home")
+    phone._till(lambda: floating(p), "no card the second time", 8)
+    c = floating(p)
+    assert abs(c[1] - b[1]) < 60, f"it was left at {b} and comes back at {c}"
+    tap(p, (c[2] - round((11 + 14) * pt), c[1] + 137))
+    assert phone._on_host(p, "Lantern 1", "user", 20, "what was sent from the card") == 1
+    assert "auncher" in focus(p) and floating(p) and active(p), "sent, it's listened on, as on the Mac: " + focus(p)
+    d = floating(p)
+    tap(p, (d[0] + round((11 + 44 + 10 + 14) * pt), d[1] + 137))
+    time.sleep(1)
+    p.shot("over-paused.png")
+    tap(p, (d[0] + round((11 + 44 + 10 + 34 + 14) * pt), d[1] + 137))
+    phone._till(lambda: not floating(p), "the card after its ×", 8)
+    stopped(p)
+    p.sh(f"am start -W -n {p.app}/.MainActivity")
+    p.until(lambda f: f.find("Lantern 1", kind="text") and not phone._in_box(f, "Lantern 1 "), "sent, in the chat")
 
 
 def focus(p): return p.sh("dumpsys window | grep mCurrentFocus")
@@ -391,7 +475,7 @@ def assist(p):
         held(p)
         meta_hears(p, "Meta hearing over Baude's Settings")
         p.until(lambda f: "Ask Meta" in f.all and not f.find("Subscriptions") and f, "Meta's shell in sight, Settings gone", 8)
-        p.shot("assist-over-settings.png")
+        p.shot("assist-over-dialer.png")
         p.key("back")
         stopped(p)
         # Baude in front: Meta's shell over it, as before; Back shuts it and a draft's as it was.
@@ -487,7 +571,7 @@ def lone(p):
 
 
 def main(mode):
-    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents", "meta", "assist", "lone")
+    assert mode in ("dictation", "call", "death", "interrupt", "permission", "recents", "meta", "assist", "lone", "over")
     work = ROOT.parent.parent / "baude-blood/.work"
     with open(work / "scroll-turn") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)

@@ -332,8 +332,8 @@ fn small_button(l: look.Look, words: str, act: Act, tip: str = "") -> Bit {
 
 /// One of the round buttons beside a message.
 fn round_button(l: look.Look, icon: look.Icon, tip: str, act: Act) -> Bit {
-    // The arrows fill their square; the cross and the arrow up, two thirds of it.
-    let size: f32 = (if l.touch { 22.0 } else { 15.0 }) * (if icon is .ViewRefresh { 0.7 } else { 1.0 })
+    // The arrows fill their square; the cross and the arrow up, two thirds of it: each looks as big as the words of the row under the box.
+    let size: f32 = (if l.touch { kit.PHONE_CAPTION * 1.5 } else { 15.0 }) * (if icon is .ViewRefresh { 0.7 } else { 1.0 })
     Bit { what: .Button, at: ui.Rect.zero(), text: icon.glyph(), face: look.ICONS, size, color: ink(l, 0.6), hover: tint(l, 0.08), radius: 12.0, act, tip: tip.clone(), shy: true }
 }
 

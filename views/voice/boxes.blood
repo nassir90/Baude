@@ -178,4 +178,4 @@ fn hearers(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     for i in client.voice_inputs() { m.add(kit.Item<views.Msg> { label: i.label(), icon: icon_of(i), checked: .Some(now == i), msg: .Some(.In(at, .Voice(.Pick(.Chat, .Hears(i))))) }) }
 }
 
-fn icon_of(i: client.VoiceIn) -> look.Icon { if i is .Whisper { .ModelsBaudeModelOpenai } else { .ModelsBaudeModelNvidia } }
+fn icon_of(i: client.VoiceIn) -> look.Icon { if i is .TinyAsr { .AudioInputMicrophone } else if i is .Whisper { .ModelsBaudeModelOpenai } else { .ModelsBaudeModelNvidia } }

@@ -16,7 +16,8 @@ def _started(side, a="--"):
     where, argv = [x for x in START.findall((side.root / "fake-claude.log").read_text()) if a in x[1]][-1]
     argv = json.loads(argv.replace(str(side.exe), "HOST").replace(str(side.exe.resolve()), "HOST"))
     # (ours alone has its tools in Python: `in_python`)
-    argv = [re.sub(r" In Python, import them by the same names .*? where it fails\.", "", a) for a in argv]
+    argv = [re.sub(r"Your MCP tools are also commands in your shell, .*? in one command(; a tool that asks .*? as the MCP tool)?\.", "THE SHELL'S TOOLS", a) for a in argv]
+    argv = [re.sub(r"Your MCP tools also run from your shell, .*?\n- \*\*In Python, import them\*\*: `from baude_tools import .*?\n- \*\*In Bash, .*? lists them\.", "THE SHELL'S TOOLS", a, flags=re.S) for a in argv]
     # (every tool runs from the shell on ours: the reference refuses there those that ask)
     argv = [a.replace("; a tool that asks for approval in this chat only runs as the MCP tool", "") for a in argv]
     # (an option and what it's given on one line, so what differs says which)

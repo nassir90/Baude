@@ -93,6 +93,41 @@ pub fn Chat.finish_mode(mut c: Chat, route: str, accepted: bool, error: str, mut
     accepted
 }
 
+/// Whether Bypass answers an ask by itself. Claude Code asks even in Bypass before an `rm` of `*` after a `cd`, which scripts do
+/// in their own folders all the time. Anything else it still asks about is the person's: their own ask rules, a removal of
+/// their home folder or the disk's root, a reason not known here.
+pub fn Chat.bypasses(c: Chat, a: Ask, home: str) -> bool {
+    if (c.meta.mode ?? "") != BYPASS || c.meta.next_mode.is_some() || c.pending_modes.len() > 0 || a.tool() == QUESTION { return false }
+    let .Some(r) = daemon.field(daemon.cursor(a.raw), "request") else { return false }
+    let why = daemon.text_at(r, "decision_reason") // (untyped: Claude Code's own ask)
+    if !why.starts_with("Dangerous rm operation on ") { return false }
+    let command = daemon.text_at(daemon.cursor(a.input()), "command") // (untyped: its Bash tool's input)
+    if why.contains("can't follow the directory changes") { return !goes_home(command, home) }
+    let there = "Dangerous rm operation on working directory or its ancestor: "
+    if !why.starts_with(there) { return false }
+    !holds_home(why.strip_prefix(there) ?? "", home)
+}
+
+/// Whether a folder, or all that's in it (`/*`), is the home folder or one it's in.
+fn holds_home(path: str, home: str) -> bool {
+    let p = path.clone()
+    while p.ends_with("*") { p = p.strip_suffix("*") ?? "" }
+    while p.ends_with("/") { p = p.strip_suffix("/") ?? "" }
+    p == "" || p == "~" || p == "$$HOME" || p == "$${HOME}" || p == home || home.starts_with("$p/")
+}
+
+/// Whether a command goes to such a folder on its way.
+fn goes_home(command: str, home: str) -> bool {
+    let after = false
+    for piece in command.replace("\n", " ; ").replace(";", " ; ").replace("&", " & ").replace("|", " | ").replace("(", " ( ").replace(")", " ) ").split(" ") {
+        let word = piece.replace("\"", "").replace("'", "")
+        if word == "" { continue }
+        if after && (word == "&" || word == ";" || word == "|" || word == ")" || holds_home(word, home)) { return true }
+        after = word == "cd"
+    }
+    after
+}
+
 /// Every permission its agent waits on given, as it was asked (its questions are still the person's). Whether any was.
 pub fn Chat.allow_waiting(mut c: Chat, mut say: Vec<str>) -> bool {
     if !c.runs() { return false }

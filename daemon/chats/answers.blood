@@ -19,7 +19,7 @@ priv fn asked(mut h: daemon.Host, id: str, line: str) needs { daemon.Here } {
     let .Some(i) = h.chats.at(id) else { return }
     let .Some(a) = Ask.of(line) else { return }
     let tool = a.tool()
-    if h.chats.all[i].allowed.any(|t| t == tool) || (if h.chats.measured is .Some(m) { m.attached } else { false }) {
+    if h.chats.all[i].allowed.any(|t| t == tool) || h.chats.all[i].bypasses(a, h.home) || (if h.chats.measured is .Some(m) { m.attached } else { false }) {
         to_agent(mut h, id, a.answer("{\"behavior\":\"allow\",\"updatedInput\":${a.input()}}"))
         return
     }

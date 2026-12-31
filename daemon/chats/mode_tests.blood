@@ -177,3 +177,31 @@ test "the last 64 messages taken are known" {
     m.queue = .Some(daemon.chats.Queue { turns: [daemon.chats.Turn { id: "q1" }] })
     assert m.knows("q1")
 }
+
+fn removal(why: str, command: str) -> daemon.chats.Ask {
+    daemon.chats.Ask.of("{\"request_id\":\"r\",\"request\":{\"tool_name\":\"Bash\",\"decision_reason\":${daemon.quoted(why)},\"input\":{\"command\":${daemon.quoted(command)}}}}") ?? daemon.chats.Ask { key: "", raw: "{}" }
+}
+
+test "Bypass answers Claude's ask about an rm in a script's own folder, and no other" {
+    let c = chat()
+    c.meta.mode = .Some(BYPASS)
+    let home = "/home/me"
+    let lost = "Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove"
+    let there = "Dangerous rm operation on working directory or its ancestor: "
+    let script = "mkdir -p /tmp/n && cd /tmp/n && rm -f *; ls"
+    assert c.bypasses(removal(lost, script), home)
+    assert c.bypasses(removal("$there/private/tmp/n/*", "cd /tmp/n && rm -f *"), home)
+    assert c.bypasses(removal("$there/home/me/work/*", "cd ~/work && rm -f *"), home)
+    for path in ["/", "/*", "/home", "/home/*", "/home/me", "/home/me/*", "~/*"] { assert !c.bypasses(removal("$there$path", "rm"), home) }
+    for command in ["cd ~; ls; rm -rf *", "cd && ls && rm -rf *", "ls; cd \"$$HOME\"&& rm -rf *", "cd /home/me/\nrm -rf *", "(cd /; rm -rf *)", "cd"] { assert !c.bypasses(removal(lost, command), home) }
+    assert !c.bypasses(removal("Dangerous rm operation on critical path: /usr", "rm -rf /usr"), home)
+    assert !c.bypasses(removal("", script), home)
+    assert !c.bypasses(removal("A rule asks about git push", "git push"), home)
+    for mode in ["default", "auto", "acceptEdits", "plan", "dontAsk"] {
+        c.meta.mode = .Some(mode.clone())
+        assert !c.bypasses(removal(lost, script), home)
+    }
+    c.meta.mode = .Some(BYPASS)
+    c.prepare_mode("default")
+    assert !c.bypasses(removal(lost, script), home)
+}

@@ -486,6 +486,18 @@ class Fake:
         self.say("I'll run the whole of it.")
         self.asks("Bash", {"command": "\n".join(f'echo "step {i} of the lamp"' for i in range(1, 61))}, "step 60 of the lamp")
 
+    def do_rmstar(self, home=0):
+        """What the real one asks about even in Bypass: an rm of * after a cd, the home folder's removal."""
+        rid, tid = "perm_" + uuid.uuid4().hex[:12], None
+        given = {"command": "rm -rf ~" if home else "mkdir -p /tmp/n && cd /tmp/n && rm -f *; ls"}
+        why = ("critical path: ~" if home else "'*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove")
+        tid = self.call("Bash", given)
+        self.out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": given, "tool_use_id": tid,
+                  "permission_suggestions": [], "decision_reason": "Dangerous rm operation on " + why, "decision_reason_type": "safetyCheck"}})
+        ok = self.answer(rid).get("behavior") == "allow"
+        self.back(tid, "Nothing was run." if ok else "Permission denied by user", not ok)
+        self.say("Cleared it." if ok else "OK, skipped it.")
+
     def do_askalone(self):
         r = self.allowed("Bash", {"command": "ls -la /srv", "description": "List what's served"}, "toolu_" + uuid.uuid4().hex[:20])
         self.say("Done, one file." if r.get("behavior") == "allow" else "OK, skipped it.")

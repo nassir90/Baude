@@ -63,3 +63,33 @@ def let_go_of(t):
         c.told(1)
     _pick(phone, s, "plan", "plan", save_for_next_launch=True)
     _is(t, t, s, "plan", None)
+
+
+def bypass_answers(t):
+    "Claude's own ask in Bypass about an rm in a script's folder is answered; one about the home folder, or in another mode, is the person's"
+    # (ours alone: the Rust host asks the person each time)
+    s, c = t.id("clock"), t.conns[1]
+    c.ask({"op": "attach", "session": s, "live": True})
+
+    def say(text):
+        c.send({"op": "input", "session": s, "msg": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}})
+        got = _until(c, lambda m: m.get("msg", {}).get("type") == "result" or m.get("msg", {}).get("request", {}).get("subtype") == "can_use_tool", what=f"the end of {text}")
+        last = got[-1]["msg"]
+        if last["type"] == "result":
+            return "answered"
+        c.send({"op": "input", "session": s, "msg": {"type": "control_response", "response": {"subtype": "success", "request_id": last["request_id"], "response": {"behavior": "deny", "message": "No"}}}})
+        _until(c, lambda m: m.get("msg", {}).get("type") == "result", what="its end")
+        return "asked"
+
+    if (was := say("RMSTAR")) != "asked":
+        t.bad.append(f"by default it's {was}")
+    c.send({"op": "input", "session": s, "msg": {"type": "control_request", "request_id": "b", "request": {"subtype": "set_permission_mode", "mode": "bypassPermissions", "save_for_next_launch": True}}})
+    _until(c, lambda m: m.get("msg", {}).get("response", {}).get("request_id") == "b", what="an answer to Bypass")
+    c.ask({"op": "stop", "session": s})
+    _until(c, lambda m: m["op"] == "exited", what="its end")
+    c.send({"op": "attach", "session": s, "live": True})
+    if (its := _until(c, lambda m: "session" in m and m.get("op") == "attached" or isinstance(m.get("session"), dict), what="the chat")[-1]["session"]).get("next_permission_mode") != "bypassPermissions":
+        t.bad.append(f"Bypass isn't saved: {its}")
+    for text, want in (("RMSTAR", "answered"), ("RMSTAR 1", "asked"), ("RMSTAR", "answered")):
+        if (was := say(text)) != want:
+            t.bad.append(f"{text} in Bypass is {was}, not {want}")

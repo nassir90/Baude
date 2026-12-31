@@ -55,6 +55,7 @@ int main(void) { @autoreleasepool {
     NSString *path = [dir stringByAppendingPathComponent:@"a.mp4"];
     FilmFile *f = [[FilmFile alloc] initAt:path wide:320 tall:200];
     for (int i = 0; i <= 15; i++) { CVPixelBufferRef x = frame(320, 200, i < 15 ? 40 : 200); [f frame:x at:CMTimeMakeWithSeconds(100 + i / 30.0, 600)]; CVPixelBufferRelease(x); usleep(20000); }
+    is(f.firstAt == 100 && film_bytes(path) > 0, @"how much of it there is can be read as it's made");
     is(ended(f, 103), @"a film is made of the frames that came");
     AVURLAsset *a = [AVURLAsset assetWithURL:[NSURL fileURLWithPath:path]];
     double long_ = CMTimeGetSeconds(a.duration);
@@ -63,6 +64,17 @@ int main(void) { @autoreleasepool {
     is(z.width == 320 && z.height == 200, @"it's the size asked for");
     double first = grey(a, 0.2), last = grey(a, 2.5);
     is(first >= 0 && first < 0.35 && last > 0.65, [NSString stringWithFormat:@"what was there first and last can be seen in it (%.2f, %.2f)", first, last]);
+
+    is([film_size(0) isEqual:@"0 KB"] && [film_size(819200) isEqual:@"820 KB"] && [film_size(4210000) isEqual:@"4.2 MB"] && [film_size(123456789) isEqual:@"123 MB"], @"its size is said in kilobytes, then megabytes");
+    is([film_so_far(7.9) isEqual:@"0:07"] && [film_so_far(754) isEqual:@"12:34"] && [film_so_far(3723) isEqual:@"1:02:03"], @"and its length");
+    if (getenv("CARD_PICTURES")) {
+        StopView *v = [[StopView alloc] initWithFrame:NSMakeRect(0, 0, 126, 28)];
+        v.length = film_so_far(754); v.size = @"99.9 MB";
+        NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:504 pixelsHigh:112 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        r.size = v.bounds.size;
+        [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+        [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[@(getenv("CARD_PICTURES")) stringByAppendingPathComponent:@"stop.png"] atomically:YES];
+    }
 
     FilmFile *none = [[FilmFile alloc] initAt:[dir stringByAppendingPathComponent:@"b.mp4"] wide:320 tall:200];
     is(!ended(none, 5), @"one with no frame at all is no film");

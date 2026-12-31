@@ -13,7 +13,7 @@ const NOT_SENT: str = "Not sent. No words heard."
 const ANSWER: u64 = 400
 
 /// A dialog or a page of the whole window is over the box that's spoken into: neither it nor its microphone can be reached. (A large picture
-/// has a card of its own: over_picture.blood.)
+/// has a button of its own that opens the card: over_picture.blood.)
 fn covered(s: views.Model) -> bool {
     let v = s.areas.voice
     let (at, to) = if v.call.len() > 0 { (v.call_at, v.call_to.clone()) } else { (v.at, v.into.clone()) }
@@ -30,7 +30,7 @@ fn covered(s: views.Model) -> bool {
 
 /// It can't be seen here what's heard: another app's in front, or something of this one's.
 /// (A phone's own pages have a card of the app's over them: over_page.blood.)
-fn unseen(s: views.Model) -> bool { s.areas.voice.behind || !s.look.touch && (covered(s) || unboxed(s)) }
+fn unseen(s: views.Model) -> bool { s.areas.voice.behind || shells(s) || !s.look.touch && (covered(s) || unboxed(s)) }
 
 /// Something was opened or closed, perhaps.
 pub fn looked_over(mut s: views.Model) {
@@ -201,6 +201,8 @@ fn come_forward(mut s: views.Model) {
 fn card_pressed(mut s: views.Model, press: str) {
     let now = s.now()
     if press == "open" && s.areas.voice.carded { surfaces(mut s, true); return }
+    // (over a picture here its name opens the chats it can go on in)
+    if press == "open" && shells(s) { let at = views.At { window: s.areas.voice.panel_in }; s.later(at, 0, .Voice(.Chats), "chats"); return }
     if press == "open" { come_forward(mut s); return }
     // (a recording ends with the button that began it; sent, it goes along; cancelled, it's left)
     if filming(s) && (press is "shot" | "record" | "send" | "end") {

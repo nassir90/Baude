@@ -1257,7 +1257,8 @@ SHOW = "Show voice controls"
 
 @check("6-317", "D-23", "5-49", s=120)
 def over_a_picture(p):
-    "Over a picture that's open while somebody speaks there's a microphone, which opens the voice card: pause, ↵, an end, and other chats"
+    "Over a picture that's open while somebody speaks there's a microphone, which opens the voice card: pause, ↵, an end, and other chats; on a Mac the one there is over other apps, with its screenshot"
+    mac = isinstance(p, Desktop) and sys.platform == "darwin"
     other = p.mine()
     a = p.mine()
     begins = a[:8].strip()                      # (the card has room for that much of any name)
@@ -1277,6 +1278,7 @@ def over_a_picture(p):
     p.settle(0.3, 5)
     p.shot("voice-over-picture.png")
     p.press(SHOW)
+    if mac: return over_a_picture_mac(p, a, other)
     end = p.need("Finish dictation and send", 3).rect
     card = Rect(end.right - 240, end.y - 60, 260, 200)
     p.see(begins, kind="text", inside=card)
@@ -1316,6 +1318,52 @@ def over_a_picture(p):
     p.until(lambda f: p.box.value.endswith("tower one as well"), "its words in the first's box", 4)
 
 
+def over_a_picture_mac(p, a, other):
+    card_has(p, a[:8].strip(), "shot send")
+    p.gone(SHOW)
+    p.lack("Finish dictation and send", 0.5)
+    p.speak("wind the clock")
+    card_has(p, "wind the clock")
+    on_card(p, "pause")
+    card_has(p, "paused")
+    on_card(p, "pause")
+    p.until(lambda f: "paused" not in card(p), "it listening again", 4)
+    # a screenshot, of what's open here
+    on_card(p, "shot")
+    card_has(p, "wind the clock [Image 2]")
+    p.speak("before the frost")
+    card_has(p, "before the frost")
+    p.need("Close (Esc)")
+    # Esc: the card, then the picture
+    p.key("esc")
+    p.until(lambda f: card(p) == "", "the card gone", 4)
+    p.need("Close (Esc)")
+    # another chat, from its name
+    p.press(p.need(SHOW, 3))
+    card_has(p, a[:8].strip())
+    on_card(p, "open")
+    p.see("Search sessions", 3)
+    p.settle(0.3, 5)
+    p.shot("voice-over-picture-chats.png")
+    p.type(other)
+    n = len(p.spoken())
+    p.key("enter")
+    p.until(lambda f: any(x["do"] == "route" for x in p.spoken()[n:]), "the recogniser told", 5)
+    card_has(p, other[:8].strip())
+    p.speak("for the other one")
+    card_has(p, "for the other one")
+    p.key("esc")
+    p.until(lambda f: card(p) == "", "the card gone", 4)
+    p.key("esc")
+    p.gone("Close (Esc)")
+    box_has(p, "for the other one")
+    p.press(ON)
+    quiet(p)
+    p.go_to(a)
+    p.until(lambda f: p.box.value.endswith("before the frost"), "its words in the first's box", 4)
+    expect("wind the clock [Image 2] before the frost" in p.box.value, f"the box has {p.box.value!r}")
+
+
 @check("6-317", s=90)
 def ends_over_a_picture(p):
     "The card over a picture sends what's been said, and its end takes both away, the picture staying"
@@ -1330,10 +1378,16 @@ def ends_over_a_picture(p):
     p.press(p.need("=lamp.png"))
     p.press(p.need(SHOW, 3))
     p.rest(0.7)
-    p.press("Finish dictation and send")
-    p.until(lambda f: p.host_has(words) == 1, "the host to have it", 8)
-    p.press("Cancel transcription")
-    p.gone("Cancel transcription")
+    if isinstance(p, Desktop) and sys.platform == "darwin":
+        on_card(p, "send")
+        p.until(lambda f: p.host_has(words) == 1, "the host to have it", 8)
+        on_card(p, "end")
+        p.until(lambda f: card(p) == "", "the card gone", 4)
+    else:
+        p.press("Finish dictation and send")
+        p.until(lambda f: p.host_has(words) == 1, "the host to have it", 8)
+        p.press("Cancel transcription")
+        p.gone("Cancel transcription")
     p.gone(SHOW)
     p.need("Close (Esc)")
     p.key("esc")

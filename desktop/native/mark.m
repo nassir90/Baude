@@ -40,6 +40,10 @@ static double words_high(NSLayoutManager *m) {
     return ceil(MAX([m usedRectForTextContainer:c].size.height, [m defaultLineHeightForFont:note_font()]));
 }
 
+@implementation Spot
++ (Spot *)at:(double)t is:(NSPoint)p { Spot *s = [Spot new]; s->_t = t; s->_p = p; return s; }
+@end
+
 @implementation Stroke
 - (id)copyWithZone:(NSZone *)z {
     Stroke *s = [[Stroke allocWithZone:z] init];
@@ -50,7 +54,8 @@ static double words_high(NSLayoutManager *m) {
     s.sized = self.sized;
     s.from = self.from;
     s.to = self.to;
-    s.lane = self.lane;
+    s.head = self.head;
+    s.tail = self.tail;
     return s;
 }
 // A text's box: where it is, as wide as it was made and as high as its words.
@@ -584,7 +589,11 @@ static double words_high(NSLayoutManager *m) {
 @end
 
 static MarkPanel *g_marks;
-static Marking *marks_view(void) { return g_marks.contentView.subviews.lastObject; }
+// (a recording's may have something asked over it)
+static Marking *marks_view(void) {
+    for (NSView *v in g_marks.contentView.subviews.reverseObjectEnumerator) if ([v isKindOfClass:Marking.class]) return (Marking *)v;
+    return nil;
+}
 
 bool marking(void) { return g_marks != nil; }
 // Ended from the voice card: given as it is, or left.

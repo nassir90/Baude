@@ -3,14 +3,21 @@
 
 typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX, TEXT, LETTER };
 
+// Where a point of a mark is from a time on, on a recording. Never changed once made: copies of a mark share them.
+@interface Spot : NSObject
+@property(readonly) double t;
+@property(readonly) NSPoint p;
++ (Spot *)at:(double)t is:(NSPoint)p;
+@end
+
 @interface Stroke : NSObject <NSCopying>
 @property Tool tool;
 @property(strong) NSMutableArray<NSValue *> *at;
 @property(copy) NSString *text;                         // (a text's words; a letter's name)
 @property double wide;                                  // (a text's box: as wide as it may be, or as it was made by its edge)
 @property bool sized;
-@property double from, to;                              // (on a recording: when it's there, in seconds, and which lane its bar is in)
-@property int lane;
+@property double from, to;                              // (on a recording: when it's there, in seconds)
+@property(copy) NSArray<Spot *> *head, *tail;           // (and how its first point moves, and its last: none, it stays)
 - (NSRect)box;
 - (void)draw;
 @end
@@ -64,6 +71,9 @@ typedef NS_ENUM(int, Tool) { CROP, PEN, ARROW, BOX, TEXT, LETTER };
 - (bool)with:(Stroke *)a at:(Stroke *)b;
 - (NSDictionary *)noted:(Stroke *)s as:(NSDictionary *)d;
 - (void)hear:(NSString *)t said:(bool)said;
+- (NSPoint)inside:(NSEvent *)e;
+- (NSString *)nextName;
+- (void)pressed:(NSButton *)b;
 @end
 
 // (from its top left, as what's laid on it is)

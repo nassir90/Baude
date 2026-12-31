@@ -1,5 +1,6 @@
 /// Over a picture that's open large, while the microphone's on: a button in its corner, and what that opens, the voice card, whose name
-/// opens the chats it can go on in. (Over other apps the card's the shell's: views/voice/card.blood.)
+/// opens the chats it can go on in. On a Mac that's the same card as over other apps, the shell's (views/voice/card.blood), which takes
+/// screenshots too, of what's open here as well.
 namespace views.voice
 
 const CARD_W: f32 = 248.0
@@ -23,11 +24,14 @@ fn going(s: views.Model) -> u64 {
 /// The card's open over that window's picture.
 fn carded(s: views.Model, window: u32) -> bool { let v = s.areas.voice; v.panel != 0 && v.panel_in == window && v.panel == going(s) && !v.behind }
 
+/// It's the shell's card that's open over a picture here.
+fn shells(s: views.Model) -> bool { s.look.mac && !s.look.touch && carded(s, s.areas.voice.panel_in) }
+
 /// The card's closed, if it was open there.
 pub fn uncard(mut s: views.Model, window: u32) -> bool {
     let was = carded(s, window)
     s.areas.voice.panel = 0
-    if was { s.touch(.Files) }
+    if was { s.touch(.Files); float(mut s) }
     was
 }
 
@@ -63,6 +67,7 @@ pub fn over_picture(s: views.Model, at: views.At, room: ui.Size, zoomed: bool, m
     if n == 0 || s.areas.voice.behind { return }
     let l = s.look
     if carded(s, at.window) {
+        if shells(s) { return }
         if !s.kit.shows(views.menu(at, .Voice, "chats", "")) { over_card(s, at, room, mut v) }
         return
     }
@@ -200,7 +205,8 @@ fn open_chats(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let room = s.windows[s.window(at)].room
     // (in the card's own place: its foot where the card's is)
     let by = ui.Rect { x: room.w - FROM_RIGHT - CHATS_W, y: room.h - FROM_FOOT + 4.0, w: CHATS_W, h: 0.0 }
-    cmds.send(.Kit(.MenuDown { what: views.menu(at, .Voice, "chats", ""), at: by, x: by.x, y: by.y, ns: 0, by: .Key, window: at.window.to_u64() }))
+    // (at once, not sent: asked from the shell's card there's nowhere to send it, and it has the keys once it's drawn)
+    views.kit_on(mut s, .MenuDown { what: views.menu(at, .Voice, "chats", ""), at: by, x: by.x, y: by.y, ns: 0, by: .Key, window: at.window.to_u64() }, mut cmds)
 }
 
 fn chats(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {

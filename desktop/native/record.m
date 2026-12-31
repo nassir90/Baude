@@ -9,6 +9,8 @@
 #define LEAST 16.0
 #define EDGE 2.0
 #define STOP_SIDE 28.0
+// (beside its square: how long it is so far, and how large)
+#define STOP_WIDE 126.0
 // (its longer side at most: read by people and models, and it has to be sent)
 #define SIDE_MOST 1920.0
 
@@ -44,7 +46,7 @@
 - (void)dealloc { if (_last) CVPixelBufferRelease(_last); }
 - (void)frame:(CVPixelBufferRef)f at:(CMTime)t {
     if (_to.status != AVAssetWriterStatusWriting) return;
-    if (!_any) { _any = true; _began = t; [_to startSessionAtSourceTime:t]; }
+    if (!_any) { _any = true; _began = t; self.firstAt = CMTimeGetSeconds(t); [_to startSessionAtSourceTime:t]; }
     else if (CMTimeCompare(t, _at) <= 0) return;
     // (one it has no room for is passed over; the last there was is kept, for the end)
     if (_in.readyForMoreMediaData && [_frames appendPixelBuffer:f withPresentationTime:t]) _at = t;
@@ -137,7 +139,21 @@ NSRect film_part(NSRect r, NSSize room, double scale, size_t *w, size_t *h) {
 }
 @end
 
+// "820 KB", "4.2 MB".
+NSString *film_size(unsigned long long n) { return n < 1000000 ? [NSString stringWithFormat:@"%llu KB", (n + 999) / 1000] : [NSString stringWithFormat:n < 100000000 ? @"%.1f MB" : @"%.0f MB", n / 1e6]; }
+// "0:07", "1:02:03".
+NSString *film_so_far(double t) { long s = (long)MAX(t, 0); return s < 3600 ? [NSString stringWithFormat:@"%ld:%02ld", s / 60, s % 60] : [NSString stringWithFormat:@"%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60]; }
+// What there is of it on the disk: what's being written is beside the file it will be.
+unsigned long long film_bytes(NSString *path) {
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    unsigned long long n = 0;
+    NSFileManager *f = NSFileManager.defaultManager;
+    for (NSString *x in dir.length ? [f contentsOfDirectoryAtPath:dir error:nil] : @[]) n += [f attributesOfItemAtPath:[dir stringByAppendingPathComponent:x] error:nil].fileSize;
+    return n;
+}
+
 @interface StopView : NSView
+@property(copy) NSString *length, *size;
 @end
 @implementation StopView
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
@@ -146,7 +162,12 @@ NSRect film_part(NSRect r, NSSize room, double scale, size_t *w, size_t *h) {
     [[NSColor colorWithWhite:0.12 alpha:1] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7 yRadius:7] fill];
     [NSColor.systemRedColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 8.5, 8.5) xRadius:2 yRadius:2] fill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(8.5, 8.5, STOP_SIDE - 17, STOP_SIDE - 17) xRadius:2 yRadius:2] fill];
+    NSDictionary *look = @{ NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.whiteColor };
+    NSDictionary *pale = @{ NSFontAttributeName: look[NSFontAttributeName], NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.65] };
+    NSSize a = [self.length ?: @"" sizeWithAttributes:look], b = [self.size ?: @"" sizeWithAttributes:pale];
+    [self.length drawAtPoint:NSMakePoint(STOP_SIDE, NSMidY(self.bounds) - a.height / 2) withAttributes:look];
+    [self.size drawAtPoint:NSMakePoint(NSMaxX(self.bounds) - 9 - b.width, NSMidY(self.bounds) - b.height / 2) withAttributes:pale];
 }
 - (void)mouseUp:(NSEvent *)e { if (NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds)) film_end(true, false); }
 - (BOOL)isAccessibilityElement { return YES; }
@@ -157,10 +178,10 @@ NSRect film_part(NSRect r, NSSize room, double scale, size_t *w, size_t *h) {
 
 // Under the part's right end; inside it where the screen ends there.
 NSRect stop_place(NSRect part, NSRect screen) {
-    NSRect r = NSMakeRect(NSMaxX(part) - STOP_SIDE, NSMinY(part) - STOP_SIDE - 6, STOP_SIDE, STOP_SIDE);
+    NSRect r = NSMakeRect(NSMaxX(part) - STOP_WIDE, NSMinY(part) - STOP_SIDE - 6, STOP_WIDE, STOP_SIDE);
     if (NSMinY(r) < NSMinY(screen)) r.origin.y = NSMaxY(part) + 6;
     if (NSMaxY(r) > NSMaxY(screen)) r.origin.y = NSMinY(part) + 6;
-    r.origin.x = MAX(NSMinX(screen), MIN(r.origin.x, NSMaxX(screen) - STOP_SIDE));
+    r.origin.x = MAX(NSMinX(screen), MIN(r.origin.x, NSMaxX(screen) - STOP_WIDE));
     return r;
 }
 
@@ -189,12 +210,15 @@ static NSPanel *panel_over(NSRect r, NSView *v, NSInteger level) {
 @property(strong) NSArray<NSPanel *> *panels;
 @property bool ends, sent;
 @property(strong) NSScreen *there;
+@property(strong) NSTimer *tells;
 @end
 
 static Filming *g_film;
 bool filming(void) { return g_film != nil; }
 
 static void put_away(void) {
+    [g_film.tells invalidate];
+    g_film.tells = nil;
     for (NSPanel *p in g_film.panels) [p orderOut:nil];
     g_film.panels = nil;
 }
@@ -256,7 +280,19 @@ NSString *film_path(void) {
     NSRect here = NSMakeRect(NSMinX(all) + NSMinX(part), NSMaxY(all) - NSMaxY(part), part.size.width, part.size.height);
     NSPanel *edge = panel_over(NSInsetRect(here, -EDGE, -EDGE), [EdgeView new], NSPopUpMenuWindowLevel);
     edge.ignoresMouseEvents = YES;
-    NSPanel *stop = panel_over(stop_place(here, there.visibleFrame), [StopView new], NSPopUpMenuWindowLevel + 1);
+    StopView *v = [StopView new];
+    v.length = film_so_far(0);
+    v.size = film_size(0);
+    NSPanel *stop = panel_over(stop_place(here, there.visibleFrame), v, NSPopUpMenuWindowLevel + 1);
+    __weak Filming *me = self;
+    self.tells = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        if (!me.to.firstAt) return;
+        v.length = film_so_far(CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - me.to.firstAt);
+        v.size = film_size(film_bytes(me.path));
+        v.needsDisplay = YES;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.tells forMode:NSRunLoopCommonModes];
     self.panels = @[edge, stop];
     for (NSPanel *p in self.panels) [p orderFrontRegardless];
     card_level();

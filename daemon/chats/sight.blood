@@ -16,6 +16,8 @@ pub struct ToSee {
     pdf: bool = true, msg: str = "", root: str = "", host: str = "", chat: str = ""
     /// Messages put in its queue that name videos sent with them: their ids and contents, for frames of those.
     turns: Vec<(str, str)> = []
+    /// Its program opens a video itself.
+    watches: bool = false
     /// Files its agent's told of: read whole; and those only asked whether they're there, and where they really are.
     texts: Vec<str> = [], paths: Vec<str> = []
     /// Where programs are looked for.
@@ -88,7 +90,7 @@ fn to_see(h: daemon.Host, i: u64) -> ToSee {
         texts: daemon.bots.told_files(h, [m.id.clone()]), paths: daemon.codex.start_files(h), vars: h.vars.clone(),
         dir: h.dir.clone(), home: h.home.clone(), cwd: m.cwd.clone(), finder: c.finder(h.dir, claude_home(h)), own: if m.is_bot() { "${bot_dir(h.dir, m)}/docs" } else { "" },
         folders: [f.clone() for f in m.options.add_dirs], desktop, answers: program(m.model) == "codex" && !m.codex_started && m.context == "",
-        was: h.chats.claude.clone(), named: h.env("BAUDE_CLAUDE"), path: h.env("PATH"), pi: daemon.codex.pi_path(h.vars, h.home), mac: std.os.macos(),
+        was: h.chats.claude.clone(), named: h.env("BAUDE_CLAUDE"), path: h.env("PATH"), pi: daemon.codex.pi_path(h.vars, h.home), mac: std.os.macos(), watches: program(m.model) == "antigravity",
     }
 }
 

@@ -285,6 +285,15 @@ fn Hit.on(h: Hit, i: u64) -> bool {
     match h { .Copy { block } => block == i, .Turn { block } => block == i, .Words { block } => block == i, .Slide { block, .. } => block == i, .Link { block, .. } => block == i, _ => false }
 }
 
+/// How far before a button that floats over words they fade out.
+pub const FEATHER: f32 = 14.0
+
+/// That fade, `h` tall from `x`, `y`: nothing at one end, `ground` at the other, at the left with `back`.
+pub fn feathered<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, h: f32, em: f32, ground: ui.Color, much: f32 = 1.0, back: bool = false) {
+    let one = FEATHER * em / 7.0
+    for k in 0..7 { fill(mut v, x + one * k.to_f32(), y, one, h, ground.with_alpha(much * (if back { 7.0 - k.to_f32() } else { k.to_f32() + 1.0 }) / 8.0)) }
+}
+
 /// What floats over a block: code's language and Copy, a table's wrap button.
 fn Prose.floating<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: f32, paper: Paper, over: Hit, bx: f32, by: f32) {
     let b = p.blocks[i]
@@ -296,8 +305,8 @@ fn Prose.floating<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: 
         let right = bx + b.w
         if hides {
             let ground = shade(l, paper)
-            let feather = 14.0 * em
-            for k in 0..7 { fill(mut v, right - w + feather * k.to_f32() / 7.0, by + 1.0, feather / 7.0, 24.0 * em, ground.with_alpha((k.to_f32() + 1.0) / 8.0)) }
+            let feather = FEATHER * em
+            feathered(mut v, right - w, by + 1.0, 24.0 * em, em, ground)
             fill(mut v, right - w + feather, by + 1.0, w - feather - 3.0 * em, 24.0 * em, ground)
             fill(mut v, right - 3.0 * em, by + 6.0 * em, 3.0 * em, 19.0 * em, ground)
         }

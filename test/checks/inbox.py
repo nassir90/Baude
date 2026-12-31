@@ -482,6 +482,19 @@ def long_drafts(p):
     down("reply")
     open_meta(p)
     p.press(p.box)
+    wrench = lambda: max((t for t in p.now.texts if t.icon and t.rect.meets(p.box.rect)), key=lambda t: -t.rect.x).rect
+    rows = lambda: sorted({(round(l.rect.y), round(l.rect.x)) for l in p.now.lines if p.box.rect.holds(l.seen.cx, l.seen.cy) and "word" in l.text})
+    p.type("word")
+    p.settle(0.3, 4)
+    p.shot("meta-one-line.png")
+    one, mark = rows(), wrench()
+    expect(abs(mark.cy - p.box.rect.cy) < 2 and one[0][1] >= mark.right, f"in one line its mark is at {mark}, its words at {one}")
+    p.type(" " + " ".join(f"word{n}" for n in range(30)))
+    p.settle(0.3, 4)
+    p.shot("meta-three-lines.png")
+    more, mark = rows(), wrench()
+    expect(len(more) > 1 and more[-1][1] == one[0][1] and all(x < mark.right for _, x in more[:-1]) and more[-2][0] + 12 <= mark.y + 4, f"its mark is at {mark}, its rows at {more}")
+    p.key("cmd+a")
     down("meta")
 
 

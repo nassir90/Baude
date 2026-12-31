@@ -6,7 +6,7 @@ const TOP: f32 = 4.0
 const CAPTION: f32 = look.FONT_CAPTION * 0.8
 const STATUS: f32 = 26.0
 const MOST: f32 = 220.0
-/// Its mark's room, at the box's left.
+/// Its mark's room, at the box's lower left: the last row starts beside it.
 const MARK: f32 = 26.0
 const BUTTON: f32 = look.COMPOSER_BUTTON
 const INSET: f32 = look.COMPOSER_INSET
@@ -56,10 +56,11 @@ fn box_limit(s: views.Model, at: views.At, height: f32) -> f32 {
 
 fn shape(l: look.Look, width: f32, corner: f32, limit: f32) -> kit.edit.Shape {
     let line = 15.0 * l.text
+    let beside = beside_buttons(l, limit)
     kit.edit.Shape {
-        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(on_view(l, l.c.meta_composer)), pad_x: 6.0, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
+        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(on_view(l, l.c.meta_composer)), pad_x: if beside { 6.0 } else { SIDE }, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
         least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: if limit > 0.0 { std.num.min<f32>(MOST, limit) } else { MOST }, rows: if limit > 0.0 && limit < MOST * 2.0 { 0 } else { 10 }
-        corner_w: if beside_buttons(l, limit) { 0.0 } else { corner }, corner_h: BUTTON + INSET
+        corner_w: if beside { 0.0 } else { corner }, corner_h: BUTTON + INSET, mark_w: if beside { 0.0 } else { MARK + 6.0 - SIDE }
     }
 }
 
@@ -69,9 +70,9 @@ fn card_w(room: f32) -> f32 { std.num.max<f32>(room - SIDE * 2.0, 80.0) }
 fn laid(s: views.Model, at: views.At, width: f32, limit: f32 = 0.0) -> kit.Edit {
     let e = s.areas.meta.edit.clone()
     let corner = corner_w(s, at)
-    let room = if beside_buttons(s.look, limit) { std.num.max<f32>(width - corner, 40.0) } else { width }
+    let room = if beside_buttons(s.look, limit) { std.num.max<f32>(width - corner - MARK, 40.0) } else { width }
     let want = shape(s.look, room, corner, limit)
-    let said = if e.empty() { views.voice.caption_in(s, at, .Meta, room - 12.0) } else { "" }
+    let said = if e.empty() { views.voice.caption_in(s, at, .Meta, width - MARK - 12.0) } else { "" }
     if said != "" { e.set(said); want.color = .Some(on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
     if said != "" || e.shape != want { e.shape = want; e.fit(s.look) }
     e
@@ -83,7 +84,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
     let l = s.look
     let m = s.app.meta
     let limit = box_limit(s, at, room.h)
-    let e = laid(s, at, card_w(room.w) - 2.0 - MARK, limit)
+    let e = laid(s, at, card_w(room.w) - 2.0, limit)
     let tall = e.height()
     let small = l.line(CAPTION)
     let over = if s.record { views.record.over_box_tall(s) } else { 0.0 }
@@ -125,11 +126,14 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
     v.row("line", ui.Box { h: .Fixed(quote + tall + 2.0), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
         v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(quote + tall + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
             if quote > 0.0 { views.record.draw_quote(s, at, w - 2.0, mut v) }
-            v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(quote + tall), align: .Center, justify: .End, pad: over }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
-            v.row("words", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: ui.Insets { left: MARK, ..over } }) { mut v =>
+            // (with room for one line only the words have a column of their own beside the mark)
+            let from = ui.Insets { left: if e.shape.mark_w > 0.0 { 0.0 } else { MARK }, ..over }
+            v.row("words", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: from }) { mut v =>
                 e.draw(mut v, l, "text", first_line(words.meta.send_tip(words.meta_settings.title(), send_key(l))), |move ev: ui.InputEvent| -> views.Msg { .In(at, .Meta(.Edit(move ev))) })
             }
-            v.row("veiled", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: ui.Insets { left: MARK, ..over } }) { mut v => e.veil(mut v, l.boxed()) }
+            v.row("veiled", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: from }) { mut v => e.veil(mut v, l, l.boxed()) }
+            // (level with the buttons)
+            v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(quote + tall), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: INSET + (BUTTON - std.f32.round(look.ICON * l.icons)) / 2.0 } }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
                 let c = corner(s, at)
                 if c.adds {

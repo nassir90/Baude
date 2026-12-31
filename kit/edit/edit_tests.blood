@@ -567,9 +567,15 @@ test "another head's text goes in under the caret" {
     assert e.text == "• a\n• b"
 }
 
-test "only what changed is laid again, and it comes to the same" {
+test "only what changed is laid again, and it comes to the same" { same_again(kit.edit.Shape { width: 188.0, size: 14.0 }) }
+
+test "and beside buttons and a mark" { same_again(kit.edit.Shape { width: 188.0, size: 14.0, corner_w: 42.0, corner_h: 38.0, mark_w: 21.0 }) }
+
+fn same_again(shape: kit.edit.Shape) {
     let words = ["alpha ", "be ", "**gam", "ma** ", "\n", "- ", "> ", "`de", "lta` ", "# ", "\n", "```\n", "epsilonepsilon ", "日本語 "]
     let e = box("|", CHAT, 24)
+    e.shape = shape
+    e.fit(l())
     let seed: u64 = 7
     for i in 0..400 {
         seed = (seed * 1103515245 + 12345) % 2147483648
@@ -584,6 +590,7 @@ test "only what changed is laid again, and it comes to the same" {
         if i % 17 == 0 { let _ = press(mut e, "cmd+z") }
         e.fit(l())
         let f = box("", CHAT, 24)
+        f.shape = shape
         f.text = e.text.clone(); f.anchor = e.anchor; f.caret = e.caret; f.before = e.before
         f.laid.stale = true
         f.fit(l())
@@ -1005,4 +1012,32 @@ test "what scrolls has the whole box, and its end keeps off the buttons" {
     e.laid.follow = true
     e.fit(l())
     assert e.scroll == 0.0
+}
+
+test "the last row starts beside the box's mark, the rest at its edge" {
+    let e = box("|", CHAT, 20)
+    e.fit(l())
+    let (line, pad) = (e.laid.line, e.shape.pad_y)
+    e.shape.corner_w = 42.0
+    e.shape.corner_h = line + pad + 9.0
+    e.shape.mark_w = 21.0
+    e.shape.most = line * 6.0
+    let edge = e.shape.pad_x
+    let _ = press(mut e, "'ab'")
+    assert e.laid.count() == 1 && e.rect_of(l(), 0).x == edge + 21.0 && e.caret_rect(l()).x == edge + 35.0
+    let _ = press(mut e, "' cd ef gh ij kl'")
+    assert e.laid.count() == 2 && e.rect_of(l(), 0).x == edge
+    let to = e.laid.row_from(1)
+    assert e.rect_of(l(), to).x == edge + 21.0 && e.caret_rect(l()).x <= e.shape.width - 42.0
+    // Picked: from where it starts, and a press there is on its first letter.
+    let r = e.laid.boxes(l(), to, e.text.len, 0.0, 1000.0)
+    assert r.len() == 1 && r[0].x == 21.0 && e.laid.at_x(l(), 1, 22.0).0 == to
+    // A line after it: it's at the edge again, and a list's mark goes in with its words.
+    let _ = press(mut e, "enter '- x'")
+    e.fit(l())
+    assert e.laid.count() == 2 && e.rect_of(l(), 0).x == edge && e.rect_of(l(), e.laid.row_from(1)).x == edge + 21.0
+    // What has a bar of its own ends over the mark.
+    set(mut e, "one\n> two|")
+    e.fit(l())
+    assert e.rect_of(l(), 4).y + line <= e.height() - e.shape.corner_h + pad + 0.5
 }

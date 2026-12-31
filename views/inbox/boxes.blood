@@ -166,7 +166,7 @@ fn reply(s: views.Model, at: views.At, a: client.AskRef, w: f32, mut v: ui.View<
                 }
             } }
             if which is .Some(i) {
-                v.row("veiled", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets.xy(REPLY_X, REPLY_Y + 1.0) }) { mut v => s.seats[k].inbox.boxes[i].e.veil(mut v, 0.0) }
+                v.row("veiled", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets.xy(REPLY_X, REPLY_Y + 1.0) }) { mut v => s.seats[k].inbox.boxes[i].e.veil(mut v, l, 0.0) }
             }
             v.row("corner", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: REPLY_Y + 1.0, bottom: REPLY_Y + 1.0 } }) { mut v =>
                 views.voice.corner(s, at, .Reply(reply_key(item)), text, paper(l, mode_in(s, k)), s.areas.inbox.i.can_say(item), msg(at, .Say(item.clone())), words.inbox.send_to(who(a)), mut v)

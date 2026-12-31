@@ -141,7 +141,7 @@ fn shell_level(mut s: views.Model, at: views.At) -> bool {
 pub fn shell_tall(s: views.Model, at: views.At, w: f32) -> f32 {
     let foot = views.At { window: at.window, pane: 0 }
     let asked = shown_asked(s)
-    let line = (if asked != "" { LINE } else { 0.0f32 }) + if boxed(s, foot, asked) { laid(s, foot, w - EDGE * 2.0 - 2.0 - MARK).height() + 2.0 } else { 0.0 }
+    let line = (if asked != "" { LINE } else { 0.0f32 }) + if boxed(s, foot, asked) { laid(s, foot, w - EDGE * 2.0 - 2.0).height() + 2.0 } else { 0.0 }
     let note = if s.app.meta_over_box().0 != "" { s.look.line(kit.SMALL) + 4.0 } else { 0.0 }
     let (end, more) = end_h(s, foot)
     let held = if boxed(s, foot, asked) { views.composer.strip_h(s, s.areas.meta.files, w - EDGE * 2.0) } else { 0.0 }
@@ -195,7 +195,7 @@ fn draw_shell(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.
         if asked != "" { at_it(s, at, asked, w, mut v) }
         if boxed(s, at, asked) {
             if s.areas.meta.files.len() > 0 { views.composer.strip(s, s.areas.meta.files, w, 0.0, { _n => views.Msg.In(at, .Meta(.None)) }, { n => views.Msg.In(at, .Meta(.Detach(n))) }, mut v) }
-            let e = laid(s, at, w - 2.0 - MARK)
+            let e = laid(s, at, w - 2.0)
             input(s, at, e, w, e.height(), 0.0, 0.0, mut v)
         }
     }

@@ -1,4 +1,5 @@
-/// Videos sent with a message, made something its agent can see: no agent watches a video, so the host takes frames of it
+/// Videos sent with a message, made something its agent can see. Antigravity opens a video itself, so it's told where it is.
+/// Claude's API and Codex's take none (tried 31 December 2026: Claude Code 2.1.358, Codex 0.177.3), so for those the host takes frames
 /// (evenly, and where the scene changes; so many at most, so large at most, each with its time), the words spoken in it where
 /// there's a transcriber here already, and says where the video is, so the agent can take more frames itself. What does it is
 /// what's here: ffmpeg, else nothing, said plainly. The person sees their video in the chat, playable: the app passes over
@@ -222,8 +223,8 @@ fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home
 fn text_block(text: str) -> str { "{\"type\":\"text\",\"text\":${daemon.quoted(text)}}" } // (untyped: an agent's content block)
 
 /// A message whose words name videos sent with it, with what its agent can see of them after its own blocks. As it was, where
-/// it names none, or they've been seen to already.
-pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, path: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, daemon.OnDisk } {
+/// it names none, or they've been seen to already. `watches`: its agent opens a video itself, and has it as it is.
+pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, path: str, watches: bool = false) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, daemon.OnDisk } {
     if !names_film(msg) || msg.contains("<baude-film") { return msg.clone() }
     let .Some(m) = daemon.node_at(daemon.cursor(msg), "message") else { return msg.clone() }
     let .Some(content) = daemon.node_at(m, "content") else { return msg.clone() }
@@ -239,6 +240,10 @@ pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, pat
     } else { return msg.clone() }
     let films = films_in(words, root, chat)
     if films.len() == 0 { return msg.clone() }
+    if watches {
+        for f in films { blocks.push(text_block("<baude-film path=${daemon.quoted(f.path)}>\n${f.name} is a video. Watch the video itself: open ${f.path} with your file viewer. Take frames of it only if that can't open it.\n</baude-film>")) }
+        return daemon.set_path(msg, ["message", "content"], "[${std.text.join(blocks, ",")}]")
+    }
     let (ffmpeg, probe) = (film_tool("ffmpeg", path), film_tool("ffprobe", path))
     for f in films { for b in film_blocks(f, host, ffmpeg, probe, home, path) { blocks.push(b.clone()) } }
     daemon.set_path(msg, ["message", "content"], "[${std.text.join(blocks, ",")}]")

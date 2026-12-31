@@ -1,10 +1,6 @@
 /// A box's text drawn: what's in sight of it, flat on one node that has the keys and the pointer.
 namespace kit.edit
 
-/// How far beside the buttons, and over them, the words under them fade out.
-const VEIL: f32 = 28.0
-const VEIL_TOP: f32 = 10.0
-
 /// (a sign that isn't shown has no shade: what's after it starts its own)
 fn shaded(r: kit.text.Rich, p: kit.text.Piece, c: ui.Color) -> bool { let st = r.runs[p.run.to_u64()].style; st.bg == .Some(c) && (st.atom <= 0.0 || st.atom >= 0.1) }
 
@@ -130,30 +126,29 @@ pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> { if e.wants(ev) || e.points(l, ev) is .Some(_) { .Send(send(move ev)) } else { .Pass } })
 }
 
-/// The words that go on under the box's buttons fade out before them. Drawn over the box's text and the pictures in it, and
-/// under the buttons; not there once it's scrolled to its end, where the last row ends beside them. `round`: the box's corners.
-pub fn Edit.veil<Msg>(e: Edit, mut v: ui.View<Msg>, round: f32, ground: Option<ui.Color> = .None) {
+/// The words that go on under the box's buttons, and under its mark at the left, fade out before them as code does before its
+/// Copy. Drawn over the box's text and the pictures in it, and under the buttons; not there once it's scrolled to its end, where
+/// the last row ends beside them. `round`: the box's corners.
+pub fn Edit.veil<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, round: f32) {
     let sh = e.shape
     let left = e.laid.over() - e.scroll
     if sh.corner_w <= 0.0 || left < 0.5 { return }
     let much = std.num.min<f32>(left / std.num.max<f32>(e.laid.line, 1.0), 1.0)
-    let paper = ground ?? sh.ground ?? ui.Color.clear()
-    let (w, h, side) = (sh.width, e.laid.height, kit.edit.VEIL)
-    let (solid, x) = (sh.corner_w, std.num.max<f32>(sh.width - sh.corner_w - kit.edit.VEIL, 0.0))
-    let steps = kit.edit.VEIL_TOP.to_u64()
-    let top = h - sh.corner_h - kit.edit.VEIL_TOP
+    let paper = sh.ground ?? l.c.view_bg_color
+    let (w, h, side) = (sh.width, e.laid.height, kit.text.FEATHER * l.text)
+    let one = side / 7.0
+    let mark = if sh.mark_w > 0.0 { sh.pad_x + sh.mark_w - 4.0 } else { 0.0 }
     v.stack("veil", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true, radius: round }) }) { mut v =>
-        // (a row a point, each darker than the one over it, then the rest)
-        for k in 0..steps + 1 {
-            let a = if k == steps { much } else { much * (k + 1).to_f32() / (steps + 1).to_f32() }
-            let tall = if k == steps { sh.corner_h } else { 1.0 }
-            let y = top + k.to_f32()
-            if y < 0.0 { continue }
-            v.stack_at("in", k, ui.Box { w: .Fixed(w), h: .Fixed(y + tall), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                v.row("row", ui.Box { w: .Fixed(side + solid), h: .Fixed(tall) }) { mut v =>
-                    v.rect("fade", ui.Box { w: .Fixed(side), h: .Fixed(tall), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: paper.with_alpha(0.0), to: paper.with_alpha(a), vertical: false }) }) })
-                    v.rect("rest", ui.Box { w: .Fixed(solid), h: .Fixed(tall), style: v.style(ui.Style { bg: .Some(paper.with_alpha(a)) }) })
-                }
+        // (as many steps up as it has to the side, then the rest)
+        for k in 0..8 {
+            let a = if k == 7 { much } else { much * (k.to_f32() + 1.0) / 8.0 }
+            let y = h - sh.corner_h - side + one * k.to_f32()
+            let tall = if k == 7 { sh.corner_h } else { one }
+            kit.text.feathered(mut v, w - sh.corner_w - side, y, tall, l.text, paper, a)
+            kit.text.fill(mut v, w - sh.corner_w, y, sh.corner_w, tall, paper.with_alpha(a))
+            if mark > 0.0 {
+                kit.text.fill(mut v, 0.0, y, mark, tall, paper.with_alpha(a))
+                kit.text.feathered(mut v, mark, y, tall, l.text, paper, a, true)
             }
         }
     }
@@ -215,10 +210,11 @@ fn Edit.text_out<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, ground: ui.Col
     if e.underlined() is .Some(c) { for r in d.boxes(l, c.from, c.to, top, top + tall) { kit.text.fill(mut v, x + r.x, y + r.y + r.h - 3.0, r.w, 1.0, ink) } }
     if e.text.len == 0 && d.paras.len() > 0 {
         // (it ends where the corner's button begins, as words would)
-        let room = right - x - if tall <= e.shape.corner_h + e.shape.pad_y + 1.0 { e.shape.corner_w } else { 0.0 }
+        let in_ = d.paras[0].dx
+        let room = right - x - in_ - if tall <= e.shape.corner_h + e.shape.pad_y + 1.0 { e.shape.corner_w } else { 0.0 }
         let faint = kit.edit.over(ground, ink, if l.field is .Some(_) { 0.62 } else { l.quiet(0.5) })
         let hint_ink = if !l.dark { look.readable(faint, ground, ink, 4.7) } else { faint }
-        kit.text.letters_at(mut v, l, kit.cut(l, mut v, hint, e.shape.size, room, e.shape.face), x, y + d.paras[0].above + d.paras[0].laid.lines[0].base, room, e.shape.size, e.shape.face, hint_ink, false)
+        kit.text.letters_at(mut v, l, kit.cut(l, mut v, hint, e.shape.size, room, e.shape.face), x + in_, y + d.paras[0].above + d.paras[0].laid.lines[0].base, room, e.shape.size, e.shape.face, hint_ink, false)
     }
     if e.careted() && e.lit() {
         let r = d.rect(l, e.caret, e.before)

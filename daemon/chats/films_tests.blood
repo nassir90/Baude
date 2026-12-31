@@ -44,6 +44,9 @@ test "a video sent with a message is given its agent as frames with their times,
         assert got.contains("\"type\":\"image\"") && got.contains("<baude-frame>0:0")
         assert got.contains("the scene changes") && got.contains("320×240") && got.contains("no transcriber")
         assert films_as_frames(root, "desk", "tea", got, "/nowhere", path) == got
+        // (an agent that opens a video itself has it whole, and no frames)
+        let whole = films_as_frames(root, "desk", "tea", msg, "/nowhere", path, true)
+        assert whole.contains("what's this") && whole.contains("open $film with") && !whole.contains("\"type\":\"image\"") && of_film("<baude-film path=")
         let none = films_as_frames(root, "desk", "tea", msg, "/nowhere", "/nowhere-at-all")
         assert none.contains("<baude-film") || none.contains("no ffmpeg")
     }

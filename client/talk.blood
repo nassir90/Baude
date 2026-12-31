@@ -1191,6 +1191,8 @@ fn Talk.record(mut t: Talk, line: str, live: bool, move results: Vec<ReadResult>
     if kind is "user" | "assistant" { let cwd = text_at(c, "cwd"); if cwd != "" { t.cwd = trim_slash(cwd) } }
     t.dated(c, kind)
     if t.compaction(c, kind, uuid) { t.kept(uuid); return }
+    // (what Claude Code tells its agent itself, as a skill's text: read again it's `isMeta`, and nobody's message then either)
+    if kind == "user" && results.is_empty() && aside(c) { t.kept(uuid); return }
     if kind == "system" { t.event(c, uuid, live); t.kept(uuid); return }
     if kind == "attachment" { t.queued(c); t.kept(uuid); return }
     let msg = node_at(c, "message")
@@ -1219,6 +1221,14 @@ fn Talk.record(mut t: Talk, line: str, live: bool, move results: Vec<ReadResult>
     if user { t.mark(before, uuid) }
     t.say_errors()
     t.kept(uuid)
+}
+
+/// Told its agent by Claude Code, and said by nobody: but for a turn's being stopped, which is so as well.
+priv fn aside(c: std.json.Cursor) -> bool {
+    if !flag_at(c, "isSynthetic") || flag_at(c, "isReplay") { return false } // (untyped: Claude Code's own record)
+    let .Some(m) = node_at(c, "message") else { return true } // (untyped: Claude Code's own record)
+    let .Some(said) = node_at(m, "content") else { return true } // (untyped: Claude Code's own record)
+    !stops(content_said(said))
 }
 
 /// When the record was written and by which model, and what an agent says of itself as it starts.

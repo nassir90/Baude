@@ -333,7 +333,7 @@ test "a summary streamed as blocks is under its mark, and a skill's text isn't o
     let t = client.Talk {}
     let skill = "{\"type\":\"user\",\"isSynthetic\":true,\"uuid\":\"k1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Base directory for this skill\"}]}}"
     t.take(skill, true)
-    assert t.marks.len() == 0
+    assert t.marks.len() == 0 && t.pieces.len() == 0
     t.take("{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\"}", true)
     t.take("{\"type\":\"user\",\"isSynthetic\":true,\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"This session is being continued from a previous conversation that ran out of context.\"}]}}", true)
     assert t.marks.len() == 1 && t.marks[0].summary.contains("ran out of context")

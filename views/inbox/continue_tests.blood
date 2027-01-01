@@ -1,0 +1,26 @@
+namespace views.inbox
+
+const SESSIONS: str = "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Beds\",\"cwd\":\"/w\",\"state\":\"idle\",\"size\":0,\"cut\":5.0}]}"
+
+fn sent_to(s: views.Model, chat: str) -> u64 { let n: u64 = 0; for m in s.app.outbox.sends { if m.chat == chat { n += 1 } }; n }
+
+test "Continue pressed in the Inbox is sent as a message is, once" {
+    let s = views.Model.new(7, false)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\"}}")
+    s.app.line("here", SESSIONS)
+    views.settle(mut s)
+    let (item, cmds) = (client.Item.of("here", "s1"), ui.Cmds.new<views.Msg>())
+    on(mut s, views.At {}, .Continue(item.clone()), mut cmds)
+    assert sent_to(s, "s1") == 1 && s.app.outbox.sends[0].text == words.cut_short.message()
+    // (another host's list, or this one's again, before it's gone on)
+    s.app.line("here", SESSIONS)
+    views.settle(mut s)
+    on(mut s, views.At {}, .Continue(item.clone()), mut cmds)
+    assert sent_to(s, "s1") == 1 && views.chat.goes_on(s, item)
+    // (taken back before it went, it's there to be pressed again)
+    s.app.cancel_send(s.app.outbox.sends[0].id.clone())
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: "outbox", host: "", op: "native", body: "" })
+    assert !views.chat.goes_on(s, item)
+}

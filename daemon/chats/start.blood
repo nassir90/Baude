@@ -253,7 +253,7 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
         for y in h.chats.all[p].meta.profiles { x.meta.profiles.push(Profile { program: y.program.clone(), account: y.account.clone() }) }
         // (picked for it in the turn that starts this one; a fork's conversation is still with the one before)
         if source is .None { if h.accounts.moving.get_cloned_str(h.chats.all[p].meta.id) is .Some(next) { x.meta.set_profile(program(h.chats.all[p].meta.model), next) } }
-        if !ephemeral { x.meta.bot_of = passed_on(h, h.chats.all[p].meta) }
+        if !ephemeral { x.meta.bot_of = whose_bot(h, h.chats.all[p].meta.id) }
     }
     // (Start.request.json: the chat's that starts it, else the host's default for that provider. The Rust host takes "", its
     // program's own sign-in, and leaves the default to its apps to say)
@@ -382,12 +382,6 @@ fn start_mode(h: daemon.Host, c: std.json.Cursor, runs: str, spawner: Option<u64
     if !(has_parent && under || daemon.flag_at(c, "as_meta")) || mode == "auto" || safe_mode(.Some(mode.clone())) { return mode }
     if theirs is .Some(t) { if mode_rank(mode) <= mode_rank(t) { return mode } }
     "auto"
-}
-
-/// The Bot a chat started by this one is of.
-fn passed_on(h: daemon.Host, m: Meta) -> Option<BotOf> {
-    if m.is_bot() { return if daemon.bots.itself(m, h.id) is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.json() }) } else { .None } }
-    if m.bot_of is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.raw.clone() }) } else { .None }
 }
 
 /// adopt: a conversation of Claude Code's own, begun in a terminal or in Claude Desktop, made one of the host's.

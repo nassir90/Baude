@@ -112,8 +112,8 @@ fn pi_chat(here: Where, a: PiArgs, exe: str, from: i32, to: i32) -> str needs { 
     let cwd = here.env("BAUDE_TOOLS_CWD")
     if cwd.len == 0 { cwd = daemon.real(".") }
     let chat = PiChat {
-        window: model.window, session: if a.resume.len > 0 { a.resume.clone() } else { new_uuid() }, cwd, mode: pi_mode(a.mode), level: pi_level(model, a.effort),
-        tools: a.tools.clone() ?? "", own_system: a.system.is_some(), keeps: a.keep, relay: here.env("BAUDE_PI_RELAY") == "1", seed: new_uuid(), now: now_ms(), model,
+        window: model.window, session: if a.resume.len > 0 { a.resume.clone() } else { daemon.new_id() }, cwd, mode: pi_mode(a.mode), level: pi_level(model, a.effort),
+        tools: a.tools.clone() ?? "", own_system: a.system.is_some(), keeps: a.keep, relay: here.env("BAUDE_PI_RELAY") == "1", seed: daemon.new_id(), now: now_ms(), model,
     }
     let r = PiRun { args: a.clone(), chat, here: Where { vars: here.vars.clone(), home: here.home.clone() }, exe: exe.clone(), baude: daemon.End { from }, to }
     let signals = daemon.Native.signals()
@@ -308,13 +308,4 @@ priv fn PiRun.end(mut r: PiRun, mut poll: std.sys.Poller, mut buf: Vec<u8>) need
         }
     }
     if r.dir.len > 0 { std.sys.write_text(daemon.join(r.dir, "models.json"), "{}") ?? () }
-}
-
-/// A version 4 UUID.
-pub fn new_uuid() -> str needs { std.sys.Random } {
-    let b = try { std.sys.Random.bytes(16)? } catch { _ => Vec.filled<u8>(16, 0) }
-    b[6] = (b[6] & 15) | 64
-    b[8] = (b[8] & 63) | 128
-    let h = daemon.hex(b.view_of())
-    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
 }

@@ -1,0 +1,15 @@
+namespace views.inbox
+
+test "a permission given in the Inbox is given in the chat too, the host there or not: nothing else can be pressed for it" {
+    let s = views.Model.new(7, false)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Beds\",\"cwd\":\"/w\",\"state\":\"waiting\",\"size\":0,\"asks\":[{\"request_id\":\"r1\",\"tool\":\"Bash\",\"input\":\"{}\"}]}]}")
+    views.settle(mut s)
+    refresh(mut s, views.At {})
+    let (item, cmds) = (client.Item.of("here", "s1"), ui.Cmds.new<views.Msg>())
+    s.app.closed("here", "")
+    on(mut s, views.At {}, .Allow(item.clone(), true), mut cmds)
+    assert s.areas.chat.asks.look(item, "r1") is .Pressed
+}

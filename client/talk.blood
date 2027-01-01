@@ -119,7 +119,7 @@ pub struct Beside {
     pub url: str = ""
 }
 
-struct Told { status: str = "", summary: str = "", task: str = "", call: str = "", file: str = "", result: str = "" }
+struct Told { status: str = "", summary: str = "", task: str = "", call: str = "", file: str = "", result: str = "", usage: str = "" }
 
 pub struct Talk {
     pub pieces: Vec<Piece> = []
@@ -226,12 +226,19 @@ pub fn unindexed(text: str) -> str {
     closed_up(move out)
 }
 
-priv fn told_tag(text: str, name: str) -> str { (between(text, "<${name}>", "</${name}>") ?? "").trim() }
+priv fn told_tag(text: str, name: str) -> str { unescape((between(text, "<${name}>", "</${name}>") ?? "").trim()) }
 
-priv fn told_of(text: str) -> Option<Told> {
+/// A task's end as the transcript has it (`<task-notification>`), its words as they were before they were put in tags.
+fn told_of(text: str) -> Option<Told> {
     if !text.trim_start_view().starts_with("<task-notification>") { return .None }
-    .Some(Told { status: told_tag(text, "status"), summary: told_tag(text, "summary"), task: told_tag(text, "task-id"), call: told_tag(text, "tool-use-id"), file: told_tag(text, "output-file"), result: told_tag(text, "result") })
+    .Some(Told {
+        status: told_tag(text, "status"), summary: told_tag(text, "summary"), task: told_tag(text, "task-id"), call: told_tag(text, "tool-use-id"), file: told_tag(text, "output-file")
+        result: told_tag(text, "result"), usage: told_tag(text, "usage")
+    })
 }
+
+/// Whether it's a subagent's end, not a command's.
+fn Told.of_agent(t: Told) -> bool { t.summary.starts_with("Agent") || t.summary.starts_with("Subagent") }
 
 /// At most `most` letters, with "…" for the rest.
 priv fn shorter(t: str, most: u64) -> str {
@@ -247,8 +254,8 @@ priv fn shorter(t: str, most: u64) -> str {
 
 priv fn task_end(t: Told) -> TaskEnd {
     let status = if t.status == "" { "completed" } else { t.status.clone() }
-    let summary = unescape(t.summary)
-    let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") { words.common.agent() } else { words.task_notes.background_command() }
+    let summary = t.summary.clone()
+    let what = if t.of_agent() { words.common.agent() } else { words.task_notes.background_command() }
     let about = summary.clone()
     if find(summary, "\"") is .Some(a) {
         let b = a
@@ -649,7 +656,7 @@ fn Talk.task_ended(mut t: Talk, told: Told) -> bool {
     let .Some(i) = t.at(t.called.get_cloned_str(told.call) ?? 0) else { return false }
     let n = t.pieces[i].n
     let came = if told.result != "" { told.result.clone() } else { told.summary.clone() }
-    if came != "" && (!t.calls[n].over || told.result != "") { t.calls[n].output = unescape(came) }
+    if came != "" && (!t.calls[n].over || told.result != "") { t.calls[n].output = move came }
     t.calls[n].over = true
     t.calls[n].end = .Some(task_end(told))
     t.calls[n].task = told.task.clone()

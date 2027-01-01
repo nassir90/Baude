@@ -187,3 +187,10 @@ test "a subagent that was interrupted has its grey mark and no word for it; one 
     assert client.mark_of("interrupted") == .Interrupted && t.line("interrupted") == ""
     assert client.mark_of("failed") == .Failed && t.line("failed") == "failed"
 }
+
+test "a task's end read from the transcript has its words as they were written, as its line in the chat has" {
+    let w = client.Work {}
+    w.note("<task-notification>\n<task-id>bg9</task-id>\n<tool-use-id>t9</tool-use-id>\n<status>completed</status>\n<summary>Background command &quot;make a &amp;&amp; b&quot; completed (exit code 0)</summary>\n<result>1 &lt; 2</result>\n</task-notification>")
+    assert w.tasks[0].about == "Background command \"make a && b\" completed (exit code 0)"
+    assert w.tasks[0].summary == "1 < 2"
+}

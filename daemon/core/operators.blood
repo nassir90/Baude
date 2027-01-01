@@ -19,13 +19,6 @@ pub fn clean_name(name: str) -> str {
     daemon.trimmed(daemon.tidy(plain, NAME_MAX)).clone()
 }
 
-/// #RRGGBB, else "".
-fn clean_color(s: str) -> str {
-    if s.len != 7 || s.byte(0) != '#' { return "" }
-    for i in 1..7 { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return "" } }
-    std.text.upper(s)
-}
-
 fn said(key: str) -> str { daemon.copy.say("operators.$key") }
 
 /// The operator's key, if it was made here.
@@ -119,7 +112,7 @@ fn set_profile(mut h: daemon.Host, who: daemon.Who, line: str, kept: bool) -> st
     if daemon.node_at(c, "name") is .Some(_) { name = clean_name(daemon.text_at(c, "name")) }
     if name == "" { fail No { why: said("no_name") } }
     // (null: one by their id)
-    if daemon.field(c, "color") is .Some(v) { color = clean_color(daemon.as_text(v) ?? "") }
+    if daemon.field(c, "color") is .Some(v) { color = daemon.mesh.valid_color(daemon.as_text(v) ?? "") }
     if daemon.opt_text(c, "picture") is .Some(data) {
         picture = if data == "" { "" } else {
             let .Some(bytes) = daemon.mesh.decode64(data) else { fail No { why: said("bad_picture") } }

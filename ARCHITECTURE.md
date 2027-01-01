@@ -32,7 +32,7 @@ is done, since a rule that's made, tested and never called is usually the second
 | Updates: what may be fetched and from where, a package's signature, which version is later | `client/update.blood`: `may_fetch`, `beside`, `verified`, `later_version` |
 | A message's own words, apart from what Claude Code, a client and the host put before or beside them, and whom it's from | `client/said.blood`: `put_beside`, `not_typed`, `unreminded`, `command_text`; `client/sender.blood`: `said_by` |
 | Git and GitHub: a commit's title and id, whose account an email is, a repository's owner/name | `client/git_text.blood`: `commit_title`, `is_commit`, `sha_like`, `github_login`, `github_of`, `repo_like` |
-| Numbers as they're said: counts in full and in short; whether a text is one | `client/numbers.blood`: `in_threes`, `fmt_tokens`, `all_digits`; a size ("1.2 MB") `client/filesend.blood`: `file_size` |
+| Numbers as they're said: counts in full and in short; whether a text is one | `client/numbers.blood`: `in_threes`, `fmt_tokens`, `all_digits`; one somebody typed, as JSON: `number_json`; a size ("1.2 MB") `client/filesend.blood`: `file_size` |
 | A text cut to so many characters: its first, its last, its middle put out; its first letter large | `client/cut.blood`: `shorten`, `last_chars`, `cut_middle`, `capital` |
 | A text in small letters with every letter where it was, to look for words in and mark them in the text itself | `client/cut.blood`: `small`; `client/search.blood`: `find_in` (`kit/text/find.blood` has its own `small`, as kit knows nothing of the client) |
 | The protocol's numbers: its version, how long and how much | `schema/variables`, as `daemon.constants` |
@@ -42,6 +42,8 @@ is done, since a rule that's made, tested and never called is usually the second
 | Who may do what: the levels on a host and the shares of a chat, as they're written, ranked and named | `client/levels.blood`: `Level`, `Lent`, `lower`, `higher` |
 | What may be an id, a place ssh can go, and what a member's provider is called on another host | `client/numbers.blood`: `is_an_id`; `client/hosts.blood`: `is_ssh_dest`; `client/models.blood`: `endpoint_id` |
 | What stands in a tag an agent reads (`&lt;`), written and read | `client/sender.blood`: `escaped`, `escaped_in`, `unescape`, `attr_of` |
+| A terminal's colours, titles and links taken out of its text | `daemon/base/text.blood`: `without_escapes` |
+| A background task's or subagent's end, as the transcript has it (`<task-notification>`) | `client/talk.blood`: `told_of` |
 | Where the suite and its host are installed, and whether a program is an installed host | `daemon/base/files.blood`: `suite_home`, `suite_host`, `is_installed` |
 | The program that runs pi | `daemon/codex/local_start.blood`: `pi_claude` |
 | git, run so that nothing a repository names is | `daemon/base/git.blood`: `run_git`, never `run(["git", …])`; in a shell's script `client.git_exports` |

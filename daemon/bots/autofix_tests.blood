@@ -33,5 +33,5 @@ test "what's new on a pull request is a check, a conflict and others' comments, 
 }
 
 test "a check's log with marks of several bytes" {
-    assert daemon.bots.uncoloured("✓ built ^[[32mé^[[0m ♭") == "✓ built é ♭"
+    assert daemon.without_escapes("✓ built ^[[32mé^[[0m ♭ ^[[:space:]]", true) == "✓ built é ♭ ^[[:space:]]"
 }

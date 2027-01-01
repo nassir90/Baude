@@ -104,28 +104,6 @@ pub fn citation_begun(line: str) -> Option<u64> {
     if begun { .Some(at) } else { .None }
 }
 
-/// A terminal's colours taken out.
-pub fn without_ansi(text: str) -> str {
-    if !text.contains("\x1b[") { return text.clone() }
-    let out = ""
-    let from: u64 = 0
-    let at: u64 = 0
-    while at < text.len {
-        if text.matches_at(at, "\x1b[") {
-            let end = text.skip_bytes(at + 2) { c => std.text.is_ascii_digit(c) || c == ';' }
-            if end < text.len && std.text.is_ascii_alpha(text.byte(end)) {
-                out.push(text[from..at])
-                at = end + 1
-                from = at
-                continue
-            }
-        }
-        at += 1
-    }
-    out.push(text[from..text.len])
-    out
-}
-
 pub struct LogLine { pub level: str, pub target: str, pub fields: std.json.Value }
 
 /// "2026-11-28T13:37:40.022626Z ERROR codex_core::tools::router: error=apply_patch …"
@@ -185,7 +163,7 @@ priv fn plain_body(message: str, at: u64) -> str {
 /// Whether a line of Codex's plain-text log goes on in the lines after it (its message ends in ':', the patch's lines
 /// it couldn't find, say, following as lines of their own): those aren't shown, as its one line says it.
 pub fn continues(line: str) -> bool {
-    let line = without_ansi(line).trim_end()
+    let line = daemon.without_escapes(line).trim_end()
     line.ends_with(":") && !line.trim_start().starts_with("{") && plain_log(line.trim()).is_some()
 }
 
@@ -213,7 +191,7 @@ priv fn without_colons(text: str) -> str { let end = text.rskip_bytes(text.len) 
 /// name, isn't one this account can use); errors are kept, as one plain line. Lines that aren't its log are shown as
 /// they are.
 pub fn stderr_notice(given: str, model: Option<(str, str)>) -> Option<(Notice, str)> {
-    let line = without_ansi(given).trim_end()
+    let line = daemon.without_escapes(given).trim_end()
     if line.trim().len == 0 { return .None }
     let .Some(log) = log_record(line) else { return .Some((.Raw, line)) }
     let message = daemon.js.said_in(log.fields, "message")

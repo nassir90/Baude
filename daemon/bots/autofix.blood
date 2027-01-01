@@ -291,7 +291,7 @@ pub fn job_log_end(raw: str) -> Option<str> {
         let parts = std.text.split(line, "\t")
         let text = if parts.len() > 2 { line[parts[0].len + parts[1].len + 2..line.len].clone() } else { line.clone() }
         if daemon.place_of(text, " ") is .Some(at) { if at >= 20 && text.byte(at - 1) == 'Z' && text.byte(4) == '-' { text = text[at + 1..text.len].clone() } }
-        text = uncoloured(text)
+        text = daemon.without_escapes(text, true)
         while text.starts_with("##[group]") { text = text[9..text.len].clone() }
         while text.starts_with("##[error]") { text = text[9..text.len].clone() }
         let t = daemon.trimmed(text).to_owned()
@@ -302,25 +302,6 @@ pub fn job_log_end(raw: str) -> Option<str> {
     let n = std.text.char_count(tail)
     if n > JOB_LOG_MOST { tail = "…${cut(tail, offset_of(tail, (n - JOB_LOG_MOST).to_i64()), tail.len)}" }
     if daemon.trimmed(tail).len == 0 { .None } else { .Some(tail) }
-}
-
-/// Without a terminal's colour and cursor codes: their escape itself, or written out as ^[, as GitHub's logs give them.
-fn uncoloured(text: str) -> str {
-    let out = ""
-    let from: u64 = 0
-    let i: u64 = 0
-    while i < text.len {
-        let mark: u64 = if text.byte(i) == 27 { 1 } else if std.text.matches_at(text, i, "^[") { 2 } else { 0 }
-        if mark == 0 || i + mark >= text.len || text.byte(i + mark) != '[' { i += 1; continue }
-        let end = i + mark + 1
-        while end < text.len && ((text.byte(end) >= '0' && text.byte(end) <= '9') || text.byte(end) == ';' || text.byte(end) == '?') { end += 1 }
-        if end >= text.len || !std.text.is_ascii_alpha(text.byte(end)) { i += 1; continue }
-        out.push(text[from..i])
-        i = end + 1
-        from = i
-    }
-    out.push(text[from..text.len])
-    out
 }
 
 pub fn fix_work(move job: FixJob) -> FixGot needs { daemon.Away } {

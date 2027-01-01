@@ -60,14 +60,16 @@ pub enum Got {
 
 /// Reads its files, sets its timers.
 pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
-    let key = MeshKey.read(kept_text(h, "mesh-key"))
+    let path = "${h.dir}/mesh-key"
+    let .Some(kept) = key_kept(path) else { return }
+    let key = MeshKey.read(kept)
     if key.is_none() {
         let seed = try { std.sys.Random.bytes(32)? } catch { _ => Vec.new<u8>() }
         assert seed.len() == 32
         key = MeshKey.of(seed)
         let .Some(k) = key else { return }
         // (one that can't be kept isn't used: every member would know this host by a key it won't have tomorrow)
-        let kept = try { daemon.write_whole("${h.dir}/mesh-key", k.text(), 0o600, true)? } catch { e => { std.sys.Stdio.eprintln("mesh: mesh-key: $e"); false } }
+        let kept = try { daemon.write_whole(path, k.text(), 0o600, true)? } catch { e => { std.sys.Stdio.eprintln("mesh: mesh-key: $e"); false } }
         if !kept { return }
     }
     let .Some(key) = key else { return }
@@ -90,12 +92,20 @@ pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
     if std.os.macos() { let _ = h.run(.Mesh, "bonjour", daemon.command(["scutil", "--get", "LocalHostName"]), 10_000, []) }
 }
 
+/// This host's key as it's kept, "" for none yet. `.None`: it's there and can't be read, so it isn't made again: its members know it by that one.
+fn key_kept(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, daemon.Native } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.Malformed { .. } => .Some("")
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("mesh: ${daemon.os_text(std.sys.io(kind, path), path)}"); .None }
+    }
+}
+
 /// What a file of the host's folder says, "" for one that isn't there.
 fn kept_text(h: daemon.Host, file: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("${h.dir}/$file")? } catch { _ => "" } }
 
 /// A request of its own (route.blood).
 pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
-    if !h.mesh.ready { return h.fail(who, "the mesh's key couldn't be made") }
+    if !h.mesh.ready { return h.fail(who, "the mesh's key couldn't be read or made") }
     clock(mut h)
     let c = m.at()
     match m.op {
@@ -452,10 +462,8 @@ pub fn set_card(mut h: daemon.Host, card: wire.OperatorCard) -> bool needs { dae
     true
 }
 
-/// Who a member acts for, "" for nobody known; and whether it has ever shown a card.
+/// Who a member acts for, "" for nobody known.
 pub fn operator_of(h: daemon.Host, member: str) -> str { h.mesh.m.operator_of(member) }
-pub fn had_card(h: daemon.Host, member: str) -> bool { h.mesh.m.had_card(member) }
-
 /// The operators heard of, by their checked cards.
 pub fn operators(h: daemon.Host) -> Vec<wire.Operator> { h.mesh.m.people() }
 

@@ -334,9 +334,8 @@ const KEPT: str = "drafts.json"
 /// The phone can be killed before an offline decision reaches the host.
 pub fn save_answers(mut s: views.Model) {
     if !s.app.phone.here || !s.areas.composer.knows { return }
-    if !s.areas.chat.asks.dirty && !s.areas.inbox.asks.dirty && !s.areas.inbox.i.answers_dirty { return }
+    if !s.areas.chat.asks.dirty && !s.areas.inbox.i.answers_dirty { return }
     s.areas.chat.asks.dirty = false
-    s.areas.inbox.asks.dirty = false
     s.areas.inbox.i.answers_dirty = false
     keep_all(mut s)
 }
@@ -368,8 +367,6 @@ fn keep_all(mut s: views.Model, tag: str = "keep") {
     if s.app.phone.here {
         o.push_str(",\"chat_answers\":")
         o.push_str(s.areas.chat.asks.pending())
-        o.push_str(",\"inbox_answers\":")
-        o.push_str(s.areas.inbox.asks.pending())
         o.push_str(",\"replies\":{")
         o.push_str(s.areas.inbox.i.pending_fields())
         o.push_str("}")
@@ -425,7 +422,8 @@ fn kept_came(mut s: views.Model, body: str) {
     if s.app.phone.here {
         if client.node_at(c, "replies") is .Some(u) { s.areas.inbox.i.restore(client.raw_of(u), s.now().to_f64() / 1000.0) }
         if client.node_at(c, "chat_answers") is .Some(u) { s.areas.chat.asks.resume_answers(u) }
-        if client.node_at(c, "inbox_answers") is .Some(u) { s.areas.inbox.asks.resume_answers(u) }
+        // (the Inbox's had a list of their own, up to 1.0.93)
+        if client.node_at(c, "inbox_answers") is .Some(u) { s.areas.chat.asks.resume_answers(u) }
     }
     if client.node_at(c, "unsent") is .Some(u) { s.app.resend(client.raw_of(u)) }
     if client.node_at(c, "windows") is .Some(w) { s.areas.composer.windows = client.Windows.read(client.raw_of(w)); learn_windows(mut s) }
@@ -964,7 +962,7 @@ fn news(mut s: views.Model) {
         }
     }
     for g in move std.mem.replace(mut s.app.outbox.returned, []) {
-        if g.chat == "" { views.voice.unbegun(mut s) }
+        if g.chat == "" { views.voice.unbegun(mut s) } else { views.chat.given_back(mut s, client.Item.of(g.host, g.chat)) }
         let k = held(mut s, g.host, g.chat)
         let now = s.areas.composer.held[k].draft.text.clone()
         let text = if g.text == "" { now } else if now.trim() == "" { g.text.clone() } else { "${g.text}\n\n${now}" }

@@ -431,36 +431,6 @@ pub fn field_start(f: wire.TaskField) -> FormValue {
 
 pub fn form_start(fields: Vec<wire.TaskField>) -> Vec<FormValue> { [field_start(f) for f in fields] }
 
-/// A number as JSON has it, "" for nothing typed; .None when it isn't one in plain digits.
-pub fn number_json(typed: str) -> Option<str> {
-    let t = typed.trim()
-    if t == "" { return .Some("") }
-    let from: u64 = if t.byte(0) == 43 || t.byte(0) == 45 { 1 } else { 0 }
-    let whole = std.text.skip_bytes(t, from, |b| std.text.is_ascii_digit(b))
-    let dot = whole < t.len && t.byte(whole) == 46
-    let part = if dot { std.text.skip_bytes(t, whole + 1, |b| std.text.is_ascii_digit(b)) } else { whole }
-    if whole == from && part <= whole + 1 { return .None }
-    let exp = ""
-    if part < t.len {
-        if t.byte(part) != 101 && t.byte(part) != 69 { return .None }
-        let sign = part + 1
-        if sign < t.len && (t.byte(sign) == 43 || t.byte(sign) == 45) { sign += 1 }
-        if sign == t.len || std.text.skip_bytes(t, sign, |b| std.text.is_ascii_digit(b)) != t.len { return .None }
-        exp = t[part..t.len].clone()
-    }
-    let plain = if t.byte(0) == 45 { "-" } else { "" }
-    plain.push(if whole == from { "0" } else { t[from..whole] })
-    if part > whole + 1 { plain.push(t[whole..part]) }
-    plain.push(exp)
-    let n = try { std.num.parse_f64(plain)? } catch { _ => { return .None } }
-    if !(n - n == 0.0) { return .None }
-    let size = if n < 0.0 { 0.0 - n } else { n }
-    if size < 9e15 && n == n.to_i64().to_f64() { return .Some("${n.to_i64()}") }
-    let out = ""
-    std.text.push_f64_shortest_compact(mut out, n)
-    .Some(move out)
-}
-
 /// Whether what a field holds can be sent: a number one, and there if it's needed.
 pub fn field_valid(f: wire.TaskField, v: FormValue) -> bool {
     if !(f.r#type is .Number) { return true }

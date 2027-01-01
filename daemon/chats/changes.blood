@@ -245,6 +245,7 @@ fn may_nest(h: daemon.Host, child: str, under: str) -> bool {
     true
 }
 
+/// The Bot a chat is of, as one started by it, or made of it, keeps it.
 fn whose_bot(h: daemon.Host, id: str) -> Option<BotOf> {
     if daemon.bots.bot_of(h, id) is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.json() }) } else { .None }
 }

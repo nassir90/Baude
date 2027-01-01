@@ -42,12 +42,11 @@ pub fn int_of(text: str) -> i64 { daemon.parse_int(text) ?? 0 }
 /// The digits a text begins with.
 fn digits(t: str) -> str { t[0..digits_end(t, 0)].clone() }
 
-fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
 
 /// How many of its bytes from `at` are a hash's.
 fn hex_run(t: str, at: u64) -> u64 {
     let i = at
-    while i < t.len && is_hex(t.byte(i)) { i += 1 }
+    while i < t.len && std.enc.is_lower_hex_byte(t.byte(i)) { i += 1 }
     i - at
 }
 

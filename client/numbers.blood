@@ -38,3 +38,28 @@ pub fn all_digits(text: str) -> bool {
     for i in 0..text.len { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
     text.len > 0
 }
+
+/// A number somebody typed in plain digits (12, -1.5, .5, 2e3), as JSON has it: a whole one without its fraction, "" for
+/// nothing typed. .None when it isn't one.
+pub fn number_json(typed: str) -> Option<str> {
+    let t = typed.trim()
+    if t == "" { return .Some("") }
+    let from: u64 = if t.byte(0) == 43 || t.byte(0) == 45 { 1 } else { 0 }
+    let whole = past_digits(t, from)
+    let at = if whole < t.len && t.byte(whole) == 46 { past_digits(t, whole + 1) } else { whole }
+    if whole == from && at <= whole + 1 { return .None }
+    if at < t.len {
+        if t.byte(at) != 101 && t.byte(at) != 69 { return .None }
+        let sign = at + 1
+        if sign < t.len && (t.byte(sign) == 43 || t.byte(sign) == 45) { sign += 1 }
+        if sign == t.len || past_digits(t, sign) != t.len { return .None }
+    }
+    let n = try { std.num.parse_f64(t)? } catch { _ => { return .None } }
+    if n - n != 0.0 { return .None }
+    if n.to_i64().to_f64() == n && n < 9007199254740992.0 && n > -9007199254740992.0 { return .Some("${n.to_i64()}") }
+    let out = ""
+    std.text.push_f64_shortest(mut out, n)
+    .Some(move out)
+}
+
+fn past_digits(t: str, from: u64) -> u64 { std.text.skip_bytes(t, from, |b| std.text.is_ascii_digit(b)) }

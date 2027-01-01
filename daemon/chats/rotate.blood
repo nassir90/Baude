@@ -118,7 +118,7 @@ priv fn rotate(mut h: daemon.Host, id: str, anyway: bool) -> str needs { daemon.
     let tid = daemon.new_id()
     let was = c.meta.clone()
     let picture = c.scan.picture_mtime
-    let thread = Chat { meta: c.as_thread(tid, title, passed_on(h, c.meta)), scan: c.scan.clone(), touched: h.mono }
+    let thread = Chat { meta: c.as_thread(tid, title, whose_bot(h, id)), scan: c.scan.clone(), touched: h.mono }
     if !thread.keeps_transcript() { thread.meta.path = .Some(found) }
     thread.scan.picture_mtime = .None
     thread.meta.init = h.chats.init_of(i)
@@ -162,7 +162,7 @@ priv fn demote(mut h: daemon.Host, id: str, anyway: bool) -> str needs { daemon.
     let tid = rotate(mut h, id, anyway)?
     let .Some(i) = h.chats.at(id) else { return tid }
     let .Some(t) = h.chats.at(tid) else { return tid }
-    let of = passed_on(h, h.chats.all[i].meta)
+    let of = whose_bot(h, id)
     h.chats.all[t].meta.demoted(id, h.chats.all[i].meta.bot_name() ?? "", of)
     must_save(mut h, tid, not_on_disk(h), .None)
     std.sys.Stdio.eprintln("baude-server: demoted ${id}: its conversation a chat of its own, ${tid}")

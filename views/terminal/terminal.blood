@@ -14,7 +14,7 @@ pub enum Msg {
     /// The row of keys a finger has: one of them, and Ctrl held for the next.
     /// From the row of keys: which terminal, and what.
     Key(u64, ui.KeyIn)
-    Ctrl
+    Ctrl(u64)
     /// Text's being picked past the edge: on a row.
     Pull(u64)
     /// A click of a mouse's wheel goes on in it.
@@ -40,6 +40,8 @@ struct Tab {
     lost: bool = false
     /// Another page's, drawn in it (a shell in a container): what it runs, and how that ended.
     held: bool = false
+    /// Where that page draws it.
+    place: Option<ui.Id> = .None
     argv: Vec<str> = []
     ended: Option<i64> = .None
     /// The folder it started in, and that it was there before the app was last closed: it may still run.
@@ -169,8 +171,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if termview.key_of(key) is .Some(x) { s.areas.terminal.tabs[k].t.press(x, vt.KeyMods { ctrl: s.seats[i].terminal.ctrl }) }
             s.seats[i].terminal.ctrl = false
             sent(mut s, k)
+            keys_back(mut s, at, n)
         }
-        .Ctrl => { s.seats[i].terminal.ctrl = !s.seats[i].terminal.ctrl }
+        // (a press on the row's keys leaves the keyboard the terminal's: the next letter is Ctrl's)
+        .Ctrl(n) => { s.seats[i].terminal.ctrl = !s.seats[i].terminal.ctrl; keys_back(mut s, at, n) }
         .Look => {}
         .Bots => bots_look(mut s)
     }
@@ -330,6 +334,12 @@ fn screen_id(s: views.Model, at: views.At) -> ui.Id { base(s, at).child("round")
 
 fn keys(mut s: views.Model, at: views.At) { s.focus(at.window, screen_id(s, at)) }
 
+/// After a press on the row under it, in its own page or another area's.
+fn keys_back(mut s: views.Model, at: views.At, n: u64) {
+    let .Some(k) = tab(s, n) else { return }
+    s.focus(at.window, s.areas.terminal.tabs[k].place ?? screen_id(s, at))
+}
+
 // ---- in another area's page
 
 /// One that runs `argv` on a host, for a page that draws it itself (`embedded`) and ends it (`stop`): its number.
@@ -357,6 +367,7 @@ pub fn held(mut s: views.Model, n: u64, id: ui.Id, w: ui.Scene<views.Msg>, now_n
     let .Some(k) = tab(s, n) else { return false }
     let .Some(r) = w.rect_of(id) else { return false }
     s.areas.terminal.tabs[k].seen = true
+    s.areas.terminal.tabs[k].place = .Some(id)
     let news = fitted(mut s, k, r, now_ns)
     let keys = w.focused() == id
     if s.areas.terminal.tabs[k].t.focused != keys { s.areas.terminal.tabs[k].t.focus(keys); sent(mut s, k); news = true }
@@ -723,7 +734,7 @@ fn finger(s: views.Model, at: views.At, n: u64, w: f32, h: f32, mut v: ui.View<v
         each = std.num.min<f32>(each, (room - 3.0 * wide) / 4.0)
         kit.button(l, s.kit, mut v, "esc", kit.Button { label: words.multiplex.key_esc(), kind: .Flat, w: wide, text, pad: 2.0 }, msg(at, .Key(n, .Escape)))
         kit.button(l, s.kit, mut v, "tab", kit.Button { label: words.multiplex.key_tab(), kind: .Flat, w: wide, text, pad: 2.0 }, msg(at, .Key(n, .Tab)))
-        kit.button(l, s.kit, mut v, "ctrl", kit.Button { label: words.multiplex.key_ctrl(), kind: .Flat, w: wide, text, pad: 2.0, on: ctrl }, msg(at, .Ctrl))
+        kit.button(l, s.kit, mut v, "ctrl", kit.Button { label: words.multiplex.key_ctrl(), kind: .Flat, w: wide, text, pad: 2.0, on: ctrl }, msg(at, .Ctrl(n)))
         kit.button(l, s.kit, mut v, "left", kit.Button { icon: .GoPrevious, kind: .Flat, w: each, tip: words.multiplex.key_left() }, msg(at, .Key(n, .Left)))
         kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, w: each, tip: words.multiplex.key_up() }, msg(at, .Key(n, .Up)))
         kit.button(l, s.kit, mut v, "down", kit.Button { icon: .GoDown, kind: .Flat, w: each, tip: words.multiplex.key_down() }, msg(at, .Key(n, .Down)))

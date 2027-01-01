@@ -309,7 +309,7 @@ pub fn sign_line(mut h: daemon.Host, id: u64, text: str) {
     let whole = if text.ends_with("\r") { text[0..text.len - 1].clone() } else { text.clone() }
     for part in std.text.split(whole, "\r") {
         let (kind, a) = (h.accounts.signs[i].kind, h.accounts.signs[i].a.clone())
-        let line = std.text.replace(without_escapes(part), PROMPT, "").trim()
+        let line = std.text.replace(daemon.without_escapes(part), PROMPT, "").trim()
         if kind is .Login {
             let f = daemon.Fields.op("login_said")
             f.text("line", part)

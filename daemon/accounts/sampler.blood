@@ -321,17 +321,15 @@ fn plain_line(text: str) -> str {
     if all.len() == 0 { "" } else { client.shorten(all[0], ERROR_TEXT) }
 }
 
-priv fn is_hex_byte(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' }
-
 /// How long an address (0x1f) or an id (8 hex, a dash, 27 hex or dashes) at a place is; 0 for neither.
 priv fn id_at(t: str, at: u64) -> u64 {
-    if t.byte(at) == '0' && at + 2 < t.len && t.byte(at + 1) == 'x' && is_hex_byte(t.byte(at + 2)) {
+    if t.byte(at) == '0' && at + 2 < t.len && t.byte(at + 1) == 'x' && std.text.is_ascii_hexdigit(t.byte(at + 2)) {
         let end = at + 2
-        while end < t.len && is_hex_byte(t.byte(end)) { end += 1 }
+        while end < t.len && std.text.is_ascii_hexdigit(t.byte(end)) { end += 1 }
         return end - at
     }
     if at + 36 > t.len || t.byte(at + 8) != '-' { return 0 }
-    for i in 0..36 { let b = t.byte(at + i); if !(is_hex_byte(b) || b == '-' && i >= 8) { return 0 } }
+    for i in 0..36 { let b = t.byte(at + i); if !(std.text.is_ascii_hexdigit(b) || b == '-' && i >= 8) { return 0 } }
     36
 }
 

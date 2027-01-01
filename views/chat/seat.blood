@@ -116,15 +116,12 @@ fn ends_of(mut s: views.Model, host: str, chat: str) -> Vec<Ending> {
     let out: Vec<Ending> = []
     let me = client.Item.of(host, chat)
     let lines: Vec<client.EndLine> = if s.app.session(host, chat) is .Some(c) { client.end_lines(c, s.app.now.to_f64() / 1000.0, s.app.zone) } else { [] }
-    if !lines.any(|e| e is .Cut) { s.areas.chat.continuing.retain(|g| g.chat != me) }
     if !lines.any(|e| e is .Resumes(_)) { s.areas.chat.cancelling.retain(|c| c != me) }
-    // (one that was given back instead of sent is there to be pressed again)
-    s.areas.chat.continuing.retain(|g| g.chat != me || on_its_way(s.app, g))
     for e in move lines {
         match move e {
             .Cut => {
                 let message = words.cut_short.message()
-                out.push(Ending { said: words.cut_short.line(), act: .Continue, button: words.common.continue(), tip: words.cut_short.tip(message), busy: s.areas.chat.continuing.any(|g| g.chat == me) })
+                out.push(Ending { said: words.cut_short.line(), act: .Continue, button: words.common.continue(), tip: words.cut_short.tip(message), busy: goes_on(s, me) })
             }
             .Resumes(said) => out.push(Ending { said: move said, act: .Cancel, button: words.common.cancel(), busy: s.areas.chat.cancelling.contains(me) })
         }
@@ -132,10 +129,28 @@ fn ends_of(mut s: views.Model, host: str, chat: str) -> Vec<Ending> {
     out
 }
 
-/// Whether what Continue sent is with its host, or going there.
-fn on_its_way(a: client.App, g: Continued) -> bool {
-    a.outbox.sends.any(|m| m.id == g.id) || a.shows_message(g.chat.host, g.chat.id, g.id) || a.queue_of(g.chat.host, g.chat.id).any(|q| q.id == g.id)
+/// Continue, pressed in the chat or in the Inbox: false where it was already.
+pub fn go_on(mut s: views.Model, chat: client.Item) -> bool {
+    if goes_on(s, chat) { return false }
+    let .Some(c) = s.app.session(chat.host, chat.id) else { return false }
+    let .Some(cut) = c.cut else { return false }
+    let id = s.app.send_to(chat.host, chat.id, words.cut_short.message(), [])
+    s.areas.chat.continuing.retain(|g| g.chat != chat)
+    s.areas.chat.continuing.push(Continued { chat: chat.clone(), id: move id, cut })
+    s.areas.chat.turn += 1
+    true
 }
+
+/// Whether Continue was pressed there and its host hasn't gone on yet. Not once what it sent was given back or taken out of the queue.
+pub fn goes_on(s: views.Model, chat: client.Item) -> bool {
+    let .Some(c) = s.app.session(chat.host, chat.id) else { return false }
+    let .Some(g) = s.areas.chat.continuing.find(|g| g.chat == chat && c.cut == .Some(g.cut)) else { return false }
+    let read = if s.app.talk_at(chat.host, chat.id) is .Some(t) { s.app.talks[t].talk.loaded } else { false }
+    !read || s.app.outbox.sends.any(|m| m.id == g.id) || s.app.shows_message(chat.host, chat.id, g.id) || s.app.queue_of(chat.host, chat.id).any(|q| q.id == g.id)
+}
+
+/// A message to that chat was given back: one that was Continue's can be pressed again.
+pub fn given_back(mut s: views.Model, chat: client.Item) { s.areas.chat.continuing.retain(|g| g.chat != chat || s.app.outbox.sends.any(|m| m.id == g.id)) }
 
 /// A queued message's pictures, under the names they had when they were sent from here. What it's sent as is read once: it's large.
 fn shots_of(mut s: views.Model, q: wire.QueuedMessage) -> Vec<client.Picture> {

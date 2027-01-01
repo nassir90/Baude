@@ -1,0 +1,11 @@
+namespace views.chat
+
+test "Background can be pressed again once its request was lost or refused" {
+    let s = views.Model.new(7, false)
+    let _ = s.areas.chat.moving.insert("toolu_1")
+    let r = client.Reply { area: .Chat, tag: views.At {}.tag("background toolu_1"), host: "h", op: "input", body: "" }
+    replied(mut s, r)
+    assert s.areas.chat.moving.contains("toolu_1")
+    replied(mut s, client.Reply { op: "lost", error: "gone", ..r.clone() })
+    assert !s.areas.chat.moving.contains("toolu_1") && s.windows[0].toasts.len() == 1
+}

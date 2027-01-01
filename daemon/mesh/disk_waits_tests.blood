@@ -33,3 +33,11 @@ test "an answer that waited long for the disk goes as soon as that's done, not w
         assert h.waiting(conn) && (h.taken(conn) ?? "").contains("renamed") && !h.waiting(conn)
     }
 }
+
+test "a key that's there and can't be read isn't taken for none, which would make another" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        assert (key_kept("/nowhere/mesh-key") ?? "?") == ""
+        // (a folder in its place: no file to read, whoever runs this)
+        assert key_kept("/") is .None
+    }
+}

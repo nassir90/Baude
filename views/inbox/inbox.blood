@@ -94,9 +94,6 @@ pub struct State {
     whole: Set<str> = Set.new<str>()
     /// Goes up as anything here changes: texts are laid again then.
     turn: u64 = 1
-    /// Chats told to go on, or allowed: their buttons are pressed once.
-    told: Set<str> = Set.new<str>()
-    pub asks: client.AskState = client.AskState {}
     /// Files on their way into asks' replies, by the ask's name.
     reads: views.Reads = views.Reads {}
     /// What was kept over the last restart has been read.
@@ -313,14 +310,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Cancel(id) => { s.app.files_stop(id); did = with(mut s, { mut x, h => x.cancel(h, id, n) }) }
         .ProposalOff(item) => did = with(mut s, { mut x, h => x.proposal_off(h, item) })
         .AlertOff(k) => if k < s.areas.inbox.list.warnings.len() { let w = s.areas.inbox.list.warnings[k].clone(); did = with(mut s, { mut x, _h => x.alert_off(w) }) }
-        .Allow(item, yes) => did = allow(mut s, item, yes)
-        .Continue(item) => {
-            if s.areas.inbox.told.insert("${item.host} ${item.id}") {
-                let id = s.app.uuid()
-                let said = "{\"type\":\"user\",\"uuid\":${client.quoted(id)},\"message\":{\"role\":\"user\",\"content\":${client.quoted(words.cut_short.message())}}}"
-                let _ = s.app.ask(item.host, .Inbox, "continue:${item.id}", wire.Input { session: item.id.clone(), msg: .Some(move said) }.write())
-            }
-        }
+        .Allow(item, yes) => allow(mut s, at, item, yes)
+        .Continue(item) => { let _ = views.chat.go_on(mut s, item) }
         .Reply(item) => {
             if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.reply_to(a); s.focus(at.window, views.entry_id()) }
         }
@@ -360,10 +351,10 @@ fn fill(mut s: views.Model, item: client.Item, k: u64, to: |client.FormValue| ->
     if k < v.form.len() && k < had.len() { s.areas.inbox.i.fill(item, v.form[k], to(had[k])) }
 }
 
-fn allow(mut s: views.Model, item: client.Item, yes: bool) -> client.Did {
-    let .Some(k) = s.areas.inbox.list.pending.find_index(|r| r.item == item) else { return client.Did.none() }
-    let .Some(p) = s.areas.inbox.list.pending[k].permission.clone() else { return client.Did.none() }
-    s.areas.inbox.asks.press(s.app.hosts, item, p, if yes { .Allow } else { .Deny })
+fn allow(mut s: views.Model, at: views.At, item: client.Item, yes: bool) {
+    let .Some(k) = s.areas.inbox.list.pending.find_index(|r| r.item == item) else { return }
+    let .Some(p) = s.areas.inbox.list.pending[k].permission.clone() else { return }
+    views.chat.answer(mut s, at, item, p, if yes { .Allow } else { .Deny })
 }
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
@@ -371,7 +362,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     let at = views.At {}
     let n = now(s)
     let peek = r.tag.starts_with("peek:")
-    let did = if r.tag.starts_with("answer:") || r.tag.starts_with("always:") { s.areas.inbox.asks.replied(r) } else { with(mut s, { mut x, h => x.replied(h, r, n) }) }
+    let did = with(mut s, { mut x, h => x.replied(h, r, n) })
     if peek { peeked(mut s, client.Item.of(r.host, r.tag[5..r.tag.len].clone())) }
     carry(mut s, at, move did)
     refresh(mut s, at)
@@ -406,14 +397,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
             carry(mut s, at, move did)
             refresh(mut s, at)
         }
-        "joined" | "inbox_changed" | "draft_changed" => refresh(mut s, at)
-        "sessions" => {
-            s.areas.inbox.told = Set.new<str>()
-            let did = s.areas.inbox.asks.listed(s.app.hosts, h.host)
-            carry(mut s, at, move did)
-            refresh(mut s, at)
-        }
-        "exited" => refresh(mut s, at)
+        "joined" | "inbox_changed" | "draft_changed" | "sessions" | "exited" => refresh(mut s, at)
         "files" => dragged(mut s, h)
         _ => {}
     }

@@ -33,8 +33,8 @@ pub enum Msg {
     Mark(bool)
 }
 
-/// `id`: the message it sent.
-struct Continued { chat: client.Item, id: str }
+/// `id`: the message it sent. `cut`: which cut it goes on from.
+struct Continued { chat: client.Item, id: str, cut: f64 }
 
 /// What the app keeps once: what hosts said, by host and chat.
 pub struct State {
@@ -373,9 +373,7 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
             let how: client.AskPress = match what { .Allow => .Allow, .Always => .Always, .Deny => .Deny, .Answer => .Answer, _ => .Skip }
             // The input whole, for its answers to go back in.
             let input = if s.app.asked_whole(host, chat, x.request_id) is .Some(all) { all } else if call_of(s, at, key) is .Some(c) { c.input.clone() } else { "" }
-            let did = s.areas.chat.asks.press(s.app.hosts, me, x, how, input)
-            s.areas.chat.turn += 1
-            carry(mut s, at, move did)
+            answer(mut s, at, me, x, how, input)
         }
         .Pick { question, option } => {
             let .Some((_, x)) = ask_of(s, at, key) else { return }
@@ -399,7 +397,7 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
             if !s.areas.chat.moving.insert(c.id.clone()) { return }
             s.areas.chat.turn += 1
             let msg = "{\"type\":\"control_request\",\"request_id\":\"${s.app.token()}\",\"request\":{\"subtype\":\"background_tasks\",\"tool_use_id\":${client.quoted(c.id)}}}"
-            s.app.tell(host, wire.Input { session: chat.clone(), msg: .Some(move msg) }.write())
+            let _ = s.app.ask(host, .Chat, at.tag("background ${c.id}"), wire.Input { session: chat.clone(), msg: .Some(move msg) }.write())
         }
         .Drop | .SendNow | .TakeBack => {
             let .Some(n) = cell_of(s, at, key) else { return }
@@ -443,10 +441,7 @@ fn press_on(mut s: views.Model, at: views.At, key: u64, what: Act) {
             s.seats[i].chat.page.come_back(kit.page.Stand { key, part: 0xffffffff, end: false })
         }
         .Continue => {
-            if s.areas.chat.continuing.any(|g| g.chat == me) { return }
-            let id = s.app.send_to(host, chat, words.cut_short.message(), [])
-            s.areas.chat.continuing.push(Continued { chat: me, id: move id })
-            s.areas.chat.turn += 1
+            if !go_on(mut s, me) { return }
             to_end(mut s, at)
         }
         .Cancel => {
@@ -588,6 +583,13 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if what.starts_with("bookmark ") { s.toast(at, if r.error == "" { words.bookmarks.added(what[9..what.len].clone()) } else { words.bookmarks.failed(r.error) }); return }
     if what.starts_with("file ") { file_came(mut s, at, what[5..what.len].clone(), r); return }
     if what == "copied picture" { s.toast(at, if r.error == "" { words.images.copied() } else { words.images.cannot_copy() }); return }
+    // (it can be pressed again; an older host only says that it has it)
+    if what.starts_with("background ") && (r.error != "" || r.op == "lost") {
+        let _ = s.areas.chat.moving.remove(what[11..what.len])
+        s.areas.chat.turn += 1
+        s.toast(at, if r.error != "" { r.error.clone() } else { words.sidebar.no_connection() })
+        return
+    }
     if what.starts_with("resume ") && r.error != "" {
         let me = client.Item.of(r.host, what[7..what.len].clone())
         s.areas.chat.cancelling.retain(|c| c != me)
@@ -810,15 +812,20 @@ pub fn show_call(mut s: views.Model, at: views.At, host: str, chat: str, call: s
 /// No longer shown there.
 pub fn left(mut s: views.Model, at: views.At) { leave(mut s, at) }
 
+/// What a chat's agent asks is answered, wherever that was pressed. `input`: the call's own, for a question's answers to go back in.
+pub fn answer(mut s: views.Model, at: views.At, chat: client.Item, x: wire.Ask, how: client.AskPress, input: str = "") {
+    let did = s.areas.chat.asks.press(s.app.hosts, chat, x, how, input)
+    s.areas.chat.turn += 1
+    carry(mut s, at, move did)
+}
+
 /// Everything that chat's agent is asking leave for is allowed: its mode's just been made Bypass. A question stays one.
 pub fn allow_asked(mut s: views.Model, at: views.At, host: str, chat: str) {
     let .Some(c) = s.app.session(host, chat) else { return }
     let me = client.Item.of(host, chat)
     for x in s.areas.chat.asks.waiting(me, c.asks) {
         if x.tool == "AskUserQuestion" { continue }
-        let did = s.areas.chat.asks.press(s.app.hosts, me, x, .Allow, "")
-        s.areas.chat.turn += 1
-        carry(mut s, at, move did)
+        answer(mut s, at, me, x, .Allow)
     }
 }
 
@@ -828,9 +835,7 @@ pub fn answer_asked(mut s: views.Model, at: views.At, host: str, chat: str, requ
     let me = client.Item.of(host, chat)
     for x in s.areas.chat.asks.waiting(me, c.asks) {
         if x.request_id != request { continue }
-        let did = s.areas.chat.asks.press(s.app.hosts, me, x, if allow { .Allow } else { .Deny }, "")
-        s.areas.chat.turn += 1
-        carry(mut s, at, move did)
+        answer(mut s, at, me, x, if allow { .Allow } else { .Deny })
     }
 }
 

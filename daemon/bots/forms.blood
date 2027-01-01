@@ -84,38 +84,12 @@ pub fn form_json(form: Vec<wire.TaskField>) -> str {
     o
 }
 
-/// Plain digits (12, -1.5, .5, 2e3), a whole one without its fraction; "" for anything else.
-pub fn number_of(given: str) -> str {
-    let text = daemon.trimmed(given)
-    let at: u64 = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
-    let whole = digits_from(text, mut at)
-    let part: u64 = 0
-    if at < text.len && text.byte(at) == 46 { at += 1; part = digits_from(text, mut at) }
-    if whole + part == 0 { return "" }
-    if at < text.len && (text.byte(at) == 101 || text.byte(at) == 69) {
-        at += 1
-        if at < text.len && (text.byte(at) == 43 || text.byte(at) == 45) { at += 1 }
-        if digits_from(text, mut at) == 0 { return "" }
-    }
-    if at != text.len { return "" }
-    let n: f64 = std.num.parse_f64(text) ?? 0.0 / 0.0
-    if n != n || n - n != 0.0 { return "" }
-    if n.to_i64().to_f64() == n && n < 9007199254740992.0 && n > -9007199254740992.0 { return "${n.to_i64()}" }
-    daemon.num(n)
-}
-
-priv fn digits_from(text: str, mut at: u64) -> u64 {
-    let from = at
-    while at < text.len && std.text.is_ascii_digit(text.byte(at)) { at += 1 }
-    at - from
-}
-
 /// A value, any JSON somebody typed for it, as its field takes it (JSON too), or what's wrong.
 pub fn coerce(f: wire.TaskField, given: std.json.Cursor) -> str fails { daemon.Said } {
     let kind = daemon.kind_of(given)
     match f.r#type {
         .Number => {
-            let n = if kind is .Bool { "" } else { number_of(daemon.as_text(given) ?? daemon.raw_of(given)) }
+            let n = if kind is .Bool { "" } else { client.number_json(daemon.as_text(given) ?? daemon.raw_of(given)) ?? "" }
             if n == "" { fail daemon.Said { text: "${f.name} is a number" } }
             n
         }

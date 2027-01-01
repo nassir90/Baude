@@ -387,7 +387,7 @@ priv fn Thread.current_model(w: Thread) -> Option<(str, str)> {
 /// A line of its log.
 pub fn Thread.notice(mut w: Thread, line: str, mut io: Io) {
     // (the lines an error's ':' said follow: its one line says what's wrong, BaudeInternal#322)
-    if w.continuing && line.trim().len > 0 && log_record(without_ansi(line)).is_none() { return }
+    if w.continuing && line.trim().len > 0 && log_record(daemon.without_escapes(line)).is_none() { return }
     w.continuing = continues(line)
     let .Some(notice) = stderr_notice(line, w.current_model()) else { return }
     let (kind, text) = move notice

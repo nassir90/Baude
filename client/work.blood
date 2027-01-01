@@ -275,32 +275,25 @@ fn Work.system(mut w: Work, c: std.json.Cursor) {
     }
 }
 
-priv fn note_tag(t: str, name: str) -> str { (between(t, "<${name}>", "</${name}>") ?? "").trim() }
-
 /// A `<task-notification>` in the chat: its task ended. One whose start isn't in what's read is made from it.
 fn Work.note(mut w: Work, text: str) {
-    let t = text.trim()
-    if !t.starts_with("<task-notification>") { return }
-    let id = note_tag(t, "task-id")
+    let .Some(t) = told_of(text) else { return }
+    let id = t.task.clone()
     if id == "" { return }
-    let call = note_tag(t, "tool-use-id")
-    let summary = note_tag(t, "summary")
     if !w.at.contains_str(id) {
         let i = w.ensure(id)
-        let agent = if w.calls.get_cloned_str(call) is .Some(c) { is_agent(c.name) } else { summary.starts_with("Agent ") }
+        let agent = if w.calls.get_cloned_str(t.call) is .Some(c) { is_agent(c.name) } else { t.of_agent() }
         w.tasks[i].sort = if agent { "local_agent" } else { "local_bash" }
-        w.tasks[i].about = summary.clone()
+        w.tasks[i].about = t.summary.clone()
         w.tasks[i].from_file = true
     }
     let i = w.at.lookup_str(id) ?? 0
-    keep_text(mut w.tasks[i].call, call)
-    keep_text(mut w.tasks[i].output_file, note_tag(t, "output-file"))
-    let result = note_tag(t, "result")
-    keep_text(mut w.tasks[i].summary, if result != "" { result } else { summary })
-    let status = note_tag(t, "status")
-    w.tasks[i].status = if status == "" { "completed" } else { move status }
+    keep_text(mut w.tasks[i].call, t.call)
+    keep_text(mut w.tasks[i].output_file, t.file)
+    keep_text(mut w.tasks[i].summary, if t.result != "" { t.result } else { t.summary })
+    w.tasks[i].status = if t.status == "" { "completed" } else { t.status.clone() }
     let used = TaskUsage {}
-    for line in std.text.split_views(note_tag(t, "usage"), "\n") {
+    for line in std.text.split_views(t.usage, "\n") {
         let at = std.text.find_sub_in(line, 0, line.len, ":") ?? continue
         let n = try { std.text.parse_u64(line[at + 1..line.len].trim())? } catch { _ => 0 }
         match line[0..at].trim() { "tool_uses" => used.tool_uses = n, "total_tokens" => used.tokens = n, "duration_ms" => used.ms = n, _ => {} }

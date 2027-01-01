@@ -13,11 +13,6 @@ test "a form's fields are cleaned" {
     assert field_in(r#"{"name":"t","type":"odd"}"#).r#type == .Text
 }
 
-test "numbers are plain digits" {
-    let got = [daemon.bots.number_of(t) for t in ["4", " 4.0 ", "+1.5", "-.5", "2e3", "1e999", "", "4x", "e5", "0x10", "."]]
-    assert got == ["4", "4", "1.5", "-0.5", "2000", "", "", "", "", "", ""]
-}
-
 test "an answer's values are its fields'" {
     let form: Vec<wire.TaskField> = [field_in(r#"{"name":"b","type":"bool"}"#), field_in(r#"{"name":"a","required":true}"#), field_in(r#"{"name":"n","type":"number"}"#)]
     assert values_in(r#"{"b":"Yes","a":"x","n":2.50}"#, form) == r#"{"a":"x","b":true,"n":2.5}"#

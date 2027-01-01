@@ -538,7 +538,7 @@ fn goes_on(all: [client.ChatRow], n: u64, level: u64) -> bool {
     false
 }
 
-fn still_asks(s: views.Model, c: client.ChatRow) -> bool { if c.permission is .Some(p) { s.areas.inbox.asks.look(c.item, p.request_id) is .Live } else { false } }
+fn still_asks(s: views.Model, c: client.ChatRow) -> bool { if c.permission is .Some(p) { s.areas.chat.asks.look(c.item, p.request_id) is .Live } else { false } }
 
 /// How deep a row hangs here: under a row that's here too.
 fn deep(all: [client.ChatRow], i: u64) -> u64 {
@@ -605,7 +605,7 @@ fn chat(s: views.Model, at: views.At, all: [client.ChatRow], n: u64, pending: bo
                         quiet(l, s.kit, mut v, "allow", words.common.allow(), action_w(l, words.common.allow()), press_h(l), 6.0, "", msg(at, .Allow(c.item.clone(), true)))
                         quiet(l, s.kit, mut v, "deny", words.common.deny(), action_w(l, words.common.deny()), press_h(l), 6.0, "", msg(at, .Allow(c.item.clone(), false)))
                     }
-                } else if !s.areas.inbox.told.contains("${c.item.host} ${c.item.id}") {
+                } else if !views.chat.goes_on(s, c.item) {
                     quiet(l, s.kit, mut v, "on", words.common.r#continue(), action_w(l, words.common.r#continue()), press_h(l), 6.0, words.cut_short.tip(words.cut_short.message()), msg(at, .Continue(c.item.clone())))
                 }
             }

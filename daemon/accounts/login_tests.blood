@@ -77,9 +77,9 @@ test "whose it is goes only to those that may know" {
 }
 
 test "escapes are taken out of a line, half ones left" {
-    assert without_escapes("\x1b[1;32mhi\x1b[0m \x1b]8;;https://a.b\x07link\x1b]8;;\x1b\\") == "hi link"
-    assert without_escapes("plain") == "plain"
-    assert without_escapes("\x1b[12") == "\x1b[12"
+    assert daemon.without_escapes("\x1b[1;32mhi\x1b[0m \x1b]8;;https://a.b\x07link\x1b]8;;\x1b\\") == "hi link"
+    assert daemon.without_escapes("plain") == "plain"
+    assert daemon.without_escapes("\x1b[12") == "\x1b[12"
 }
 
 test "whose claude is" {

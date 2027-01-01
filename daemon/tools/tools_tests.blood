@@ -25,7 +25,7 @@ test "what the host put in of a video or beside a picture is nobody's words eith
     let line = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<baude-sender kind=\\\"chat\\\">A message from a chat</baude-sender>\\n\\n$asked\"},{\"type\":\"text\",\"text\":\"<baude-film path=\\\"/v/lamp.mp4\\\">\\nframes\\n</baude-film>\"},{\"type\":\"text\",\"text\":\"<baude-frame>0:01.0: /v/1.jpg</baude-frame>\"},{\"type\":\"text\",\"text\":\"<baude-original>A picture is at <path>/v/a.png</path>.</baude-original>\"}]}}"
     let .Some(r) = rec(line) else { assert false; return }
     let all: Vec<Rec> = [move r, Rec { who: "assistant", text: "a lamp", tool: false }]
-    let s = since(all, .Some(asked))
+    let s = since(all, .Some(asked), false)
     assert s.asked && s.answer == "a lamp"
 }
 
@@ -73,15 +73,15 @@ test "answers keep their shape" {
 test "a turn is found in the transcript by what was asked" {
     let recs: Vec<Rec> = [Rec { who: "user", text: "one", tool: false }, Rec { who: "assistant", text: "a", tool: true }, Rec { who: "user", text: "", tool: true }, Rec { who: "assistant", text: "b", tool: false },
         Rec { who: "user", text: "two", tool: false }, Rec { who: "assistant", text: "c", tool: true }]
-    let first = since(recs, .Some(" one "))
+    let first = since(recs, .Some(" one "), false)
     assert first.asked && first.next
     assert first.answer == "b"
     assert first.said == "a\nb"
-    let last = since(recs, .None)
+    let last = since(recs, .None, false)
     assert last.asked && !last.next
     assert last.answer == ""
     assert last.said == "c"
-    assert !since(recs, .Some("three")).asked
+    assert !since(recs, .Some("three"), false).asked
 }
 
 test "emission's host routes the call without reaching the page" {
@@ -174,5 +174,25 @@ test "an agent's servers as claude is given them" {
 
 test "what came of a followed wait is one line" {
     let ran_out = Followed { text: "x", quiet: true, on: Named { host: .Some("h") } }
-    assert ran_out.line() == r#"{"text":"x","over":null,"asking":false,"host":"h","host_name":null,"superseded":false,"quiet":true}"#
+    assert ran_out.line() == r#"{"text":"x","over":null,"asking":false,"host":"h","host_name":null,"superseded":false,"cut":false,"quiet":true}"#
+}
+
+test "a turn cut short that goes on is one turn, and what's said to it next isn't" {
+    let recs: Vec<Rec> = [Rec { who: "user", text: "sweep the attic", tool: false }, Rec { who: "assistant", text: "half of it", tool: false }]
+    let cut = since(recs, .Some("sweep the attic"), true)
+    assert cut.asked && !cut.on && !cut.next
+    let more = recs.clone()
+    more.push(Rec { who: "user", text: words.cut_short.message(), tool: false })
+    more.push(Rec { who: "assistant", text: "swept", tool: false })
+    // (its waiter told of the stop or not: one chat's host may have gone unseen)
+    for told in [false, true] { let s = since(more, .Some("sweep the attic"), told); assert s.on && !s.next && s.answer == "swept" }
+    more.push(Rec { who: "user", text: "and the cellar", tool: false })
+    assert since(more, .Some("sweep the attic"), true).next
+    // (in its user's own words)
+    let own = recs.clone()
+    own.push(Rec { who: "user", text: "carry on", tool: false })
+    own.push(Rec { who: "assistant", text: "swept", tool: false })
+    let s = since(own, .Some("sweep the attic"), true)
+    assert s.on && !s.next && s.answer == "swept"
+    assert since(own, .Some("sweep the attic"), false).next
 }

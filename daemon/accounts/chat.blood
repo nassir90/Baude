@@ -61,7 +61,7 @@ pub fn subscription_disabled(mut h: daemon.Host, key: str, reset: Option<f64>) n
         }
         std.sys.Stdio.eprintln("baude-server: ${id}: its subscription's disabled: its agent stopped")
         if h.chats.all[i].meta.spawned_by.clone() is .Some(parent) {
-            daemon.chats.stop_notified(mut h, parent, id)
+            daemon.chats.stop_notified(mut h, parent, id, false)
             if h.chats.all[i].busy && h.chats.all[i].interrupted.is_none() { stopped.push(id.clone()) }
         }
         daemon.chats.stop(mut h, id)

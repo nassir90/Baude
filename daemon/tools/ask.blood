@@ -115,6 +115,10 @@ pub struct Turn {
     pub recover: bool = false
     pub resumed: bool = false
     pub followed: bool = false
+    /// Its waiter knows it was stopped: whether it is isn't told again, but what comes of it once it goes on.
+    pub cut: bool = false
+    /// Its agent was told to stop, by its host as that stopped or by somebody: which, its chat says.
+    ended: bool = false
     said: Vec<str> = []
     /// What's been read of the transcript from `offset`, and up to where (-1: nothing yet): however often its host goes, it's read on from there.
     recs: Vec<Rec> = []
@@ -204,9 +208,8 @@ fn read_turn(c: Call, mut ch: Channel, mut t: Turn) -> Option<Answered> needs { 
         if std.sys.Clock.now() > t.end { let a = so_far(t.session, t.told()); a.still_working = true; return .Some(a) }
         let of_this = daemon.js.text_in(m, "session") == t.session
         if is_op(m, "exited") && of_this {
-            // A deliberate stop isn't an answer to relay to the parent.
             let exit = wire.Exited.read(daemon.cursor(m.encode()))
-            if t.followed && exit.stopped { return .Some(Answered { session: t.session.clone(), superseded: true }) }
+            if t.followed && exit.stopped { t.ended = true; return .None }
             let a = so_far(t.session, t.told())
             a.exited = .Some(exit.code)
             return .Some(a)
@@ -244,10 +247,17 @@ fn come_back(c: Call, mut t: Turn, again: Option<std.json.Value>) -> Answered ne
         if !t.wait { return sent(c, t, true) }
         for _ in 0..pause { if !c.stopped() && std.sys.Clock.now() < t.end { std.sys.Clock.sleep(std.time.seconds(1)) } }
         let began = std.sys.Clock.now()
-        let back = std.num.min<u64>(t.end, std.sys.Clock.now() + secs(BACK_S))
+        // (that its host is away is nothing to tell of its chat: a follower waits for as long as its wait is)
+        let back = if t.followed { t.end } else { std.num.min<u64>(t.end, std.sys.Clock.now() + secs(BACK_S)) }
         let gone_why = ""
         let reached: Option<(Channel, std.json.Value)> = try { .Some(reattach(c, t, back)?) } catch { Fail { text } => { gone_why = text; .None } }
-        let .Some((ch, got)) = move reached else { let a = so_far(t.session, t.told()); a.lost = true; a.why = .Some(gone_why); return a }
+        let .Some((ch, got)) = move reached else {
+            let a = so_far(t.session, t.told())
+            if t.followed && std.sys.Clock.now() + secs(PAUSE_S.to_f64() + AGAIN_S) > t.end { a.still_working = true; return a }
+            a.lost = true
+            a.why = .Some(gone_why)
+            return a
+        }
         let read: Result<Option<Answered>, str> = .Ok(.None)
         // (gone again before all of it had come: nothing's known by that, and it's read on from there next time)
         if read_on(c, mut ch, mut t) {
@@ -269,20 +279,29 @@ fn looked(c: Call, mut ch: Channel, got: std.json.Value, mut t: Turn, again: Opt
     let stopped = if daemon.js.some(s, "cut") is .Some(n) { n.as_f64() != .Some(0.0) } else { false }
     let state = daemon.js.text_in(s, "state")
     let working = (state == "working" || state == "waiting") && !stopped
-    let chat = since(t.recs, t.text)
+    let chat = since(t.recs, t.text, t.cut)
     if t.recover && !working && !stopped {
         // (a result may still be reaching the transcript; one that isn't there may be held or queued, so the channel's kept)
         for ms in [50u64, 100, 200, 400, 800] {
             if chat.asked || std.sys.Clock.now() + ms * 1000000 >= t.end || c.stopped() { break }
             std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
             if !read_on(c, mut ch, mut t) { break }
-            chat = since(t.recs, t.text)
+            chat = since(t.recs, t.text, t.cut)
         }
     }
     // (archived while nobody here heard of it: what isn't in it by now won't be answered)
     if t.followed && !chat.asked && !working && daemon.js.truthy_in(s, "archived") { return .Some(Answered { session: t.session.clone(), superseded: true }) }
     if chat.asked {
         t.req = .None
+        // (stopped by somebody: no answer to tell its waiter of)
+        if t.ended && !stopped && !t.cut && !working && !chat.next { return .Some(Answered { session: t.session.clone(), superseded: true }) }
+        t.ended = false
+        if t.cut && !working && !chat.next && (stopped || !chat.on) {
+            if daemon.js.truthy_in(s, "archived") { return .Some(Answered { session: t.session.clone(), superseded: true }) }
+            t.skip = 0
+            t.said = []
+            return .None
+        }
         if stopped && !chat.next {
             let a = so_far(t.session, chat.said)
             a.host = .Some(t.place.host.clone())
@@ -316,8 +335,9 @@ fn asked_tool(m: std.json.Value) -> Option<str> {
     .Some(if daemon.js.at(request, "tool_name") is .Some(n) { if n is .Null { "" } else { daemon.js.said(n) } } else { "" })
 }
 
-/// A channel to a host, tried every AGAIN_S till `end`: one restarting is back in a while.
+/// A channel to a host, tried every AGAIN_S till `end`: one restarting is back in a while. One away for longer than BACK_S is tried every PAUSE_S.
 fn reach_again(c: Call, place: Where, end: u64) -> (Channel, std.json.Value) needs { Hands } fails { Fail } {
+    let slow = std.sys.Clock.now() + secs(BACK_S)
     loop {
         let why = ""
         let got: Option<(Channel, std.json.Value)> = try { .Some(reach(c, place)?) } catch { Fail { text } => { why = text; .None } }
@@ -325,7 +345,7 @@ fn reach_again(c: Call, place: Where, end: u64) -> (Channel, std.json.Value) nee
             .Some(r) => return r,
             .None => if std.sys.Clock.now() + secs(AGAIN_S) > end { fail Fail { text: why } }
         }
-        std.sys.Clock.sleep(std.time.seconds(2))
+        std.sys.Clock.sleep(std.time.seconds(if std.sys.Clock.now() > slow { PAUSE_S.to_i64() } else { 2 }))
     }
 }
 
@@ -345,7 +365,8 @@ fn reattach(c: Call, t: Turn, end: u64) -> (Channel, std.json.Value) needs { Han
 }
 
 /// What a chat's transcript has of a message and its answer.
-struct Since { asked: bool = false, answer: str = "", said: str = "", next: bool = false }
+/// `on`: it was cut short and went on, which is the same turn still.
+struct Since { asked: bool = false, answer: str = "", said: str = "", next: bool = false, on: bool = false }
 
 /// How much of a transcript is asked for at once: little enough to have come, over a slow link too, before its channel's taken for gone.
 const READ_PIECE: i64 = 1048576
@@ -387,7 +408,14 @@ fn read_on(c: Call, mut ch: Channel, mut t: Turn) -> bool needs { Hands } {
     all
 }
 
-fn since(recs: Vec<Rec>, text: Option<str>) -> Since {
+/// Whether a message only carries on a turn that was cut short: what Continue, a limit's reset and a new sign-in send.
+fn goes_on(text: str) -> bool {
+    let said = daemon.trimmed(text)
+    [words.cut_short.message(), words.limit_resume.message(), words.sign_in.goes_on()].any(|m| said.ends_with(m))
+}
+
+/// `cut`: it's known to have been, and the next said to it is what it went on by.
+fn since(recs: Vec<Rec>, text: Option<str>, cut: bool) -> Since {
     let at: Option<u64> = .None
     for i in 0..recs.len() {
         let r: view Rec = recs[i]
@@ -397,15 +425,21 @@ fn since(recs: Vec<Rec>, text: Option<str>) -> Since {
     let .Some(from) = at else { return Since {} }
     let said: Vec<str> = []
     let last: Vec<str> = []
-    let next = false
+    let (next, on) = (false, false)
     for i in from + 1..recs.len() {
         let r: view Rec = recs[i]
         let empty = daemon.trimmed(r.text) == ""
-        if r.who == "user" { if !r.tool && !empty { next = true; break }; continue }
+        if r.who == "user" {
+            if r.tool || empty { continue }
+            if !goes_on(r.text) && (on || !cut) { next = true; break }
+            on = true
+            last = []
+            continue
+        }
         if !empty { said.push(r.text.clone()) }
         if r.tool { last = [] } else if !empty { last.push(r.text.clone()) }
     }
-    Since { asked: true, answer: std.text.join(last, "\n"), said: std.text.join(said, "\n"), next }
+    Since { asked: true, answer: std.text.join(last, "\n"), said: std.text.join(said, "\n"), next, on }
 }
 
 // ---- messages

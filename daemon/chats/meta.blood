@@ -84,6 +84,8 @@ pub struct Wait {
     pub key: Option<str> = .None
     pub asked: bool = false
     pub followed: bool = false
+    /// Its waiter's been told that the chat was stopped: what's left to tell is what comes of it once it goes on.
+    pub cut: bool = false
 }
 
 /// A report for a chat, kept till it's taken in.
@@ -344,6 +346,7 @@ pub fn Wait.read(c: std.json.Cursor) -> Wait {
         text: daemon.opt_text(c, "text"), offset: daemon.int_at(c, "offset"), title: daemon.opt_text(c, "title"),
         until: daemon.num_at(c, "until"), notify: daemon.flag_at(c, "notify"), skip: daemon.opt_int(c, "skip"),
         key: daemon.opt_text(c, "key"), asked: daemon.flag_at(c, "asked"), followed: daemon.flag_at(c, "followed"),
+        cut: daemon.flag_at(c, "cut"),    // (untyped: the host's own record of a wait, on no wire)
     }
 }
 
@@ -357,6 +360,7 @@ pub fn Wait.write(w: Wait) -> str {
     if w.key is .Some(k) { f.text("key", k) }
     if w.asked { f.flag("asked", true) }
     if w.followed { f.flag("followed", true) }
+    if w.cut { f.flag("cut", true) }
     f.finish()
 }
 

@@ -292,7 +292,7 @@ pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
         if h.chats.all[i].busy || h.chats.all[i].asks.len() > 0 { h.chats.all[i].meta.cut = .Some(h.now) }
         if h.chats.all[i].runs() && h.chats.all[i].busy && h.chats.all[i].interrupted.is_none() {
             if h.chats.all[i].meta.spawned_by.clone() is .Some(parent) {
-                stop_notified(mut h, parent, id)
+                stop_notified(mut h, parent, id, true)
                 stopped.push(id.clone())
             }
         }

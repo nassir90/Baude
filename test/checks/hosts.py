@@ -535,6 +535,80 @@ def waits_end_with_host(p):
         left.kill()
 
 
+@check(own=True, ways=(DARK,), s=60)
+def child_cut_short_answers(p):
+    "A host restarted in the middle of a child's turn tells the chat that started it so once; and carried on with Continue, the child's answer still comes to that chat, once"
+    chat, parent = p.rig.ids["juniper-0"], p.rig.ids["juniper"]
+    def kept(id): return next(x for x in p.rig.root.rglob(f"{id}.jsonl") if "attic" not in x.relative_to(p.rig.root).parts)
+    at = kept(chat)
+    def say(h, text): h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    def told():
+        mine = kept(parent).read_text()
+        return mine.count("Host restarted"), mine.count('over=\\"finished\\"'), mine.count('over=\\"failed\\"')
+    was = told()
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        h.ask("hello", client="test")
+        on = {"session": chat, "host": None, "kind": "chat", "text": "WORK 60", "offset": at.stat().st_size, "until": time.time() + 86400, "notify": True, "skip": 0, "key": "cut"}
+        say(h, "WORK 60")
+        h.ask("waits_on", session=parent, done=False, on=on)
+        p.rest(4)
+        h.ask("quit", restart=True)
+    def since(): return tuple(a - b for a, b in zip(told(), was))
+    for _ in range(60):
+        if since()[0]: break
+        p.rest(0.25)
+    expect(since() == (1, 0, 0), f"as its host restarted it was told (restarted, finished, failed) {since()}")
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        h.ask("hello", client="test")
+        say(h, "Continue where you left off: a restart cut your last turn short.")
+    for _ in range(80):
+        if since()[1]: break
+        p.rest(0.25)
+    p.rest(2)
+    expect(since() == (1, 1, 0), f"once the child went on and answered it was told {since()}")
+
+
+@check(own=True, ways=(DARK,), s=60)
+def far_child_cut_short_answers(p):
+    "The same of a chat on another host, as that host restarts: cut short, told of once, and its answer once it has gone on"
+    chat = p.rig.ids["attic/willow-1"]
+    at = next(x for x in p.rig.root.rglob(f"{chat}.jsonl") if "attic" in x.relative_to(p.rig.root).parts)
+    def say(h, text): h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    def over(one):
+        try: return json.loads(one.communicate(timeout=25)[0])
+        except subprocess.TimeoutExpired: one.kill(); raise Wrong("nothing came of it")
+    how = {"text": "WORK 60", "offset": at.stat().st_size, "resumed": False}
+    with contextlib.closing(p.rig.host("attic")) as h:
+        h.ask("hello", client="test")
+        say(h, "WORK 60")
+        p.rest(2)
+        one = waits_on(p, chat, **how)
+        p.rest(3)
+        h.ask("quit", restart=True)
+    got = over(one)
+    expect(got.get("cut") and not got["superseded"], f"as its host restarted: {got}")
+    two = waits_on(p, chat, **how, cut=True)
+    try:
+        p.rest(4)
+        expect(two.poll() is None, "it's told of again")
+        with contextlib.closing(p.rig.host("attic")) as h:
+            h.ask("hello", client="test")
+            say(h, "Continue where you left off: a restart cut your last turn short.")
+        got = over(two)
+    finally: two.kill()
+    expect(got["over"] == "finished" and got["text"] and not got["cut"], f"once it went on: {got}")
+
+
+@check(own=True, ways=(DARK,), s=40)
+def host_away_is_no_answer(p):
+    "A chat waiting on one of a host that isn't in the mesh just now isn't told that it failed: it goes on waiting"
+    one = waits_on(p, p.rig.ids["attic/willow-1"], host="0f0e0d0c-0b0a-4908-8706-050403020100")
+    try:
+        p.rest(8)
+        expect(one.poll() is None, f"it's over: {one.stdout.read() if one.poll() is not None else ''}")
+    finally: one.kill()
+
+
 @check("6-22", own=True, ways=(DARK,), s=80)
 def far_page_lost(p):
     "What a chat on another host is asked for is lost on its way while its host is there all along: it's asked for again by itself, and the chat's there without the app being opened again"

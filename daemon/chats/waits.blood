@@ -86,15 +86,19 @@ priv fn on_waits(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     h.reply_line(who, answer("waits_on", id).finish())
 }
 
-/// The host is telling this parent why its child stopped. Its notification
-/// wait mustn't also report the resulting process exit as a failure.
-pub fn stop_notified(mut h: daemon.Host, parent: str, child: str) needs { daemon.Here } {
+/// The host is telling this parent why its child stopped: its notification wait mustn't say so too, but still tells what comes
+/// of the child once it goes on. (Not followed again by a host that's stopping: the one that starts next does.)
+pub fn stop_notified(mut h: daemon.Host, parent: str, child: str, stopping: bool) needs { daemon.Here } {
     let .Some(i) = h.chats.at(parent) else { return }
     let here = h.id.clone()
     let waits = [w.clone() for w in h.chats.all[i].meta.waits_on if w.notify && w.chat == child && (w.host ?? here) == here]
     for w in waits {
         let _ = unfollow(mut h, parent, w)
+        let on = w.clone()
+        on.cut = true
         h.chats.all[i].meta.waits_on.retain(|x| !x.same(w))
+        h.chats.all[i].meta.waits_on.push(on.clone())
+        if !stopping { follow(mut h, parent, on, false, false) }
     }
     if waits.len() > 0 { save(mut h, parent) }
 }
@@ -171,10 +175,12 @@ fn wait_over(mut h: daemon.Host, f: Following, got: std.json.Cursor) needs { dae
     let sender = clean_sender(s.finish())
     let writer = f.wait.writer ?? .Nobody
     h.chats.all[i].meta.waits_on.retain(|x| !x.same(f.wait))
-    if daemon.flag_at(got, "asking") {
+    let (asking, cut) = (daemon.flag_at(got, "asking"), f.wait.notify && daemon.flag_at(got, "cut"))    // (untyped: its follower's own line, on no wire)
+    if asking || cut {
         // (said once, then followed on to its turn's end)
         let w = f.wait.clone()
-        w.asked = true
+        if asking { w.asked = true }
+        if cut { w.cut = true }
         h.chats.all[i].meta.waits_on.push(w.clone())
         save(mut h, id)
         report_from(mut h, id, text, sender, "", writer)

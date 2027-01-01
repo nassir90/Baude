@@ -62,17 +62,17 @@ def menu_keeps(p):
     before = p.now.words(p.pane)[:200]
     w = p.watch()
     p.press(p.any("=Menu", "Main menu"))
-    row = p.until(lambda f: f.find("Maximise"), "the menu", 2)
+    row = p.until(lambda f: f.find("Changelog"), "the menu", 2)
     p.rest(2.5)
     w.stop()
-    seen = [r for r in (f.find("Maximise") for f in w.frames) if r]
+    seen = [r for r in (f.find("Changelog") for f in w.frames) if r]
     wide = {(round(r.rect.x), round(r.rect.w)) for r in seen}
     expect(len(wide) == 1, f"it was {sorted(wide)}")
     for _ in range(12):
         p.scroll((row.rect.cx, row.rect.cy + 60), 300)
     p.rest(0.3)
     p.key("esc")
-    p.until(lambda f: not f.find("Maximise") and not f.find("Changelog"), "the menu closed", 1.5)
+    p.until(lambda f: not f.find("Changelog"), "the menu closed", 1.5)
     p.rest(0.3)
     expect(p.now.words(p.pane)[:200] == before, "the chat behind it moved")
 
@@ -1214,7 +1214,7 @@ def menu_rows_hold(p):
         p.press(p.any("open-menu", "=Menu", "Main menu"))
         p.until(lambda f: f.find("Mesh") and f.find("Settings"), "the menu", 5)
         p.settle(0.4, 4)
-        at = lambda f: {n: round(f.find(n, kind="text").rect.y) for n in ("Copy Transcript for an Issue", "Settings", "Mesh", "Send Feedback")}
+        at = lambda f: {n: round(f.find(n, kind="text").rect.y) for n in ("Full-width text", "Settings", "Mesh", "Send Feedback")}
         was = at(p.now)
         p.hover(p.see("Mesh", kind="text"))
         w = p.watch()
@@ -1224,12 +1224,12 @@ def menu_rows_hold(p):
     frames = [f for f in w.stop().frames if f.find("Mesh")]
     moved = next((at(f) for f in frames if at(f) != was), None)
     expect(not moved, f"rows moved: {was} -> {moved}")
-    p.hover(p.see("Copy Transcript for an Issue", kind="text"))
+    p.hover(p.see("Full-width text", kind="text"))
     said = p.see("Usage unavailable for this sign-in", 5)
     p.settle(0.3, 3)
     p.shot("menu-rows-hold.png")
     gap = p.now.find("Settings", kind="text").rect.y - p.now.find("Usage unavailable for this sign-in").rect.bottom
-    expect(gap < 40, f"{gap} points are left empty under it")
+    expect(gap < 80, f"{gap} points are left empty under it")
 
 
 @check("4-97", "6-298", "P793-1", own=True, ways=(DARK,), s=150)

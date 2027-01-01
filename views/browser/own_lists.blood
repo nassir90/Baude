@@ -17,6 +17,8 @@ fn marked(s: views.Model, k: u64) -> bool {
 }
 
 fn keep_marks(mut s: views.Model) { let text = client.kept_marks(s.areas.browser.own.marks); s.app.call(.Browser, "own kept", .Keep, client.ShellFile { name: MARKS, text: .Some(text) }.text()) }
+/// One of the downloads taken out of the list.
+pub fn load_unlist(mut s: views.Model, i: u64) { let _ = s.areas.browser.own.loads.try_remove(i); keep_loads(mut s) }
 fn keep_loads(mut s: views.Model) { let text = client.kept_loads(s.areas.browser.own.loads); s.app.call(.Browser, "own kept", .Keep, client.ShellFile { name: LOADS, text: .Some(text) }.text()) }
 
 /// The page in front bookmarked, or not any more.
@@ -44,7 +46,7 @@ fn unlist(mut s: views.Model, at: views.At, what: str) {
     let list = if s.seats[k].browser.own.b.now() is .Some(t) { client.list_in(t.url) } else { "" }
     if list == "history" { s.seats[k].browser.own.b.unbeen(what) }
     if list == "bookmarks" { let of = marks_of(s, k); s.areas.browser.own.marks.retain(|x| x.profile != of || x.url != what); keep_marks(mut s) }
-    if list == "downloads" { let i = std.text.parse_u64(what) ?? LISTED; if i < s.areas.browser.own.loads.len() { let _ = s.areas.browser.own.loads.try_remove(i) }; keep_loads(mut s) }
+    if list == "downloads" { load_unlist(mut s, std.text.parse_u64(what) ?? LISTED) }
 }
 
 fn draw_list(s: views.Model, at: views.At, list: str, w: f32, h: f32, mut v: ui.View<views.Msg>) {

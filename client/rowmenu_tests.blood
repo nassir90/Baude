@@ -209,14 +209,14 @@ test "☰ in its sections, with its checks, keys and splits" {
     let p = client.Prefs.read("{\"read_only_sessions\":[\"watch\"],\"full_width\":true}")
     let m = client.main_menu(p, "watch", false, true, true)
     assert m.len() == 5 && m[3][0].does is .Usage
-    assert [x.label.clone() for x in m[0]] == ["Open in Record", "Copy Transcript for an Issue", "Read-only session"]
-    assert m[0][2].ticked == .Some(true) && m[0][2].on && m[1][1].ticked == .Some(true) && m[1][2].ticked == .Some(true)  // (long lines wrap unless that's switched off)
+    assert [x.label.clone() for x in m[0]] == ["Open in Record", "Read-only session"]
+    assert m[0][1].ticked == .Some(true) && m[0][1].on && m[1][0].ticked == .Some(true) && m[1][1].ticked == .Some(true)  // (long lines wrap unless that's switched off)
     assert m[2].len() == 5 && m[2].all { x => x.split }
-    assert m[4][0].keys == "⌘," && m[4][7].label == "Quit Baude"
+    assert m[4][0].label == "Downloads" && m[4][1].keys == "⌘," && m[4][8].label == "Quit Baude"
     // archived: ticked and locked, whatever's picked for it
     let a = client.main_menu(p, "write", true, false, false)
-    assert a.len() == 4 && a[0][2].ticked == .Some(true) && !a[0][2].on && a[3][3].keys == "Ctrl+."
-    assert client.main_menu(p, "write", false, false, false)[0][2].ticked == .Some(false)
+    assert a.len() == 4 && a[0][1].ticked == .Some(true) && !a[0][1].on && a[3][4].keys == "Ctrl+."
+    assert client.main_menu(p, "write", false, false, false)[0][1].ticked == .Some(false)
 }
 
 test "whose usage ☰ shows, what it said last, and what to ask" {

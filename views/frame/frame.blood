@@ -44,6 +44,8 @@ pub enum Msg {
     Beside(f32, f32)
     /// A toast's button, and a toast gone.
     Button(u64)
+    /// A notice's second button.
+    Other(u64)
     Gone(u64)
     /// The button of a notice shown lately.
     Again(u64)
@@ -84,7 +86,7 @@ pub enum Msg {
 
 /// What ☰ does that has nothing to say.
 @derive(Copy, Eq, Show)
-pub enum Act { Record, Copy, ReadOnly, Wide, Wrap, Usage, Settings, Changelog, Mesh, Feedback, Ongoing, Restart, Daemon, Quit }
+pub enum Act { Record, Copy, ReadOnly, Wide, Wrap, Usage, Settings, Changelog, Mesh, Downloads, Feedback, Ongoing, Restart, Daemon, Quit }
 
 @derive(Copy, Eq, Show)
 pub enum Tap { Left, LeftFind, Right, Meta, Shell, Alone, Escape, Shut, Find, Bigger, Smaller, Normal, Back, Forward, Up, Copy, All, New, Window, Beside, Names, Transcripts, Settings, Feedback }
@@ -218,6 +220,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             for t in s.windows[w].toasts { if t.n == n { if t.does is .Some(x) { cmds.send(x.clone()) } } }
             s.windows[w].toasts.retain(|t| t.n != n)
         }
+        .Other(n) => {
+            for t in s.windows[w].toasts { if t.n == n { if t.other_does is .Some(x) { cmds.send(x.clone()) } } }
+            s.windows[w].toasts.retain(|t| t.n != n)
+        }
         .Again(n) => {
             for t in s.windows[w].recent { if t.n == n { if t.does is .Some(x) { cmds.send(x.clone()) } } }
             s.shut_menus(at)
@@ -316,6 +322,7 @@ priv fn act(mut s: views.Model, at: views.At, a: Act, mut cmds: ui.Cmds<views.Ms
         .Settings => cmds.send(.In(at, .Settings(.Open(""))))
         .Changelog => views.dialogs.open_changelog(mut s, at, "")
         .Mesh => views.dialogs.open_mesh(mut s, at)
+        .Downloads => views.dialogs.open_downloads(mut s, at)
         .Feedback => cmds.send(.In(at, .Feedback(.Show)))
         .Ongoing => s.show(at, views.Page.of(.Feedback, "ongoing"))
         .Copy => views.dialogs.copy_transcript(mut s, at)

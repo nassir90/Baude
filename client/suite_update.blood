@@ -34,7 +34,24 @@ idle|busy)
     ;;
 progress)
     log=.changing-engine
+    if [ ! -d "$log" ]; then
+        # (one that comes by itself: a host's own, or one part installed)
+        for file in *-blood/.suite.*/package; do
+            [ -f "$file" ] && [ -n "$(find "$file" -mmin -1)" ] || continue
+            echo "part ${file%%/*} - $(($(wc -c < "$file"))) 0"
+        done
+        exit 0
+    fi
     [ -f "$log/want" ] || exit 0
+    # (one that was cut off has nobody fetching)
+    by=; if [ -f "$log/owner" ]; then read -r by _ < "$log/owner"; fi
+    if [ -f "$log/wants" ] && [ -n "$by" ] && kill -0 "$by" 2>/dev/null; then while read -r id version size; do
+        at=$log/$id/tmp
+        if [ "$id" = suite-engine ]; then at=$log/engine; fi
+        had=0
+        if [ -f "$at" ]; then file=$(cat "$at")/package; if [ -f "$file" ]; then had=$(($(wc -c < "$file"))); fi; fi
+        echo "part $id $version $had $size"
+    done < "$log/wants"; fi
     got=0
     for at in "$log"/*-blood/tmp "$log/engine"; do
         [ -f "$at" ] || continue
@@ -67,7 +84,8 @@ pub fn Updates.poll_suite(mut u: Updates, now: u64, free: bool) -> str {
     u.suite_command(if free && now >= u.used + u.idle { "idle" } else { "busy" }, "")
 }
 
-pub fn Updates.ask_part(u: Updates) -> str { if u.suite && u.placing() { u.suite_command("progress", "") } else { "" } }
+/// `seen`: what's coming is being looked at, whoever began it.
+pub fn Updates.ask_part(u: Updates, seen: bool = false) -> str { if u.suite && u.placing() || seen && u.here && !u.installs { u.suite_command("progress", "") } else { "" } }
 
 fn later_release(a: str, b: str) -> bool {
     let x = std.text.split(a, ".")

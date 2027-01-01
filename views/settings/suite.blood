@@ -37,7 +37,7 @@ fn suite_came(mut s: views.Model, r: client.Reply) {
     if r.error == "" { s.areas.settings.suites[i].answer = wire.SuiteReply.read(std.json.Cursor.new(r.body)) }
 }
 
-fn suite_name(id: str) -> str {
+pub fn suite_name(id: str) -> str {
     match id {
         "host-blood" => words.updates.suite_host()
         "record-blood" => words.updates.suite_record()

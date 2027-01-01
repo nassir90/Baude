@@ -130,8 +130,8 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
 
 /// How far it is, once a second while it's fetched and put in place.
 fn update_progress(mut s: views.Model) {
-    let ask = s.app.updates.ask_part()
-    if ask == "" { return }
+    let ask = s.app.updates.ask_part(downloads_open(s))
+    if ask == "" { s.app.updates.suite_part(""); return }
     s.app.call(.Dialogs, "update progress", .Run, ask)
     s.later(views.At {}, 1000, .Dialogs(.UpdateProgress), "update progress")
 }

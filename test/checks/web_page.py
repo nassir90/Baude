@@ -1,5 +1,7 @@
 """What only the web page has: signing in and out, and its server going away."""
 from checks import *
+from checks.reading import word_at
+from checks.transcript import wrote
 
 form = "!document.getElementById('sign-in').hidden"
 
@@ -212,10 +214,12 @@ def signed_in_again(p):
 @check("D-29", web="only")
 def notice_centred(p):
     "A notice's words are in its middle, as they're drawn: as much room before them as after"
-    p.go_to("Fix the slow clock")
-    p.press("Main menu")
-    p.press(p.need("Copy Transcript for an Issue", 6))
-    said = p.see("Transcript copied", 4, kind="text").rect
+    wrote(p, lambda c: (c.user("Where is it"), c.says("It's at [the harbour notes](https://harbour.example/notes) now.")))
+    p.show("the harbour notes", 8)
+    p.settle(0.4, 4)
+    p.right(word_at(p, "harbour"))
+    p.press(p.see("Copy Link", 3))
+    said = p.see("Link copied", 4, kind="text").rect
     p.settle(0.3, 3)
     pill = min((Rect(*q[:4]) for q in p.now.raw["fill"] if Rect(*q[:4]).holds(said.cx, said.cy) and q[2] < 600), key=lambda r: r.w)
     get = p.pixels()

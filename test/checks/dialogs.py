@@ -211,20 +211,6 @@ def changelog(p):
     p.until(lambda f: not any(t.text == "Changelog" for t in f.texts), "it closed", 5)
 
 
-@check("1-55", web=True, s=60)
-def transcript_copied(p):
-    "☰ → Copy Transcript for an Issue puts the chat on the clipboard, who said what"
-    p.go("Fix the slow clock")
-    p.until(lambda f: f.words(p.pane), "its text", 20)
-    pick(p, "Copy Transcript")
-    p.see("Transcript copied", 5)
-    text = p.copied()
-    expect("Session: " in text or "Session:" in text, text[:300])
-    expect(re.search(r"^## User · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$", text, re.M), text[:600])
-    expect(re.search(r"^## Claude \(\S+\) · \d{4}-\d\d-\d\d", text, re.M), text[:600])
-    expect(re.search(r"^Copied: +\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \+0000$", text, re.M), text[:900])
-
-
 @check("4-94", "5-24", "5-26", "6-121", "6-128", "7-21", "7-22", "6-302", "P768-1", web=True, own=True, s=90)
 def manners(p):
     "A dialog has the keys as it opens, Tab goes round its own buttons, the wheel moves nothing behind it, Enter and Escape answer it"

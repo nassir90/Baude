@@ -14,10 +14,12 @@ pub enum Msg {
     Reveal(str)
     /// The next of a file that's coming, asked for again.
     LoadAgain(str)
+    LoadAnew(str, str, str)
+    OpenLoad(str)
 }
 
 /// What the app keeps once: what hosts said, by host and chat.
-pub struct State { handing: Vec<Giving> = [], loads: Vec<Load> = [], large: Vec<Large> = [], pics: Vec<Pic> = [], papers: Vec<Paper> = [], followed: Vec<str> = [], faces: Vec<Face> = [], lengths: Map<str, Seen> = Map.new<str, Seen>() }
+pub struct State { handing: Vec<Giving> = [], loads: Vec<Load> = [], loaded: Vec<Loaded> = [], large: Vec<Large> = [], pics: Vec<Pic> = [], papers: Vec<Paper> = [], followed: Vec<str> = [], faces: Vec<Face> = [], lengths: Map<str, Seen> = Map.new<str, Seen>() }
 
 /// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
 pub struct Seat { code: Code = Code {}, tree: Tree = Tree {} }
@@ -30,6 +32,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Tree(d) => tree_did(mut s, at, move d)
         .Paper(d) => paper_did(mut s, at, move d, mut cmds)
         .LoadAgain(id) => load_again(mut s, at, id)
+        .LoadAnew(host, path, session) => load_anew(mut s, at, host, path, session)
+        .OpenLoad(url) => download_open(mut s, at, url)
         .Reveal(path) => s.app.call(.Files, at.tag("folder"), .Reveal, path)
     }
 }

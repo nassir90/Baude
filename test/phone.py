@@ -4518,8 +4518,16 @@ def downloads(p):
     for name, data in made.items():
         tap(name)
         _till(lambda: saved(name, data), f"{name} isn't whole in Downloads", 30)
+        time.sleep(5)
         p.shot(f"phone-saved-{name}.png")
-    time.sleep(6)
+        to = p.see("Open").rect                 # (it stays till it's pressed or put away)
+        if name == "bracket.3mf":
+            p.press("Open")
+            p.see("No app here opens that")     # (the emulator has none for it: it was asked)
+            time.sleep(5)
+        else:
+            p.press((to.right + 34, to.cy))
+            time.sleep(1)
     tap("bracket.3mf")
     _till(lambda: saved("bracket (1).3mf", made["bracket.3mf"]), "no second one beside the first", 20)
 

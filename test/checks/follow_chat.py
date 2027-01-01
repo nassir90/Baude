@@ -1,5 +1,5 @@
 """What was wrong in the first builds, and what today's Baude does otherwise since #2117: chats, messages, films, Meta's box."""
-import base64, contextlib, os, re, subprocess, sys
+import base64, contextlib, os, re, shutil, signal, subprocess, sys, time
 from . import *
 from .accounts import with_folder
 from .files import tap
@@ -184,6 +184,13 @@ def far_films_in_files(p):
     p.shot("far-films-files.png")
 
 
+def put_away(p):
+    "The notice of a file that's come stays; its cross is right of its last button."
+    at = p.now.find("Show", kind="text").rect
+    p.press(Rect(at.right + 22, at.y, 24, at.h))
+    p.until(lambda f: not f.has("to Downloads"), "the notice put away", 3)
+
+
 @check("10-6", own=True, s=120)
 def far_files_downloaded(p):
     "Pressing a link to another host's 3MF or STEP file saves all of it to Downloads, a large one too, with no page of it; one of no known kind says so on its page, and Download there saves the file itself"
@@ -205,23 +212,114 @@ def far_files_downloaded(p):
     p.done()
     def press(n):                               # (once no notice lies over it)
         p.until(lambda f: not f.has("to Downloads") and any(n in w.text for l in p.read() for w in l.words), n, 12)
+        p.settle(0.4, 5)                        # (the turn's end moves what's over it)
         p.press(word_at(p, n))
     whole = lambda n: (out / n).is_file() and (out / n).read_bytes() == made[n]
     for n in ("bracket.3mf", "gate.step"):
         press(n)
         p.until(lambda f: whole(n), f"{n} saved whole", 30)
         p.need(f"Saved {n} to Downloads", 5)
-        p.shot(f"far-{n}.png")
+        p.rest(9)                               # (it was gone by then once, and what had come of it was anybody's guess)
+        p.see("Open", 1, kind="text")
+        p.shot(f"far-{n}-{'light' if p.light else 'dark'}.png")
+        put_away(p)
     expect(sorted(x.name for x in out.iterdir()) == ["bracket.3mf", "gate.step"], f"there: {[x.name for x in out.iterdir()]}")
     press("bracket.3mf")
     p.until(lambda f: (out / "bracket (2).3mf").is_file(), "a second beside the first", 10)
     p.need("Saved bracket (2).3mf to Downloads", 5)
+    p.press(p.see("Open", 2, kind="text"))
+    p.until(lambda f: not f.has("to Downloads") and "bracket%20(2).3mf" in (p.rig.root / "apps" / p.name / "wire").read_text(errors="replace").replace("%28", "(").replace("%29", ")"), "it opened in its own app", 4)
     press("latch.qqz")
     p.until(lambda f: f.has("Can't be shown here"), "its page saying so", 8)
     p.settle(0.3, 3)
     p.shot("far-unshown.png")
     p.press("=Download")
     p.until(lambda f: whole("latch.qqz"), "latch.qqz saved whole", 10)
+
+
+@check("10-7", own=True, s=120)
+def downloads_listed(p):
+    "☰ → Downloads: a file on its way from another host with how far it is, stopped there or shown once it's here; and each of our own programs while it's updated"
+    if sys.platform != "darwin":
+        return
+    out = p.rig.root / f"{p.name}-out"
+    out.mkdir(exist_ok=True)
+    p.quit()
+    p.more["BAUDE_SAVE"] = str(out)
+    p.start()
+    at = p.rig.root / "attic/home/projects/clock/parts"
+    at.mkdir(parents=True, exist_ok=True)
+    line = b"#1=CARTESIAN_POINT('',(0.,1.,2.));\n"
+    made = {"gate.step": line * 2_000_000, "hinge.step": line * 2_000_001}
+    for name, data in made.items():
+        (at / name).write_bytes(data)
+    def listed():
+        p.press(p.any("open-menu", "=Menu", "Main menu"))
+        p.press(p.see("Downloads", 3, kind="text"))
+        p.until(lambda f: f.find("Close") and not f.find("Changelog"), "the dialog", 4)
+    listed()
+    p.see("No downloads", 3)
+    p.settle(0.3, 3)
+    p.shot(f"downloads-none-{'light' if p.light else 'dark'}.png")
+    p.key("esc")
+    p.go_to("Four hundred turns upstairs")
+    p.say("SAY See " + " and ".join(f"[{n}]({at}/{n})" for n in made) + " there.")
+    p.show("there.", 15)
+    p.done()
+    p.settle(0.4, 5)
+    # (its host is held still and let go a little at a time: here it'd all be over in a second)
+    pid = p.rig.d["pids"]["attic"][0]
+    os.kill(pid, signal.SIGSTOP)
+    p.press(word_at(p, "gate.step"))
+    p.see("Downloading gate.step", 3)
+    for _ in range(60):
+        os.kill(pid, signal.SIGCONT)
+        time.sleep(0.03)
+        os.kill(pid, signal.SIGSTOP)
+        p.rest(0.1)
+        if p.now.has(" MB / "):
+            break
+    p.settle(0.3, 3)
+    p.shot(f"downloads-notice-{'light' if p.light else 'dark'}.png")
+    base = p.rig.root / "apps" / p.name / ".local/share/baude-blood"
+    log = base / ".changing-engine"
+    try:
+        listed()
+        p.see("gate.step", 3)
+        p.see("Cancel", 3)
+        (log / "record-blood").mkdir(parents=True)
+        (base / "record-blood/.suite.a").mkdir(parents=True)
+        (base / "record-blood/.suite.a/package").write_bytes(b"x" * 3_000_000)
+        (log / "record-blood/tmp").write_text(str(base / "record-blood/.suite.a") + "\n")
+        (log / "owner").write_text(f"{p.p.pid} 1 a\n")
+        (log / "wants").write_text("baude-blood 9.9.9 20000000\nrecord-blood 9.9.9 12000000\nhost-blood 9.9.9 8000000\n")
+        (log / "want").write_text("40000000\n")
+        p.see("Record Blood 9.9.9", 5)
+        p.until(lambda f: f.has("3.0 MB of 12.0 MB"), "how much of Record is here", 3)
+        p.settle(0.3, 3)
+        p.shot(f"downloads-{'light' if p.light else 'dark'}.png")
+        shutil.rmtree(log)
+        p.gone("Record Blood 9.9.9", 5)
+    finally:
+        shutil.rmtree(log, ignore_errors=True)
+        os.kill(pid, signal.SIGCONT)
+    p.until(lambda f: f.find("Show") and (out / "gate.step").is_file(), "all of it", 40)
+    expect((out / "gate.step").read_bytes() == made["gate.step"], "what's said to be here isn't whole")
+    p.settle(0.3, 3)
+    p.shot(f"downloads-over-{'light' if p.light else 'dark'}.png")
+    p.key("esc")
+    p.settle(0.4, 5)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        p.press(word_at(p, "hinge.step"))
+        p.see("Downloading hinge.step", 3)
+        listed()
+        p.press(p.see("Cancel", 3))
+        p.gone("Cancel", 5)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    p.rest(2)
+    expect([x.name for x in out.iterdir()] == ["gate.step"], f"there: {[x.name for x in out.iterdir()]}")
 
 
 @check("10-6", own=True, ways=(DARK,), s=60)

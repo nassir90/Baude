@@ -357,6 +357,7 @@ pub fn called(area: client.Area, what: str) -> str {
         "access" => words.access.title()
         "changelog" => words.changelog.title()
         "mesh" => words.mesh_versions.title()
+        "downloads" => "Downloads"
         "ongoing" => words.window.ongoing_feedback()
         "copy" => words.window.copy_transcript()
         "restart" => words.code_apart.restart_app("Baude")
@@ -529,17 +530,32 @@ priv fn toasts(s: views.Model, at: views.At, w: Window, room: ui.Size, mut v: ui
     let pill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0x35u8, 0x35u8, 0x35u8, 1.0)), radius: 18.0, fade_enter: true, fade_exit: true, shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
     v.col("toasts", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .End, style: layer, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: w.notice_pad } }) { mut v =>
         for t in w.toasts {
-            let beside = if t.button != "" { 12.0 + 20.0 + l.wide(t.button, kit.TEXT) } else { 0.0 }
+            let buttons: Vec<(str, str, views.Msg)> = []
+            if t.button != "" { buttons.push(("do", t.button.clone(), msg(at, .Button(t.n)))) }
+            if t.other != "" { buttons.push(("other", t.other.clone(), msg(at, .Other(t.n)))) }
+            let away = t.stays && t.part is .None
+            let beside: f32 = if away { 12.0 + 24.0 } else { 0.0 }
+            for b in buttons { beside += 12.0 + 20.0 + l.wide(b.1, kit.TEXT) }
             v.row_ix(t.n, ui.Box { w: .Hug, h: .Hug, min_h: 36.0, gap: 12.0, align: .Center, style: pill, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
                 let most = std.num.min<f32>(room.w - 64.0 - beside, 640.0)
                 let words = v.style(ui.Style { color: .Some(white), font: l.font(kit.TEXT) })
                 let one = l.width(mut v, t.text, kit.TEXT)
-                if one <= most && !t.text.contains("\n") { kit.styled(l, mut v, "said", t.text, kit.TEXT, look.SANS, words) } else { v.text_box("said", t.text, .Fixed(most), .Hug, words) }
-                if t.button != "" {
+                if t.part is .Some(part) {
+                    // (as wide whatever it says, or it'd jump with each number)
+                    let wide = std.num.min<f32>(most, 360.0)
+                    v.col("how", ui.Box { w: .Fixed(wide), h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
+                        kit.line(l, mut v, "said", t.text, kit.TEXT, white, wide)
+                        let track = v.style(ui.Style { bg: .Some(white.scale_alpha(0.2)), radius: 2.0, clip_children: true })
+                        let full = v.style(ui.Style { bg: .Some(white), radius: 2.0 })
+                        v.stack("part", ui.Box { w: .Fixed(wide), h: .Fixed(4.0), style: track }) { mut v => v.rect("full", ui.Box { w: .Fixed(wide * std.num.clamp<f32>(part, 0.0, 1.0)), h: .Fixed(4.0), style: full }) }
+                    }
+                } else if one <= most && !t.text.contains("\n") { kit.styled(l, mut v, "said", t.text, kit.TEXT, look.SANS, words) } else { v.text_box("said", t.text, .Fixed(most), .Hug, words) }
+                for b in buttons {
                     let press = v.style(ui.Style { bg: .Some(ui.Color.srgb(0x49u8, 0x49u8, 0x49u8, 1.0)), hover_bg: .Some(ui.Color.srgb(0x58u8, 0x58u8, 0x58u8, 1.0)), radius: l.control() })
-                    v.row("do", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: press, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.styled(l, mut v, "label", t.button, kit.TEXT, look.SANS, words) }
-                    v.on_click(msg(at, .Button(t.n)))
+                    v.row(b.0, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: press, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.styled(l, mut v, "label", b.1, kit.TEXT, look.SANS, words) }
+                    v.on_click(b.2.clone())
                 }
+                if away { kit.cross(l, mut v, "away", 24.0, msg(at, .Gone(t.n)), .Some(white)) }
             }
         }
     }

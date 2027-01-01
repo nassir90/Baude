@@ -2,7 +2,81 @@
 namespace views.files
 
 /// One that's coming: how much of it is here.
-struct Load { id: str, host: str, path: str, session: str, offset: i64 = 0, size: i64 = -1, tries: u64 = 0 }
+struct Load { id: str, host: str, path: str, session: str, offset: i64 = 0, size: i64 = -1, tries: u64 = 0, stopped: bool = false }
+
+/// One that's over: where it is now, or why it isn't.
+struct Loaded { host: str, path: str, session: str, kept: str = "", why: str = "", size: i64 = 0, at: u64 = 0, opens: str = "" }
+
+/// A download as ☰'s Downloads lists it. `id`: one that's going on and can be stopped; `n`: its place among those that are over. `web`: one of our own browser's, whose `n` is the shell's number for it while it comes.
+pub struct Download { pub id: str = "", pub n: u64 = 0, pub name: str, pub host: str, pub got: i64 = 0, pub size: i64 = -1, pub kept: str = "", pub opens: str = "", pub why: str = "", pub at: u64 = 0, pub over: bool = false, pub web: bool = false }
+
+/// How many that are over are still listed.
+const LOADED: u64 = 50
+
+/// All of them, the newest first: those that go on, then those that are over. (A private window's stay its own.)
+pub fn downloads(s: views.Model) -> Vec<Download> {
+    let out: Vec<Download> = []
+    let a = s.areas.files
+    for k in 0..a.loads.len() { let x = a.loads[a.loads.len() - 1 - k]; if !x.stopped { out.push(Download { id: x.id.clone(), name: name_of(x.path), host: x.host.clone(), got: x.offset, size: x.size }) } }
+    for g in a.handing { if !g.share { out.push(Download { name: if g.item.name != "" { g.item.name.clone() } else { name_of(g.item.path) }, host: g.item.host.clone(), got: g.offset, size: if g.size > 0 { g.size } else { -1 } }) } }
+    let web = s.areas.browser.own.loads
+    for x in web { if x.n != 0 && !x.passing { out.push(Download { n: x.n, name: x.name.clone(), host: "", got: (x.part * 1000.0).to_i64(), size: 1000, web: true }) } }
+    let over: Vec<Download> = []
+    for n in 0..a.loaded.len() { let x = a.loaded[n]; over.push(Download { n, name: name_of(if x.kept != "" { x.kept } else { x.path }), host: x.host.clone(), got: x.size, size: x.size, kept: x.kept.clone(), opens: x.opens.clone(), why: x.why.clone(), at: x.at, over: true }) }
+    for n in 0..web.len() { let x = web[n]; if x.n == 0 && !x.passing { over.push(Download { n, name: x.name.clone(), host: "", kept: x.path.clone(), opens: if x.error == "" { opens(x.path) } else { "" }, why: x.error.clone(), at: x.at * 1000, over: true, web: true }) } }
+    over.sort_by { x, y => if x.at > y.at { .Less } else if x.at < y.at { .Greater } else { .Equal } }
+    for d in over { out.push(d.clone()) }
+    out
+}
+
+/// What opens a file that's been kept, in the app this computer has for it: "" for one that would be run rather than shown.
+fn opens(path: str) -> str { if path == "" || views.chat.would_run(path) { "" } else { client.file_url(path) } }
+
+/// The notice of one: a bar while it comes; once it's here it stays, with what to do with it.
+/// (Downloads, while it's open, says all of it itself.)
+fn load_said(mut s: views.Model, at: views.At, id: str, move t: views.frame.Toast) {
+    if s.is_open(views.At { window: at.window }, .Dialogs, "downloads") { return }
+    s.notice(at, views.frame.Toast { same: "download $id", stays: true, ..move t }, 1000)
+}
+
+fn load_over(mut s: views.Model, x: Load, kept: str, why: str, opens: str = "") {
+    try { s.areas.files.loaded.insert(0, Loaded { host: x.host.clone(), path: x.path.clone(), session: x.session.clone(), kept: kept.clone(), why: why.clone(), size: std.num.max<i64>(x.size, 0), at: s.now(), opens: opens.clone() })? } catch { std.NotFound { .. } => {} }
+    s.areas.files.loaded.truncate(LOADED)
+    s.touch(.Dialogs)
+}
+
+/// Stopped by the person: once what was asked for is here, so that nothing's written after it's cleared away.
+pub fn download_stop(mut s: views.Model, at: views.At, id: str) {
+    let .Some(n) = s.areas.files.loads.find_index(|x| x.id == id) else { return }
+    s.areas.files.loads[n].stopped = true
+    let w = s.window(at)
+    s.windows[w].toasts.retain(|t| t.same != "download $id")
+    s.touch(.Frame)
+    s.touch(.Dialogs)
+}
+
+pub fn download_again(mut s: views.Model, at: views.At, n: u64) {
+    let .Some(x) = s.areas.files.loaded.try_remove(n) else { return }
+    download(mut s, at, x.host, x.path, x.session)
+}
+
+/// The same one from its notice.
+fn load_anew(mut s: views.Model, at: views.At, host: str, path: str, session: str) {
+    if s.areas.files.loaded.find_index(|x| x.why != "" && x.host == host && x.path == path) is .Some(n) { let _ = s.areas.files.loaded.try_remove(n) }
+    download(mut s, at, host, path, session)
+}
+
+/// Opened in this computer's own app for it.
+pub fn download_open(mut s: views.Model, at: views.At, url: str) { s.app.call(.Files, at.tag("open"), .Url, url) }
+
+pub fn download_unlist(mut s: views.Model, n: u64) { let _ = s.areas.files.loaded.try_remove(n); s.touch(.Dialogs) }
+
+/// It's gone from those that go on, and what came of it from the disk.
+fn load_cleared(mut s: views.Model, at: views.At, n: u64) {
+    let .Some(x) = s.areas.files.loads.try_remove(n) else { return }
+    if x.offset > 0 { s.app.call(.Files, at.tag("unloaded"), .Save, std.json.encode<LoadStop>(LoadStop { id: x.id.clone(), stop: true })) }
+    s.touch(.Dialogs)
+}
 
 @derive(std.Json)
 struct LoadPiece { id: str, name: str, offset: i64, size: i64, data: str }
@@ -11,21 +85,20 @@ struct LoadPiece { id: str, name: str, offset: i64, size: i64, data: str }
 struct LoadStop { id: str, stop: bool }
 
 @derive(std.Json)
-struct LoadKept { path: str = "" }
+struct LoadKept { path: str = "", open: str = "" }
 
 /// Under what a host gives at once; less on a phone, which has it in memory twice.
 fn load_most(s: views.Model) -> i64 { if s.look.native { 786432 } else { 3145728 } }
 
 /// Saves a host's file to this computer's Downloads. `session`: the chat that names it.
 pub fn download(mut s: views.Model, at: views.At, host: str, path: str, session: str) {
-    s.toast(at, words.file_view.downloading(name_of(path)), "", .None, LOAD_SAID, "download")
-    if s.areas.files.loads.any(|x| x.host == host && x.path == path) { return }
-    s.areas.files.loads.push(Load { id: s.app.token(), host: host.clone(), path: path.clone(), session: session.clone() })
+    if s.areas.files.loads.any(|x| !x.stopped && x.host == host && x.path == path) { return }
+    let id = s.app.token()
+    load_said(mut s, at, id, views.frame.Toast { n: 0, text: words.file_view.downloading(name_of(path)), part: .Some(0.0) })
+    s.areas.files.loads.push(Load { id, host: host.clone(), path: path.clone(), session: session.clone() })
+    s.touch(.Dialogs)
     load_piece(mut s, at, s.areas.files.loads.len() - 1)
 }
-
-/// What's said of one on its way stays till there's more to say.
-const LOAD_SAID: u64 = 60000
 
 fn load_piece(mut s: views.Model, at: views.At, n: u64) {
     let x = s.areas.files.loads[n].clone()
@@ -38,6 +111,7 @@ fn load_piece(mut s: views.Model, at: views.At, n: u64) {
 /// A piece of it came from its host: on to the disk.
 fn load_came(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     let .Some(n) = s.areas.files.loads.find_index(|x| x.id == id) else { return }
+    if s.areas.files.loads[n].stopped { load_cleared(mut s, at, n); return }
     if r.error != "" {
         // (a link that dropped comes back, and the rest is asked for from where it had got to)
         if r.op != "lost" || s.areas.files.loads[n].tries >= LOAD_TRIES { load_missed(mut s, at, n, r.error); return }
@@ -69,21 +143,29 @@ fn load_kept(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     if r.error != "" { load_missed(mut s, at, n, r.error); return }
     let x = s.areas.files.loads[n].clone()
     let name = name_of(x.path)
+    s.touch(.Dialogs)
+    if x.offset < x.size && x.stopped { load_cleared(mut s, at, n); return }
     if x.offset < x.size {
-        s.toast(at, words.file_view.downloading_progress(name, client.file_size(x.offset.to_u64()), client.file_size(x.size.to_u64())), "", .None, LOAD_SAID, "download")
+        load_said(mut s, at, id, views.frame.Toast { n: 0, text: words.file_view.downloading_progress(name, client.file_size(x.offset.to_u64()), client.file_size(x.size.to_u64())), part: .Some(x.offset.to_f32() / x.size.to_f32()) })
         load_piece(mut s, at, n)
         return
     }
     let _ = s.areas.files.loads.try_remove(n)
     let kept = try { std.json.decode<LoadKept>(r.body)? } catch { _ => LoadKept {} }
+    let to = if kept.open != "" { kept.open.clone() } else { opens(kept.path) }
+    load_over(mut s, x, kept.path, "", to)
     let said = "Saved ${if kept.path != "" { name_of(kept.path) } else { name }} to Downloads"
-    if s.look.mac && kept.path != "" { s.toast(at, said, words.common.show(), .Some(.In(at, .Files(.Reveal(kept.path.clone())))), 8000, "download") } else { s.toast(at, said, "", .None, 4000, "download") }
+    let t = views.frame.Toast { n: 0, text: said.clone() }
+    if to != "" { t.button = words.common.open(); t.does = .Some(.In(at, .Files(.OpenLoad(to.clone())))) }
+    if s.look.mac && kept.path != "" { t.other = words.common.show(); t.other_does = .Some(.In(at, .Files(.Reveal(kept.path.clone())))) }
+    load_said(mut s, at, id, move t)
 }
 
 fn load_missed(mut s: views.Model, at: views.At, n: u64, why: str) {
     let x = s.areas.files.loads[n].clone()
-    let _ = s.areas.files.loads.try_remove(n)
     // (what came of it isn't left behind)
-    if x.offset > 0 { s.app.call(.Files, at.tag("unloaded"), .Save, std.json.encode<LoadStop>(LoadStop { id: x.id.clone(), stop: true })) }
-    s.toast(at, words.file_view.download_failed(name_of(x.path), why))
+    load_cleared(mut s, at, n)
+    if x.stopped { return }
+    load_over(mut s, x, "", why)
+    load_said(mut s, at, x.id, views.frame.Toast { n: 0, text: words.file_view.download_failed(name_of(x.path), why), button: words.update_bar.retry(), does: .Some(.In(at, .Files(.LoadAnew(x.host.clone(), x.path.clone(), x.session.clone())))) })
 }

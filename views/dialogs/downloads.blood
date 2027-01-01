@@ -1,0 +1,122 @@
+/// ☰ → Downloads: files of other computers on their way here, and the suite's own programs as they're updated.
+namespace views.dialogs
+
+const DOWNLOADS_W: f32 = 560.0
+const DOWNLOADS_H: f32 = 560.0
+
+pub enum DownloadsDo { Stop(str), StopWeb(u64), Again(u64), Unlist(u64), UnlistWeb(u64), Show(str), Open(str) }
+
+pub fn open_downloads(mut s: views.Model, was: views.At) {
+    let at = views.At { window: was.window }
+    if s.is_open(at, .Dialogs, "downloads") { return }
+    s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "downloads", w: DOWNLOADS_W, h: DOWNLOADS_H })
+    let w = s.window(at)
+    s.windows[w].toasts.retain(|t| !t.same.starts_with("download "))
+    // (an update another of our apps began, or the host by itself, is only known by looking)
+    update_progress(mut s)
+}
+
+fn downloads_open(s: views.Model) -> bool { s.windows.any(|w| w.over.any(|o| o.area is .Dialogs && o.what == "downloads")) }
+
+/// How many go on.
+pub fn downloading(s: views.Model) -> u64 {
+    let n: u64 = 0
+    for d in views.files.downloads(s) { if !d.over { n += 1 } }
+    for p in s.app.updates.coming_now() { if p.size == 0 || p.got < p.size { n += 1 } }
+    n
+}
+
+fn downloads_did(mut s: views.Model, at: views.At, d: DownloadsDo) {
+    match d {
+        .Stop(id) => views.files.download_stop(mut s, at, id)
+        .StopWeb(n) => s.app.call(.Browser, "own did", .Web, client.ShellAsk { does: "undownload", n: .Some(n) }.text())
+        .UnlistWeb(n) => views.browser.load_unlist(mut s, n)
+        .Again(n) => views.files.download_again(mut s, at, n)
+        .Unlist(n) => views.files.download_unlist(mut s, n)
+        .Open(url) => views.files.download_open(mut s, at, url)
+        .Show(path) => s.app.call(.Dialogs, "shown", .Reveal, path)
+    }
+}
+
+/// "2.3 MB of 31 MB", as far as either's known.
+fn so_far(got: u64, size: Option<u64>) -> str { if size is .Some(n) { "${client.file_size(got)} of ${client.file_size(n)}" } else if got > 0 { client.file_size(got) } else { "Waiting" } }
+
+fn downloads_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    v.row("top", ui.Box { h: .Fixed(47.0) }) { mut v => kit.dialog_top(l, mut v, room.w, 34.0, "Downloads", "", |mut v| { v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }, |mut v| {
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.close() }, to(at, .Shut))
+    }) }
+    let files = views.files.downloads(s)
+    let parts = s.app.updates.coming_now()
+    let tall = std.num.max<f32>(room.h - 47.0, 40.0)
+    if files.len() == 0 && parts.len() == 0 {
+        v.col("none", ui.Box { w: .Fixed(room.w), h: .Fixed(tall), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "said", "No downloads", kit.TEXT, kit.dim(l)) }
+        return
+    }
+    let beside: f32 = if room.w < SLIM { 16.0 } else { 24.0 }
+    let w = room.w - beside * 2.0
+    v.scroll("body", ui.Box { w: .Fixed(room.w), h: .Fixed(tall) }) { mut v => v.col("all", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 20.0, pad: ui.Insets { left: beside, top: 12.0, right: beside, bottom: 24.0 } }) { mut v =>
+        if files.len() > 0 { v.col("files", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+            kit.heading(l, mut v, "head", "Files", w) { mut _v => {} }
+            kit.card(l, mut v, "rows", w) { mut v => for k in 0..files.len() {
+                if k > 0 { kit.card_rule(l, mut v, "rule${k}") }
+                file_row(s, at, mut v, k, files[k], w - 2.0)
+            } }
+        } }
+        if parts.len() > 0 { v.col("updates", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+            kit.heading(l, mut v, "head", "Updates", w) { mut _v => {} }
+            kit.card(l, mut v, "rows", w) { mut v => for k in 0..parts.len() {
+                if k > 0 { kit.card_rule(l, mut v, "rule${k}") }
+                part_row(s, mut v, k, parts[k], w - 2.0)
+            } }
+        } }
+    } }
+}
+
+/// A row: its name, how far it is where it goes on, what's said of it, and what can be done with it, `side` wide.
+fn load_row(l: look.Look, mut v: ui.View<views.Msg>, i: u64, w: f32, side: f32, name: str, part: Option<f32>, said: str, ink: ui.Color, ends: |mut ui.View<views.Msg>| -> ()) {
+    let room = std.num.max<f32>(w - 24.0 - (if side > 0.0 { side + 12.0 } else { 0.0 }), 40.0)
+    v.row_at("row", i, ui.Box { w: .Fixed(w), h: .Hug, min_h: 52.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        v.col("what", ui.Box { w: .Fixed(room), h: .Hug, gap: 4.0 }) { mut v =>
+            kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), room)
+            if part is .Some(p) { kit.progress(l, mut v, "part", p, room) }
+            kit.line(l, mut v, "said", said, kit.SMALL, ink, room)
+        }
+        if side > 0.0 { v.row("does", ui.Box { w: .Fixed(side), h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v => ends(mut v) } }
+    }
+}
+
+fn file_row(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: u64, d: views.files.Download, w: f32) {
+    let l = s.look
+    let from = if d.host == "" { "" } else { " · ${host_name(s, d.host)}" }
+    let size = std.num.max<i64>(d.size, 0).to_u64()
+    if !d.over {
+        let stop = d.id != "" || d.web
+        let known: Option<u64> = if d.size >= 0 { .Some(size) } else { .None }
+        load_row(l, mut v, i, w, if stop { l.wide(words.common.cancel(), kit.TEXT) + 30.0 } else { 0.0 }, d.name, .Some(if size > 0 { d.got.to_f32() / size.to_f32() } else { -1.0 }), if d.web { "${d.got / 10}%" } else { "${so_far(d.got.to_u64(), known)}$from" }, kit.dim(l)) { mut v =>
+            if stop { kit.button(l, s.kit, mut v, "stop", kit.Button { label: words.common.cancel(), small: true }, to(at, .Downloads(if d.web { .StopWeb(d.n) } else { .Stop(d.id.clone()) }))) }
+        }
+        return
+    }
+    let does: Vec<(str, str, DownloadsDo)> = []
+    if d.why != "" { if !d.web { does.push(("again", words.update_bar.retry(), .Again(d.n))) } } else {
+        if d.opens != "" { does.push(("open", words.common.open(), .Open(d.opens.clone()))) }
+        if s.look.mac && d.kept != "" { does.push(("show", words.common.show(), .Show(d.kept.clone()))) }
+    }
+    let side: f32 = 24.0
+    for x in does { side += l.wide(x.1, kit.TEXT) + 38.0 }
+    let said = if d.why != "" { d.why.clone() } else { let sized = if d.web { "" } else { "${client.file_size(size)}$from · " }; "${sized}${client.clock_when(d.at.to_f64() / 1000.0, s.now().to_f64() / 1000.0, s.app.zone)}" }
+    load_row(l, mut v, i, w, side, d.name, .None, said, if d.why != "" { l.c.error_color } else { kit.dim(l) }) { mut v =>
+        for x in does { kit.button(l, s.kit, mut v, x.0, kit.Button { label: x.1.clone(), small: true }, to(at, .Downloads(x.2.clone()))) }
+        kit.cross(l, mut v, "gone", 24.0, to(at, .Downloads(if d.web { .UnlistWeb(d.n) } else { .Unlist(d.n) })))
+    }
+}
+
+fn part_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, p: client.PartComing, w: f32) {
+    let l = s.look
+    let name = if p.id == "suite-engine" { "Updater" } else { views.settings.suite_name(p.id) }
+    let here = p.size > 0 && p.got >= p.size
+    let said = if here { "Downloaded · ${client.file_size(p.size)}" } else { so_far(p.got, if p.size > 0 { .Some(p.size) } else { .None }) }
+    load_row(l, mut v, i, w, 0.0, if p.version == "" { name } else { "$name ${p.version}" }, if here { .None } else { .Some(if p.size > 0 { p.got.to_f32() / p.size.to_f32() } else { -1.0 }) }, said, kit.dim(l)) { mut _v => {} }
+}

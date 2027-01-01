@@ -23,8 +23,9 @@ pub struct Split {
     pub share: f32 = 1.0
 }
 
-/// A notice at the window's foot; `at` and `until` in milliseconds since 1970.
-pub struct Toast { pub n: u64, pub text: str, pub button: str = "", pub does: Option<views.Msg> = .None, pub at: u64 = 0, pub until: u64 = 0, pub same: str = "" }
+/// A notice at the window's foot; `at` and `until` in milliseconds since 1970. `other`: a second button. `part`: how far what it says has got (below 0: not known), drawn under it.
+/// `stays`: till it's pressed or put away, whatever else is said meanwhile.
+pub struct Toast { pub n: u64, pub text: str, pub button: str = "", pub does: Option<views.Msg> = .None, pub at: u64 = 0, pub until: u64 = 0, pub same: str = "", pub other: str = "", pub other_does: Option<views.Msg> = .None, pub part: Option<f32> = .None, pub stays: bool = false }
 
 /// How many notices the health light still lists.
 const RECENT: u64 = 30
@@ -535,21 +536,25 @@ pub fn Model.shut_menus(mut s: Model, at: At) {
 
 /// Says something at the window's foot for a moment, with a button if there's one. `same`: takes the place of the last with it,
 /// and isn't kept among the recent ones.
-pub fn Model.toast(mut s: Model, at: At, text: str, button: str = "", move does: Option<Msg> = .None, ms: u64 = 4000, same: str = "") {
+pub fn Model.toast(mut s: Model, at: At, text: str, button: str = "", move does: Option<Msg> = .None, ms: u64 = 4000, same: str = "") { s.notice(at, views.frame.Toast { n: 0, text: text.clone(), button: button.clone(), does: move does, same: same.clone() }, ms) }
+
+/// The same, with all a notice can have.
+pub fn Model.notice(mut s: Model, at: At, move said: views.frame.Toast, ms: u64) {
+    let same = said.same.clone()
     let w = s.window(at)
     s.windows[w].opened += 1
     // (one that says how far something's got changes where it stands, rather than fading over what it said before)
     let there = s.windows[w].toasts.find_index(|t| same != "" && t.same == same)
     let n = if there is .Some(k) { s.windows[w].toasts[k].n } else { s.windows[w].opened }
-    let t = views.frame.Toast { n, text: text.clone(), button: button.clone(), does: move does, at: s.app.now, until: s.app.now + ms, same: same.clone() }
+    let t = views.frame.Toast { n, at: s.app.now, until: s.app.now + ms, ..move said }
     // (the newest takes the last one's place)
-    s.windows[w].toasts.clear()
+    s.windows[w].toasts.retain(|x| x.stays && x.n != n)
     if same == "" {
         try { s.windows[w].recent.insert(0, t.clone())? } catch { std.NotFound { .. } => {} }
         s.windows[w].recent.truncate(views.frame.RECENT)
     }
     s.windows[w].toasts.push(move t)
-    s.wake_at(s.app.now + ms)
+    if !s.windows[w].toasts.any(|x| x.n == n && x.stays) { s.wake_at(s.app.now + ms) }
     s.touch(.Frame)
 }
 
@@ -597,10 +602,10 @@ priv fn bare(w: ui.Scene<Msg>, id: ui.Id) -> bool {
 /// Notices whose time is up go.
 fn Model.end_toasts(mut s: Model) {
     let now = s.app.now
-    for w in s.windows { for t in w.toasts { if t.until > now { s.wake_at(t.until) } } }
+    for w in s.windows { for t in w.toasts { if !t.stays && t.until > now { s.wake_at(t.until) } } }
     for i in 0..s.windows.len() {
-        if !s.windows[i].toasts.any(|t| t.until <= now) { continue }
-        s.windows[i].toasts.retain(|t| t.until > now)
+        if !s.windows[i].toasts.any(|t| !t.stays && t.until <= now) { continue }
+        s.windows[i].toasts.retain(|t| t.stays || t.until > now)
         s.touch(.Frame)
     }
 }

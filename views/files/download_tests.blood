@@ -36,7 +36,8 @@ test "how far a download has got is one notice, which changes where it stands" {
     load_kept(mut s, views.At {}, "a", kept)
     assert s.windows[0].toasts.len() == 1 && s.windows[0].toasts[0].n == n && said_last(s) == "Saved gate.step to Downloads"
     s.toast(views.At {}, "Another")
-    assert s.windows[0].toasts.len() == 1 && s.windows[0].toasts[0].n != n
+    // what it came to stays, with what opens it, whatever else is said
+    assert s.windows[0].toasts.len() == 2 && s.windows[0].toasts[0].n == n && s.windows[0].toasts[0].stays
 }
 
 test "a file that changed while it was coming isn't kept, and an empty one is" {
@@ -49,4 +50,30 @@ test "a file that changed while it was coming isn't kept, and an empty one is" {
     assert s.areas.files.loads[0].size == 0
     load_kept(mut s, views.At {}, "a", client.Reply { area: .Files, tag: "", host: "", op: "native", body: "{\"path\":\"/d/gate (2).step\"}" })
     assert s.areas.files.loads.len() == 0 && said_last(s) == "Saved gate (2).step to Downloads"
+}
+
+test "a download is listed while it comes and once it's over, newest first; one that's stopped is gone" {
+    let s = coming(3)
+    assert downloads(s).len() == 1 && !downloads(s)[0].over && downloads(s)[0].got == 3
+    s.areas.files.loads[0].size = 9
+    s.areas.files.loads[0].offset = 9
+    load_kept(mut s, views.At {}, "a", client.Reply { area: .Files, tag: "", host: "", op: "native", body: "{\"path\":\"/d/gate (2).step\"}" })
+    let d = downloads(s)
+    assert d.len() == 1 && d[0].over && d[0].name == "gate (2).step" && d[0].kept == "/d/gate (2).step" && d[0].why == ""
+    s.areas.files.loads.push(Load { id: "b", host: "h", path: "/parts/hinge.3mf", session: "", offset: 3, size: 9 })
+    assert [x.name.clone() for x in downloads(s)] == ["hinge.3mf", "gate (2).step"]
+    download_stop(mut s, views.At {}, "b")
+    assert downloads(s).len() == 1
+    load_came(mut s, views.At {}, "b", piece_of(9, "AAAA"))
+    assert s.areas.files.loads.len() == 0 && downloads(s).len() == 1
+    s.areas.files.loads.push(Load { id: "c", host: "h", path: "/parts/hinge.3mf", session: "", offset: 3, size: 9 })
+    load_came(mut s, views.At {}, "c", client.Reply { area: .Files, tag: "", host: "h", op: "err", body: "", error: "not there" })
+    let failed = downloads(s).find(|x| x.why == "not there")
+    let .Some(f) = failed else { return assert false }
+    download_again(mut s, views.At {}, f.n)
+    assert s.areas.files.loads.len() == 1 && s.areas.files.loads[0].path == "/parts/hinge.3mf" && downloads(s).len() == 2
+    // our own browser's too, but never a private window's
+    s.areas.browser.own.loads.push(client.Loaded { n: 4, name: "map.pdf", part: 0.5 })
+    s.areas.browser.own.loads.push(client.Loaded { n: 5, name: "hidden.pdf", part: 0.5, passing: true })
+    assert downloads(s).len() == 3 && !downloads(s).any(|x| x.name == "hidden.pdf")
 }

@@ -154,6 +154,8 @@ def started():
         until=time.monotonic()+40
         while not (base/'.changing-engine/want').is_file(): assert p.poll() is None and time.monotonic()<until; time.sleep(.05)
         assert int((base/'.changing-engine/want').read_text())==sum((feed/(part(n)+'.pkg')).stat().st_size for n in [*names,'Host'])
+        said={l.split()[0]:l.split()[1:] for l in (base/'.changing-engine/wants').read_text().splitlines()}
+        assert said=={part(n):['1.0.47',str((feed/(part(n)+'.pkg')).stat().st_size)] for n in [*names,'Host']},said
         time.sleep(4)
         assert p.poll() is None and os.readlink(host/'current')==was
         (host/'current/.pending').unlink()

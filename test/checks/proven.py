@@ -791,17 +791,13 @@ def meta_page(p):
 
 @check("P827-1", web=True, s=110)
 def chat_alone(p):
-    "☰ has Maximise the Chat under the chat's own items: it slides both bars away, and again brings back just what was there"
+    "Maximise's keys slide both bars away, and again bring back just what was there"
     p.go_to("Repaint the hands")
     p.key("ctrl+opt+b")
     p.see("Processes", 4)
     p.settle(0.4, 5)
     was = p.pane, p.now.size[0]
-    def item():
-        p.press(p.any("=Menu", "Main menu"))
-        p.see("Open in Record", 3)
-        p.rest(0.2)
-        p.press(p.see("Maximise", 2, kind="text"))
+    item = lambda: p.key("ctrl+shift+enter")
     w = p.watch()
     item()
     p.until(lambda f: any(c.name == "Message" and c.rect.w > was[1] - 160 for c in f.controls) and not f.find("New session", kind="text") and not f.find("Processes"), "the chat alone", 3)
@@ -817,7 +813,7 @@ def chat_alone(p):
 
 @check("P730-1", "P418-1", web=True)
 def menu_sections(p):
-    "☰'s first section is the chat's: Open in Record with no …, Copy Transcript for an Issue, Read-only; then how it's looked at, the views on a host, and the app's own; a rule between each"
+    "☰'s first section is the chat's: Open in Record with no …, Read-only; then how it's looked at, the views on a host, and the app's own; a rule between each"
     p.go_to("Repaint the hands")
     p.resize(1100, 1000)
     p.press(p.any("=Menu", "Main menu"))
@@ -825,7 +821,7 @@ def menu_sections(p):
     p.settle(0.3, 5)
     expect(tidy(at.text) == "Open in Record", f"it reads {at.text!r}")
     y = {}
-    for n in ("Open in Record", "Copy Transcript for an Issue", "Read-only session", "Maximise", "Full-width text", "Kubernetes", "Docker", "Databases", "Terminal", "Browser", "Settings", "Changelog", "Mesh", "Send Feedback", "Ongoing Feedback"):
+    for n in ("Open in Record", "Read-only session", "Full-width text", "Kubernetes", "Docker", "Databases", "Terminal", "Browser", "Downloads", "Settings", "Changelog", "Mesh", "Send Feedback", "Ongoing Feedback"):
         l = next((l for l in p.now.lines if tidy(l.text).startswith(n) and l.rect.x > at.rect.x - 30 and l.rect.y > 48), None)
         expect(l, f"no {n}")
         y[n] = l.rect.cy
@@ -833,7 +829,8 @@ def menu_sections(p):
     expect(order == list(y), f"they're in the order {order}")
     rules = sorted(f[1] for f in p.now.raw["fill"] if f[3] <= 1.5 and f[2] > 150 and f[0] > at.rect.x - 40)
     between = lambda a, b: any(y[a] < r < y[b] for r in rules)
-    expect(between("Read-only session", "Maximise") and between("Browser", "Settings") and between("Full-width text", "Kubernetes"), f"the rules are at {rules}, the items at {y}")
+    expect(between("Read-only session", "Full-width text") and between("Browser", "Downloads") and between("Full-width text", "Kubernetes"), f"the rules are at {rules}, the items at {y}")
+    expect(not p.now.find("Copy Transcript") and not p.now.find("Maximise"), "one that was taken out is there")
     expect(not between("Open in Record", "Read-only session"), "a rule goes through the chat's own")
     p.key("esc")
 

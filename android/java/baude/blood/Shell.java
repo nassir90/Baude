@@ -180,6 +180,11 @@ final class Shell {
     /** Only addresses that lead out of the app: never one that would open something inside another. */
     private void visit(String url) throws IOException {
         Uri to = Uri.parse(url);
+        if (landed.contains(url)) {
+            try { in.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(to, in.getContentResolver().getType(to)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
+            catch (ActivityNotFoundException e) { throw new IOException("No app here opens that"); }
+            return;
+        }
         String scheme = String.valueOf(to.getScheme()).toLowerCase(java.util.Locale.ROOT);
         if (!(scheme.equals("https") || scheme.equals("http") || scheme.equals("mailto"))) throw new IOException("Can't open " + scheme + " here");
         Intent go = new Intent(scheme.equals("mailto") ? Intent.ACTION_SENDTO : Intent.ACTION_VIEW, to);
@@ -364,6 +369,8 @@ final class Shell {
 
     /** Files on their way to the phone's Downloads, by their ids. */
     private final java.util.Map<String, Uri> loads = new java.util.HashMap<>();
+    /** Those that are there, which may be opened: no other address inside the phone is. */
+    private final java.util.Set<String> landed = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** Some of a file for Downloads: it's seen there by other apps once it's whole. */
     private JSONObject piece(JSONObject d) throws Exception {
@@ -395,8 +402,9 @@ final class Shell {
             v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
             to.update(at, v, null, null);
             loads.remove(id);
+            landed.add(at.toString());
         } catch (IOException | RuntimeException e) { loads.remove(id); to.delete(at, null, null); throw e; }
-        return new JSONObject().put("path", "");
+        return new JSONObject().put("path", "").put("open", at.toString());
     }
 
     private void save(String tag, String data) {

@@ -95,7 +95,13 @@ pub enum UpdateFound { UpToDate, Waiting(Release), Ready(Release), Failed(str) }
 
 enum UpdateStage { Idle, Reading, Getting, Unpacking, Placing }
 
+/// A program of ours that's being fetched: which, its version ("" where that isn't known), and how much of it is here of how much (0: not known).
+@derive(Eq, Show)
+pub struct PartComing { pub id: str, pub version: str = "", pub got: u64 = 0, pub size: u64 = 0 }
+
 pub struct Updates {
+    /// What's being fetched of the suite, as its engine's files last had it.
+    pub parts: Vec<PartComing> = []
     /// The shell has updates, and has said what build this is.
     pub here: bool = false
     /// The system puts a new version in place and starts it (Android), so there's nothing here to restart.
@@ -340,9 +346,17 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
 }
 
 /// How much of it has come, as the shell says while it comes.
-pub fn Updates.coming_in(mut u: Updates, part: f64) { if u.stage is .Getting && u.asked { u.part = std.num.clamp<f64>(part, 0.0, 1.0); u.said += 1 } }
+pub fn Updates.coming_in(mut u: Updates, part: f64) { if u.stage is .Getting { u.part = std.num.clamp<f64>(part, 0.0, 1.0); u.said += 1 } }
 /// The same for the suite on a computer, whose engine is asked once a second: "progress 1200 4800".
 pub fn Updates.suite_part(mut u: Updates, text: str) {
+    let parts: Vec<PartComing> = []
+    for line in std.text.split(text, "\n") {
+        let f = std.text.split_whitespace(line)
+        if f.len() == 5 && f[0] == "part" { parts.push(PartComing { id: f[1].clone(), version: if f[2] == "-" { "" } else { f[2].clone() }, got: std.text.parse_u64(f[3]) ?? 0, size: std.text.parse_u64(f[4]) ?? 0 }) }
+    }
+    // (what's fetched is cleared away once it's unpacked)
+    for k in 0..parts.len() { for was in u.parts { if was.id == parts[k].id && was.version == parts[k].version && was.size == parts[k].size && was.size > 0 { parts[k].got = std.num.max<u64>(parts[k].got, was.got) } } }
+    if parts != u.parts { u.parts = move parts; u.said += 1 }
     if !u.placing() { return }
     for line in std.text.split(text, "\n") {
         let f = std.text.split_whitespace(line)
@@ -354,6 +368,14 @@ pub fn Updates.suite_part(mut u: Updates, text: str) {
         if part != u.part { u.part = part; u.said += 1 }
     }
 }
+/// All that's being fetched of ours: the suite's programs, or the app itself where it comes alone.
+pub fn Updates.coming_now(u: Updates) -> Vec<PartComing> {
+    if u.parts.len() > 0 { return u.parts.clone() }
+    if u.stage is .Getting { return [PartComing { id: u.mine.app.clone(), version: u.coming.name.clone(), got: (u.part * u.coming.size.to_f64()).to_u64(), size: u.coming.size }] }
+    if u.placing() && u.suite { return [PartComing { id: u.mine.app.clone(), version: if u.ready() is .Some(r) { r.name } else { "" } }] }
+    []
+}
+
 /// What stands in Update's place from the press on it till the app restarts.
 pub fn Updates.placing_said(u: Updates) -> str {
     if u.part <= 0.0 { return "Updating…" }

@@ -138,7 +138,6 @@ priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
         if !s.app.phone.here { m.line() }
     }
     if !s.app.phone.here { m.item(words.bot_memory.open_in_record(), msg(at, .Do(.Record))) }
-    m.item(words.window.copy_transcript(), msg(at, .Do(.Copy)))
     // (one that's in the archive is, whatever's picked)
     let kept = chat && archived(s, page.host, page.id)
     if !s.app.phone.here || chat {
@@ -146,7 +145,6 @@ priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
         m.add(kit.Item<views.Msg> { label: words.window.read_only(), checked: .Some(locked || chat && s.app.prefs.has_name(.ReadOnlyChats, page.id)), disabled: locked, msg: .Some(msg(at, .Do(.ReadOnly))) })
     }
     m.line()
-    if !s.app.phone.here && w.room.w >= NARROW { m.add(kit.Item<views.Msg> { label: words.window.maximise(), msg: .Some(msg(at, .Key(.Alone))) }) }
     view_items(s, at, mut m)
 }
 
@@ -169,6 +167,8 @@ priv fn view_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
     m.line()
     if s.app.phone.here && !home { pane_items(s, at, mut m); m.line() }
     usage_item(s, at, mut m)
+    let coming = views.dialogs.downloading(s)
+    m.add(kit.Item<views.Msg> { label: "Downloads", note: if coming > 0 { "$coming" } else { "" }, msg: .Some(msg(at, .Do(.Downloads))) })
     m.add(kit.Item<views.Msg> { label: words.window.settings_title(), keys: "<Primary>comma", msg: .Some(msg(at, .Do(.Settings))) })
     m.item(words.changelog.title(), msg(at, .Do(.Changelog)))
     m.item(words.mesh_versions.title(), msg(at, .Do(.Mesh)))

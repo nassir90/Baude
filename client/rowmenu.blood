@@ -539,11 +539,11 @@ pub fn Prefs.hide_chat(mut p: Prefs, hosts: Vec<Host>, host: str, chat: str, now
 
 @derive(Copy, Eq)
 pub enum MainDo {
-    Record, CopyTranscript, ReadOnly
-    Maximise, FullWidth, CodeWrap
+    Record, ReadOnly
+    FullWidth, CodeWrap
     Kubernetes, Docker, Databases, Terminal, Browser
     Usage
-    Settings, Changelog, Mesh, Feedback, OngoingFeedback, Restart, RestartDaemon, Quit
+    Downloads, Settings, Changelog, Mesh, Feedback, OngoingFeedback, Restart, RestartDaemon, Quit
 }
 
 pub struct MainItem {
@@ -563,9 +563,9 @@ pub struct MainItem {
 /// An item's name in a script, as every Baude has them.
 pub fn MainDo.name(d: MainDo) -> str {
     match d {
-        .Record => "record", .CopyTranscript => "copyreport", .ReadOnly => "readonly", .Maximise => "maximise", .FullWidth => "fullwidth"
+        .Record => "record", .ReadOnly => "readonly", .FullWidth => "fullwidth"
         .CodeWrap => "codewrap", .Kubernetes => "kube", .Docker => "docker", .Databases => "dbschema", .Terminal => "terminal", .Browser => "browser"
-        .Usage => "usage", .Settings => "settings", .Changelog => "changelog", .Mesh => "mesh", .Feedback => "feedback", .OngoingFeedback => "fixes"
+        .Usage => "usage", .Downloads => "downloads", .Settings => "settings", .Changelog => "changelog", .Mesh => "mesh", .Feedback => "feedback", .OngoingFeedback => "fixes"
         .Restart => "restart", .RestartDaemon => "restartdaemon", .Quit => "quitall"
     }
 }
@@ -573,9 +573,7 @@ pub fn MainDo.name(d: MainDo) -> str {
 pub fn MainDo.label(d: MainDo) -> str {
     match d {
         .Record => words.bot_memory.open_in_record()
-        .CopyTranscript => words.window.copy_transcript()
         .ReadOnly => words.window.read_only()
-        .Maximise => words.window.maximise()
         .FullWidth => words.meta_settings.full_width()
         .CodeWrap => words.code_view.wrap()
         .Kubernetes => words.window.kubernetes()
@@ -584,6 +582,7 @@ pub fn MainDo.label(d: MainDo) -> str {
         .Terminal => words.multiplex.terminal_menu()
         .Browser => words.bot_browser.title()
         .Usage => ""
+        .Downloads => "Downloads"
         .Settings => words.window.settings_title()
         .Changelog => words.changelog.title()
         .Mesh => words.mesh_versions.title()
@@ -599,11 +598,11 @@ pub fn MainDo.label(d: MainDo) -> str {
 /// it, decided before the menu shows.
 pub fn main_menu(p: Prefs, chat: str, archived: bool, usage: bool, mac: bool) -> Vec<Vec<MainItem>> {
     let sections: Vec<Vec<MainDo>> = [
-        [.Record, .CopyTranscript, .ReadOnly]
-        [.Maximise, .FullWidth, .CodeWrap]
+        [.Record, .ReadOnly]
+        [.FullWidth, .CodeWrap]
         [.Kubernetes, .Docker, .Databases, .Terminal, .Browser]
         [.Usage]
-        [.Settings, .Changelog, .Mesh, .Feedback, .OngoingFeedback, .Restart, .RestartDaemon, .Quit]
+        [.Downloads, .Settings, .Changelog, .Mesh, .Feedback, .OngoingFeedback, .Restart, .RestartDaemon, .Quit]
     ]
     let out: Vec<Vec<MainItem>> = []
     for s in sections {

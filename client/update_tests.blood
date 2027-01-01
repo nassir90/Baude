@@ -208,6 +208,13 @@ test "suite uses one engine, waits for busy peers and offers the installed versi
     assert u.placing_said() == "Updating… 25%"
     u.suite_part("progress 4800 4800")
     assert u.placing_said() == "Installing…"
+    // each program's own, which stays whole once it's unpacked and cleared away
+    u.suite_part("part record-blood 0.2.12 300 400\npart host-blood - 9 0\npart odd")
+    assert [x.id.clone() for x in u.parts] == ["record-blood", "host-blood"] && u.parts[0].got == 300 && u.parts[1].version == ""
+    u.suite_part("part record-blood 0.2.12 0 400")
+    assert u.coming_now().len() == 1 && u.coming_now()[0].got == 300
+    u.suite_part("")
+    assert u.parts.len() == 0
     assert u.told("place", "{}", "").restart
     let changed = "disk baude-blood 0.2.12\nrequested"
     assert !u.suite_seen("disk baude-blood 0.2.12", true).restart

@@ -35,6 +35,8 @@ pub enum Msg {
     UpdateAsk
     UpdateGo
     UpdateNotes
+    /// Downloads' (downloads.blood).
+    Downloads(DownloadsDo)
     /// Open a folder on a host: a row, a key or its button.
     Folder(FolderDo)
     /// This phone's page and its key (phone.blood).
@@ -84,6 +86,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Phone(x) => phone_does(mut s, at, x)
         .UpdatesTick => updates_tick(mut s)
         .UpdateProgress => update_progress(mut s)
+        .Downloads(x) => downloads_did(mut s, at, x)
         .ApartDue => { s.touch(.Composer); s.touch(.Chat) }
         .UpdatesCheck => updates_check(mut s)
         .UpdateAsk => update_ask(mut s, at)
@@ -113,6 +116,7 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
         "daemon" | "waiting" => host_dialog(s, o, room, mut v)
         "changelog" => changelog_dialog(s, o, room, mut v)
         "mesh" => mesh_dialog(s, o, room, mut v)
+        "downloads" => downloads_dialog(s, o, room, mut v)
         "remove" => remove_dialog(s, o, room, mut v)
         "name" => name_dialog(s, o, room, mut v)
         "host_folder" => folder_dialog(s, o, room, mut v)

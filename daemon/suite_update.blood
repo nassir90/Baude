@@ -245,11 +245,15 @@ wanted() {
     while [ "$#" -gt 0 ]; do
         if [ -n "$2" ] && [ -f "$base/$1/managed" ] && [ "$(cat "$base/$1/managed")" != "$3" ]; then
             total=$((total+$4))
+            echo "$1 $3 $4" >> "$journal/wants"
             if [ "$1" = host-blood ]; then host=yes; fi
         fi
         shift 5
     done
-    if [ "$stage_url" != - ] && [ "$host" = no ]; then total=$((total+stage_size)); fi
+    if [ "$stage_url" != - ] && [ "$host" = no ]; then
+        total=$((total+stage_size))
+        echo "suite-engine $release $stage_size" >> "$journal/wants"
+    fi
     echo "$total" > "$journal/want"
 }
 check_idle

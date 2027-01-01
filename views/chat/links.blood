@@ -22,6 +22,8 @@ fn Linked.is_media(f: Linked) -> bool { ends_in(f.path, [".mp4", ".mov", ".webm"
 /// What the system would run, not show, or may.
 fn Linked.runs(f: Linked) -> bool { !views.files.name_of(f.path).contains(".") || ends_in(f.path, [".app", ".command", ".tool", ".terminal", ".sh", ".bash", ".zsh", ".fish", ".workflow", ".action", ".scpt", ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".jar", ".exe", ".bat", ".cmd", ".msi", ".ps1", ".vbs", ".desktop", ".appimage", ".run", ".webloc", ".url", ".inetloc", ".fileloc", ".prefpane", ".mobileconfig", ".shortcut", ".plugin", ".bundle", ".kext", ".osax", ".saver", ".service"]) }
 
+pub fn would_run(path: str) -> bool { Linked { host: "", path: path.clone(), line: "" }.runs() }
+
 fn ends_in(path: str, ends: Vec<str>) -> bool { let low = std.text.lower(path); ends.any(|e| low.ends_with(e)) }
 
 /// A path as it's written with the line after it (`a.rs:42`, `a.rs:42:7`, `a.rs#L42`; of `a.rs:42-50` and `a.rs#L42-L50` the first): the two apart.
@@ -298,6 +300,7 @@ fn open_file(mut s: views.Model, at: views.At, f: Linked) {
         return
     }
     if f.host == client.HERE { open_here(mut s, at, f); return }
+    if !(s.look.mac && !(s.app.signed is .In) && (f.is_html() || f.is_media())) && !(s.look.native && ends_in(f.path, [".apk"])) { let chat = s.seats[s.seat(at)].chat.chat.clone(); views.files.download(mut s, at, f.host, f.path, chat); return }
     s.app.ask_file(f.host, .Chat, at.tag("file ${f.path}"), f.path, s.seats[s.seat(at)].chat.chat.clone(), LARGEST)
 }
 

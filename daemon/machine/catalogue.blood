@@ -26,15 +26,9 @@ struct Names {
 
 fn rank_of(kind: str) -> u64 { match kind { "k8s" => 0, "symbol" => 1, "branch" => 2, "file" => 3, _ => 9 } }
 
-fn char_count(t: str) -> u64 {
-    let n: u64 = 0
-    for i in 0..t.len { if t.byte(i) & 0xc0 != 0x80 { n += 1 } }
-    n
-}
-
 /// Found as `what` in `place`; a name that's two things is the first of them by rank_of.
 fn Names.add(mut n: Names, name: str, kind: str, what: str, place: str, hint: str = "", at: f64 = 0.0) {
-    let long = char_count(name)
+    let long = std.text.char_count(name)
     if long < 2 || (kind != "file" && (long > 120 || name.contains("{") || name.starts_with("_"))) { return }
     let e = if n.entries.lookup(name) is .Some(old) { old.clone() } else {
         n.order.push(name.clone())
@@ -87,7 +81,7 @@ fn SignalRef.item(r: SignalRef, root: str) -> str needs { std.sys.Clock } {
     f.text("canonical", r.canonical)
     f.flag("faint", false)
     f.opt_text("icon", r.icon())
-    f.text("what", if kind_words(r.kind) == "" { r.kind } else { kind_words(r.kind) })
+    f.text("what", if client.signal.KINDS.any(|k| k == r.kind) { client.signal.kind_words(r.kind).0 } else { r.kind.clone() })
     f.text("summary", r.row())
     f.text("kind", r.kind)
     let at: str = ""

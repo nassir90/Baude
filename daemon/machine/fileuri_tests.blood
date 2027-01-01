@@ -24,12 +24,6 @@ test "a path, its line, and what's a web address" {
     assert target("https://a.example") is .None
 }
 
-test "escapes are read, and what's none left" {
-    assert unescaped("/a%20b") == "/a b"
-    assert unescaped("100%") == "100%"
-    assert unescaped("%zz") == "%zz"
-}
-
 test "links, addresses and bare paths in a text" {
     provide { std.sys.Env.Test } {
         std.sys.Env.TestControl.set("HOME", "/home/me")

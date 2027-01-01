@@ -149,7 +149,7 @@ pub fn meta_summary(name: str, input: str) -> str {
     let parts: Vec<str> = []
     let fields = c
     while next_member(mut fields) is .Some(f) { let x = said_plainly(f.value); if x != "" { parts.push(x) } }
-    cut_chars(std.text.join(parts, " · "), 200)
+    shorten(std.text.join(parts, " · "), 200)
 }
 
 /// A value as a person writes it: words unquoted, a list with commas.

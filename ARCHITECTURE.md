@@ -13,10 +13,26 @@ Where things go, and what a part of it looks like.
 | `client/` | Hosts, chats, history, sending, drafts, settings. No drawing. Tested without a window. | wire |
 | `views/` | The app: `views.Model`, a folder per area, `areas.blood` joining them. | all above |
 | `desktop/` `web/` `android/` | Shells: a window, connections, and `client.Do` (what only the platform can do). | all |
-| `daemon/` | The host itself, for Linux and the Mac: `daemon/README.md`. | wire |
+| `daemon/` | The host itself, for Linux and the Mac: `daemon/README.md`. | wire, words, client (its rules, not its state) |
 | `apps/` | Record, Emission, Multiplex: their own windows on the same kit, client and areas. | all |
 
 Fixes belong in the lowest package where they hold for everyone. A second copy of anything is a bug.
+
+## Where the shared rules are
+
+What the host and the apps both work out is worked out once, in `client/`, in functions without state. Look here, and in the standard library
+(`toolchain/share/skill/std.sig`), before writing one; add a line when you make one.
+
+| What | Where |
+|---|---|
+| Web and file addresses: `%20` written and read, a path's address and the way back | `client/address.blood`: `percented`, `percented_path`, `unpercented`, `file_url`, `file_named` |
+| Updates: what may be fetched and from where, a package's signature, which version is later | `client/update.blood`: `may_fetch`, `beside`, `verified`, `later_version` |
+| A message's own words, apart from what Claude Code, a client and the host put before or beside them, and whom it's from | `client/said.blood`: `put_beside`, `not_typed`, `unreminded`, `command_text`; `client/sender.blood`: `said_by` |
+| Git and GitHub: a commit's title and id, whose account an email is, a repository's owner/name | `client/git_text.blood`: `commit_title`, `is_commit`, `sha_like`, `github_login`, `github_of`, `repo_like` |
+| Numbers as they're said: counts in full and in short | `client/numbers.blood`: `in_threes`, `fmt_tokens` |
+| A text cut to so many characters: its first, its last, its middle put out | `client/cut.blood`: `shorten`, `last_chars`, `cut_middle` |
+| What a file is and how large its picture, by its first bytes | `client/picture_head.blood`: `media_of`, `picture_size` (`kit` has its own for what it has decoded) |
+| Two texts compared by lines, and two changes of one text put together (words by both kept, one side first, or none) | `client/merge.blood`: `line_runs`, `merge3`, `clean_merge`; `client/docs.blood`: `merge_texts`, `merge_over`, `text_pieces` |
 
 ## An area
 
@@ -95,6 +111,11 @@ of `overlay: true` puts everything under it to sleep unless it says `blocks_inpu
 - A layer on its way out is only a picture: `blocks_input: false` and `kit.leaves(v)`. (What fades by `fade_exit` is that already.)
 - Keys wait for no clock. `kit.layer` is drawn always, also with no menu open: a menu has the keys from the press that opens it, and what's
   typed before its search is drawn is put in it.
+
+**What pages are made of.** Cards, rows, switches, drop-downs, chips, meters, words over several lines, dialogs and their answers are `kit`'s
+(`parts.blood`, `over.blood`), once each. What several pages share that knows the app (the Hosts filter, find's bar)
+is `views.parts`. A line to type in is a `kit.Field` and a larger box a `kit.Edit`, which has the clock its caret blinks by (`next`, `tick`); what's done in
+either goes through `s.clip(…)`, which sees to copying, cutting and pasting, and the clipboard's answer is read with `views.pasted`. A window's shade, its dialogs' places and its notices are the frame's.
 
 One area asks another by calling its `on` or a public function, never by changing its state.
 `s.app.call(.Area, tag, .Pick, data)` asks the shell (`client/shell.blood` says what each takes).

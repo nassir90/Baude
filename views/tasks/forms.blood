@@ -80,7 +80,7 @@ fn wanted(want: Vec<(str, str, f32)>, key: str) -> bool { for x in want { if x.0
 
 fn box_now(mut boxes: Vec<Box>, key: str, text: str, w: f32, l: look.Look) {
     let k = boxes.find_index(|b| b.key == key) ?? boxes.len()
-    if k == boxes.len() { boxes.push(Box { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves, mac: l.mac }) }) }
+    if k == boxes.len() { boxes.push(Box { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves }) }) }
     if boxes[k].e.text != text { boxes[k].e.set(text) }
     let line = l.line(kit.TEXT)
     boxes[k].e.shape = kit.edit.Shape { width: w - 2.0, size: kit.TEXT, pad_x: 10.0, pad_y: std.num.max<f32>(std.f32.round((INPUT - 2.0 - line) / 2.0), 2.0), least: INPUT - 2.0, most: INPUT - 2.0, ground: .Some(l.c.view_bg_color) }
@@ -132,7 +132,6 @@ fn put(mut s: views.Model, at: views.At, move p: Put, mut cmds: ui.Cmds<views.Ms
         .Box(key, e) => return typed(mut s, at, key, move e, mut cmds)
         .Blink(key, now_ns) => {
             let l = s.look.clone()
-            s.seats[i].tasks.clock = std.num.max<u64>(s.seats[i].tasks.clock, now_ns)
             if s.seats[i].tasks.boxes.find_index(|b| b.key == key) is .Some(k) { s.seats[i].tasks.boxes[k].e.tick(l, now_ns); blink(mut s, at, k, mut cmds) }
         }
         .Send => return s.seats[i].tasks.t.submit(s.app.hosts)
@@ -169,23 +168,18 @@ fn set(mut d: client.TaskDialog, move p: Put) {
 fn blink(mut s: views.Model, at: views.At, k: u64, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let key = s.seats[i].tasks.boxes[k].key.clone()
-    let now_ns = s.seats[i].tasks.clock
-    if s.seats[i].tasks.boxes[k].e.next() is .Some(d) { cmds.after(d, msg(at, .In(.Blink(move key, now_ns + d.ns.to_u64())))) }
+    if s.seats[i].tasks.boxes[k].e.next() is .Some(b) { cmds.after(b.0, msg(at, .In(.Blink(move key, b.1)))) }
 }
 
 fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> client.Did {
     let i = s.seat(at)
     let .Some(k) = s.seats[i].tasks.boxes.find_index(|b| b.key == key) else { return client.Did.none() }
     let l = s.look.clone()
-    s.seats[i].tasks.clock = std.num.max<u64>(s.seats[i].tasks.clock, e.time_ns)
     let did = s.seats[i].tasks.boxes[k].e.apply(l, move e)
-    let again = false
-    match move did {
-        .Changed => again = true
+    match s.clip(.Tasks, at.tag("paste ${key}"), move did) {
+        .Changed => put_down(mut s, i, k)
         .Send => return s.seats[i].tasks.t.submit(s.app.hosts)
         .Escape => { s.seats[i].tasks.t.close_dialog(); return client.Did.none() }
-        .Copy { text, cut } => { s.app.call(.Tasks, at.tag("copied"), .Copy, text); again = cut }
-        .Paste => s.app.call(.Tasks, at.tag("paste ${key}"), .Paste, "")
         .Tab { back } => {
             let n = s.seats[i].tasks.boxes.len()
             let to = s.seats[i].tasks.boxes[(k + if back { n - 1 } else { 1 }) % n].key.clone()
@@ -193,7 +187,6 @@ fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut 
         }
         _ => {}
     }
-    if again { put_down(mut s, i, k) }
     blink(mut s, at, k, mut cmds)
     client.Did.none()
 }
@@ -209,8 +202,7 @@ fn put_down(mut s: views.Model, i: u64, k: u64) {
 fn pasted(mut s: views.Model, at: views.At, key: str, r: client.Reply) {
     let i = s.seat(at)
     let .Some(k) = s.seats[i].tasks.boxes.find_index(|b| b.key == key) else { return }
-    if r.error != "" { return }
-    let _ = s.seats[i].tasks.boxes[k].e.paste(client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text"))
+    let _ = s.seats[i].tasks.boxes[k].e.paste(views.pasted(r))
     put_down(mut s, i, k)
     form_now(mut s, at)
     s.touch(.Tasks)

@@ -243,7 +243,7 @@ pub fn with_models(m: Mesh) -> Vec<daemon.codex.Elsewhere> {
         let .Some(i) = m.record_at(r.member) else { continue }
         if m.records[i].info.providers.len() == 0 { continue }
         let name = m.records[i].info.hello.name.clone() ?? ""
-        out.push(daemon.codex.Elsewhere { id: r.member.clone(), name: if name == "" { daemon.shorten(r.member, 8) } else { name } })
+        out.push(daemon.codex.Elsewhere { id: r.member.clone(), name: if name == "" { client.shorten(r.member, 8) } else { name } })
     }
     out
 }

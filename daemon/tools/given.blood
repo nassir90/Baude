@@ -86,15 +86,8 @@ pub fn needed(v: Option<str>, key: str) -> str fails { Fail } {
 
 /// Cut to 20,000 characters, with how many more there were.
 pub fn cut(text: str) -> str {
-    let n = chars(text)
+    let n = std.text.char_count(text)
     if n <= 20000 { return text.clone() }
-    "${daemon.shorten(text, 20000)}\n(… ${n - 20000} more characters)"
+    "${client.shorten(text, 20000)}\n(… ${n - 20000} more characters)"
 }
 
-/// How many characters it has.
-pub fn chars(text: str) -> u64 {
-    let n: u64 = 0
-    let b: [u8] = text
-    for x in b { if x < 128 || x >= 192 { n += 1 } }
-    n
-}

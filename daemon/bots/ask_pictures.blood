@@ -94,19 +94,24 @@ fn copied_whole(path: str, copy: str) -> KeptPicture needs { std.sys.Fs } fails 
         if n == 0 { break }
         let data = piece.view_of()
         if k.size == 0 {
-            k.mime = daemon.machine.picture_mime(data)
+            k.mime = picture_kind(data)
             if k.mime == "" { return k }
-            if k.mime != "video/mp4" { if daemon.machine.picture_size(data, k.mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) } }
+            if k.mime != "video/mp4" { k.sized(client.picture_size(data)) }
         }
         let done: u64 = 0
         while done < n { done += std.sys.Fs.write_at(to, k.size + done, data[done..n])? }
         hash.update(data)
         k.size += n
     }
-    if k.mime == "video/mp4" { if film_index(to, k.size)? is .Some(index) { if daemon.machine.picture_size(index, k.mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) } } }
+    if k.mime == "video/mp4" { if film_index(to, k.size)? is .Some(index) { k.sized(client.mp4_size(index)) } }
     k.sha = daemon.hex(hash.finish())[0..16].clone()
     k
 }
+
+/// What an ask's picture is, a video too; "" for what's neither.
+fn picture_kind(data: [u8]) -> str { let kind = client.media_of(data); if kind.starts_with("image/") || kind == "video/mp4" { kind } else { "" } }
+
+fn KeptPicture.sized(mut k: KeptPicture, size: Option<(u64, u64)>) { if size is .Some((w, h)) { k.width = .Some(w); k.height = .Some(h) } }
 
 /// A film's index, wherever in the file it is: the rest is passed over.
 fn film_index(fd: std.os.Fd, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -146,10 +151,10 @@ fn picture_in(p: wire.InboxPictureData) -> (KeptPicture, Vec<u8>) fails { daemon
     let name = p.name.clone()
     if !picture_name(name) { fail wrong(words.inbox.bad_name(name)) }
     let data = try { std.enc.base64_decode_vec(p.data ?? "", .Standard)? } catch { _ => fail wrong(words.inbox.bad_picture(name)) }
-    let mime = daemon.machine.picture_mime(data)
+    let mime = picture_kind(data)
     if mime == "" { fail wrong(words.inbox.bad_picture(name)) }
     let k = KeptPicture { name, mime: mime.clone(), size: data.len() }
-    if daemon.machine.picture_size(data, mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) }
+    k.sized(client.picture_size(data))
     (k, data)
 }
 

@@ -47,7 +47,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if what.starts_with("tree ") { tree_came(mut s, at, what[5..what.len], r) }
     if what.starts_with("pic ") { pic_came(mut s, what[4..what.len].clone(), r) }
     if what == "path" { s.toast(at, words.code_view.path_copied()) }
-    if what == "paste" { let i = s.seat(at); if s.seats[i].files.code.finding { let _ = s.seats[i].files.code.box.paste(r.body); search(mut s, i, true); code_fits(mut s, at) } }
+    if what == "paste" { let i = s.seat(at); if s.seats[i].files.code.finding { let _ = s.seats[i].files.code.box.paste(views.pasted(r)); search(mut s, i, true); code_fits(mut s, at) } }
     s.touch(.Files)
 }
 

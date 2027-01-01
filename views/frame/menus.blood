@@ -340,7 +340,8 @@ fn sheet(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>
 fn seek(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let l = s.look.clone()
-    match s.seats[i].frame.seek.hear(l, move e) {
+    let did = s.seats[i].frame.seek.hear(l, move e)
+    match s.clip(.Frame, at.tag("seek"), move did) {
         .Send => {
             let what = ""
             for o in s.windows[s.window(at)].over { if o.area is .Frame && o.what == "pick" { what = o.id.clone() } }
@@ -348,10 +349,8 @@ fn seek(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui.Cm
             menu(s, at, what, "", mut m)
             for n in m.finds(s.seats[i].frame.seek.text()) { if m.items[n].msg is .Some(_) && !m.items[n].disabled { cmds.send(msg(at, .Picked(what, n, m.items[n].label.clone()))); break } }
         }
-        .Copy { text, .. } => s.app.call(.Frame, "copied", .Copy, text)
-        .Paste => s.app.call(.Frame, at.tag("seek"), .Paste, "")
         .Escape => { let _ = s.shut(at) }
         _ => {}
     }
-    if s.seats[i].frame.seek.blink() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) }
+    if s.seats[i].frame.seek.edit.next() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) }
 }

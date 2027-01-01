@@ -40,5 +40,4 @@ test "pi's files" {
     p.model.thinking = true
     assert daemon.js.line_of(pi_settings(p.model, 8192)) == "{\"compaction\":{\"reserveTokens\":4096,\"keepRecentTokens\":2048}}"
     assert pi_folder("0f-A_9") == "0f-A_9" && pi_folder("../x").len == 32 && pi_folder("").len == 32
-    assert thousands(8192) == "8,192" && thousands(512) == "512" && thousands(1048576) == "1,048,576"
 }

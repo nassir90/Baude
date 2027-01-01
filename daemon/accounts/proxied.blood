@@ -213,7 +213,7 @@ pub fn tick(mut h: daemon.Host, what: str, id: u64) needs { daemon.Here } {
 fn unanswered(mut h: daemon.Host, id: u64) needs { daemon.Here } {
     let .Some(i) = at(h, id) else { return }
     let r = h.accounts.proxied[i].stage is .Hello
-    let short = daemon.shorten(h.accounts.proxied[i].start.member, 8)
+    let short = client.shorten(h.accounts.proxied[i].start.member, 8)
     if r { note(mut h, id, words.agent_proxy.unreachable(short, "$short didn't answer"), false) }
     else { note(mut h, id, words.agent_proxy.didnt_run(h.accounts.proxied[i].host, words.agent_proxy.no_answer()), false) }
     end(mut h, id, 1)
@@ -294,7 +294,7 @@ pub fn child(mut h: daemon.Host, child: u64, tag: str, move ev: daemon.Ev) needs
             // (once it's been reached, however the link went: gone)
             if h.accounts.proxied[i].stage is .Running { note(mut h, id, words.agent_proxy.connection_gone(), false); return end(mut h, id, 1) }
             if h.accounts.proxied[i].stage is .Starting { return unanswered(mut h, id) }
-            note(mut h, id, words.agent_proxy.unreachable(daemon.shorten(h.accounts.proxied[i].start.member, 8), why), false)
+            note(mut h, id, words.agent_proxy.unreachable(client.shorten(h.accounts.proxied[i].start.member, 8), why), false)
             end(mut h, id, 1)
         }
         .Line { text } => told(mut h, id, text),
@@ -315,7 +315,7 @@ fn told(mut h: daemon.Host, id: u64, line: str) needs { daemon.Here } {
     if op == "ping" { return }
     match h.accounts.proxied[i].stage {
         .Hello => {
-            let short = daemon.shorten(h.accounts.proxied[i].start.member, 8)
+            let short = client.shorten(h.accounts.proxied[i].start.member, 8)
             if op != "hello" { note(mut h, id, words.agent_proxy.unreachable(short, "$short isn't a Baude host"), false); return end(mut h, id, 1) }
             let name = if daemon.node_at(m, "server") is .Some(s) { daemon.text_at(s, "name") } else { "" }
             h.accounts.proxied[i].host = if name == "" { short } else { name }

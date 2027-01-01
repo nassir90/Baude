@@ -35,13 +35,13 @@ struct Hit { chat: u64, offset: u64, at: Option<str>, time: f64, user: bool, sco
 
 /// A message's text: its own, or its text blocks', a line each. Nobody said a note on how an image was scaled.
 fn text_said(message: std.json.Cursor) -> str {
-    if daemon.field(message, "content") is .Some(c) { if daemon.as_text(c) is .Some(s) { return if is_image_scale_note(s) { "" } else { s } } }
+    if daemon.field(message, "content") is .Some(c) { if daemon.as_text(c) is .Some(s) { return if client.put_beside(s) { "" } else { s } } }
     let all: Vec<str> = []
     let it = daemon.list_at(message, "content")
     while daemon.next_of(mut it) is .Some(b) {
         if !is_block(b, "text") { continue }
         let t = daemon.text_at(b, "text")
-        if t != "" && !is_image_scale_note(t) { all.push(t) }
+        if t != "" && !client.put_beside(t) { all.push(t) }
     }
     std.text.join(all, "\n")
 }

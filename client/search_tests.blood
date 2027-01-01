@@ -16,7 +16,7 @@ test "typing is searched once it pauses, lately written chats first, then all" {
     assert d.ask.len() == 2 && d.ask[0].body.contains("\"since\"") && !d.ask[1].body.contains("\"since\"") && d.ask[1].body.contains("\"query\":\"boiler\"")
     answers(mut s, a, d.ask[0].tag, "${hit("b", 5)},${hit("a", 9)}")
     assert s.shown.len() == 2 && s.shown[0].chat == "a" && s.busy() && s.shown[0].marks[0].0 == 2 && s.shown[0].at > 1700000000.0
-    s.step(true)
+    s.pick = 1
     answers(mut s, a, d.ask[1].tag, "${hit("c", 12)},${hit("b", 5)}")
     // (the one picked stays picked)
     assert s.shown.len() == 2 && s.shown[0].chat == "c" && s.pick == 1 && !s.busy()

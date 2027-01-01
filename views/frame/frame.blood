@@ -263,7 +263,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if !s.look.touch { s.focus(at.window, kit.field_id(views.place_over(over[over.len() - 1]).child("seek"), "for")) }
         }
         .Seek(e) => seek(mut s, at, move e, mut cmds)
-        .SeekBlink(ns) => { let i = s.seat(at); let l = s.look.clone(); s.seats[i].frame.seek.blinked(l, ns); if s.seats[i].frame.seek.blink() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) } }
+        .SeekBlink(ns) => { let i = s.seat(at); let l = s.look.clone(); s.seats[i].frame.seek.edit.tick(l, ns); if s.seats[i].frame.seek.edit.next() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) } }
         .Picked(what, i, name) => {
             let m = kit.Menu<views.Msg> {}
             menu(s, at, what, "", mut m)
@@ -585,15 +585,14 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         if r.error != "" { s.app.op_refused(r.host, parts[1], r.error); s.touch(.Composer) } else { s.note(r.host, parts[1], words.subscriptions.account_note(parts[2]), false) }
         ask_accounts(mut s, r.host)
     } else if r.tag == "menu paste" {
-        let text = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "text") } else { "" }
+        let text = views.pasted(r)
         if text != "" { views.menu_pasted(mut s, text) }
     } else if views.asked(r.tag).1.starts_with("hand over ") {
         let (at, what) = views.asked(r.tag)
         handed_over(mut s, at, what[10..what.len].clone(), r)
-    } else if views.asked(r.tag).1 == "seek" && r.error == "" {
+    } else if views.asked(r.tag).1 == "seek" {
         let i = s.seat(views.asked(r.tag).0)
-        let l = s.look.clone()
-        s.seats[i].frame.seek.put(l, client.text_at(std.json.Cursor.new(r.body), "text"))  // (untyped: from before the rule)
+        let _ = s.seats[i].frame.seek.put(s.look, views.pasted(r))
     } else if r.tag == "own browser" { if r.error != "" { ask_browser(mut s) } else { s.areas.frame.browsing = false }
     } else if r.tag == "browser" { s.areas.frame.browsing = false; if r.error != "" { s.toast(views.At {}, r.error) }
     } else if r.tag == "record" && r.error != "" { s.toast(views.At {}, words.window.record_not_started(r.error)) }

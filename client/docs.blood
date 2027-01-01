@@ -20,10 +20,7 @@ const HOLD_STEP_S: f64 = 0.2
 /// How long a host's waited for as the Shared notebook's looked for.
 const SHARED_S: f64 = 5.0
 
-// ---- what changed, by lines
-
-/// Lines a0..a1 made lines b0..b1.
-@derive(Copy, Eq) struct LineRun { a0: u64, a1: u64, b0: u64, b1: u64 }
+// ---- what changed, by lines (line_runs: merge.blood)
 
 /// Its lines, each with its newline.
 priv fn lines_kept(text: str) -> Vec<str> {
@@ -35,107 +32,6 @@ priv fn lines_kept(text: str) -> Vec<str> {
 }
 
 priv fn put_together(xs: Vec<str>, from: u64, to: u64) -> str { let out = ""; for i in from..to { out.push(xs[i]) }; out }
-
-/// Past this many lines changed, two texts are matched by the lines each has once.
-const DIFF_MOST: i64 = 1000
-
-/// Where they differ, in order.
-fn line_runs(a: Vec<str>, b: Vec<str>) -> Vec<LineRun> {
-    // (each line as a number: they're compared many times)
-    let ids = Map.new<str, u64>()
-    let x: Vec<u64> = []
-    let y: Vec<u64> = []
-    for l in a { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; x.push(n) }
-    for l in b { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; y.push(n) }
-    let top: u64 = 0
-    while top < x.len() && top < y.len() && x[top] == y[top] { top += 1 }
-    let ex = x.len()
-    let ey = y.len()
-    while ex > top && ey > top && x[ex - 1] == y[ey - 1] { ex -= 1; ey -= 1 }
-    let pairs = if shortest_edit(x, y, top, ex, ey) is .Some(p) { p } else { once_each(x, y, top, ex, ey, ids.len()) }
-    pairs.push((ex, ey))
-    let out: Vec<LineRun> = []
-    let i = top
-    let j = top
-    for p in pairs {
-        if i < p.0 || j < p.1 { out.push(LineRun { a0: i, a1: p.0, b0: j, b1: p.1 }) }
-        i = p.0 + 1
-        j = p.1 + 1
-    }
-    out
-}
-
-/// The lines both keep, by the fewest changes (Myers); .None past DIFF_MOST of them.
-priv fn shortest_edit(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64) -> Option<Vec<(u64, u64)>> {
-    let n = (ex - top).to_i64()
-    let m = (ey - top).to_i64()
-    let most = std.num.min<i64>(n + m, DIFF_MOST)
-    let off = most + 1
-    let v: Vec<i64> = Vec.filled((2 * off + 1).to_u64(), 0)
-    // (of each round only what it could have reached: -d..d)
-    let rounds: Vec<Vec<i64>> = []
-    let end: i64 = -1
-    let d: i64 = 0
-    while d <= most && end < 0 {
-        rounds.push([v[(k + off).to_u64()] for k in (0 - d - 1)..(d + 2) if k + off >= 0 && k + off <= 2 * off])
-        let k = 0 - d
-        while k <= d {
-            let at = (k + off).to_u64()
-            let i = if k == 0 - d || k != d && v[at - 1] < v[at + 1] { v[at + 1] } else { v[at - 1] + 1 }
-            let j = i - k
-            while i < n && j < m && x[top + i.to_u64()] == y[top + j.to_u64()] { i += 1; j += 1 }
-            v[at] = i
-            if i >= n && j >= m { end = d; break }
-            k += 2
-        }
-        d += 1
-    }
-    if end < 0 { return .None }
-    let out: Vec<(u64, u64)> = []
-    let i = n
-    let j = m
-    let r = end
-    while r >= 0 {
-        let was = rounds[r.to_u64()].clone()
-        let k = i - j
-        let at = (k + r + 1).to_u64()
-        let back = if k == 0 - r || k != r && was[at - 1] < was[at + 1] { k + 1 } else { k - 1 }
-        let bi = was[(back + r + 1).to_u64()]
-        let bj = bi - back
-        while i > bi && j > bj && i > 0 && j > 0 { i -= 1; j -= 1; out.push((top + i.to_u64(), top + j.to_u64())) }
-        if r > 0 { i = bi; j = bj }
-        r -= 1
-    }
-    out.reverse()
-    .Some(out)
-}
-
-/// The lines each has once and the other too, the longest run of them that's in order in both.
-priv fn once_each(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64, ids: u64) -> Vec<(u64, u64)> {
-    let none: u64 = 18446744073709551615
-    let in_x: Vec<u64> = Vec.filled(ids, 0)
-    let in_y: Vec<u64> = Vec.filled(ids, 0)
-    let place: Vec<u64> = Vec.filled(ids, none)
-    for i in top..ex { in_x[x[i]] += 1 }
-    for j in top..ey { in_y[y[j]] += 1; place[y[j]] = j }
-    let all: Vec<(u64, u64)> = [(i, place[x[i]]) for i in top..ex if in_x[x[i]] == 1 && in_y[x[i]] == 1]
-    // (the longest rising run, by the smallest end of each length)
-    let ends: Vec<u64> = []
-    let before: Vec<u64> = Vec.filled(all.len(), none)
-    for i in 0..all.len() {
-        let lo: u64 = 0
-        let hi = ends.len()
-        while lo < hi { let mid = (lo + hi) / 2; if all[ends[mid]].1 < all[i].1 { lo = mid + 1 } else { hi = mid } }
-        if lo > 0 { before[i] = ends[lo - 1] }
-        if lo == ends.len() { ends.push(i) } else { ends[lo] = i }
-    }
-    let out: Vec<(u64, u64)> = []
-    if ends.len() == 0 { return out }
-    let at = ends[ends.len() - 1]
-    while at != none { out.push(all[at]); at = before[at] }
-    out.reverse()
-    out
-}
 
 /// A run of whole lines two texts share, or a change: old put out, new put in, either of them "".
 pub enum TextPiece { Same(str), Changed(str, str) }
@@ -463,7 +359,7 @@ fn md_page(here: str, uri: str, pages: Vec<str>) -> str {
     }
     if std.text.find_sub_in(path, 0, path.len, "#") is .Some(at) { path = path[0..at].clone() }
     if !std.text.lower(path).ends_with(".md") { return "" }
-    path = path[0..path.len - 3].clone().replace("%20", " ")
+    path = unpercented(path[0..path.len - 3].clone())
     if path.starts_with("/") {
         // (from its docs folder on)
         let at: u64 = 0

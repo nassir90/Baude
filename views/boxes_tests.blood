@@ -1,0 +1,52 @@
+/// The boxes one types in, whatever they're for: cut, paste and the caret's blink are one way for all.
+namespace views
+
+fn key_in(ch: str, l: look.Look) -> ui.InputEvent {
+    ui.InputEvent { kind: .Key { key: .Char { ch: ch.byte(0).to_u32() }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 30.0), mods: l.main(), time_ns: 1000000 }
+}
+fn clipboard(at: At, what: str, text: str) -> client.Reply { client.Reply { tag: at.tag(what), host: "", op: "native", area: .Git, error: "", body: "{\"files\":[],\"text\":${client.quoted(text)}}" } }
+
+test "what's copied goes on the clipboard, and with it cut the text is another" {
+    let s = Model.new(7, false)
+    s.app.out.clear()
+    assert s.clip(.Git, "paste", .Copy { text: "oil", cut: false }) is .Took
+    assert s.clip(.Git, "paste", .Copy { text: "oil", cut: true }) is .Changed
+    assert s.clip(.Git, "paste", .Paste) is .Took
+    assert s.app.out.len() == 3 && s.app.out[0].kind is .Copy && s.app.out[1].data == "oil" && s.app.out[2].kind is .Paste
+    assert pasted(clipboard(At {}, "paste", "two \"wicks\"")) == "two \"wicks\"" && pasted(client.Reply { error: "no", ..clipboard(At {}, "paste", "x") }) == "" && pasted(client.Reply { body: "", ..clipboard(At {}, "paste", "x") }) == ""
+}
+
+test "the code page's Find takes the words of a paste, not the clipboard's whole answer" {
+    let s = Model.new(7, false)
+    s.seats[0].files.code.finding = true
+    views.files.replied(mut s, clipboard(At {}, "paste", "spoke_3"))
+    assert s.seats[0].files.code.box.text == "spoke_3"
+}
+
+test "cutting a branch's name looks for branches anew" {
+    let s = Model.new(7, false)
+    let cmds = ui.Cmds.new<Msg>()
+    views.git.replied(mut s, clipboard(At {}, "paste", "main"))
+    assert s.seats[0].git.find.text == "main" && s.seats[0].git.lit is .Some(_)
+    s.seats[0].git.find.select_all()
+    views.git.on(mut s, At {}, .Find(key_in("x", s.look)), mut cmds)
+    assert s.seats[0].git.find.text == "" && s.seats[0].git.lit is .None
+}
+
+test "typing in a filter asks for one blink of its caret, not one more with every letter" {
+    let s = Model.new(7, false)
+    let f = kit.Field.on_page(s.look, "")
+    f.edit.focused = true
+    let asked: u64 = 0
+    for c in "lamp".split("") { let _ = f.hear(s.look, ui.InputEvent { kind: .Text { text: c.clone() }, ..key_in("a", s.look) }); if f.edit.next() is .Some(_) { asked += 1 } }
+    assert asked == 1
+}
+
+test "a page's list of names goes by the keys as every list does, and +'s and #'s light their first row at the first arrow" {
+    let rows: Vec<client.Name> = []
+    for i in 0..30u64 { rows.push(client.Name { surface: "n${i}" }) }
+    let at_sign = views.memory.Names { sign: 64, from: 0, query: "", rows: rows.clone() }
+    assert at_sign.key(.Down) && at_sign.lit == 1 && at_sign.key(.PageDown) && at_sign.lit == 11 && at_sign.key(.PageUp) && at_sign.lit == 1
+    let plus = views.memory.Names { sign: 43, from: 0, query: "", rows: move rows }
+    assert plus.key(.Down) && plus.lit == 0 && plus.key(.Down) && plus.lit == 1 && !plus.key(.Enter)
+}

@@ -144,12 +144,8 @@ fn folder_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cm
     if ev.kind is .Key { key, .. } { if folder_key(mut s, at, key, s.look.held(ev.mods)) { blink_name(mut s, at, mut cmds); return } }
     let l = s.look.clone()
     let was = s.seats[i].dialogs.field.text()
-    match s.seats[i].dialogs.field.hear(l, move ev) {
-        .Escape => { let _ = s.shut(at); return }
-        .Copy { text, cut } => { let _ = cut; s.app.call(.Dialogs, "copy", .Copy, text) }
-        .Paste => s.app.call(.Dialogs, at.tag("paste"), .Paste, "")
-        _ => {}
-    }
+    let did = s.seats[i].dialogs.field.hear(l, move ev)
+    if s.clip(.Dialogs, at.tag("paste"), move did) is .Escape { let _ = s.shut(at); return }
     if s.seats[i].dialogs.field.text() != was { list_folders(mut s, at) }
     blink_name(mut s, at, mut cmds)
 }

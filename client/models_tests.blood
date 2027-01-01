@@ -309,7 +309,7 @@ test "a model on the person's own machines costs nothing" {
 }
 
 test "tokens are written short" {
-    assert client.fmt_tokens(950) == "950" && client.fmt_tokens(24500) == "24.5k" && client.fmt_tokens(200000) == "200k" && client.fmt_tokens(3931407) == "3.9M"
+    assert client.fmt_tokens(950) == "950" && client.fmt_tokens(24500) == "24.5k" && client.fmt_tokens(200000) == "200k" && client.fmt_tokens(3931407) == "3.9M" && client.fmt_tokens(999960) == "1M" && client.fmt_tokens(4361204331) == "4,361M"
 }
 
 test "a smaller window only stops an idle chat past it" {

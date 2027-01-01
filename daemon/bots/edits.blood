@@ -44,10 +44,8 @@ fn cut(text: str, a: u64, b: u64) -> str {
 fn at_place(text: str, at: u64, what: str) -> bool { at + what.len <= text.len && text[at..at + what.len] == what }
 
 /// The first `most` characters.
-fn first_chars(text: str, most: u64) -> str { cut(text, 0, offset_of(text, most.to_i64())) }
-
 /// Who an edit's said to be by, "" for nobody.
-fn editor(by: str) -> str { first_chars(one_line(by), EDITOR_MOST) }
+fn editor(by: str) -> str { client.shorten(one_line(by), EDITOR_MOST) }
 
 fn RecordBook.full_name(b: RecordBook) -> str { let n = one_line(b.name); if n == "" { "Untitled" } else { n } }
 

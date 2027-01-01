@@ -24,6 +24,13 @@ def picture(name, w=320, h=200, ink=(30, 120, 200)):
     return at
 
 
+def noise(at, w=900, h=620):
+    """A PNG nothing packs small: some 1.7 MB."""
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    at.write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(b"\0" + os.urandom(w * 3) for _ in range(h)), 1)) + part(b"IEND", b""))
+    return at
+
+
 def reads(p, words, s=2):
     try:
         p.until(lambda f: p.box.value == words, repr(words), s)

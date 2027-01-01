@@ -222,7 +222,7 @@ fn ask_reply(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.He
     let pressed = if a.answer is .Some(x) { x.button != -1 } else { false }
     if a.has_pending() || a.status is .Answered && pressed { fail wrong(words.inbox.reply_answered_since()) }
     let by = chat_name(h, a.session)
-    a.comments.push(KeptComment { id: daemon.new_id(), text: daemon.shorten(text, ASK_REPLY_MOST), at: h.now, by: if by == "" { "?" } else { by } })
+    a.comments.push(KeptComment { id: daemon.new_id(), text: client.shorten(text, ASK_REPLY_MOST), at: h.now, by: if by == "" { "?" } else { by } })
     a.reopen()
     a.comment = ""
     a.replied = .None
@@ -356,7 +356,7 @@ fn ask_say(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) ne
     if given != "" && a.taken.any(|t| t == given) { return }
     let text = daemon.text_at(c, "text")
     let empty = daemon.trimmed(text).len == 0
-    let cut = daemon.shorten(text, ASK_TEXT_MOST)
+    let cut = client.shorten(text, ASK_TEXT_MOST)
     if a.question != "" {
         if empty { fail wrong("nothing to send") }
         if !(a.status is .Waiting) { fail wrong(words.inbox.not_waiting()) }
@@ -384,7 +384,7 @@ fn ask_say(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) ne
     a.set_writer(cid, writer)
     a.tell = true
     a.comment = cid
-    answer_logged(mut h, a, daemon.shorten(text, 200), "")
+    answer_logged(mut h, a, client.shorten(text, 200), "")
     h.bots.inbox.asks[i] = move a
     save_ask(mut h, id)
     tell_ask(mut h, id)

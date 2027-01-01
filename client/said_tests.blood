@@ -1,0 +1,18 @@
+namespace client_tests
+
+test "what's put before and beside somebody's words is told apart from them" {
+    assert client.unreminded("<system-reminder>a</system-reminder>\n <system-reminder>b</system-reminder>\n\nhi ") == "hi "
+    assert client.unreminded(" hi <system-reminder>a</system-reminder>") == " hi <system-reminder>a</system-reminder>"
+    assert client.unreminded("<system-reminder>never shut") == "<system-reminder>never shut"
+    let note = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]"
+    for x in ["$note\n\n $note", "<baude-original>A picture is at <path>/v/a.png</path>.</baude-original>", "<baude-film path=\"/r\">x</baude-film>", "<baude-frame>0:01.0</baude-frame>"] { assert client.put_beside(x) }
+    for x in ["", "see $note", "$note\nhi", "the wheel"] { assert !client.put_beside(x) }
+    for x in ["<local-command-stdout>x</local-command-stdout>", "Caveat: the messages below", "<task-notification>", " [Request interrupted by user for tool use]"] { assert client.not_typed(x) }
+    assert !client.not_typed("why [Request interrupted by user]?")
+}
+
+test "a command is read as it was typed" {
+    assert client.command_text("<command-name>/foo</command-name><command-args> x </command-args>") == "/foo x"
+    assert client.command_text("<command-message>init is analyzing your codebase…</command-message>\n<command-name>/init</command-name>") == "/init"
+    assert client.command_text("why does <command-name>x</command-name> show?") == "why does <command-name>x</command-name> show?"
+}

@@ -27,8 +27,8 @@ test "a pull request in gh's list" {
     assert std.text.join([p.json() for p in prs], "\n") == "{\"number\":7,\"title\":\"\",\"state\":\"closed\",\"url\":\"u\",\"head\":null}\n{\"number\":8,\"title\":\"\",\"state\":\"merged\",\"url\":\"\",\"head\":null}"
     assert pulls_listed("{}") is .None
     assert pulls_listed("[{\"title\": \"no number\"}]") is .None
-    assert one_line("  a \n b  ", 300) == "a b"
-    assert one_line("éèà", 2) == "éè"
+    assert daemon.tidy("  a \n b  ", 300) == "a b"
+    assert daemon.tidy("éèà", 2) == "éè"
 }
 
 test "a picture is GitHub's own" {
@@ -41,7 +41,6 @@ test "a picture is GitHub's own" {
     assert !face_ok("https://github.com:8443/ada.png")
     assert !face_ok("https://avatars3x.githubusercontent.com/u/1")
     assert !face_ok("https://github.com/a b")
-    assert percent_quoted("example/shop.js") == "example%2Fshop.js"
 }
 
 fn topic(number: i64, state: str) -> Pull { Pull { number, state: state.clone(), head: .Some("topic") } }

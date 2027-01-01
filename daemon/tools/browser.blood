@@ -83,7 +83,7 @@ fn emission_answer(result: std.json.Value) -> std.json.Value {
 
 fn plain_said(v: std.json.Value) -> str { if v is .Null { "None" } else { daemon.js.said(v) } }
 
-fn shortened(text: str) -> str { if chars(text) > 60000 { cut(text) } else { text.clone() } }
+fn shortened(text: str) -> str { if std.text.char_count(text) > 60000 { cut(text) } else { text.clone() } }
 
 /// A result as it's shown: its picture, then its JSON; a page's text, a scroll's view or an action's change as text.
 fn browser_shown(tool: str, result: std.json.Value) -> Vec<Piece> {
@@ -257,12 +257,12 @@ fn batch(c: Call) -> Option<Said> needs { Hands } fails { Fail } {
         for p in browser_shown(name, result) { match p { .Text { text } => texts.push(text.clone()), .Image { data, mime } => shown.push(.Image { data: data.clone(), mime: mime.clone() }) } }
         texts[0] = if members(result).len() > 0 { "$n. $name: ${texts[0]}" } else { "$n. $name" }
         for j in 0..texts.len() {
-            if chars(texts[j]).to_i64() > room {
-                texts[j] = if room > 0 { daemon.shorten(texts[j], room.to_u64()) } else if j == 0 { "$n. $name" } else { "" }
+            if std.text.char_count(texts[j]).to_i64() > room {
+                texts[j] = if room > 0 { client.shorten(texts[j], room.to_u64()) } else if j == 0 { "$n. $name" } else { "" }
                 if !trimmed { texts[j] = "${texts[j]}\n(… the rest trimmed: the batch's answer is at its limit)" }
                 trimmed = true
             }
-            room -= chars(texts[j]).to_i64()
+            room -= std.text.char_count(texts[j]).to_i64()
         }
         texts.retain { t => t != "" }
         if shown.len() > 0 {

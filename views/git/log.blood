@@ -22,7 +22,7 @@ fn face_of(l: look.Look) -> f32 { std.f32.round(line_of(l) * 0.72) }
 fn faces_wide(co: u64, size: f32) -> f32 { size + co.to_f32() * std.f32.round(size * 0.6) }
 fn when_wide(l: look.Look) -> f32 { kit.SMALL * l.text * 2.6 }
 
-fn mark_words(m: client.GitMark, roomy: bool) -> str { match m { .Pull(p) => "${p.number}", .Ref(name, _) => if roomy { name.clone() } else { client.middle_cut(name, 12) } } }
+fn mark_words(m: client.GitMark, roomy: bool) -> str { match m { .Pull(p) => "${p.number}", .Ref(name, _) => if roomy { name.clone() } else { client.cut_middle(name, 12) } } }
 fn mark_wide(l: look.Look, m: client.GitMark, roomy: bool) -> f32 {
     let glyph = kit.icon_size(l, kit.SMALL) + 3.0
     let face = if m is .Ref(_, k) && k is .Head { look.SANS_BOLD } else { look.SANS_MEDIUM }

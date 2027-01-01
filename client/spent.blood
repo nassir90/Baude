@@ -196,14 +196,3 @@ pub fn Spent.board(p: Spent, now: f64, zone: Zone) -> Vec<Rank> {
 }
 
 fn Kinds.and(a: Kinds, b: Kinds) -> Kinds { Kinds { input: a.input + b.input, written: a.written + b.written, read: a.read + b.read, out: a.out + b.out, older: a.older + b.older } }
-
-/// A count in full, in threes: 1,204,331.
-pub fn in_threes(n: i64) -> str {
-    let digits = "${std.num.max<i64>(n, 0)}"
-    let out = ""
-    for i in 0..digits.len { if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }; out.push(digits[i..i + 1]) }
-    out
-}
-
-/// A count in short: 4.2k, 71.3M, and past a thousand million, 4,361M.
-pub fn short_tokens(n: i64) -> str { if n >= 1000000000 { words.tokens.millions(in_threes((n + 500000) / 1000000)) } else { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) } }

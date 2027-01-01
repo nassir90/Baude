@@ -179,15 +179,6 @@ pub fn AskRef.when(a: AskRef, now: f64, z: Zone) -> str {
     if a.stopped() { a.stopped_reason() } else { clock_when(a.ask.at, now, z) }
 }
 
-fn cut_chars(s: str, most: u64) -> str {
-    let n: u64 = 0
-    for (at, _) in std.text.char_indices(s) {
-        if n == most { return s[0..at].clone() }
-        n += 1
-    }
-    s.clone()
-}
-
 /// What a version's called: its title, else its body's first line that says something.
 pub fn title_of(v: wire.InboxVersion) -> str {
     if v.title != "" { return v.title.clone() }
@@ -195,7 +186,7 @@ pub fn title_of(v: wire.InboxVersion) -> str {
         let t = line.trim_start()
         let hashes = std.text.skip_bytes(t, 0, |b| b == 35)
         let said = t[hashes..t.len].trim()
-        if said != "" && !said.starts_with("![") && !said.starts_with("|") { return cut_chars(said, TITLE_MAX) }
+        if said != "" && !said.starts_with("![") && !said.starts_with("|") { return shorten(said, TITLE_MAX) }
     }
     ""
 }
@@ -389,17 +380,6 @@ pub fn kept_picture(host: str, ask: str, version: u64, name: str) -> str {
 priv fn safe(s: str) -> str {
     let out = s.replace("/", "_").replace("\\", "_").replace(":", "_")
     if std.text.skip_bytes(out, 0, |b| b == 46) == out.len { "_" } else { move out }
-}
-
-/// A path as a file:// address has it, so one with a %, #, ? or bracket in it reads back as the path it is.
-pub fn file_url(path: str) -> str {
-    let out = std.text.Builder.from_str("file://")
-    for i in 0..path.len {
-        let b = path.byte(i)
-        if std.text.is_ascii_alnum(b) || b == 45 || b == 46 || b == 95 || b == 126 || b == 47 { out.push_byte(b) }
-        else { out.push_byte(37); out.push_str(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
-    }
-    out.finish()
 }
 
 /// The way back: which kept picture an address of `file_url`'s is.

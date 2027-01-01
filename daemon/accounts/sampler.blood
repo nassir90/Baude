@@ -90,7 +90,7 @@ pub fn sample_now(mut h: daemon.Host) needs { daemon.Here } {
 }
 
 fn versions(mut f: daemon.Fields, h: daemon.Host) {
-    f.opt_text("commit", if h.commit == "" { .None } else { .Some(cut(h.commit, 12)) })
+    f.opt_text("commit", if h.commit == "" { .None } else { .Some(client.shorten(h.commit, 12)) })
     f.int("wire", daemon.constants.VERSION)
 }
 
@@ -213,7 +213,7 @@ pub fn count_program(mut h: daemon.Host, program: str, seconds: f64, how: str) {
 }
 
 /// A program by its file's name, never what it was given.
-fn program_name(path: str) -> str { cut(if daemon.last_place_of(path, "/") is .Some(i) { path[i + 1..path.len].clone() } else { path.clone() }, 64) }
+fn program_name(path: str) -> str { client.shorten(if daemon.last_place_of(path, "/") is .Some(i) { path[i + 1..path.len].clone() } else { path.clone() }, 64) }
 
 /// What a tag's of, without whose: "health" of "health:12" and of "health 12".
 pub fn tag_kind(tag: str) -> str {
@@ -224,7 +224,7 @@ pub fn tag_kind(tag: str) -> str {
 
 fn count(mut h: daemon.Host, kind: str, said: str, seconds: f64) {
     if !h.accounts.tel.on { return }
-    let name = cut(said, 64)
+    let name = client.shorten(said, 64)
     for i in 0..h.accounts.sampler.counts.len() {
         if h.accounts.sampler.counts[i].name != name || h.accounts.sampler.counts[i].kind != kind { continue }
         h.accounts.sampler.counts[i].count += 1
@@ -320,7 +320,7 @@ pub fn sampling_over(mut h: daemon.Host) needs { daemon.Here } {
 /// An error's first line.
 fn plain_line(text: str) -> str {
     let all = daemon.splitlines(text.trim())
-    if all.len() == 0 { "" } else { cut(all[0], ERROR_TEXT) }
+    if all.len() == 0 { "" } else { client.shorten(all[0], ERROR_TEXT) }
 }
 
 priv fn is_hex_byte(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' }
@@ -345,7 +345,7 @@ fn shape_of(text: str) -> str {
         if n == 0 { while at + n < t.len && t.byte(at + n) >= '0' && t.byte(at + n) <= '9' { n += 1 } }
         if n > 0 { out.push("#"); at += n } else { out.push_byte(t.byte(at)); at += 1 }
     }
-    cut(out, 120)
+    client.shorten(out, 120)
 }
 
 /// A connection's latest requests, each by its number: its op, and its trace if it sent one (JSON, "" for none); and what its
@@ -403,5 +403,5 @@ pub fn error_answered(mut h: daemon.Host, op: str, trace: str, line: str) needs 
     let code = daemon.text_at(c, "code")
     if code == "" { code = daemon.text_at(c, "denied") }
     let message = plain_line(said)
-    note_error(mut h, "wire", cut(what, ERROR_TEXT), if message == "" { what } else { message }, "wire:$what:${if code == "" { shape_of(said) } else { code }}", op, code, trace)
+    note_error(mut h, "wire", client.shorten(what, ERROR_TEXT), if message == "" { what } else { message }, "wire:$what:${if code == "" { shape_of(said) } else { code }}", op, code, trace)
 }

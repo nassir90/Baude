@@ -85,8 +85,8 @@ priv fn served_ready(m: PiModel) -> std.json.Value needs { Alone } {
         }
         let n = now.get(m.repo) ?? 0
         if n > 0 { window = n }
-        if window < SMALL_WINDOW { say_aside("${m.repo} has ${thousands(window)} tokens in Ollama, too few for pi's instructions and tools: give Ollama a longer context length (its Settings, or OLLAMA_CONTEXT_LENGTH) and start it again") }
-    } else if window < SMALL_WINDOW { say_aside("${m.repo} has ${thousands(window)} tokens at ${m.url}, too few for pi's instructions and tools: give it a longer context length") }
+        if window < SMALL_WINDOW { say_aside("${m.repo} has ${client.in_threes(window)} tokens in Ollama, too few for pi's instructions and tools: give Ollama a longer context length (its Settings, or OLLAMA_CONTEXT_LENGTH) and start it again") }
+    } else if window < SMALL_WINDOW { say_aside("${m.repo} has ${client.in_threes(window)} tokens at ${m.url}, too few for pi's instructions and tools: give it a longer context length") }
     daemon.js.obj([("route", daemon.js.s("")), ("window", daemon.js.i(window)), ("model", m.said())])
 }
 

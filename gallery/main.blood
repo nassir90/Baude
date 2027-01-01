@@ -9,7 +9,6 @@ pub enum Msg {
     Page(str)
     /// Done only once it's been agreed to.
     Go
-    Level(f32)
     Tabs(kit.TabEv)
     Pull(f32, ui.DragKind)
     Side(f32)
@@ -28,7 +27,6 @@ struct Model {
     ruled: bool = false
     on: Vec<str> = []
     tab: str = "Login"
-    level: f32 = 0.3
     strip: kit.Strip = kit.Strip {}
     tabs: Vec<u64> = [1, 2, 3, 4]
     front: u64 = 1
@@ -205,7 +203,6 @@ priv fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Wake => {}
         .Flip(what) => { if what == "quickly" && !s.on.contains("agree") { return }; let had = s.on.contains(what); s.did = "${what} ${if had { "off" } else { "on" }}"; if had { s.on.retain(|p: str| p != what) } else { s.on.push(what) } }
         .Page(what) => s.tab = what
-        .Level(x) => { s.level = x; s.did = "level ${(x * 100.0).to_u64()}" }
         .Side(w) => { s.side = w; s.side_open = true; s.did = "side reset" }
         .Pull(by, how) => {
             if how is .Start { s.side_was = if s.side_open { s.side } else { 0.0 } }

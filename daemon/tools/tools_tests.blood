@@ -20,6 +20,15 @@ test "claude code's own rows and image notes are never read as said" {
     rec_is("{\"type\":\"user\",\"message\":{\"content\":\"Can I stop getting stuff like this: $NOTE\"}}", "user", "Can I stop getting stuff like this: $NOTE", false)
 }
 
+test "what the host put in of a video or beside a picture is nobody's words either" {
+    let asked = "look at /v/lamp.mp4"
+    let line = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<baude-sender kind=\\\"chat\\\">A message from a chat</baude-sender>\\n\\n$asked\"},{\"type\":\"text\",\"text\":\"<baude-film path=\\\"/v/lamp.mp4\\\">\\nframes\\n</baude-film>\"},{\"type\":\"text\",\"text\":\"<baude-frame>0:01.0: /v/1.jpg</baude-frame>\"},{\"type\":\"text\",\"text\":\"<baude-original>A picture is at <path>/v/a.png</path>.</baude-original>\"}]}}"
+    let .Some(r) = rec(line) else { assert false; return }
+    let all: Vec<Rec> = [move r, Rec { who: "assistant", text: "a lamp", tool: false }]
+    let s = since(all, .Some(asked))
+    assert s.asked && s.answer == "a lamp"
+}
+
 test "transcript records are read as said" {
     rec_is("{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}", "user", "hello", false)
     rec_is("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"a\"},7,{\"type\":\"tool_use\"},{\"type\":\"text\",\"text\":\"b\"}]}}", "assistant", "a\nb", true)
@@ -59,15 +68,6 @@ test "answers keep their shape" {
     assert lost.json().encode() == r#"{"session":"s","answer":null,"lost":true,"said_so_far":"","error":"gone"}"#
     assert lost.over() == .Some("failed")
     assert a.over() == .Some("finished")
-}
-
-test "a sender's tag is no part of what's said" {
-    assert unsaid("<baude-sender kind=\"chat\" name=\"A\">x</baude-sender>\n\nhi") == "hi"
-    assert unsaid("<baude-sender>x</baude-sender>\nhi\n") == "hi\n"
-    assert unsaid("<baude-sender kind=\"a\">x</baude-sender>") == ""
-    assert unsaid("<baude-sender kind=\"a\">x</baude-sender>hi") == "<baude-sender kind=\"a\">x</baude-sender>hi"
-    assert unsaid("<baude-sender kind=a>x</baude-sender>\nhi") == "<baude-sender kind=a>x</baude-sender>\nhi"
-    assert unsaid("hi") == "hi"
 }
 
 test "a turn is found in the transcript by what was asked" {

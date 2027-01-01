@@ -51,7 +51,6 @@ pub struct Seat {
     slot: u32 = 0
     watch: u64 = 0
     fields: Vec<Field> = []
-    clock: u64 = 0
     /// What a paste asked for goes into: a box's key, or "" for the page.
     pasting: str = ""
     w: f32 = 0.0
@@ -216,7 +215,7 @@ fn field(k: Seat, key: str) -> Option<u64> { k.fields.find_index(|f| f.key == ke
 fn ready(mut s: views.Model, k: u64, key: str, text: str, w: f32) {
     let l = if key == "address" && s.emission { s.head.clone() } else { s.look.clone() }
     let i = if field(s.seats[k].browser, key) is .Some(i) { i } else {
-        s.seats[k].browser.fields.push(Field { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves, mac: l.mac }) })
+        s.seats[k].browser.fields.push(Field { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves }) })
         s.seats[k].browser.fields.len() - 1
     }
     let line = l.line(kit.TEXT)
@@ -270,7 +269,6 @@ fn put_in(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent) -> 
     let k = s.seat(at)
     let l = s.look.clone()
     let i = field(s.seats[k].browser, key)?
-    s.seats[k].browser.clock = std.num.max<u64>(s.seats[k].browser.clock, e.time_ns)
     let (came, up) = (e.kind is .Focus, e.kind is .Up { .. })
     if key == "address" && (e.kind is .Key { .. } || e.kind is .Text { .. } || e.kind is .Blur) { s.seats[k].browser.came = false }
     let did = s.seats[k].browser.fields[i].e.apply(l, move e)
@@ -280,9 +278,8 @@ fn put_in(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent) -> 
         s.seats[k].browser.came = false
         if s.seats[k].browser.fields[i].e.anchor == s.seats[k].browser.fields[i].e.caret { s.seats[k].browser.fields[i].e.select_all() }
     }
-    if did is .Copy { text, .. } { s.app.call(.Browser, at.tag("copied"), .Copy, text) }
-    if did is .Paste { s.seats[k].browser.pasting = key.clone(); s.app.call(.Browser, at.tag("paste"), .Paste, "") }
-    .Some(did)
+    if did is .Paste { s.seats[k].browser.pasting = key.clone() }
+    .Some(s.clip(.Browser, at.tag("paste"), move did))
 }
 
 fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
@@ -310,14 +307,12 @@ fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut 
 fn blink(mut s: views.Model, at: views.At, key: str, mut cmds: ui.Cmds<views.Msg>) {
     let k = s.seat(at)
     let .Some(i) = field(s.seats[k].browser, key) else { return }
-    let clock = s.seats[k].browser.clock
-    if s.seats[k].browser.fields[i].e.next() is .Some(d) { cmds.after(d, msg(at, .Blink(key.clone(), clock + d.ns.to_u64()))) }
+    if s.seats[k].browser.fields[i].e.next() is .Some(b) { cmds.after(b.0, msg(at, .Blink(key.clone(), b.1))) }
 }
 
 fn blinked(mut s: views.Model, at: views.At, key: str, t: u64, mut cmds: ui.Cmds<views.Msg>) {
     let k = s.seat(at)
     let l = s.look.clone()
-    s.seats[k].browser.clock = std.num.max<u64>(s.seats[k].browser.clock, t)
     if field(s.seats[k].browser, key) is .Some(i) { s.seats[k].browser.fields[i].e.tick(l, t) }
     blink(mut s, at, key, mut cmds)
 }
@@ -452,7 +447,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let from = "frame ${s.seats[k].browser.watch} ".len
         s.seats[k].browser.p.frame_shown(try { std.num.parse_i64(what[from..what.len])? } catch { _ => 0 })
     } else if what == "paste" {
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let text = views.pasted(r)
         let key = std.mem.replace(mut s.seats[k].browser.pasting, "")
         if key == "" { s.seats[k].browser.p.paste(text) }
         else if field(s.seats[k].browser, key) is .Some(i) { let l = s.look.clone(); let _ = s.seats[k].browser.fields[i].e.paste(text); s.seats[k].browser.fields[i].e.fit(l) }

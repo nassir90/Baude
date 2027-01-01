@@ -22,7 +22,6 @@ pub struct Code {
     finding: bool = false
     find: client.CodeFind = client.CodeFind {}
     box: kit.Edit = kit.Edit {}
-    clock: u64 = 0
     /// The line to go to once it's laid out.
     go: Option<u64> = .None
     w: f32 = 0.0
@@ -228,20 +227,17 @@ fn code_did(mut s: views.Model, at: views.At, move d: CodeDo, mut cmds: ui.Cmds<
             if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), code_msg(at, .Rest)) }
         }
         .Box(e) => {
-            s.seats[i].files.code.clock = std.num.max<u64>(s.seats[i].files.code.clock, e.time_ns)
             let back = e.mods.shift
-            match s.seats[i].files.code.box.apply(l, move e) {
+            let did = s.seats[i].files.code.box.apply(l, move e)
+            match s.clip(.Files, at.tag("paste"), move did) {
                 .Changed => search(mut s, i, true)
                 .Send => step_find(mut s, i, !back)
                 .Escape => shut_find(mut s, at)
-                .Copy { text, cut } => { s.app.call(.Files, at.tag("copied"), .Copy, text); if cut { search(mut s, i, true) } }
-                .Paste => s.app.call(.Files, at.tag("paste"), .Paste, "")
                 _ => {}
             }
             code_blink(mut s, at, mut cmds)
         }
         .Blink(ns) => {
-            s.seats[i].files.code.clock = std.num.max<u64>(s.seats[i].files.code.clock, ns)
             s.seats[i].files.code.box.tick(l, ns)
             code_blink(mut s, at, mut cmds)
         }
@@ -265,7 +261,7 @@ fn code_did(mut s: views.Model, at: views.At, move d: CodeDo, mut cmds: ui.Cmds<
 
 fn code_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].files.code.finding && s.seats[i].files.code.box.next() is .Some(d) { cmds.after(d, code_msg(at, .Blink(s.seats[i].files.code.clock + d.ns.to_u64()))) }
+    if s.seats[i].files.code.finding && s.seats[i].files.code.box.next() is .Some(b) { cmds.after(b.0, code_msg(at, .Blink(b.1))) }
 }
 
 /// The person's own editor (Settings' command, with {path} and {line}), at the line; without one, the shell finds one, else what opens such files.
@@ -379,7 +375,7 @@ fn code_fits(mut s: views.Model, at: views.At) -> bool {
     if finding {
         let want = kit.edit.Shape { width: std.num.max<f32>(w - find_used(l), 40.0), size: kit.TEXT, pad_x: 8.0, pad_y: std.f32.round((28.0 - l.line(kit.TEXT)) / 2.0), least: 28.0, most: 28.0, ground: .Some(code_faint(l, 0.08)) }
         if s.seats[i].files.code.box.shape != want {
-            s.seats[i].files.code.box.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+            s.seats[i].files.code.box.rules = kit.Rules { lines: false, enter: .Sends, leaves: true }
             s.seats[i].files.code.box.shape = want
         }
         s.seats[i].files.code.box.fit(l)

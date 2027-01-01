@@ -23,24 +23,7 @@ press All chats
 show did all on
 press Token
 wait 100
-press Volume
-show did level 50
-to 60 406
-down
-by 100 0
-up
-wait 50
-press 3 more
-wait 80
-wait 400
-show Haiku 4.5
-press 3 more
-wait 80
-wait 400
-lack Haiku 4.5
 press Past 7 days
 show did week on
-press Retry
-show did retry
 key tab
 key space

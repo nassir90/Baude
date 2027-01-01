@@ -207,8 +207,6 @@ fn TelemetryPage.disk_came(mut p: TelemetryPage, d: wire.TelemetryDisk) {
 @derive(Copy)
 struct Kinds { input: i64 = 0, written: i64 = 0, read: i64 = 0, out: i64 = 0, older: i64 = 0, cost: f64 = 0.0, unpriced: i64 = 0 }
 
-fn said_count_of(n: i64) -> str { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) }
-
 /// "$12.34", in cents: a day's or a model's, never a message's.
 fn dollars(x: f64) -> str { words.status_bar.cost(fixed(x, 2)) }
 
@@ -450,7 +448,7 @@ fn TelemetryPage.errors_came(mut p: TelemetryPage, all: Vec<wire.TelemetryError>
 /// A count: 950, 12.3k, 1.2M.
 fn some_said(n: i64) -> str {
     let a = std.num.max<i64>(n, 0)
-    if a >= 1000000 { "${fixed(a.to_f64() / 1000000.0, 1)}M" } else if a >= 10000 { "${fixed(a.to_f64() / 1000.0, 1)}k" } else { thousands(a.to_u64()) }
+    if a >= 1000000 { "${fixed(a.to_f64() / 1000000.0, 1)}M" } else if a >= 10000 { "${fixed(a.to_f64() / 1000.0, 1)}k" } else { in_threes(a) }
 }
 
 /// A screen by the title the person sees; "" for one with none here.
@@ -635,7 +633,7 @@ fn TelemetryPage.lines_came(mut p: TelemetryPage) {
     all.truncate(ROWS_SHOWN)
     let rows: Vec<TelemetryRow> = []
     for x in all {
-        let r = line_of("${leaf_of(x.file)}:${x.line}  ${x.code}", words.telemetry.hits_seconds(thousands(x.hits.to_u64()), fixed(x.seconds, 3)))
+        let r = line_of("${leaf_of(x.file)}:${x.line}  ${x.code}", words.telemetry.hits_seconds(in_threes(x.hits), fixed(x.seconds, 3)))
         r.mono = true
         r.app = x.app.clone()
         r.tip = "${app_said(x.app)}: ${x.file}:${x.line} (${x.name})"

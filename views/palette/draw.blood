@@ -53,7 +53,7 @@ pub fn name_row(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, i: u64, n
             let logo = look.Icon.named(n.icon)
             kit.icon(l, mut v, "logo", if logo is .None { .LinksFile } else { logo }, LOGO, kit.ink(l))
         }
-        let name = client.middle_cut(n.surface, LETTERS)
+        let name = client.cut_middle(n.surface, LETTERS)
         let took = lit(l, mut v, "name", name, client.lit_spans(name, typed, true), kit.ink(l), std.num.min<f32>(NAME, std.num.max<f32>(wide - 20.0 - LOGO, 8.0)))
         let left = wide - 12.0 - LOGO - 16.0 - took
         if left > 8.0 && (n.line != "" || n.tip != "") {

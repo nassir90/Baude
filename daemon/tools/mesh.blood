@@ -9,9 +9,10 @@ const NOTIFY_S: f64 = 86400.0
 /// How long a host that's gone is waited for, and how long after one try the next is made.
 const BACK_S: f64 = 120.0
 const AGAIN_S: f64 = 2.0
-/// The request numbers a tool's own requests carry: what it asks, and what it says to a chat.
+/// The request numbers a tool's own requests carry: what it asks, what it says to a chat, and what it reads of one it follows.
 const ASKED: i64 = 1
 const SAID: i64 = 2
+const READ: i64 = 3
 
 pub fn op(name: str, move more: Vec<(str, std.json.Value)>) -> std.json.Value {
     let m: Vec<(str, std.json.Value)> = [("op", daemon.js.s(name))]
@@ -589,24 +590,12 @@ fn transcript_size(c: Call, at: Where, session: str) -> i64 needs { Hands } fail
 /// A record of a chat as its reader takes it: who said it, its text, whether a tool's call or result is in it.
 struct Rec { who: str, text: str, tool: bool }
 
-/// Claude Code's own note beside a picture, which nobody said.
-fn is_image_note(s: str) -> bool {
-    let any = false
-    for l in std.text.split(s, "\n") {
-        let line = daemon.trimmed(l)
-        if line == "" { continue }
-        any = true
-        if !(line.starts_with("[Image: original ") && line.ends_with("to map to original image.]")) { return false }
-    }
-    any
-}
-
 /// A message's text blocks' text, in order.
 fn texts_of(m: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     for b in items_of(member(m, "message"), "content") {
         if daemon.js.text_in(b, "type") != "text" { continue }
-        if text(b, "text") is .Some(t) { if !is_image_note(t) { out.push(t) } }
+        if text(b, "text") is .Some(t) { if !client.put_beside(t) { out.push(t) } }
     }
     out
 }
@@ -614,7 +603,7 @@ fn texts_of(m: std.json.Value) -> Vec<str> {
 fn rec_of(m: std.json.Value) -> Option<Rec> {
     let who = daemon.js.text_in(m, "type")
     if !(who == "user" || who == "assistant") || daemon.js.truthy_in(m, "isMeta") || daemon.js.truthy_in(m, "turnCompanion") || daemon.js.truthy_in(m, "isCompactSummary") { return .None }
-    if daemon.js.opt_text(member(m, "message"), "content") is .Some(s) { return .Some(Rec { who, text: if is_image_note(s) { "" } else { s }, tool: false }) }
+    if daemon.js.opt_text(member(m, "message"), "content") is .Some(s) { return .Some(Rec { who, text: if client.put_beside(s) { "" } else { s }, tool: false }) }
     let tool = false
     for b in items_of(member(m, "message"), "content") {
         let kind = daemon.js.text_in(b, "type")
@@ -623,32 +612,74 @@ fn rec_of(m: std.json.Value) -> Option<Rec> {
     .Some(Rec { who, text: std.text.join(texts_of(m), "\n"), tool })
 }
 
-/// A chat's messages in order, from `offset` to its end, else from its last 2 MiB. Given how many are enough, from an offset, it asks for no more of a long transcript than holds them.
-fn records(c: Call, at: Where, session: str, offset: Option<i64>, enough: Option<u64>) -> Vec<Rec> needs { Hands } fails { Fail } {
-    let size = transcript_size(c, at, session)?
-    let from: i64 = if offset is .Some(o) { std.num.min(o, size) } else { std.num.max(size - 2097152, 0) }
-    let wanted: i64 = if offset.is_some() && enough.is_some() { 262144 } else { 4194304 }
+/// How much of a chat is read at first, for what was said in it last or from some place on, and the most of its end that's looked through.
+const LOOK: i64 = 65536
+const LOOK_MOST: i64 = 2097152
+
+/// A part of a chat's transcript, as its host gave it.
+struct Stretch { from: i64, next: i64, size: i64, data: Vec<u8> }
+
+fn data_of(got: std.json.Value) -> Vec<u8> { try { std.enc.base64_decode_vec(daemon.js.text_in(got, "data"), .Standard)? } catch { _ => [] } }    // (untyped: a page of megabytes, not written out again to be read typed)
+
+/// Where its last whole line ends, or its own end with none: the next is read from there.
+fn lines_end(b: [u8]) -> u64 { let at = b.len; while at > 0 { if b[at - 1] == 10 { return at }; at -= 1 }; b.len }
+
+/// So much of a chat from `offset` (negative: that much of its end), in whole lines, or `exact`.
+fn stretch(c: Call, at: Where, session: str, offset: i64, limit: i64, exact: bool) -> Stretch needs { Hands } fails { Fail } {
+    let ask: Vec<(str, std.json.Value)> = [("session", daemon.js.s(session)), ("offset", daemon.js.i(offset)), ("limit", daemon.js.i(limit))]    // (untyped: as the others here)
+    if exact { ask.push(("exact", daemon.js.b(true))) }
+    let got = ask_for(c, at, op("transcript", move ask), "TranscriptReply", 30.0)?
+    let size = daemon.js.int_in(got, "size")    // (untyped: as `data_of`)
+    let from = daemon.js.opt_int(got, "offset") ?? (if offset < 0 { 0 } else { offset })
+    Stretch { from, next: daemon.js.opt_int(got, "next") ?? from, size, data: data_of(got) }
+}
+
+/// A chat's messages in order from `offset`, no more of it asked for than holds `n` of them.
+fn said_from(c: Call, at: Where, session: str, offset: i64, n: u64) -> Vec<Rec> needs { Hands } fails { Fail } {
     let out: Vec<Rec> = []
-    let left: Vec<u8> = []
-    let read: u64 = 0
+    let (from, wanted, read) = (offset, LOOK, 0u64)
     loop {
-        let got = ask_for(c, at, op("transcript", [("session", daemon.js.s(session)), ("offset", daemon.js.i(from)), ("limit", daemon.js.i(wanted))]), "TranscriptReply", 30.0)?
-        let piece: Vec<u8> = try { std.enc.base64_decode_vec(daemon.js.text_in(got, "data"), .Standard)? } catch { _ => [] }
-        read = read + piece.len()
-        left.append_move(move piece)
-        let next = daemon.js.opt_int(got, "next") ?? from
-        let last = next <= from || next >= daemon.js.int_in(got, "size") || read > 67108864
-        let whole = left.len()
-        if !last { while whole > 0 { if left[whole - 1] == 10 { break }; whole = whole - 1 } }
-        recs_in(std.text.from_utf8_lossy(left.view_of()[0..whole]), mut out)
-        if last { break }
-        if offset.is_some() { if enough is .Some(n) { if turns_in(out) > n { break } } }
-        left = left[whole..left.len()].to_vec()
-        from = next
+        let got = stretch(c, at, session, from, wanted, false)?
+        // (past its end: a host gives its start then)
+        if got.from != from { break }
+        read += got.data.len()
+        let last = got.next <= from || got.next >= got.size || read > 67108864
+        let whole = if last { got.data.len() } else { lines_end(got.data) }
+        recs_in(std.text.from_utf8_lossy(got.data.view_of()[0..whole]), mut out)
+        if last || turns_in(out) > n { break }
+        from += whole.to_i64()
         wanted = std.num.min(wanted * 2, 4194304)
     }
     out
 }
+
+/// A chat's last messages in order, `n` of them or a few more: a little of its end is read, then what's before that while it takes more.
+fn said_last(c: Call, at: Where, session: str, n: u64) -> Vec<Rec> needs { Hands } fails { Fail } {
+    let first: Option<Stretch> = try { .Some(stretch(c, at, session, -LOOK, LOOK, true)?) } catch { Fail { text } => { if text.starts_with(NO_SESSION) { fail Fail { text } }; .None } }
+    // (a host from before it could be asked for an end: by how long it is)
+    let size = if first is .Some(f) { f.size } else { transcript_size(c, at, session)? }
+    let from = std.num.max<i64>(size - LOOK, 0)
+    let held: Vec<u8> = []
+    if first is .Some(f) { if f.from == from { held = f.data.clone() } else { first = .None } }
+    if first.is_none() { held = stretch(c, at, session, from, LOOK, true)?.data }
+    loop {
+        // (what it starts part way through is left out)
+        let start: u64 = 0
+        if from > 0 { while start < held.len() && held[start] != 10 { start += 1 } }
+        let out: Vec<Rec> = []
+        recs_in(std.text.from_utf8_lossy(held.view_of()[start..held.len()]), mut out)
+        if from == 0 || size - from >= LOOK_MOST || turns_in(out) > n { return out }
+        let more = std.num.min<i64>(std.num.min<i64>((size - from) * 3, LOOK_MOST - (size - from)), from)
+        let got = stretch(c, at, session, from - more, more, true)?
+        if got.from != from - more || got.data.len().to_i64() < more { return out }
+        got.data.truncate(more.to_u64())
+        got.data.append_move(move held)
+        held = move got.data
+        from -= more
+    }
+}
+
+const NO_SESSION: str = "no session "
 
 fn recs_in(lines: str, mut out: Vec<Rec>) {
     for line in std.text.split(lines, "\n") {
@@ -665,16 +696,32 @@ fn turns_in(recs: view Vec<Rec>) -> u64 {
     n
 }
 
+/// What was said in a chat, wherever it is: asked of its host, this one first, and not looked for in the lists of all their chats (megabytes).
+fn said_of(c: Call, session: str, host: Option<str>, offset: Option<i64>, n: u64) -> Vec<Rec> needs { Hands } fails { Fail } {
+    if host is .None { if said_at(c, [Where {}], session, offset, n, false)? is .Some(said) { return said.clone() } }
+    let rest = [p.at.clone() for p in places(c, host)? if host.is_some() || p.at.host.is_some()]
+    if said_at(c, rest, session, offset, n, host.is_some())? is .Some(said) { return said.clone() }
+    fail Fail { text: "no chat $session ${if host is .Some(h) { "on $h" } else { "in the mesh" }}: chats lists them" }
+}
+
+/// By the first of these that has it. `named`: why one couldn't say is said.
+fn said_at(c: Call, places: Vec<Where>, session: str, offset: Option<i64>, n: u64, named: bool) -> Option<Vec<Rec>> needs { Hands } fails { Fail } {
+    for at in places {
+        let got: Result<Vec<Rec>, str> = try { .Ok(if offset is .Some(o) { said_from(c, at, session, o, n)? } else { said_last(c, at, session, n)? }) } catch { Fail { text } => .Err(text) }
+        match move got { .Ok(said) => return .Some(said), .Err(why) => if named && !why.starts_with(NO_SESSION) { fail Fail { text: why } } }
+    }
+    .None
+}
+
 fn read_chat(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     let a: view std.json.Value = c.input
     let last = int(a, "last")?
     let session = needed(said_opt(a, "session"), "session")?
-    let (at, _s) = find(c, session, text(a, "host"), false)?
     let offset = daemon.js.opt_int(a, "offset")
     if offset is .Some(o) { if o < 0 { offset = .None } }
     let n = std.num.max<i64>(last ?? 6, 1).to_u64()
     let said: Vec<Rec> = []
-    for r in records(c, at, session, offset, .Some(n))? {
+    for r in said_of(c, session, text(a, "host"), offset, n)? {
         if daemon.trimmed(r.text) == "" { continue }
         let had = said.len()
         if had > 0 { if said[had - 1].who == r.who { said[had - 1].text = "${said[had - 1].text}\n${r.text}"; continue } }

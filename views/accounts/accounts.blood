@@ -45,7 +45,7 @@ pub struct State {
     pub known: client.AccountsState = client.AccountsState {}
     /// The Reset Calendar is the tab in sight.
     calendar: bool = false
-    boxes: Vec<kit.Edit> = []
+    boxes: Vec<kit.Field> = []
     /// The page is in sight, and the next look at it is on its way.
     shown: bool = false
     ticking: bool = false
@@ -57,7 +57,6 @@ pub struct State {
     router_said: str = ""
     /// The one Remove asks about.
     leaving: Option<client.AccountCard> = .None
-    clock: u64 = 0
 }
 
 /// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
@@ -138,10 +137,10 @@ fn box_id(o: views.Over, b: Box) -> ui.Id {
 
 fn empty_boxes(mut s: views.Model) {
     s.areas.accounts.boxes.clear()
-    for i in 0..BOXES { let e = views.parts.field(s.look, "", i == Box.at(.Token) || i == Box.at(.Key)); s.areas.accounts.boxes.push(move e) }
+    for i in 0..BOXES { let e = kit.Field.on_page(s.look, "", i == Box.at(.Token) || i == Box.at(.Key)); s.areas.accounts.boxes.push(move e) }
 }
 
-fn typed(s: views.Model, b: Box) -> str { if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[b.at()].value() } else { "" } }
+fn typed(s: views.Model, b: Box) -> str { if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[b.at()].text() } else { "" } }
 
 /// What's typed goes into the form it's typed for.
 fn fill(mut s: views.Model) {
@@ -170,9 +169,8 @@ fn opened(mut s: views.Model, at: views.At, move did: client.Did) {
         first = match f.kind { .Add => .Some(.Name), .Rename => .Some(.Name), .Token => .Some(.Token), .SignInAgain => .None }
         if f.kind is .Rename {
             let name = f.name.clone()
-            s.areas.accounts.boxes[0].set(name)
-            s.areas.accounts.boxes[0].select_all()
-            s.areas.accounts.boxes[0].fit(s.look)
+            s.areas.accounts.boxes[0].set(s.look, name)
+            s.areas.accounts.boxes[0].edit.select_all()
         }
         show(mut s, at, "form", first)
     }
@@ -240,14 +238,11 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .RouterRemove => { if !s.areas.accounts.router_busy { router(mut s, at, client.openrouter_remove(s.areas.accounts.add_on)) } }
         .Edit(b, ev) => {
             if s.areas.accounts.boxes.len() != BOXES { return }
-            s.areas.accounts.clock = std.num.max<u64>(s.areas.accounts.clock, ev.time_ns)
-            let did = s.areas.accounts.boxes[b.at()].apply(s.look, ev.clone())
-            match move did {
+            let did = s.areas.accounts.boxes[b.at()].hear(s.look, ev.clone())
+            match s.clip(.Accounts, at.tag("paste ${b.at()}"), move did) {
                 .Changed => fill(mut s)
                 .Send => sent(mut s, at, b, mut cmds)
                 .Escape => { let _ = s.shut(at) }
-                .Copy { text, cut } => { s.app.call(.Accounts, "copy", .Copy, text); if cut { fill(mut s) } }
-                .Paste => s.app.call(.Accounts, at.tag("paste ${b.at()}"), .Paste, "")
                 .Tab { back } => step(mut s, at, b, back)
                 _ => {}
             }
@@ -255,8 +250,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Blink(b, ns) => {
             if s.areas.accounts.boxes.len() != BOXES { return }
-            s.areas.accounts.clock = std.num.max<u64>(s.areas.accounts.clock, ns)
-            s.areas.accounts.boxes[b.at()].tick(s.look, ns)
+            s.areas.accounts.boxes[b.at()].edit.tick(s.look, ns)
             blink(mut s, at, b, mut cmds)
         }
         .Tab(source) => {
@@ -275,7 +269,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             // (the last code's still being looked at: what's typed stays)
             if s.areas.accounts.known.form is .Some(f) { if f.card is .Some(c) { if c.checking { return } } }
             let did = s.areas.accounts.known.go_on()
-            if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[Box.at(.Code)].set(""); s.areas.accounts.boxes[Box.at(.Code)].fit(s.look) }
+            if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[Box.at(.Code)].set(s.look, "") }
             carry(mut s, at, move did)
         }
         .Device => { let did = s.areas.accounts.known.device_instead(s.app.hosts); carry(mut s, at, move did) }
@@ -313,7 +307,7 @@ fn router(mut s: views.Model, at: views.At, move did: client.Did) {
 
 fn blink(mut s: views.Model, at: views.At, b: Box, mut cmds: ui.Cmds<views.Msg>) {
     if s.areas.accounts.boxes.len() != BOXES { return }
-    if s.areas.accounts.boxes[b.at()].next() is .Some(d) { cmds.after(d, msg(at, .Blink(b, s.areas.accounts.clock + d.ns.to_u64()))) }
+    if s.areas.accounts.boxes[b.at()].edit.next() is .Some(x) { cmds.after(x.0, msg(at, .Blink(b, x.1))) }
 }
 
 /// Enter in a box: what the button beside or under it does.
@@ -397,14 +391,9 @@ fn step(mut s: views.Model, at: views.At, b: Box, back: bool) {
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.op == "native" {
         let (at, what) = views.asked(r.tag)
-        if r.error == "" && what.starts_with("paste ") && s.areas.accounts.boxes.len() == BOXES {
+        if what.starts_with("paste ") && s.areas.accounts.boxes.len() == BOXES {
             let n = what.byte(6).to_u64() - 48
-            let text = client.text_at(std.json.Cursor.new(r.body), "text")
-            if n < BOXES && text != "" {
-                let _ = s.areas.accounts.boxes[n].paste(text)
-                s.areas.accounts.boxes[n].fit(s.look)
-                fill(mut s)
-            }
+            if n < BOXES && s.areas.accounts.boxes[n].put(s.look, views.pasted(r)) { fill(mut s) }
         }
         if r.error == "" && what == "relay" && client.flag_at(std.json.Cursor.new(r.body), "taken") { s.areas.accounts.known.port_taken(); s.touch(.Accounts) } // (untyped: desktop relay event, local to the shell)
         let _ = at

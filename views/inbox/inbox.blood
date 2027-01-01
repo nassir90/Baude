@@ -125,7 +125,6 @@ pub struct Seat {
     /// Where a press went down, till it's let go or moved.
     down: Option<(f32, f32)> = .None
     /// The frame's time, as last heard.
-    clock: u64 = 0
     /// The look it was last laid in.
     looks: u64 = 0
     /// The tab taken hold of, the one held and carried, where it was and how far it's come; how far the bar's slid.
@@ -348,7 +347,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Blink(key, t) => {
             let k = s.seat(at)
             let l = s.look.clone()
-            if box_at(s, k, key) is .Some(i) { s.seats[k].inbox.clock = std.num.max<u64>(s.seats[k].inbox.clock, t); s.seats[k].inbox.boxes[i].e.tick(l, t) }
+            if box_at(s, k, key) is .Some(i) { s.seats[k].inbox.boxes[i].e.tick(l, t) }
             blink(mut s, at, key, mut cmds)
             return
         }

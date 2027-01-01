@@ -34,7 +34,7 @@ fn proxy_at(text: str) -> Option<Proxy> {
         let who = rest[0..i].clone()
         rest = rest[i + 1..rest.len].clone()
         let (user, word) = if place_of(who, ":") is .Some(k) { (who[0..k].clone(), who[k + 1..who.len].clone()) } else { (who.clone(), "") }
-        let whole = "${unescaped(user)}:${unescaped(word)}"
+        let whole = "${client.unpercented(user)}:${client.unpercented(word)}"
         auth = std.enc.base64_str(std.bytes.of_str(whole).view_of(), .Standard)
     }
     let known = scheme == "http" || scheme == "https"
@@ -53,20 +53,6 @@ fn proxy_at(text: str) -> Option<Proxy> {
     if rest == "" { return .None }
     .Some(Proxy { host: rest, port: if known { port } else { 0 }, auth, tls: scheme == "https" })
 }
-
-/// `%xx` read once.
-fn unescaped(t: str) -> str {
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < t.len {
-        let c = t.byte(i)
-        if c == '%' && i + 2 < t.len && hex_at(t.byte(i + 1)) < 16 && hex_at(t.byte(i + 2)) < 16 { out.push(hex_at(t.byte(i + 1)) * 16 + hex_at(t.byte(i + 2))); i += 3; continue }
-        out.push(c)
-        i += 1
-    }
-    std.text.from_utf8_lossy(out)
-}
-fn hex_at(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
 
 /// Whether NO_PROXY names a host: itself, `*`, `.end`, `*end`, `start*` or `start.`. This machine's own names are never asked by a proxy.
 pub fn straight(host: str, no_proxy: str) -> bool {

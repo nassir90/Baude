@@ -10,8 +10,10 @@ fn logo_of(name: str) -> look.Icon { match name { "openai" => .ModelsBaudeModelO
 pub fn tabs(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let on = s.areas.accounts.calendar
     v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
-        views.parts.tab(s.look, mut v, "all", .SystemUsers, words.subscriptions.title(), !on, msg(at, .Calendar(false)))
-        views.parts.tab(s.look, mut v, "resets", .XOfficeCalendar, words.subscriptions.reset_calendar(), on, msg(at, .Calendar(true)))
+        kit.segment(s.look, mut v, "all", words.subscriptions.title(), !on, .SystemUsers)
+        v.on_click(msg(at, .Calendar(false)))
+        kit.segment(s.look, mut v, "resets", words.subscriptions.reset_calendar(), on, .XOfficeCalendar)
+        v.on_click(msg(at, .Calendar(true)))
     }
 }
 
@@ -39,10 +41,10 @@ pub fn page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
                     kit.led(l, mut v, "head", head, if head == words.subscriptions.exhausted() { kit.TEXT } else { 18.0 }, kit.ink(l), look.SANS_BOLD)
                 }
             }
-            views.parts.boxed(l, mut v, "rows", w) { mut v =>
-                if groups[g].error != "" { views.parts.row(l, mut v, "error", w, groups[g].error, "", 0.0, |mut v| {}, 0.0, |mut v| {}, true) }
+            kit.card(l, mut v, "rows", w) { mut v =>
+                if groups[g].error != "" { kit.row_of(l, mut v, "error", w, kit.Row { title: groups[g].error.clone(), off: true }, |mut v| {}, |mut v| {}) }
                 for i in 0..groups[g].cards.len() {
-                    if i > 0 || groups[g].error != "" { views.parts.rule(l, mut v, "rule${i}") }
+                    if i > 0 || groups[g].error != "" { kit.card_rule(l, mut v, "rule${i}") }
                     card(s, at, mut v, w, groups[g].cards[i])
                 }
             }
@@ -53,9 +55,9 @@ pub fn page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         if missing.len() == 0 { continue }
         v.col_at("missing", i, ui.Box { gap: 12.0 }) { mut v =>
             kit.led(l, mut v, "head", if many { sections[i].name } else { words.deps.title() }, kit.TEXT, kit.ink(l), look.SANS_BOLD)
-            views.parts.boxed(l, mut v, "rows", w) { mut v =>
+            kit.card(l, mut v, "rows", w) { mut v =>
                 for k in 0..missing.len() {
-                    if k > 0 { views.parts.rule(l, mut v, "rule${k}") }
+                    if k > 0 { kit.card_rule(l, mut v, "rule${k}") }
                     dep(s, at, mut v, "dep${k}", w, missing[k])
                 }
             }
@@ -73,9 +75,9 @@ fn bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let labels = [words.new_session.host(), words.meta_settings.provider(), client.sort_label(sort, "usage"), client.sort_label(sort, "reset")]
     let add = words.subscriptions.add_subscription()
     let hosts = picked(s).label(choices(s))
-    let one = std.f32.ceil(l.wide(by, kit.TEXT)) + 9.0 + views.parts.pill_w(l, labels[0]) + views.parts.pill_w(l, labels[1])
-    let two = std.f32.ceil(l.wide(sorted, kit.TEXT)) + 9.0 + views.parts.pill_w(l, labels[2]) + views.parts.pill_w(l, labels[3])
-    let three = std.f32.ceil(l.wide(add, kit.TEXT)) + 20.0 + 8.0 + views.parts.drop_w(l, hosts, 160.0)
+    let one = std.f32.ceil(l.wide(by, kit.TEXT)) + 9.0 + kit.chip_w(l, labels[0]) + kit.chip_w(l, labels[1])
+    let two = std.f32.ceil(l.wide(sorted, kit.TEXT)) + 9.0 + kit.chip_w(l, labels[2]) + kit.chip_w(l, labels[3])
+    let three = std.f32.ceil(l.wide(add, kit.TEXT)) + 20.0 + 8.0 + kit.drop_w(l, hosts, 160.0)
     // Which line each of the three is on.
     let second: u64 = if one + 18.0 + two <= w { 0 } else { 1 }
     let used = if second == 0 { one + 18.0 + two } else { two }
@@ -87,8 +89,8 @@ fn bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
                     v.row("group", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         kit.text(l, mut v, "by", by, kit.TEXT, kit.dim(l))
                         v.row("pills", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
-                            views.parts.pill(l, mut v, "host", labels[0], view == "host", msg(at, .View("host")))
-                            views.parts.pill(l, mut v, "provider", labels[1], view == "provider", msg(at, .View("provider")))
+                            kit.chip(l, mut v, "host", labels[0], view == "host", msg(at, .View("host")))
+                            kit.chip(l, mut v, "provider", labels[1], view == "provider", msg(at, .View("provider")))
                         }
                     }
                 }
@@ -96,8 +98,8 @@ fn bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
                     v.row("sort", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         kit.text(l, mut v, "by", sorted, kit.TEXT, kit.dim(l))
                         v.row("pills", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
-                            views.parts.pill(l, mut v, "usage", labels[2], sort == "usage" || sort == "-usage", msg(at, .Sort("usage")))
-                            views.parts.pill(l, mut v, "reset", labels[3], sort == "reset" || sort == "-reset", msg(at, .Sort("reset")))
+                            kit.chip(l, mut v, "usage", labels[2], sort == "usage" || sort == "-usage", msg(at, .Sort("usage")))
+                            kit.chip(l, mut v, "reset", labels[3], sort == "reset" || sort == "-reset", msg(at, .Sort("reset")))
                         }
                     }
                 }
@@ -180,7 +182,7 @@ pub fn limits(l: look.Look, mut v: ui.View<views.Msg>, key: str, x: client.Limit
                 i += n
             }
         }
-        for n in 0..x.notes.len() { v.col_at("note", n, ui.Box { h: .Hug, min_h: kit.lead(l, 12.0) }) { mut v => views.parts.para(l, mut v, "said", x.notes[n], 12.0, kit.dim(l), w) } }
+        for n in 0..x.notes.len() { v.col_at("note", n, ui.Box { h: .Hug, min_h: kit.lead(l, 12.0) }) { mut v => kit.para(l, mut v, "said", x.notes[n], 12.0, kit.dim(l), w) } }
     }
 }
 
@@ -191,7 +193,7 @@ fn cell(l: look.Look, mut v: ui.View<views.Msg>, n: u64, c: client.LimitCell, w:
             kit.line(l, mut v, "name", c.name, 12.0, kit.ink(l), w - if resets > 0.0 { resets + 6.0 } else { 0.0 })
             if resets > 0.0 { kit.line(l, mut v, "resets", c.resets, 12.0, kit.dim(l), resets); kit.tip_of(mut v, c.when) }
         }
-        views.parts.meter(l, mut v, "bar", c.fraction, c.percent, w)
+        kit.meter(l, mut v, "bar", c.fraction.to_f32(), c.percent, w)
     }
     v.describe(0, "${c.tip} ${c.percent}")
 }
@@ -217,7 +219,7 @@ pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w:
         let copied = if d.r#where is .Host { words.deps.copied() } else { words.deps.copied_restart() }
         // (where the app installs it, that's at the end, and the command's only there to copy)
         let can = go is .Some(_)
-        views.parts.row(l, mut v, key, w, name, own.why, 0.0, |mut v| {}, (if can { INSTALL_W } else { wide }) + 6.0 + kit.SHORT, |mut v| {
+        kit.row_of(l, mut v, key, w, kit.Row { title: name.clone(), about: own.why.clone(), end: (if can { INSTALL_W } else { wide }) + 6.0 + kit.SHORT }, |mut v| {}, |mut v| {
             if !can {
                 kit.line(l, mut v, "fix", fix, kit.TEXT, kit.ink(l), wide, look.MONO)
                 if l.wide(fix, kit.TEXT, look.MONO) > most { kit.tip(l, s.kit, mut v, fix) }
@@ -233,7 +235,7 @@ pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w:
         views.parts.pathed(l, s.kit, mut v, key, "dep path $place $path", w, name, path, wide, |mut v| { kit.line(l, mut v, "said", shown, kit.TEXT, kit.dim(l), wide) })
         return
     }
-    views.parts.row(l, mut v, key, w, name, path, 0.0, |mut v| {}, wide, |mut v| {
+    kit.row_of(l, mut v, key, w, kit.Row { title: name.clone(), about: path.clone(), end: wide }, |mut v| {}, |mut v| {
         kit.line(l, mut v, "said", shown, kit.TEXT, if link != "" { l.c.accent_bg_color } else { kit.dim(l) }, wide)
         if link != "" { v.on_click(msg(at, .Page(link.clone()))) }
     })
@@ -259,26 +261,26 @@ fn kind(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) 
     let name = if all.find_index(|c| c.host == on) is .Some(i) { all[i].name.clone() } else { on.clone() }
     let kinds: Vec<client.AccountKind> = if s.areas.accounts.known.of(on) is .Some(h) { h.kinds() } else { client.HostAccounts { key: on.clone(), name: name.clone() }.kinds() }
     let (takes, has) = if s.app.host_at(on) is .Some(i) { (client.takes_openrouter(s.app.hosts[i].info), client.openrouter_on(s.app.hosts[i].info)) } else { (false, false) }
-    views.parts.alert(l, s.kit, mut v, room, words.subscriptions.add_heading(), |mut v, w: f32| {
-        views.parts.boxed(l, mut v, "form", w) { mut v =>
-            views.parts.row(l, mut v, "on", w, words.new_session.host(), "", 0.0, |mut v| {}, views.parts.drop_w(l, name, 160.0), |mut v| {
-                views.parts.drop(s, mut v, "host", words.new_session.host(), name, views.menu(at, .Accounts, "add"), all.len() < 2, 0.0, 160.0)
+    kit.alert(l, s.kit, mut v, room, words.subscriptions.add_heading(), |mut v, w: f32| {
+        kit.card(l, mut v, "form", w) { mut v =>
+            kit.row_of(l, mut v, "on", w, kit.Row { title: words.new_session.host(), end: kit.drop_w(l, name, 160.0) }, |mut v| {}, |mut v| {
+                kit.drop(s.look, s.kit, mut v, "host", words.new_session.host(), name, views.menu(at, .Accounts, "add"), all.len() < 2, 0.0, 160.0)
             })
             for k in kinds {
-                views.parts.rule(l, mut v, "rule ${k.provider}")
+                kit.card_rule(l, mut v, "rule ${k.provider}")
                 kind_row(l, mut v, "kind ${k.provider}", w, k.title, k.why, logo_of(k.logo), k.why != "", msg(at, .Kind(k.provider.clone())))
             }
             if takes {
-                views.parts.rule(l, mut v, "rule router")
+                kit.card_rule(l, mut v, "rule router")
                 kind_row(l, mut v, "router", w, words.subscriptions.openrouter(), if has { words.subscriptions.openrouter_added(name) } else { words.subscriptions.openrouter_tip() }, .WebBrowser, false, msg(at, .Router(has)))
             }
         }
-    }, |mut v, each: f32| { views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close)) }, 1)
+    }, |mut v, each: f32| { kit.answer(s.look, s.kit, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close)) }, 1)
 }
 
 fn kind_row(l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, title: str, about: str, icon: look.Icon, off: bool, move msg: views.Msg) {
     let size = kit.icon_size(l, 16.0)
-    views.parts.row(l, mut v, key, w, title, about, size, |mut v| { kit.icon(l, mut v, "logo", icon, 16.0, kit.ink(l)) }, if off { 0.0 } else { size }, |mut v| { kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) }, off, !off)
+    kit.row_of(l, mut v, key, w, kit.Row { title: title.clone(), about: about.clone(), start: size, end: if off { 0.0 } else { size }, off, live: !off }, |mut v| { kit.icon(l, mut v, "logo", icon, 16.0, kit.ink(l)) }, |mut v| { kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) })
     v.on_click(move msg)
     if off { kit.unlit(mut v, title) }
 }
@@ -286,16 +288,16 @@ fn kind_row(l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, title: st
 /// One box of a dialog's.
 fn typing(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, b: Box, hint: str, w: f32) {
     if s.areas.accounts.boxes.len() != BOXES { return }
-    views.parts.draw_field(s.look, mut v, key, s.areas.accounts.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
+    kit.field(s.look, mut v, key, s.areas.accounts.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
 }
 
 /// Adding one, renaming it, a token replaced, signing in again.
 fn form(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look
     let .Some(f) = s.areas.accounts.known.form else { return }
-    views.parts.alert(l, s.kit, mut v, room, f.heading(), |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, f.heading(), |mut v, w: f32| {
         form_in(s, at, mut v, f, w)
-    }, |mut v, each: f32| { views.parts.answer(s, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close)); stop(mut v, at, "close") }, 1)
+    }, |mut v, each: f32| { kit.answer(s.look, s.kit, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close)); stop(mut v, at, "close") }, 1)
 }
 
 /// A sign-in as it goes.
@@ -304,7 +306,7 @@ fn sign_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, c: client.Si
     let inner = w - 26.0
     let edge = v.style(ui.Style { radius: l.card(10.0), border_w: 1.0, border: .Some(l.c.warning_color) })
     v.col("sign-in", ui.Box { w: .Fixed(w), gap: 6.0, pad: ui.Insets.all(13.0), style: edge }) { mut v =>
-        views.parts.para(l, mut v, "title", c.title, kit.TEXT, kit.ink(l), inner, look.SANS_BOLD)
+        kit.para(l, mut v, "title", c.title, kit.TEXT, kit.ink(l), inner, look.SANS_BOLD)
         if c.before != "" || c.link != "" { linked(s, l, at, mut v, c, inner) }
         if c.code_box || c.address_box {
             let go = std.f32.ceil(l.wide(words.common.r#continue(), kit.TEXT)) + 26.0
@@ -324,7 +326,7 @@ fn sign_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, c: client.Si
                 stop(mut v, at, "copy")
             }
         }
-        if c.note != "" { views.parts.para(l, mut v, "note", c.note, kit.TEXT, kit.dim(l, 0.6), inner) }
+        if c.note != "" { kit.para(l, mut v, "note", c.note, kit.TEXT, kit.dim(l, 0.6), inner) }
         if c.again || c.device || c.cancel && !beside(s, at, c) {
             v.row("buttons", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
                 if c.again { kit.button(l, s.kit, mut v, "again", kit.Button { label: words.common.try_again(), kind: .Suggested }, msg(at, .Submit)); stop(mut v, at, "again") }
@@ -338,7 +340,7 @@ fn sign_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, c: client.Si
 /// The card's line, its link pressed as one.
 fn linked(s: views.Model, l: look.Look, at: views.At, mut v: ui.View<views.Msg>, c: client.SignInCard, w: f32) {
     let ink = if c.dim { kit.dim(l, 0.6) } else { kit.ink(l) }
-    if c.link == "" { views.parts.para(l, mut v, "line", c.before, kit.TEXT, ink, w); return }
+    if c.link == "" { kit.para(l, mut v, "line", c.before, kit.TEXT, ink, w); return }
     // On one line where it fits; else the link has a line to itself.
     let whole = l.wide(c.before, kit.TEXT) + l.wide(c.link, kit.TEXT) + l.wide(c.after, kit.TEXT) <= w - 3.0
     if whole {
@@ -350,9 +352,9 @@ fn linked(s: views.Model, l: look.Look, at: views.At, mut v: ui.View<views.Msg>,
         return
     }
     v.col("line", ui.Box { h: .Hug }) { mut v =>
-        if c.before.trim() != "" { views.parts.para(l, mut v, "before", c.before.trim(), kit.TEXT, ink, w) }
+        if c.before.trim() != "" { kit.para(l, mut v, "before", c.before.trim(), kit.TEXT, ink, w) }
         link(s, l, at, mut v, c)
-        if c.after.trim().len > 1 { views.parts.para(l, mut v, "after", c.after.trim(), kit.TEXT, ink, w) }
+        if c.after.trim().len > 1 { kit.para(l, mut v, "after", c.after.trim(), kit.TEXT, ink, w) }
     }
 }
 
@@ -369,20 +371,20 @@ fn router_form(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views
     let on = s.areas.accounts.add_on.clone()
     let name = if s.app.host_at(on) is .Some(i) { client.host_label(s.app.hosts[i]) } else { on.clone() }
     let busy = s.areas.accounts.router_busy
-    views.parts.alert(l, s.kit, mut v, room, words.subscriptions.openrouter_heading(name), |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, words.subscriptions.openrouter_heading(name), |mut v, w: f32| {
         router_in(s, at, mut v, busy, w)
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close))
-        views.parts.answer(s, mut v, "go", if s.areas.accounts.router_on { words.subscriptions.openrouter_replace() } else { words.subscriptions.openrouter_add() }, .Suggested, each, msg(at, .RouterSave), busy || typed(s, .Key).trim() == "")
+        kit.answer(s.look, s.kit, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close))
+        kit.answer(s.look, s.kit, mut v, "go", if s.areas.accounts.router_on { words.subscriptions.openrouter_replace() } else { words.subscriptions.openrouter_add() }, .Suggested, each, msg(at, .RouterSave), busy || typed(s, .Key).trim() == "")
     }, 2)
 }
 
 /// Remove asks first.
 fn leaving(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
     let .Some(c) = s.areas.accounts.leaving else { return }
-    views.parts.alert(s.look, s.kit, mut v, room, words.subscriptions.remove_heading(c.name), |mut v, w: f32| {}, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
-        views.parts.answer(s, mut v, "go", words.common.remove(), .Destructive, each, msg(at, .Remove))
+    kit.alert(s.look, s.kit, mut v, room, words.subscriptions.remove_heading(c.name), |mut v, w: f32| {}, |mut v, each: f32| {
+        kit.answer(s.look, s.kit, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
+        kit.answer(s.look, s.kit, mut v, "go", words.common.remove(), .Destructive, each, msg(at, .Remove))
     }, 2)
 }
 
@@ -393,7 +395,7 @@ fn form_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, f: client.Ac
         if f.kind is .Add && f.sources.len() > 1 {
             let each = (w - (f.sources.len().to_f32() - 1.0)) / f.sources.len().to_f32()
             let grey = v.style(ui.Style { opacity: if f.switches() { 1.0 } else { kit.faded(l, 0.5) } })
-            v.row("tabs", ui.Box { h: .Hug, gap: 1.0, style: grey }) { mut v => for x in f.sources { views.parts.pill(l, mut v, x.tab(), x.tab(), x == f.source, msg(at, .Tab(x)), each, l.line(kit.TEXT) + 12.0); stop(mut v, at, x.tab()) } }
+            v.row("tabs", ui.Box { h: .Hug, gap: 1.0, style: grey }) { mut v => for x in f.sources { kit.chip(l, mut v, x.tab(), x.tab(), x == f.source, msg(at, .Tab(x)), each, l.line(kit.TEXT) + 12.0); stop(mut v, at, x.tab()) } }
         }
         if f.kind is .Token || f.kind is .Add && f.source is .Token { typing(s, at, mut v, "source", .Token, f.token_hint(), w) }
         if f.kind is .Add && f.source is .Folder { typing(s, at, mut v, "source", .Folder, f.folder_hint(), w) }
@@ -408,7 +410,7 @@ fn router_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, busy: bool
     let l = s.look
     v.col("form", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
         typing(s, at, mut v, "key", .Key, words.subscriptions.openrouter_key_hint(), w)
-        if s.areas.accounts.router_said != "" { views.parts.para(l, mut v, "said", s.areas.accounts.router_said, kit.TEXT, kit.solid(l, l.c.warning_color), w) }
+        if s.areas.accounts.router_said != "" { kit.para(l, mut v, "said", s.areas.accounts.router_said, kit.TEXT, kit.solid(l, l.c.warning_color), w) }
         if s.areas.accounts.router_on { kit.button(l, s.kit, mut v, "remove", kit.Button { label: words.subscriptions.openrouter_remove(), kind: .Destructive, w: -1.0, disabled: busy }, msg(at, .RouterRemove)) }
     }
 }

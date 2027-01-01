@@ -280,5 +280,3 @@ pub fn films_as_frames(root: str, host: str, chat: str, msg: str, home: str, pat
     daemon.set_path(msg, ["message", "content"], "[${std.text.join(blocks, ",")}]")
 }
 
-/// Whether a block of a message is what the host put in of a video for its agent: never the person's words.
-pub fn of_film(text: str) -> bool { text.starts_with("<baude-film") || text.starts_with("<baude-frame>") }

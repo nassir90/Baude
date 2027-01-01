@@ -74,6 +74,11 @@ test "the parts of a listing wait for what's asked for, its first part doesn't" 
     assert goes("{\"op\":\"sessions\",\"changed\":[],\"gone\":[]}") == .Next
 }
 
+test "a piece of a file waits for all else, what asks for one doesn't" {
+    for yes in ["{\"op\":\"file\",\"req\":7,\"data\":\"AAAA\"}", "{\"data\":\"AAAA\",\"op\":\"file\",\"req\":7}", "{\"req\":3,\"op\":\"attach_file\",\"data\":\"AAAA\"}"] { assert goes(yes) == .Bulk }
+    for no in ["{\"op\":\"read_file\",\"path\":\"/a\"}", "{\"op\":\"file_attached\",\"req\":3}", "{\"op\":\"transcript\",\"data\":\"AAAA\"}"] { assert goes(no) == .Next }
+}
+
 test "a listing's told from what only looks like one" {
     assert goes("{\"op\":\"sessions\",\"sessions\":[],\"server\":{}}") == .Listing
     assert goes("{\"op\":\"sessions\",\"server\":{},\"sessions\":[]}") == .Listing

@@ -65,12 +65,11 @@ pub struct State {
     /// The page of Settings that's in sight, "" for none of these.
     page: str = ""
     logs: Vec<str> = []
-    boxes: Vec<kit.Edit> = []
+    boxes: Vec<kit.Field> = []
     draft: Option<Draft> = .None
     /// The chart pointed at, and where.
     chart: u64 = 0
     column: u64 = 0
-    clock: u64 = 0
 }
 
 /// What one place it's drawn in keeps: nothing of its own.
@@ -150,33 +149,32 @@ fn show(mut s: views.Model, at: views.At, what: str, b: Option<Box>) {
     let w = s.window(at)
     let n = s.windows[w].over.len()
     if n == 0 { return }
-    let id = views.place_over(s.windows[w].over[n - 1]).child("card").child("in").child("all").child("form").child(if b is .Code { "code" } else { "name" }).child("text")
-    s.focus(at.window, id)
+    let id = views.place_over(s.windows[w].over[n - 1]).child("card").child("in").child("all").child("form")
+    s.focus(at.window, kit.field_id(id, if b is .Code { "code" } else { "name" }))
 }
 
 // ---- what's typed
 
 fn empty_boxes(mut s: views.Model) {
     s.areas.access.boxes.clear()
-    for _i in 0..BOXES { let e = views.parts.field(s.look, ""); s.areas.access.boxes.push(move e) }
+    for _i in 0..BOXES { let e = kit.Field.on_page(s.look, ""); s.areas.access.boxes.push(move e) }
 }
 
-fn typed(s: views.Model, b: Box) -> str { if s.areas.access.boxes.len() == BOXES { s.areas.access.boxes[b.at()].value().trim().clone() } else { "" } }
+fn typed(s: views.Model, b: Box) -> str { if s.areas.access.boxes.len() == BOXES { s.areas.access.boxes[b.at()].text().trim().clone() } else { "" } }
 
 fn fill(mut s: views.Model, b: Box, text: str) {
     if s.areas.access.boxes.len() != BOXES { empty_boxes(mut s) }
-    s.areas.access.boxes[b.at()].set(text)
-    s.areas.access.boxes[b.at()].fit(s.look)
+    s.areas.access.boxes[b.at()].set(s.look, text)
 }
 
 fn typing(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, b: Box, hint: str, w: f32) {
     if s.areas.access.boxes.len() != BOXES { return }
-    views.parts.draw_field(s.look, mut v, key, s.areas.access.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
+    kit.field(s.look, mut v, key, s.areas.access.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
 }
 
 fn blink(mut s: views.Model, at: views.At, b: Box, mut cmds: ui.Cmds<views.Msg>) {
     if s.areas.access.boxes.len() != BOXES { return }
-    if s.areas.access.boxes[b.at()].next() is .Some(d) { cmds.after(d, msg(at, .Blink(b, s.areas.access.clock + d.ns.to_u64()))) }
+    if s.areas.access.boxes[b.at()].edit.next() is .Some(x) { cmds.after(x.0, msg(at, .Blink(b, x.1))) }
 }
 
 fn entered(b: Box) -> Msg { match b { .Name => .Named, .Code => .AskJoin, .Profile => .KeepProfile } }
@@ -230,18 +228,15 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Edit(b, ev) => {
             if s.areas.access.boxes.len() != BOXES { return }
-            s.areas.access.clock = std.num.max<u64>(s.areas.access.clock, ev.time_ns)
             let blurred = ev.kind is .Blur
-            let did = s.areas.access.boxes[b.at()].apply(s.look, ev.clone())
-            match move did {
+            let did = s.areas.access.boxes[b.at()].hear(s.look, ev.clone())
+            match s.clip(.Access, at.tag("paste ${b.at()}"), move did) {
                 .Send => cmds.send(msg(at, entered(b)))
                 // (the page's own box keeps the keys while Settings closes: what's in it is kept as when it's left)
                 .Escape => {
                     if dialog(s, at) == "" && b is .Name && s.areas.access.me.me is .Some(_) { cmds.send(msg(at, .Named)) }
                     let _ = s.shut(at)
                 }
-                .Copy { text, .. } => s.app.call(.Access, "copy", .Copy, text)
-                .Paste => s.app.call(.Access, at.tag("paste ${b.at()}"), .Paste, "")
                 _ => {}
             }
             // (a name is kept as its box is left)
@@ -250,8 +245,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Blink(b, ns) => {
             if s.areas.access.boxes.len() != BOXES { return }
-            s.areas.access.clock = std.num.max<u64>(s.areas.access.clock, ns)
-            s.areas.access.boxes[b.at()].tick(s.look, ns)
+            s.areas.access.boxes[b.at()].edit.tick(s.look, ns)
             blink(mut s, at, b, mut cmds)
         }
         .Named => { let name = typed(s, .Name); let asks = s.areas.access.me.set_name(name); send(mut s, at, "me", move asks) }
@@ -327,11 +321,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         "spent" => { meet(mut s); s.areas.access.spent.took(mine) }
         "paste" => {
             let b: Box = match mine.tag { "0" => .Name, "1" => .Code, _ => .Profile }
-            let text = client.text_at(std.json.Cursor.new(r.body), "text")
-            if s.areas.access.boxes.len() == BOXES && text != "" {
-                let _ = s.areas.access.boxes[b.at()].paste(text)
-                s.areas.access.boxes[b.at()].fit(s.look)
-            }
+            if s.areas.access.boxes.len() == BOXES { let _ = s.areas.access.boxes[b.at()].put(s.look, views.pasted(r)) }
         }
         "photo" | "shrunk" => photo_came(mut s, at, kind, r)
         _ => {}
@@ -422,7 +412,7 @@ fn own_level(s: views.Model, id: str) -> bool { let (host, who) = two_of(id); if
 
 fn lent_now(s: views.Model, who: str) -> client.Lent { for r in sharers(s) { if r.who == who { return r.lent } }; .None }
 
-fn pick_h(l: look.Look, p: Choice) -> f32 { 14.0 + l.line(kit.TEXT) + (if p.means == "" { 0.0 } else { 2.0 + views.parts.tall(l, p.means, SAID, MENU_W - 60.0) }) }
+fn pick_h(l: look.Look, p: Choice) -> f32 { 14.0 + l.line(kit.TEXT) + (if p.means == "" { 0.0 } else { 2.0 + kit.para_h(l, p.means, SAID, MENU_W - 60.0) }) }
 /// What a level means, under its name in a menu.
 const SAID: f32 = 11.0
 
@@ -490,7 +480,7 @@ pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: u
         v.row("tick", ui.Box { w: .Fixed(side), h: .Fixed(l.line(kit.TEXT)), align: .Center }) { mut v => if p.on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, ink) } }
         v.col("words", ui.Box { w: .Fixed(MENU_W - 60.0), h: .Hug, gap: 2.0 }) { mut v =>
             kit.text(l, mut v, "name", p.name, kit.TEXT, ink)
-            if p.means != "" { views.parts.para(l, mut v, "means", p.means, SAID, kit.dim(l, 0.65), MENU_W - 60.0) }
+            if p.means != "" { kit.para(l, mut v, "means", p.means, SAID, kit.dim(l, 0.65), MENU_W - 60.0) }
         }
     }
     v.describe(if p.on { ui.SELECTED } else { 0u8 }, p.name)

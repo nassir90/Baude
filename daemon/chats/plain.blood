@@ -186,7 +186,7 @@ fn title_in(message: std.json.Cursor) -> Option<str> {
     let it = daemon.list_at(message, "content")
     while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") { texts.push(daemon.text_at(b, "text")) } }
     for t in texts {
-        if is_image_scale_note(t) { continue }
+        if client.put_beside(t) { continue }
         let words = titled(untagged(t))
         if words != "" { return .Some(words) }
     }

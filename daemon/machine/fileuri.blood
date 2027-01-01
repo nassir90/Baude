@@ -77,36 +77,12 @@ pub fn target(uri: str) -> Option<FileTarget> {
     .Some(FileTarget { path: t, line: .None })
 }
 
-fn hex(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { return .Some(b - '0') }
-    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
-    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
-    .None
-}
-
-/// %20 as a space; what's no escape is left as it is.
-pub fn unescaped(raw: str) -> str {
-    if !raw.contains("%") { return raw.clone() }
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < raw.len {
-        if raw.byte(i) == '%' && i + 2 < raw.len {
-            if hex(raw.byte(i + 1)) is .Some(a) {
-                if hex(raw.byte(i + 2)) is .Some(b) { out.push(a * 16 + b); i += 3; continue }
-            }
-        }
-        out.push(raw.byte(i))
-        i += 1
-    }
-    std.text.from_utf8_lossy(out)
-}
-
 /// The whole paths a link's target or a path can mean, from `cwd` if it isn't whole ("" for none).
 fn candidates(mut found: Set<str>, raw: str, cwd: str) needs { std.sys.Env } {
     let t = tidied(raw)
     if t == "" { return }
     let .Some(at) = target(t) else { return }
-    let other = unescaped(at.path)
+    let other = client.unpercented(at.path)
     let ways: Vec<str> = [at.path.clone()]
     if other != at.path { ways.push(other) }
     for way in ways {

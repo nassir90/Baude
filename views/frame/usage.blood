@@ -81,11 +81,10 @@ priv fn usage_tall(s: views.Model, u: Option<Usage>) -> f32 { if u is .Some(x) {
 const LIMIT_GAP: f32 = 8.0
 /// Between two beside each other.
 const LIMIT_APART: f32 = 14.0
-const METER: f32 = 16.0
 
 fn Usage.tall(u: Usage, l: look.Look) -> f32 {
     let line = l.line(kit.TEXT)
-    let one = line + 4.0 + METER
+    let one = line + 4.0 + kit.meter_h(l)
     let inside: f32 = 0.0
     if u.lines is .Some(x) {
         inside = 6.0
@@ -204,7 +203,7 @@ fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
                 if x.groups[g].heading != "" { v.col_at("head", g, ui.Box { h: .Fixed(l.line(kit.TEXT)) }) { mut v => kit.text(l, mut v, "name", x.groups[g].heading, kit.TEXT, kit.ink(l), look.SANS_BOLD) } }
                 for i in 0..(cells.len() + x.columns - 1) / x.columns {
                     v.row_at("line", g * 100 + i, ui.Box { h: .Hug, gap: LIMIT_APART }) { mut v =>
-                        for j in i * x.columns..std.num.min<u64>((i + 1) * x.columns, cells.len()) { limit(l, j, cells[j].name, cells[j].resets, cells[j].when, .Some((cells[j].fraction, cells[j].percent.clone())), if cells[j].lone { wide } else { each }, x.columns > 1, mut v) }
+                        for j in i * x.columns..std.num.min<u64>((i + 1) * x.columns, cells.len()) { limit(l, j, cells[j].name, cells[j].resets, cells[j].when, cells[j].fraction, cells[j].percent, if cells[j].lone { wide } else { each }, x.columns > 1, mut v) }
                     }
                 }
             }
@@ -213,7 +212,7 @@ fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
     }
 }
 
-priv fn limit(l: look.Look, i: u64, called: str, resets: str, when: str, full: Option<(f64, str)>, wide: f32, half: bool, mut v: ui.View<views.Msg>) {
+priv fn limit(l: look.Look, i: u64, called: str, resets: str, when: str, fraction: f64, percent: str, wide: f32, half: bool, mut v: ui.View<views.Msg>) {
     // (in half the room its time's smaller, for the name's sake)
     let small = if half { kit.SMALL } else { kit.TEXT }
     let gap: f32 = if half { 4.0 } else { 6.0 }
@@ -224,22 +223,6 @@ priv fn limit(l: look.Look, i: u64, called: str, resets: str, when: str, full: O
             v.space()
             if resets != "" { kit.text(l, mut v, "resets", resets, small, kit.dim(l)); if when != "" { kit.tip_of(mut v, when) } }
         }
-        meter(l, full, wide, mut v)
-    }
-}
-
-/// How full a limit is: a bar with its percentage in it.
-priv fn meter(l: look.Look, full: Option<(f64, str)>, w: f32, mut v: ui.View<views.Msg>) {
-    let c = l.c
-    let part = if full is .Some(x) { x.0.to_f32() } else { 0.0 }
-    let trough = v.style(ui.Style { bg: .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, 0.1)), radius: 5.0, clip_children: true })
-    let filled = v.style(ui.Style { bg: .Some(c.accent_bg_color), radius: 5.0 })
-    v.stack("meter", ui.Box { w: .Fixed(w), h: .Fixed(METER), style: trough }) { mut v =>
-        if part > 0.0 { v.rect("full", ui.Box { w: .Fixed(w * part), h: .Fill, style: filled }) }
-        if full is .Some(x) {
-            v.row("said", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-                kit.text(l, mut v, "percent", x.1, kit.SMALL, if part > 0.12 { c.accent_fg_color } else { kit.ink(l) })
-            }
-        }
+        kit.meter(l, mut v, "meter", fraction.to_f32(), percent, wide)
     }
 }

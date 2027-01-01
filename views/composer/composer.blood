@@ -90,8 +90,6 @@ pub struct Seat {
     pub edit: kit.Edit = kit.Edit {}
     /// The new session sent from here that's being started.
     opening: str = ""
-    /// The window's clock at the last event.
-    clock: u64 = 0
     /// Where the page is in its window.
     room: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// Files are held over it.
@@ -142,7 +140,7 @@ pub fn opening_of(s: views.Model, at: views.At) -> str { s.seats[s.seat(at)].com
 /// The box's text node, for `s.focus`.
 pub fn box_id(at: views.At) -> ui.Id { views.place(at, .Chat).child("composer").child("line").child("card").child("words").child("text") }
 
-fn rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true, mac: l.mac } }
+fn rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true } }
 
 fn at_end(move e: kit.Edit) -> kit.Edit { let n = e.text.len; e.select(n, n); e }
 
@@ -446,7 +444,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if views.chat.boxed_key(mut s, at, ev) { return }
             let r = s.seats[i].composer.spot
             if views.voice.typed(mut s, at, .Chat, ev, ui.Rect { x: r.x + r.w - BUTTON - INSET, y: r.y + r.h - BUTTON - INSET, w: BUTTON, h: BUTTON }, mut cmds) { return }
-            s.seats[i].composer.clock = std.num.max<u64>(s.seats[i].composer.clock, ev.time_ns)
             if !held_down(mut s, at, ev, mut cmds) {
                 before_key(mut s, i, ev)
                 let was = s.seats[i].composer.edit.text.len
@@ -458,7 +455,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             }
             blink(mut s, at, mut cmds)
         }
-        .Blink(ns) => { s.seats[i].composer.clock = std.num.max<u64>(s.seats[i].composer.clock, ns); s.seats[i].composer.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
+        .Blink(ns) => { s.seats[i].composer.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
         .Held(since) => holding(mut s, at, since, mut cmds)
         .Do(what) => {
             let was = s.seats[i].composer.edit.text.len
@@ -499,19 +496,17 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
 
 fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].composer.edit.next() is .Some(d) { cmds.after(d, .In(at, .Composer(.Blink(s.seats[i].composer.clock + d.ns.to_u64())))) }
+    if s.seats[i].composer.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Composer(.Blink(b.1)))) }
 }
 
 fn done(mut s: views.Model, at: views.At, move did: kit.Did, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    match move did {
+    match s.clip(.Composer, at.tag("paste\n${s.seats[i].composer.host}\n${s.seats[i].composer.chat}"), move did) {
         .Changed => wrote(mut s, i)
         .Send => send(mut s, at, false)
         // (what the window has open closes first, then the turn stops: `pressed`)
         .Escape => if s.seats[i].composer.list is .Some(l) && l.rows.len() > 0 { shut_list(mut s, i) } else { shut_list(mut s, i); cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) }
         .List { key } => list_key(mut s, i, key)
-        .Copy { text, cut } => { s.app.call(.Composer, "copy", .Copy, text); if cut { wrote(mut s, i) } }
-        .Paste => s.app.call(.Composer, at.tag("paste\n${s.seats[i].composer.host}\n${s.seats[i].composer.chat}"), .Paste, "")
         .Link { to, .. } => s.app.call(.Composer, "url", .Url, to)
         .Atom { n } => { let e = s.seats[i].composer.edit; if n < e.atoms.len() { if nth_picture(files_of(s, at), e.atoms[n].shot) is .Some(k) { s.seats[i].composer.look = .Some(k); s.touch(.Composer) } } }
         _ => {}

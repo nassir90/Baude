@@ -161,15 +161,15 @@ fn version_from(given: Given, last: Option<KeptVersion>, by: str, now: f64) -> K
     if buttons.len() > ASK_BUTTONS_MOST { fail wrong("an ask has ${ASK_BUTTONS_MOST} buttons at most") }
     let clean: Vec<wire.InboxButton> = []
     for b in buttons {
-        let label = daemon.shorten(std.text.join(daemon.words_of(b.label), " "), ASK_TITLE_MOST)
+        let label = client.shorten(std.text.join(daemon.words_of(b.label), " "), ASK_TITLE_MOST)
         if label == "" { fail wrong("a button needs a label") }
         if b.picture is .Some(p) { if p != "" && !pictures.any(|k| k.name == p) { fail wrong("${label}: no picture named ${p}") } }
         clean.push(wire.InboxButton { label, style: if b.style is .Unknown { .Secondary } else { b.style }, picture: b.picture.clone() })
     }
     KeptVersion {
         n: if last is .Some(l) { l.n + 1 } else { 1 }, at: now, by: by.clone(),
-        title: daemon.shorten(std.text.join(daemon.words_of(given.title ?? was.title), " "), ASK_TITLE_MOST),
-        body: daemon.shorten(body, ASK_BODY_MOST), pictures, buttons: clean, form,
+        title: client.shorten(std.text.join(daemon.words_of(given.title ?? was.title), " "), ASK_TITLE_MOST),
+        body: client.shorten(body, ASK_BODY_MOST), pictures, buttons: clean, form,
     }
 }
 

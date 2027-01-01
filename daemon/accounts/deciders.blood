@@ -42,8 +42,6 @@ pub struct Deciding {
 
 fn decider_id_ok(id: str) -> bool { good_id(id) }
 
-priv fn first_of(text: str, most: u64) -> str { daemon.shorten(text, most) }
-
 /// An id for a decider of that name: its words in lower case, joined by -.
 fn slug(name: str) -> str {
     let low = std.text.lower(name)
@@ -56,7 +54,7 @@ fn slug(name: str) -> str {
     let (from, to): (u64, u64) = (0, out.len)
     while from < to && out.byte(from) == '-' { from += 1 }
     while to > from && out.byte(to - 1) == '-' { to -= 1 }
-    let cut = first_of(out[from..to].clone(), 31)
+    let cut = client.shorten(out[from..to].clone(), 31)
     if cut == "" { "decider" } else { cut }
 }
 
@@ -108,7 +106,7 @@ fn read_deciders(text: str) -> Vec<Decider> {
     while daemon.next_of(mut it) is .Some(e) {
         let (id, url) = (daemon.text_at(e, "id"), clean_url(daemon.text_at(e, "url")))
         if !decider_id_ok(id) || url == "" { continue }
-        out.push(Decider { id: id.clone(), name: first_of(daemon.some_text(e, "name") ?? id, 64), url })
+        out.push(Decider { id: id.clone(), name: client.shorten(daemon.some_text(e, "name") ?? id, 64), url })
     }
     out
 }
@@ -156,7 +154,7 @@ pub fn decider_looked(mut h: daemon.Host, id: str, a: daemon.Answer) needs { dae
         else if !daemon.is_object(daemon.cursor(c)) || !is_ok(daemon.cursor(c)) { now.error = .Some(words.deciders.not_decider(url)) }
         else {
             now.reachable = true
-            now.model = if daemon.some_text(daemon.cursor(c), "model") is .Some(m) { .Some(first_of(m, 200)) } else if daemon.some_text(daemon.cursor(c), "checkpoint") is .Some(m) { .Some(first_of(m, 200)) } else { .None }
+            now.model = if daemon.some_text(daemon.cursor(c), "model") is .Some(m) { .Some(client.shorten(m, 200)) } else if daemon.some_text(daemon.cursor(c), "checkpoint") is .Some(m) { .Some(client.shorten(m, 200)) } else { .None }
             now.vision = daemon.opt_flag(daemon.cursor(c), "vision")
         }
         h.accounts.dec.all[i].now = now
@@ -204,14 +202,14 @@ priv fn look_then(mut h: daemon.Host, move a: DecidersAsk, fresh: bool) needs { 
 
 /// The one added's id, or why it wasn't.
 priv fn add_decider(mut h: daemon.Host, given: str, url: str) -> (str, str) needs { daemon.Here } {
-    let name = first_of(given.trim().clone(), 64)
+    let name = client.shorten(given.trim().clone(), 64)
     if name == "" { return ("", words.deciders.named()) }
     let base = clean_url(url)
     if base == "" { return ("", words.deciders.bad_url()) }
     for d in h.accounts.dec.all { if std.text.lower(d.name) == std.text.lower(name) { return ("", words.deciders.taken(name)) } }
     let start = slug(name)
     let (id, n): (str, u64) = (start.clone(), 2)
-    while decider_at(h, id) is .Some(_) { id = "${first_of(start, 28)}-${n}"; n += 1 }
+    while decider_at(h, id) is .Some(_) { id = "${client.shorten(start, 28)}-${n}"; n += 1 }
     h.accounts.dec.all.push(Decider { id: id.clone(), name, url: base })
     (id, "")
 }
@@ -262,13 +260,13 @@ priv fn members_deciders(h: daemon.Host) -> Vec<str> {
         let f = daemon.Fields.new()
         f.text("value", "${name}/${id}")
         f.text("id", id)
-        f.text("name", first_of(daemon.some_text(c, "name") ?? id, 64))
+        f.text("name", client.shorten(daemon.some_text(c, "name") ?? id, 64))
         f.text("host", member)
         f.text("host_name", name)
         f.raw("url", "null")
         f.flag("reachable", daemon.flag_at(c, "reachable"))
-        if daemon.opt_text(c, "model") is .Some(t) { f.text("model", first_of(t, 200)) }
-        if daemon.opt_text(c, "error") is .Some(t) { f.text("error", first_of(t, 300)) }
+        if daemon.opt_text(c, "model") is .Some(t) { f.text("model", client.shorten(t, 200)) }
+        if daemon.opt_text(c, "error") is .Some(t) { f.text("error", client.shorten(t, 300)) }
         out.push(f.finish())
     }
     out

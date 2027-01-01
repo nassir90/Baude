@@ -87,17 +87,6 @@ pub fn Updates.poll_suite(mut u: Updates, now: u64, free: bool) -> str {
 /// `seen`: what's coming is being looked at, whoever began it.
 pub fn Updates.ask_part(u: Updates, seen: bool = false) -> str { if u.suite && u.placing() || seen && u.here && !u.installs { u.suite_command("progress", "") } else { "" } }
 
-fn later_release(a: str, b: str) -> bool {
-    let x = std.text.split(a, ".")
-    let y = std.text.split(b, ".")
-    for i in 0..std.num.max<u64>(x.len(), y.len()) {
-        let n = std.text.parse_u64(x.get(i) ?? "0") ?? 0
-        let m = std.text.parse_u64(y.get(i) ?? "0") ?? 0
-        if n != m { return n > m }
-    }
-    false
-}
-
 pub fn Updates.suite_seen(mut u: Updates, text: str, free: bool) -> UpdateNext {
     u.polling = false
     u.quiet = text != ""
@@ -119,8 +108,8 @@ pub fn Updates.suite_seen(mut u: Updates, text: str, free: bool) -> UpdateNext {
             }
             if !peers.contains(name) { peers.push(name) }
         } else if f[0] == "disk" {
-            if later_release(u.mine.name, f[2]) { mixed = true }
-            if f[1] == u.mine.app && later_release(f[2], u.mine.name) { installed = f[2].clone() }
+            if later_version(u.mine.name, f[2]) { mixed = true }
+            if f[1] == u.mine.app && later_version(f[2], u.mine.name) { installed = f[2].clone() }
         }
     }
     let names = std.text.join(peers, ", ")

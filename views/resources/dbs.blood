@@ -164,7 +164,7 @@ fn dbs_came(mut s: views.Model, i: u64, seq: u64, what: str, r: client.Reply, ba
         s.areas.resources.visit = .None
         if to.part.1 != "" { space = to.part.1.clone() }
         let l = s.look.clone()
-        s.areas.resources.frames[i].filter = views.parts.field(l, to.name)
+        s.areas.resources.frames[i].filter = kit.Field.on_page(l, to.name)
     }
     if !spaces.contains(space) { space = spaces[0].clone() }
     s.areas.resources.frames[i].db.spaces = move spaces
@@ -200,7 +200,7 @@ fn dbs_space(mut s: views.Model, i: u64, space: str) {
     s.areas.resources.frames[i].db.cards = move cards
     s.areas.resources.frames[i].db.fits = true
     dbs_said(mut s, i)
-    if s.areas.resources.frames[i].filter.text.trim() != "" { dbs_find(mut s, i) }
+    if s.areas.resources.frames[i].filter.edit.text.trim() != "" { dbs_find(mut s, i) }
 }
 
 priv fn dbs_said(mut s: views.Model, i: u64) {
@@ -243,7 +243,7 @@ priv fn shortened(l: look.Look, text: str, w: f32, face: u8) -> str {
 
 /// What's typed is found: all of it lit, the first shown (a table of just that name before any).
 fn dbs_find(mut s: views.Model, i: u64) {
-    let q = s.areas.resources.frames[i].filter.text.trim().lower()
+    let q = s.areas.resources.frames[i].filter.edit.text.trim().lower()
     let d = s.areas.resources.frames[i].db.clone()
     let found = client.tables_like(d.tables, q)
     s.areas.resources.frames[i].db.nth = .None
@@ -457,7 +457,7 @@ priv fn stage(s: views.Model, f: Frame, size: ui.Size, mut v: ui.View<views.Msg>
         if t.from >= d.cards.len() || t.to >= d.cards.len() { continue }
         tie(l, d, t, d.on == .Some(t.from) || d.on == .Some(t.to), n, size, mut v)
     }
-    let q = f.filter.text.trim().lower()
+    let q = f.filter.edit.text.trim().lower()
     for i in 0..d.cards.len() {
         let c = d.cards[i].at
         let (x, y, w, h) = (e.x + c.x * e.k, e.y + c.y * e.k, c.w * e.k, c.h * e.k)

@@ -48,15 +48,32 @@ pub fn Release.signed_text(r: Release, app: str, target: str) -> str {
     "baude app 1\n$app\n$target\n${r.code}\n${r.name}\n${r.file}\n${r.size}\n${r.sha256}\n${r.commit}\n${r.published}\n${r.page}\n${r.notes}"
 }
 
-pub fn Release.signed_by(r: Release, app: str, target: str, key: str) -> bool {
-    // (a line's end in a field before the notes would make two packages of one text)
-    for x in [r.name.clone(), r.file.clone(), r.commit.clone(), r.published.clone(), r.page.clone()] { if x.contains("\n") { return false } }
+/// Whether a text's signature (base64) is this public key's (ed25519, base64). The one check of one, the host's too.
+pub fn verified(key: str, text: str, sig: str) -> bool {
     let public = try { std.enc.base64_decode_vec(key, .Standard)? } catch { _ => return false }
-    let sig = try { std.enc.base64_decode_vec(r.sig, .Standard)? } catch { _ => return false }
+    let sig = try { std.enc.base64_decode_vec(sig, .Standard)? } catch { _ => return false }
     if public.len() != 32 { return false }
     let k: [u8; 32] = [0u8; 32]
     for i in 0..32 { k[i] = public[i] }
-    std.crypto.ed25519_verify_bytes(k, r.signed_text(app, target), sig) == .Valid
+    std.crypto.ed25519_verify_bytes(k, text, sig) == .Valid
+}
+
+/// Whether version `a` ("1.0.92") comes after `b`. What isn't made of numbers comes after nothing, nor anything after it.
+pub fn later_version(a: str, b: str) -> bool {
+    let x = std.text.split(a, ".")
+    let y = std.text.split(b, ".")
+    for i in 0..std.num.max<u64>(x.len(), y.len()) {
+        let n = std.text.parse_u64(x.get(i) ?? "0") catch { _ => return false }
+        let m = std.text.parse_u64(y.get(i) ?? "0") catch { _ => return false }
+        if n != m { return n > m }
+    }
+    false
+}
+
+pub fn Release.signed_by(r: Release, app: str, target: str, key: str) -> bool {
+    // (a line's end in a field before the notes would make two packages of one text)
+    for x in [r.name.clone(), r.file.clone(), r.commit.clone(), r.published.clone(), r.page.clone()] { if x.contains("\n") { return false } }
+    verified(key, r.signed_text(app, target), r.sig)
 }
 
 /// The newest package for this app and computer that a feed lists, whoever signed it. `.None`: none, or it isn't a feed.

@@ -291,7 +291,7 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
         if o.what.starts_with("export_") {
             kit.check(l, mut v, "extras", "Include glossary and chats", s.areas.record.with_extras, msg(at, .Extras))
             kit.tip(l, s.kit, mut v, "What's shown of the chats named in its notes, and what's been looked up in their folders")
-        } else if !sure { views.parts.draw_field(l, mut v, "name", s.areas.record.asked, "", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Name(move ev)) }) }
+        } else if !sure { kit.field(l, mut v, "name", s.areas.record.asked, "", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Name(move ev)) }) }
         v.row("answers", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let each = (inner - 12.0) / 2.0
             kit.answer(l, s.kit, mut v, "no", words.common.cancel(), .Plain, each, msg(at, .Answer(false)))

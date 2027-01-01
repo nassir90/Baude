@@ -4,20 +4,14 @@ namespace views.signal
 
 fn filter(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    s.seats[i].signal.clock = std.num.max<u64>(s.seats[i].signal.clock, ev.time_ns)
-    let did = s.seats[i].signal.want.apply(s.look, ev.clone())
-    match move did {
-        .Copy { text, .. } => s.app.call(.Signal, "copy", .Copy, text)
-        .Paste => s.app.call(.Signal, at.tag("paste"), .Paste, "")
-        .Escape => { s.seats[i].signal.want.set(""); s.seats[i].signal.want.fit(s.look) }
-        _ => {}
-    }
+    let did = s.seats[i].signal.want.hear(s.look, ev.clone())
+    if s.clip(.Signal, at.tag("paste"), move did) is .Escape { s.seats[i].signal.want.set(s.look, "") }
     filter_blink(mut s, at, mut cmds)
 }
 
 fn filter_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].signal.want.next() is .Some(d) { cmds.after(d, tag(at, .Blink(s.seats[i].signal.clock + d.ns.to_u64()))) }
+    if s.seats[i].signal.want.edit.next() is .Some(b) { cmds.after(b.0, tag(at, .Blink(b.1))) }
 }
 
 fn status_mark(l: look.Look, status: client.signal.Status) -> (look.Icon, ui.Color) {
@@ -51,12 +45,12 @@ fn panel(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>)
         let reader = reader_of(s, at)
         if seat.reading { if reader is .Some(r) { reader_page(s, at, r, room, mut v); return } }
         let w = room.w - views.work.LEFT - views.work.RIGHT
-        let list = listing(s, at, seat.want.value())
+        let list = listing(s, at, seat.want.text())
         let looks = can_look(s, at)
         views.work.cards(mut v, "list") { mut v =>
             v.row("top", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let button = if looks { views.work.WIDE + 6.0 } else { 0.0 }
-                views.parts.draw_field(l, mut v, "filter", seat.want, words.signal.filter(), w - button, |move ev: ui.InputEvent| -> views.Msg { tag(at, .Filter(move ev)) })
+                kit.field(l, mut v, "filter", seat.want, words.signal.filter(), w - button, |move ev: ui.InputEvent| -> views.Msg { tag(at, .Filter(move ev)) })
                 if looks {
                     let none = list.not_found.len() == 0
                     kit.button(l, s.kit, mut v, "again", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, w: views.work.WIDE, disabled: none, tip: words.signal.search_again() }, tag(at, .AgainAll))
@@ -76,10 +70,10 @@ fn panel(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>)
                     kit.tip(l, s.kit, mut v, words.signal.tools_tip())
                 }
                 v.space()
-                views.parts.switch(l, mut v, "master", words.signal.this_chat(), x.on, tag(at, .Run(!x.on)))
+                kit.switch(l, mut v, "master", words.signal.this_chat(), x.on, tag(at, .Run(!x.on)))
                 kit.tip(l, s.kit, mut v, words.signal.this_chat())
             }
-            if !x.on && list.groups.len() == 0 && seat.want.value() == "" { views.work.wrapped(l, mut v, "off", words.signal.off(), kit.TEXT, kit.dim(l), w, look.SANS, true); return }
+            if !x.on && list.groups.len() == 0 && seat.want.text() == "" { views.work.wrapped(l, mut v, "off", words.signal.off(), kit.TEXT, kit.dim(l), w, look.SANS, true); return }
             if list.summary != "" {
                 v.row("summary", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => kit.line(l, mut v, "said", list.summary, kit.SMALL, kit.dim(l), w) }
                 if net is .Some(k) { if chat_in(s, k, chat) is .Some(c) { let from = s.areas.signal.nets[k].chats[c].glossary.clone(); if from != "" { kit.tip(l, s.kit, mut v, words.signal.glossary(from)) } } }

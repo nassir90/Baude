@@ -19,7 +19,7 @@ pub enum Act {
 }
 
 /// The one table of keys. `mods.cmd` is ⌘ on a Mac and Ctrl elsewhere.
-pub fn act(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> Act {
+pub fn act(r: kit.Rules, mac: bool, key: ui.KeyIn, mods: ui.Mods) -> Act {
     let extend = mods.shift
     let ch: u32 = match key { .Char { ch } => if ch >= 65 && ch <= 90 { ch + 32 } else { ch }, _ => 0 }
     if ch != 0 && mods.cmd && !mods.opt && !mods.ctrl {
@@ -29,10 +29,10 @@ pub fn act(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> Act {
         if ch == 'a' { return .All }
         if ch == 'c' { return .Copy }
         if ch == 'x' { return .Cut }
-        if ch == 'y' && !r.mac { return .Redo }
+        if ch == 'y' && !mac { return .Redo }
         return .Pass
     }
-    if ch != 0 && mods.ctrl && !mods.cmd && !mods.opt && r.mac {
+    if ch != 0 && mods.ctrl && !mods.cmd && !mods.opt && mac {
         // The window's own come before a box's caret keys: the left bar, find, a new session, the bar's search.
         if ch == 'b' || ch == 'f' || ch == 'n' || ch == 'o' { return .Pass }
         if ch == 'a' { return .Go { to: .LineStart, extend } }
@@ -48,9 +48,9 @@ pub fn act(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> Act {
     }
     if ch != 0 { return .Pass }
     // ⌥⌘ and an arrow go back, forward and up in the window.
-    if r.mac && mods.cmd && mods.opt && (key is .Left | .Right | .Up | .Down) { return .Pass }
-    let word = mods.opt || (mods.cmd && !r.mac)
-    let edge = mods.cmd && r.mac
+    if mac && mods.cmd && mods.opt && (key is .Left | .Right | .Up | .Down) { return .Pass }
+    let word = mods.opt || (mods.cmd && !mac)
+    let edge = mods.cmd && mac
     match key {
         .Left => if mods.ctrl { .Pass } else { .Go { to: if edge { .RowStart } else if word { .WordLeft } else { .Left }, extend } }
         .Right => if mods.ctrl { .Pass } else { .Go { to: if edge { .RowEnd } else if word { .WordRight } else { .Right }, extend } }
@@ -79,10 +79,10 @@ fn lists(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> bool {
 namespace kit
 
 /// Whether the box has a use for this, so what it hasn't is left to the window's own keys and scrolling.
-pub fn Edit.wants(e: Edit, ev: ui.InputEvent) -> bool {
+pub fn Edit.wants(e: Edit, l: look.Look, ev: ui.InputEvent) -> bool {
     match ev.kind {
         .Key { key, .. } => {
-            let a = kit.edit.act(e.rules, key, ev.mods)
+            let a = kit.edit.act(e.rules, l.mac, key, ev.mods)
             if e.rules.read_only { return match a { .Go { .. } | .All | .Copy | .Escape => true, _ => false } }
             !(a is .Pass)
         }
@@ -102,7 +102,7 @@ pub fn Edit.apply(mut e: Edit, l: look.Look, move ev: ui.InputEvent) -> Did {
     let r = e.rules
     e.clock.now = std.num.max(e.clock.now, ev.time_ns)
     e.clock.beats = l.beats
-    if !e.wants(ev) { return .Pass }
+    if !e.wants(l, ev) { return .Pass }
     if ev.rect.w > 0.0 { e.laid.placed = ev.rect }
     if ev.kind is .Down { e.unseen = false }
     let mods = ev.mods
@@ -110,7 +110,7 @@ pub fn Edit.apply(mut e: Edit, l: look.Look, move ev: ui.InputEvent) -> Did {
     let did = match move kind {
         .Text { text } => e.type_text(move text)
         .Composing { text, caret } => e.compose(move text, caret)
-        .Key { key, repeat } => if kit.edit.lists(r, key, mods) && e.composing is .None { .List { key } } else { e.key(l, kit.edit.act(r, key, mods), repeat) }
+        .Key { key, repeat } => if kit.edit.lists(r, key, mods) && e.composing is .None { .List { key } } else { e.key(l, kit.edit.act(r, l.mac, key, mods), repeat) }
         .Down { button, clicks } => if button is .Right { e.menu(l, x, y) } else { e.press(l, x, y, clicks, mods) }
         .Move => e.drag(l, x, y)
         .Up { .. } | .Cancel => { e.grab = .None; .Took }
@@ -438,7 +438,7 @@ fn Edit.press(mut e: Edit, l: look.Look, x: f32, y: f32, clicks: u32, mods: ui.M
     e.settle()
     let shift = mods.shift
     let (at, before) = e.hit(l, x, y)
-    if (mods.cmd || !e.rules.mac && mods.ctrl) && !shift && e.rules.markdown { if e.link_at(at) is .Some(to) { return .Link { at, to: move to } } }
+    if (mods.cmd || !l.mac && mods.ctrl) && !shift && e.rules.markdown { if e.link_at(at) is .Some(to) { return .Link { at, to: move to } } }
     let u = e.unit(if clicks > 1 { e.letter(l, x, at, before) } else { at }, clicks)
     if l.touch && e.holds() { if e.held is .Some(h) { e.held = .Some((h.0, h.1, e.clock.now)) } }
     else { e.held = .None; if l.touch { e.hold_on() } }
@@ -576,13 +576,15 @@ pub fn caret_lit(typed: u64, now: u64) -> (bool, u64) {
 /// There's a caret in it.
 fn Edit.careted(e: Edit) -> bool { e.focused && e.anchor == e.caret && !e.rules.read_only && !(e.laid.paras.len() > 0 && e.laid.paras[e.laid.para_of(e.caret)].hidden) }
 
-/// When the box wants `Edit.tick`, if it does and hasn't said so yet: ask for it with `Cmds.after` after each `apply`.
-pub fn Edit.next(mut e: Edit) -> Option<std.time.Duration> {
+/// When the box wants `Edit.tick` and the time to give it then, if it does and hasn't said so yet: ask for it with `Cmds.after`
+/// after each `apply` and `tick`. The box has its own clock: whose it is keeps none.
+pub fn Edit.next(mut e: Edit) -> Option<(std.time.Duration, u64)> {
     if e.clock.asked { return .None }
     let pulled = e.unseen || e.pull() != 0.0
     if !pulled && (!e.focused || e.anchor != e.caret || e.clock.beats) { return .None }
     e.clock.asked = true
-    .Some(if pulled { std.time.millis(16) } else { std.time.millis(500 - (((e.clock.now - std.num.min(e.clock.now, e.clock.typed)) % BLINK) / 1000000).to_i64()) })
+    let d = std.time.millis(if pulled { 16 } else { 500 - (((e.clock.now - std.num.min(e.clock.now, e.clock.typed)) % BLINK) / 1000000).to_i64() })
+    .Some((d, e.clock.now + d.ns.to_u64()))
 }
 
 pub fn Edit.tick(mut e: Edit, l: look.Look, now_ns: u64) {

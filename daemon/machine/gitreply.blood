@@ -89,14 +89,8 @@ fn asked_git(cwd: str, args: Vec<str>, limit: u64) -> std.Result<str, str> needs
 
 fn git_said(cwd: str, args: Vec<str>) -> str needs { Runs, daemon.Native } { if asked_git(cwd, args, 4_000_000) is .Ok(t) { t } else { "" } }
 
-fn hexy(t: str) -> bool {
-    if t.len < 4 || t.len > 64 { return false }
-    for i in 0..t.len { if !std.text.is_ascii_hexdigit(t.byte(i)) { return false } }
-    true
-}
-
 /// The repository named, if it's one's name.
-fn repo_named(c: std.json.Cursor) -> str { let r = daemon.text_at(c, "repo"); if repo_like(r) { r } else { "" } }
+fn repo_named(c: std.json.Cursor) -> str { let r = daemon.text_at(c, "repo"); if client.repo_like(r) { r } else { "" } }
 
 fn repo_in(mut k: GitCaches, folder: str) -> str needs { Runs } {
     let .Some(top) = top_of(mut k.git, folder) else { return "" }
@@ -229,22 +223,13 @@ fn diff_answer(c: std.json.Cursor, top: str, sha: str, mut k: GitCaches) -> Answ
         }
     }
     let diff: str = match asked_git(top, args, DIFF_MOST + 1) { .Ok(t) => t.clone(), .Err(why) => return refused_with("diff", why) }
-    let shown = first_chars(diff, DIFF_MOST)
+    let shown = client.shorten(diff, DIFF_MOST)
     let f = reply("diff")
     f.text("sha", sha)
     f.opt_text("path", path)
     f.text("text", shown)
     f.flag("truncated", shown.len < diff.len)
     .Line { json: f.finish() }
-}
-
-/// A text's first so many characters.
-fn first_chars(t: str, most: u64) -> str {
-    if t.len <= most { return t.clone() }
-    let at: u64 = 0
-    let n: u64 = 0
-    while at < t.len && n < most { at += t.decode_char(at).len; n += 1 }
-    t[0..at].clone()
 }
 
 fn card_answer(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs, daemon.Native } {
@@ -284,7 +269,7 @@ fn github_card(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs } 
     let f = reply("card")
     f.text("sha", sha)
     let repo = github_repo(mut k.git, top) ?? ""
-    if repo == "" || !hexy(sha) || k.gh.look(false) != "signed_in" { return .Line { json: f.finish() } }
+    if repo == "" || !client.sha_like(sha) || k.gh.look(false) != "signed_in" { return .Line { json: f.finish() } }
     if gh_json(["api", "repos/$repo/commits/$sha"]) is .Some(said) {
         if daemon.node_at(daemon.cursor(said), "author") is .Some(by) {
             let login = daemon.text_at(by, "login")
@@ -314,7 +299,7 @@ fn page_answer(c: std.json.Cursor, cwd: str, transcript: str, mut k: GitCaches) 
     let worked = k.chat.worked()
     let page = gather(mut k.git, PageAsked {
         folder: cwd.clone(), worked: worked.clone(), picked: valid_revs(daemon.texts_at(c, "revs")), follow: daemon.opt_flag(c, "follow") ?? true,
-        every: daemon.flag_at(c, "every"), commit: if hexy(then) { then } else { "" }, fetch: daemon.flag_at(c, "fetch"), limit: limit.to_u64()
+        every: daemon.flag_at(c, "every"), commit: if client.sha_like(then) { then } else { "" }, fetch: daemon.flag_at(c, "fetch"), limit: limit.to_u64()
     })
     let f = reply("page")
     let .Some(p) = page else {

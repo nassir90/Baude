@@ -1,0 +1,27 @@
+/// Numbers as they're said: the one way to write each, the host's too.
+namespace client
+
+/// In full, in threes: 1,204,331.
+pub fn in_threes(n: i64) -> str {
+    let digits = "${n}"
+    let out = ""
+    for i in 0..digits.len { if i > 0 && (digits.len - i) % 3 == 0 && digits.byte(i - 1) != 45 { out.push(",") }; out.push(digits[i..i + 1]) }
+    out
+}
+
+/// A count of tokens, short: 950, 24.5k, 1.2M, and past a thousand million, 4,361M.
+pub fn fmt_tokens(n: u64) -> str {
+    if n >= 1000000000 { words.tokens.millions(in_threes(((n + 500000) / 1000000).to_i64())) }
+    else if n >= 999950 { words.tokens.millions(tenths(n.to_f64() / 1000000.0)) }
+    else if n >= 1000 { words.tokens.thousands(tenths(n.to_f64() / 1000.0)) }
+    else { "${n}" }
+}
+
+/// The same of a count that's kept with a sign.
+pub fn said_count_of(n: i64) -> str { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) }
+
+fn tenths(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, x, 1)
+    if s.ends_with(".0") { s[0..s.len - 2].clone() } else { s }
+}

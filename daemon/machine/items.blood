@@ -78,7 +78,7 @@ fn github_remotes(mut g: GitKept, top: str) -> Vec<str> needs { Runs } {
         let space = byte_from(line, 0, ' ')
         if space >= line.len || space < 12 { continue }
         let name = line[7..space - 4].clone()
-        if github_of(tidied(line[space + 1..line.len])) is .Some(repo) && !repo.contains("..") && !named.any(|n: (str, str)| -> bool { n.0 == name }) { named.push((name, repo)) }
+        if client.github_of(line[space + 1..line.len]) is .Some(repo) && !repo.contains("..") && !named.any(|n: (str, str)| -> bool { n.0 == name }) { named.push((name, repo)) }
     }
     let out: Vec<str> = []
     for wanted in ["origin", "upstream"] { for n in named { if n.0 == wanted && !out.contains(n.1) { out.push(n.1.clone()) } } }
@@ -139,7 +139,7 @@ fn gh_item(c: std.json.Cursor) -> Option<GhItem> {
     let merged = daemon.node_at(c, "merged_at")
     let when = if pull is .Some(p) && daemon.is_object(p) { daemon.text_at(p, "merged_at") } else { daemon.text_at(c, "merged_at") }
     let state = if when != "" { "merged" } else if daemon.text_at(c, "state") == "closed" { "closed" } else { "open" }
-    .Some(GhItem { number, title: one_line(daemon.text_at(c, "title"), 300), pr: pull.is_some() || merged.is_some(), state, draft: daemon.truthy_at(c, "draft"), updated: daemon.text_at(c, "updated_at") })
+    .Some(GhItem { number, title: daemon.tidy(daemon.text_at(c, "title"), 300), pr: pull.is_some() || merged.is_some(), state, draft: daemon.truthy_at(c, "draft"), updated: daemon.text_at(c, "updated_at") })
 }
 
 fn gh_items(body: str) -> Option<Vec<GhItem>> {
@@ -199,7 +199,7 @@ fn RepoList.list(mut r: RepoList) {
     r.items = [("${r.repo}#${i.number}", i.json(r.repo)) for i in all]
 }
 
-fn repo_path(repo: str) -> str needs { std.sys.Env } { daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${percent_quoted(repo)}.json") }
+fn repo_path(repo: str) -> str needs { std.sys.Env } { daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${client.percented(repo)}.json") }
 
 fn kept_items(c: std.json.Cursor, key: str) -> Vec<GhItem> {
     let out: Vec<GhItem> = []

@@ -4,17 +4,14 @@ namespace client
 pub const WEB_HOME: str = "https://duckduckgo.com/"
 const SEARCH: str = "https://duckduckgo.com/?q="
 
-fn percent(text: str, plus: bool) -> str {
-    let out = ""
-    for i in 0..text.len {
-        let b = text.byte(i)
-        let plain = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' || b == '~' || (b == '/' && !plus)
-        if plain { out.push_byte(b) }
-        else if b == ' ' && plus { out.push("+") }
-        else { out.push_byte('%'); out.push_byte(std.enc.hex_digit_upper((b / 16).to_u64())); out.push_byte(std.enc.hex_digit_upper((b % 16).to_u64())) }
-    }
-    out
-}
+/// A text as it goes in an address: letters, digits and `-._~` as they are, the rest as %20 and the like. The one writer of them, the host's too.
+pub fn percented(text: str) -> str { let out = ""; std.enc.push_percent(mut out, text, .Component); out }
+
+/// The same of a path: its slashes stay.
+pub fn percented_path(path: str) -> str { percented(path).replace("%2F", "/") }
+
+/// A path as a file:// address has it, so one with a %, #, ? or bracket in it reads back as the path it is.
+pub fn file_url(path: str) -> str { "file://${percented_path(path)}" }
 
 /// The path a file:// address names, its %20s read and what's after a # or ? left out; "" for any other address. The one reader of them.
 pub fn file_named(url: str) -> str {
@@ -32,23 +29,12 @@ pub fn file_and_line(url: str) -> str {
     if path == "" || at + 2 >= u.len || u.byte(at + 2) < 48 || u.byte(at + 2) > 57 { path } else { "${path}${u[at..u.len]}" }
 }
 
-/// An address with its %20s as what they stand for.
+/// An address with its %20s as what they stand for; as it was if that's no text. The one reader of them, the host's too.
 pub fn unpercented(u: str) -> str {
-    if !u.contains("%") { return u.clone() }
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < u.len {
-        if u.byte(i) == 37 && i + 2 < u.len {
-            let (a, b) = (sixteenth(u.byte(i + 1)), sixteenth(u.byte(i + 2)))
-            if a < 16 && b < 16 { out.push(a * 16 + b); i += 3; continue }
-        }
-        out.push(u.byte(i))
-        i += 1
-    }
-    try { std.text.from_utf8(out)? } catch { _ => u.clone() }
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, u)
+    if out.contains("\u{FFFD}") { u.clone() } else { out }
 }
-
-fn sixteenth(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 65 && b <= 70 { b - 55 } else if b >= 97 && b <= 102 { b - 87 } else { 16 } }
 
 fn upto(text: str, stops: str) -> str {
     for i in 0..text.len { for k in 0..stops.len { if text.byte(i) == stops.byte(k) { return text[0..i].clone() } } }
@@ -74,15 +60,15 @@ fn is_ip(host: str) -> bool {
 pub fn web_address(text: str, home: str) -> str {
     let text = text.trim()
     if text == "" { return WEB_HOME.clone() }
-    if text.starts_with("/") { return "file://${percent(text, false)}" }
-    if text.starts_with("~") { return "file://${percent("$home${text[1..text.len]}", false)}" }
+    if text.starts_with("/") { return file_url(text) }
+    if text.starts_with("~") { return file_url("$home${text[1..text.len]}") }
     if text.contains("://") || text.starts_with("about:") || text.starts_with("file:") || text.starts_with("data:") { return text }
     if !text.contains(" ") {
         let host = host_of(text)
         if is_ip(host) || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") { return "http://$text" }
         if host.contains(".") { return "https://$text" }
     }
-    "$SEARCH${percent(text, true)}"
+    "$SEARCH${percented(text).replace("%20", "+")}"
 }
 
 /// The site of an address, `www.` aside.

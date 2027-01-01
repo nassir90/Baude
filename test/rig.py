@@ -775,7 +775,8 @@ class Rig:
 
     def link(self, which, how="ok", words=""):
         """ok; slow: 250 ms each way and 200 kB/s, or as many bytes a second as WORDS says; cut; lose WORDS: the next message with them never gets there, its
-        connection gone for 3 s; taken WORDS: it gets there, its answer doesn't; parts FILE: an ask's picture is that
+        connection gone for 3 s; taken WORDS: it gets there, its answer doesn't; ignore WORDS: the next
+        line with them never gets there, and nothing tells of it: all else goes on; parts FILE: an ask's picture is that
         film, given a part at a time as a host of today's does; late WORDS: each line from the host with
         them comes a second late, and what's after it no sooner; refuse WORDS: the next message with them is refused, 2 s on; deny OP: the next request of that kind is refused (`OP access`: for want of Host Write, as a host says it); denies OP: each of them is, till the link's told otherwise; other: something that
         isn't a Baude host answers there; ops: as if the host said it takes every op there is (the
@@ -786,7 +787,7 @@ class Rig:
         with open(self.root / "links.lock", "w") as turn:      # (two checks on one rig: each keeps what the other set)
             fcntl.flock(turn, fcntl.LOCK_EX)
             d = json.loads(f.read_text())
-            d[which] = {**{k: d[which][k] for k in ("listen", "to")}, **{"ok": {}, "slow": {"delay": 0.25, "rate": int(words) if words.isdigit() else 200_000}, "cut": {"cut": True}, "lose": {"words": words, "how": "lose"}, "taken": {"words": words, "how": "taken"}, "late": {"words": words, "how": "late"}, "parts": {"words": words, "how": "parts"}, "refuse": {"words": words, "how": "refuse"}, "deny": {"deny": words}, "denies": {"deny": words, "ever": True}, "other": {"cut": True, "other": True},
+            d[which] = {**{k: d[which][k] for k in ("listen", "to")}, **{"ok": {}, "slow": {"delay": 0.25, "rate": int(words) if words.isdigit() else 200_000}, "cut": {"cut": True}, "lose": {"words": words, "how": "lose"}, "taken": {"words": words, "how": "taken"}, "ignore": {"words": words, "how": "ignore"}, "late": {"words": words, "how": "late"}, "parts": {"words": words, "how": "parts"}, "refuse": {"words": words, "how": "refuse"}, "deny": {"deny": words}, "denies": {"deny": words, "ever": True}, "other": {"cut": True, "other": True},
                  "unwell": {"health": [{"kind": "memory", "level": "critical"}, {"kind": "disk", "free": 700_000_000}, {"kind": "oom", "at": time.time() - 600}]}, "ops": {"ops": sorted(set(re.findall(r'"(\w+)" => \.Some', (HERE.parent / "daemon/base/ops.blood").read_text())))}}[how]}
             t = f.with_suffix(".new")
             t.write_text(json.dumps(d))
@@ -1068,6 +1069,9 @@ def post(url, path, body, cookie=None):
         return r.headers.get("set-cookie"), r.read()
 
 
+ON_ITS_WAY = 1 << 20
+
+
 # The links that can be slow, cut or lossy: one process a rig, told by links.json.
 async def links(root):
     f, now, seen = root / "links.json", {}, 0
@@ -1085,10 +1089,32 @@ async def links(root):
                     for w in open_.pop(name, set()):
                         w.transport.abort()
 
+    async def line(read):
+        """The next line whole, however long it is, without reading on past it."""
+        got = b""
+        while True:
+            try:
+                return got + await read.readuntil(b"\n")
+            except asyncio.LimitOverrunError as e:
+                got += await read.readexactly(e.consumed)
+            except asyncio.IncompleteReadError as e:
+                return got + e.partial
+
     async def carry(name, read, write, up, back=None):
-        due, ahead = asyncio.Queue(256), 0.0
+        # (no more than this is on its way: a link that took all it's given would have what's sent first hold up what's sent after it,
+        # however its ends order theirs)
+        due, ahead, going, gone = asyncio.Queue(), 0.0, 0, asyncio.Event()
+
+        async def put(at, data):
+            nonlocal going
+            while going > ON_ITS_WAY:
+                gone.clear()
+                await gone.wait()
+            going += len(data or b"")
+            await due.put((at, data))
 
         async def out():
+            nonlocal going
             while True:
                 at, data = await due.get()
                 await asyncio.sleep(max(0, at - time.monotonic()))
@@ -1096,9 +1122,11 @@ async def links(root):
                     return
                 write.write(data)
                 await write.drain()
+                going -= len(data)
+                gone.set()
         sender = asyncio.create_task(out())
         try:
-            while data := await (read.readline() if up or now[name].get("how") == "late" else read.read(65536)):
+            while data := await (line(read) if up or now[name].get("how") == "late" else read.read(65536)):
                 d = now[name]
                 tally.setdefault(name, [0, 0])[0 if up else 1] += len(data)
                 if not up and d.get("ops"):         # (said in its hello and again as anything of it changes)
@@ -1108,7 +1136,7 @@ async def links(root):
                 if not up and d.get("how") == "late":
                     if d["words"].encode() in data:
                         ahead = time.monotonic() + 1
-                    await due.put((max(ahead, time.monotonic()), data))
+                    await put(max(ahead, time.monotonic()), data)
                     continue
                 if d.get("deaf") and not up:
                     continue
@@ -1128,7 +1156,10 @@ async def links(root):
                     said = {"op": "inbox_picture_data", "mime": "video/mp4", "data": base64.b64encode(part).decode(), "size": at.stat().st_size, "req": q["req"]}
                     back.write(json.dumps({"op": "data", "r": whole["t"], "msg": said} if "msg" in whole else said).encode() + b"\n")
                     continue
-                words = up and d.get("how") not in ("late", "parts") and d.get("words")
+                if up and d.get("how") == "ignore" and d.get("words") and d["words"].encode() in data.replace(b'": "', b'":"'):
+                    now[name] = {**d, "words": ""}
+                    continue
+                words = up and d.get("how") not in ("late", "parts", "ignore") and d.get("words")
                 if words and words.encode() in data and any(b'"op":"%s"' % o in data.replace(b'": "', b'":"') for o in (b"input", b"queue", b"inbox_say", b"start", b"memory", b"bot_docs")):
                     if d["how"] == "refuse":
                         now[name] = {**d, "words": ""}
@@ -1145,7 +1176,7 @@ async def links(root):
                     return
                 if d.get("rate"):
                     ahead = max(ahead, time.monotonic()) + len(data) / d["rate"]
-                await due.put((max(ahead, time.monotonic()) + d.get("delay", 0) if d.get("rate") else time.monotonic() + d.get("delay", 0), data))
+                await put(max(ahead, time.monotonic()) + d.get("delay", 0) if d.get("rate") else time.monotonic() + d.get("delay", 0), data)
         except (OSError, asyncio.IncompleteReadError):
             pass
         await due.put((time.monotonic() + now[name].get("delay", 0), None))
@@ -1164,14 +1195,14 @@ async def links(root):
                 return write.transport.abort()
             d.pop("deaf", None)
             try:
-                r2, w2 = await asyncio.open_unix_connection(d["to"], limit=1 << 28)
+                r2, w2 = await asyncio.open_unix_connection(d["to"], limit=1 << 16)
             except OSError:
                 return write.transport.abort()
             open_.setdefault(name, set()).update((write, w2))
             await asyncio.gather(carry(name, read, w2, True, write), carry(name, r2, write, False), return_exceptions=True)
             open_.get(name, set()).difference_update((write, w2))
         pathlib.Path(now[name]["listen"]).unlink(missing_ok=True)
-        return await asyncio.start_unix_server(one, now[name]["listen"], limit=1 << 28)
+        return await asyncio.start_unix_server(one, now[name]["listen"], limit=1 << 16)
 
     look()
     keep = [await serve(name) for name in now]

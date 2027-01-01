@@ -123,7 +123,7 @@ pub fn roster(h: daemon.Host) -> Vec<wire.Operator> {
 
 pub fn operator_name(h: daemon.Host, id: str) -> str {
     for o in daemon.mesh.operators(h) { if o.id == id { return o.name.clone() } }
-    daemon.shorten(id, 8)
+    client.shorten(id, 8)
 }
 
 /// The machines a rule can name: those reached, or named by a rule already, that act for no operator known here.
@@ -352,7 +352,7 @@ fn explained(h: daemon.Host, chat: str, c: std.json.Cursor, tried: Option<std.js
         diffs = .Some("[${std.text.join(out, ",")}]")
     }
     if chat != "" && !daemon.chats.contained(h, chat) {
-        warnings.push(daemon.copy.say_with("access.warn_no_sandbox", [("chat", daemon.copy.text(if title == "" { daemon.shorten(chat, 8) } else { title }))]))
+        warnings.push(daemon.copy.say_with("access.warn_no_sandbox", [("chat", daemon.copy.text(if title == "" { client.shorten(chat, 8) } else { title }))]))
     }
     let f = daemon.Fields.op("access_explain")
     f.text("host", h.name)

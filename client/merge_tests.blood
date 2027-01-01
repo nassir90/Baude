@@ -9,3 +9,12 @@ test "a page becomes another a change at a time, the lowest first" {
     let far = client.stages("a\nb\nc\nd\ne\n", "b\nC\nd\ne\nf\n")
     assert far.len() == 3 && far[2] == "b\nC\nd\ne\nf\n" && far[0] == "a\nb\nc\nd\ne\nf\n"
 }
+
+test "a page rewritten in many places keeps the other's change, and nothing of it twice" {
+    let base = std.text.join(["was $i\n" for i in 0..1400], "")
+    let mine = std.text.join(["${if i % 2 == 0 { "mine" } else { "was" }} $i\n" for i in 0..1400], "")
+    let theirs = base.replace("was 701\n", "theirs 701\n")
+    let want = mine.replace("was 701\n", "theirs 701\n")
+    assert client.merge3(base, mine, theirs) == want
+    assert client.clean_merge(base, mine, theirs) == .Some(want)
+}

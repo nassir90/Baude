@@ -157,14 +157,6 @@ fn face_in(mut urls: Map<str, str>, c: std.json.Cursor) {
 
 // ---- a repository's pull requests
 
-fn one_line(t: str, most: u64) -> str {
-    let said: str = std.text.join(std.text.split_whitespace(t), " ")
-    let n: u64 = 0
-    let at: u64 = 0
-    while at < said.len && n < most { at += said.decode_char(at).len; n += 1 }
-    said[0..at].clone()
-}
-
 /// One of gh's; none for one with no number.
 pub fn pull_in(c: std.json.Cursor) -> Option<Pull> {
     let node = daemon.node_at(c, "number")?
@@ -175,7 +167,7 @@ pub fn pull_in(c: std.json.Cursor) -> Option<Pull> {
         else if std.text.upper(daemon.text_at(c, "reviewDecision")) == "CHANGES_REQUESTED" { "changes" }
         else if daemon.flag_at(c, "isDraft") { "draft" } else { "open" }
     let head = if daemon.flag_at(c, "isCrossRepository") { "" } else { daemon.text_at(c, "headRefName") }
-    .Some(Pull { number, title: one_line(daemon.text_at(c, "title"), 300), state, url: daemon.text_at(c, "url"), head: some_or_none(head) })
+    .Some(Pull { number, title: daemon.tidy(daemon.text_at(c, "title"), 300), state, url: daemon.text_at(c, "url"), head: some_or_none(head) })
 }
 
 /// A later one of a number is in the first's place.
@@ -193,18 +185,8 @@ pub fn pulls_listed(said: str) -> Option<Vec<Pull>> {
     .Some(prs)
 }
 
-/// A name as Python's quote has it with nothing safe: a repository's file is called that.
-pub fn percent_quoted(t: str) -> str {
-    let out: str = ""
-    for i in 0..t.len {
-        let b = t.byte(i)
-        if std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' || b == '~' { out.push(t[i..i + 1]) } else { out.push("%${std.text.upper(daemon.hex([b]))}") }
-    }
-    out
-}
-
 fn pulls_path(repo: str) -> str needs { std.sys.Env } {
-    daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${percent_quoted(repo)}.pulls.json")
+    daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${client.percented(repo)}.pulls.json")
 }
 
 fn Pulls.kept(repo: str) -> Pulls needs { std.sys.Fs, std.sys.Env } {

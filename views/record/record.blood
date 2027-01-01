@@ -123,7 +123,7 @@ pub struct State {
     w: f32 = 0.0
     h: f32 = 0.0
     /// The name asked for.
-    asked: kit.Edit = kit.Edit {}
+    asked: kit.Field = kit.Field {}
     /// What's typed in Open a Chat….
     finder: Finder = Finder {}
     /// How big the open notebook's export would be, and all of theirs.
@@ -159,7 +159,7 @@ pub struct Seat {
     /// The page the title's is of, and goes up as its text was written in another place.
     of: str = ""
     turn: u64 = 0
-    finds: Finds = Finds {}
+    finds: views.memory.Finds = views.memory.Finds {}
     names: Option<views.memory.Names> = .None
     card: Option<NameCard> = .None
     /// The name the pointer's on in the chat read here, or in Meta's replies.
@@ -168,7 +168,6 @@ pub struct Seat {
     picked: Option<(kit.page.At, kit.page.At)> = .None
     /// The changes that wait on the page, by id, in the order its sheet has them.
     edits: Vec<str> = []
-    clock: u64 = 0
     /// Something else was pressed and has the keys: its line stays as it is till that's let go (`let_go`).
     pressed_off: bool = false
     w: f32 = 0.0
@@ -180,7 +179,7 @@ const TITLE: f32 = 21.0
 const TITLE_TOP: f32 = 12.0
 const TITLE_LINE: f32 = 28.0
 const UNDER: f32 = 36.0
-const TITLE_RULES: kit.Rules = kit.Rules { lines: false, enter: .Sends, tab: .Leaves, leaves: true }
+const TITLE_RULES: kit.Rules = kit.Rules { lines: false, enter: .Sends, leaves: true }
 const SAVE_MS: u64 = 250
 /// What changed is in the zip within this.
 const ZIP_MS: u64 = 600000
@@ -430,8 +429,7 @@ pub fn new_book(mut s: views.Model, at: views.At) {
 fn ask(mut s: views.Model, at: views.At, what: str, id: str) {
     let named = match what { "new_page" => Option.Some(""), "new_book" | "rename_book" => Option.Some(name(s)), "rename_chat" => Option.Some(chat_kept(s, id).title), _ => Option<str>.None }
     if named is .Some(t) {
-        s.areas.record.asked = views.parts.field(s.look, t)
-        s.areas.record.asked.select_all()
+        s.areas.record.asked = kit.Field.new(s.look, t)
     }
     let place = views.At { window: at.window }
     s.open(place, views.Over { area: .Record, kind: .Dialog, what: what.clone(), id: id.clone(), w: ASK_W })
@@ -445,7 +443,7 @@ fn answer(mut s: views.Model, at: views.At, yes: bool) {
     let (what, id) = (s.windows[w].over[n - 1].what.clone(), s.windows[w].over[n - 1].id.clone())
     let _ = s.shut(at)
     if !yes { return }
-    let typed = s.areas.record.asked.value().trim().clone()
+    let typed = s.areas.record.asked.text().trim().clone()
     match what {
         "discard" => discarded(mut s, at)
         "export_one" | "export_all" => { let with = s.areas.record.with_extras; export(mut s, what == "export_all", with) }
@@ -552,7 +550,8 @@ fn now(mut s: views.Model, at: views.At) -> bool {
     let shape = kit.edit.Shape { width: wide, size: TITLE, line: TITLE_LINE, face: look.SANS_BOLD, pad_x: 0.0, pad_y: 0.0, ground: .Some(ground(l)) }
     if s.seats[k].record.title.shape != shape { s.seats[k].record.title.shape = shape; s.seats[k].record.title.rules.read_only = page == record.HOME || gone; changed = true }
     s.seats[k].record.title.fit(l)
-    if found_now(mut s, k) { changed = true }
+    let of = s.seats[k].record.of.clone()
+    if s.seats[k].record.finds.now(of, mut s.seats[k].record.sheet, mut s.seats[k].record.title) { changed = true }
     changed
 }
 
@@ -611,25 +610,25 @@ fn rename(mut s: views.Model, at: views.At) {
 /// A page's own name, or what's being typed over it.
 fn shown_name(s: views.Model, page: str) -> str { if s.areas.record.live is .Some(x) { if x.0 == page { return x.1.clone() } }; record.short(page) }
 
+/// What's in the title is another: the page goes by it everywhere till it's renamed or let be.
+fn titling(mut s: views.Model, k: u64) {
+    let typed = s.seats[k].record.title.value().trim().clone()
+    let page = s.seats[k].record.of.clone()
+    s.areas.record.live = if typed == "" || page == record.HOME { .None } else { .Some((page, typed)) }
+    s.touch(.Frame)
+}
+
 fn titled_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
     let k = s.seat(at)
     let l = s.look.clone()
-    s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ev.time_ns)
     let blur = ev.kind is .Blur
     let did = s.seats[k].record.title.apply(l, move ev)
-    match move did {
-        .Changed => {
-            let typed = s.seats[k].record.title.value().trim().clone()
-            let page = s.seats[k].record.of.clone()
-            s.areas.record.live = if typed == "" || page == record.HOME { .None } else { .Some((page, typed)) }
-            s.touch(.Frame)
-        }
+    match s.clip(.Record, at.tag("paste-title"), move did) {
+        .Changed => titling(mut s, k)
         .Send => { rename(mut s, at); s.focus(at.window, text_id(at)) }
         .Out { down, .. } => if down { s.focus(at.window, text_id(at)) }
         .Tab { .. } => s.focus(at.window, text_id(at))
         .Escape => { s.areas.record.live = .None; s.seats[k].record.of = ""; s.touch(.Frame); s.focus(at.window, text_id(at)) }
-        .Copy { text, .. } => s.app.call(.Record, "copy", .Copy, text)
-        .Paste => s.app.call(.Record, at.tag("paste-title"), .Paste, "")
         _ => {}
     }
     if blur { rename(mut s, at) }
@@ -704,7 +703,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     match move m {
         .None => {}
         .On(ev) => {
-            if ev is .In(e) { if answered(mut s, at, e) { return }; s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, e.time_ns) }
+            if ev is .In(e) { if answered(mut s, at, e) { return } }
             if ev is .In(e) { if e.kind is .Blur { s.seats[k].record.pressed_off = true; s.touch(.Record); return }; if e.kind is .Focus { s.seats[k].record.pressed_off = false; let w = s.window(at); s.windows[w].side_keys = false } }
             if ev is .In(e) { hover_name(mut s, at, e) }
             if ev is .Table(i, e) { hover_name(mut s, at, e, .Some(i)) }
@@ -730,10 +729,11 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Text(what) => { let page_l = views.memory.page_look(s); let did = s.seats[k].record.sheet.does(page_l, what); page_picked(mut s, at); sheet_did(mut s, at, move did, mut cmds) }
         .Title(ev) => titled_on(mut s, at, move ev)
         .Blink(ns) => {
-            s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ns)
             s.seats[k].record.sheet.e.tick(l, ns)
             s.seats[k].record.title.tick(l, ns)
-            s.seats[k].record.finds.field.tick(l, ns)
+            s.seats[k].record.finds.field.edit.tick(l, ns)
+            s.areas.record.asked.edit.tick(l, ns)
+            s.areas.record.finder.field.edit.tick(l, ns)
         }
         .Open(page) => open_page(mut s, at, page)
         .Take(n) => take_name(mut s, at, n, mut cmds)
@@ -779,19 +779,13 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             }
         }
         .Name(ev) => {
-            let did = s.areas.record.asked.apply(l, move ev)
-            if did is .Send { answer(mut s, at, true) }
-            else if did is .Escape { answer(mut s, at, false) }
-            else if did is .Copy { text, .. } { s.app.call(.Record, "copy", .Copy, text) }
-            else if did is .Paste { s.app.call(.Record, "paste-name", .Paste, "") }
+            let did = s.areas.record.asked.hear(l, move ev)
+            match s.clip(.Record, "paste-name", move did) { .Send => answer(mut s, at, true), .Escape => answer(mut s, at, false), _ => {} }
         }
         .Answer(yes) => answer(mut s, at, yes)
         .Full => { s.areas.record.store.full_width = !s.areas.record.store.full_width; changed(mut s) }
         .Chats => choose_chat(mut s, at)
-        .Find(ev) => {
-            s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ev.time_ns)
-            find_chat(mut s, at, move ev)
-        }
+        .Find(ev) => find_chat(mut s, at, move ev)
         .Chat(id) => { let _ = s.shut(at); s.show(at, chat_page(id)) }
         .Shut => { let _ = s.shut(at) }
         .Look(ev) => find_typed(mut s, at, move ev)
@@ -826,8 +820,10 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     let i = s.seat(at)
     let next = s.seats[i].record.sheet.e.next()
     if next is .None { next = s.seats[i].record.title.next() }
-    if next is .None { next = s.seats[i].record.finds.field.next() }
-    if next is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].record.clock + d.ns.to_u64()))) }
+    if next is .None { next = s.seats[i].record.finds.field.edit.next() }
+    if next is .None { next = s.areas.record.asked.edit.next() }
+    if next is .None { next = s.areas.record.finder.field.edit.next() }
+    if next is .Some(b) { cmds.after(b.0, msg(at, .Blink(b.1))) }
 }
 
 /// What this area asked for with `s.app.call(.Record, tag, …)`.
@@ -869,19 +865,17 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let _ = now(mut s, spot)
         return
     }
-    let text = if r.error == "" { client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text") } else { "" }
+    let text = views.pasted(r)
     if text == "" { return }
-    let l = s.look.clone()
-    if r.tag == "paste-chat" { let _ = s.areas.record.finder.edit.paste(text); s.areas.record.finder.edit.fit(l); s.areas.record.finder.lit = 0; return }
-    if r.tag == "paste-name" { let _ = s.areas.record.asked.paste(text); s.areas.record.asked.fit(l); return }
+    if r.tag == "paste-chat" { if s.areas.record.finder.field.put(s.look, text) { found_anew(mut s) }; return }
+    if r.tag == "paste-name" { let _ = s.areas.record.asked.put(s.look, text); return }
     let (at, what) = views.asked(r.tag)
     if !s.seated(at) { return }
     let k = s.seat(at)
     if what == "paste-title" {
         let _ = s.seats[k].record.title.paste(text)
-        s.seats[k].record.title.fit(l)
-        s.areas.record.live = .Some((s.seats[k].record.of.clone(), s.seats[k].record.title.value().trim().clone()))
-        s.touch(.Frame)
+        s.seats[k].record.title.fit(s.look)
+        titling(mut s, k)
         return
     }
     if what == "paste-find" { find_pasted(mut s, at, text); return }
@@ -951,7 +945,7 @@ fn let_go(mut s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> bool {
     s.seats[k].record.pressed_off = false
     if w.focused() == text_id(at) { return false }
     let l = views.memory.page_look(s)
-    let _ = s.seats[k].record.sheet.hear(l, .In(ui.InputEvent { kind: .Blur, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: s.seats[k].record.clock }))
+    let _ = s.seats[k].record.sheet.hear(l, .In(ui.InputEvent { kind: .Blur, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 }))
     true
 }
 

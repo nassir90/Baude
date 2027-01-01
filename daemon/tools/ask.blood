@@ -116,6 +116,9 @@ pub struct Turn {
     pub resumed: bool = false
     pub followed: bool = false
     said: Vec<str> = []
+    /// What's been read of the transcript from `offset`, and up to where (-1: nothing yet): however often its host goes, it's read on from there.
+    recs: Vec<Rec> = []
+    to: i64 = -1
 }
 
 fn Turn.told(t: Turn) -> str { std.text.join(t.said, "\n") }
@@ -229,19 +232,32 @@ fn read_turn(c: Call, mut ch: Channel, mut t: Turn) -> Option<Answered> needs { 
     }
 }
 
-/// The turn followed on once its host's back, however often it goes.
+/// The longest between one try and the next of a turn that's come back to again and again.
+const PAUSE_S: u64 = 30
+/// A channel that was there this long wasn't lost at once.
+const LASTED_S: f64 = 60.0
+
+/// The turn followed on once its host's back, however often it goes: each time it goes soon, it's left a little longer.
 fn come_back(c: Call, mut t: Turn, again: Option<std.json.Value>) -> Answered needs { Hands } fails { Fail } {
+    let pause: u64 = 0
     loop {
         if !t.wait { return sent(c, t, true) }
+        for _ in 0..pause { if !c.stopped() && std.sys.Clock.now() < t.end { std.sys.Clock.sleep(std.time.seconds(1)) } }
+        let began = std.sys.Clock.now()
         let back = std.num.min<u64>(t.end, std.sys.Clock.now() + secs(BACK_S))
         let gone_why = ""
         let reached: Option<(Channel, std.json.Value)> = try { .Some(reattach(c, t, back)?) } catch { Fail { text } => { gone_why = text; .None } }
         let .Some((ch, got)) = move reached else { let a = so_far(t.session, t.told()); a.lost = true; a.why = .Some(gone_why); return a }
-        if looked(c, mut ch, got, mut t, again) is .Some(a) { ch.close(); return a }
-        t.skip_first = .None
-        let read: Result<Option<Answered>, str> = try { .Ok(read_turn(c, mut ch, mut t)?) } catch { Fail { text } => .Err(text) }
+        let read: Result<Option<Answered>, str> = .Ok(.None)
+        // (gone again before all of it had come: nothing's known by that, and it's read on from there next time)
+        if read_on(c, mut ch, mut t) {
+            if looked(c, mut ch, got, mut t, again) is .Some(a) { ch.close(); return a }
+            t.skip_first = .None
+            read = try { .Ok(read_turn(c, mut ch, mut t)?) } catch { Fail { text } => .Err(text) }
+        }
         ch.close()
         match move read { .Ok(.Some(a)) => return a, .Ok(.None) => (), .Err(text) => fail Fail { text } }
+        pause = if std.sys.Clock.now() - began > secs(LASTED_S) { 1 } else { std.num.clamp<u64>(pause * 2, 1, PAUSE_S) }
     }
 }
 
@@ -251,15 +267,18 @@ fn looked(c: Call, mut ch: Channel, got: std.json.Value, mut t: Turn, again: Opt
     let stopped = if daemon.js.some(s, "cut") is .Some(n) { n.as_f64() != .Some(0.0) } else { false }
     let state = daemon.js.text_in(s, "state")
     let working = (state == "working" || state == "waiting") && !stopped
-    let chat = chat_since(c, t)
+    let chat = since(t.recs, t.text)
     if t.recover && !working && !stopped {
         // (a result may still be reaching the transcript; one that isn't there may be held or queued, so the channel's kept)
         for ms in [50u64, 100, 200, 400, 800] {
             if chat.asked || std.sys.Clock.now() + ms * 1000000 >= t.end || c.stopped() { break }
             std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
-            chat = chat_since(c, t)
+            if !read_on(c, mut ch, mut t) { break }
+            chat = since(t.recs, t.text)
         }
     }
+    // (archived while nobody here heard of it: what isn't in it by now won't be answered)
+    if t.followed && !chat.asked && !working && daemon.js.truthy_in(s, "archived") { return .Some(Answered { session: t.session.clone(), superseded: true }) }
     if chat.asked {
         t.req = .None
         if stopped && !chat.next {
@@ -326,39 +345,44 @@ fn reattach(c: Call, t: Turn, end: u64) -> (Channel, std.json.Value) needs { Han
 /// What a chat's transcript has of a message and its answer.
 struct Since { asked: bool = false, answer: str = "", said: str = "", next: bool = false }
 
-/// Past the sender's tag a host puts at the head of a message from another chat.
-fn unsaid(text: str) -> str {
-    let open = "<baude-sender"
-    if !text.starts_with(open) { return text.clone() }
-    let i = open.len
-    let b: [u8] = text
-    while i < b.len && b[i] == ' ' {
-        let j = i + 1
-        while j < b.len && ((b[j] >= 'a' && b[j] <= 'z') || b[j] == '_') { j += 1 }
-        if j == i + 1 || j + 1 >= b.len || b[j] != '=' || b[j + 1] != '"' { return text.clone() }
-        j += 2
-        while j < b.len && b[j] != '"' && b[j] != '<' && b[j] != '>' { j += 1 }
-        if j >= b.len || b[j] != '"' { return text.clone() }
-        i = j + 1
-    }
-    if i >= b.len || b[i] != '>' { return text.clone() }
-    i += 1
-    while i < b.len && b[i] != '<' { i += 1 }
-    let shut = "</baude-sender>"
-    if i + shut.len > b.len { return text.clone() }
-    if !text[i..text.len].starts_with(shut) { return text.clone() }
-    i += shut.len
-    if i == b.len { return "" }
-    if b[i] != '\n' { return text.clone() }
-    i += 1
-    if i < b.len && b[i] == '\n' { i += 1 }
-    text[i..text.len].clone()
-}
+/// How much of a transcript is asked for at once: little enough to have come, over a slow link too, before its channel's taken for gone.
+const READ_PIECE: i64 = 1048576
 
-/// The turn a message began, as the chat's transcript has it from where it was then.
-fn chat_since(c: Call, t: Turn) -> Since needs { Hands } {
-    let recs = try { records(c, t.place, t.session, .Some(t.offset), .None)? } catch { _ => return Since {} }
-    since(recs, t.text)
+/// The transcript read on to its end, from where it was as the message was sent or where it's been read to: over the channel that follows
+/// the chat, so that's kept meanwhile. What else is said there till it has all come waits its turn. Whether it's all been read.
+fn read_on(c: Call, mut ch: Channel, mut t: Turn) -> bool needs { Hands } {
+    let from = std.num.max(t.to, t.offset)
+    let others: Vec<std.json.Value> = []
+    let all = false
+    loop {
+        let _ = ch.send(op("transcript", [("session", daemon.js.s(t.session)), ("offset", daemon.js.i(from)), ("limit", daemon.js.i(READ_PIECE)), ("req", daemon.js.i(READ))]))    // (untyped: as the others here)
+        let got: Option<std.json.Value> = .None
+        while ch.read(c, secs(30.0)) is .Some(m) {
+            if req_of(m) == READ { got = .Some(m); break }
+            if !is_op(m, "ping") { others.push(m) }
+        }
+        let .Some(m) = got else { break }
+        // (what can't be read has nothing in it)
+        if is_op(m, "error") { all = true; break }
+        if (daemon.js.opt_int(m, "offset") ?? from) != from {    // (untyped: as below)
+            // (shorter than that: another transcript by now, or none of it since)
+            if from == t.offset { all = true; break }
+            t.recs = []
+            t.to = -1
+            from = t.offset
+            continue
+        }
+        let (data, next) = (data_of(m), daemon.js.opt_int(m, "next") ?? from)    // (untyped: as below)
+        all = next <= from || next >= daemon.js.int_in(m, "size")    // (untyped: a channel's lines are Values, and a page's megabytes aren't written out again to be read typed)
+        let whole = lines_end(data.view_of())
+        recs_in(std.text.from_utf8_lossy(data.view_of()[0..whole]), mut t.recs)
+        from += whole.to_i64()
+        t.to = from
+        if all { break }
+    }
+    others.append_move(std.mem.take(mut ch.held))
+    ch.held = move others
+    all
 }
 
 fn since(recs: Vec<Rec>, text: Option<str>) -> Since {
@@ -366,7 +390,7 @@ fn since(recs: Vec<Rec>, text: Option<str>) -> Since {
     for i in 0..recs.len() {
         let r: view Rec = recs[i]
         if r.who != "user" || r.tool || daemon.trimmed(r.text) == "" { continue }
-        if text is .Some(t) { if daemon.trimmed(unsaid(r.text)) == daemon.trimmed(t) { at = .Some(i); break } } else { at = .Some(i) }
+        if text is .Some(t) { if daemon.trimmed(if client.said_by(r.text) is .Some(x) { x.1 } else { r.text }) == daemon.trimmed(t) { at = .Some(i); break } } else { at = .Some(i) }
     }
     let .Some(from) = at else { return Since {} }
     let said: Vec<str> = []
@@ -455,7 +479,7 @@ fn start_session(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     let account = given_text(a, "account")?
     let timeout = int(a, "timeout_s")?
     let prompt = if daemon.js.at(a, "prompt") is .Some(p) { if p is .Null { "" } else { daemon.js.said(p) } } else { fail Fail { text: "missing field `prompt`" } }
-    let title = text(a, "title") ?? daemon.shorten(std.text.join(daemon.words_of(prompt), " "), 60)
+    let title = text(a, "title") ?? client.shorten(std.text.join(daemon.words_of(prompt), " "), 60)
     let host = text(a, "host")
     let place = where_is(c, host)?
     let m: Vec<(str, std.json.Value)> = [("prompt", daemon.js.s(prompt)), ("title", daemon.js.s(title)), ("attach", daemon.js.b(true)), ("answers", daemon.js.b(false)), ("req", daemon.js.i(ASKED))]

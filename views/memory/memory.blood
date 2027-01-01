@@ -67,8 +67,6 @@ pub struct Seat {
     /// The button that's down.
     held: Option<bool> = .None
     finds: Finds = Finds {}
-    /// The time by the last event, ns.
-    clock: u64 = 0
 }
 
 const NONE: u64 = 999999999
@@ -219,7 +217,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     match move m {
         .On(ev) => {
             let l = page_look(s)
-            if ev is .In(e) { s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, e.time_ns) }
             let spot = menu_spot(ev)
             if ev is .In(e) { if s.seats[i].memory.names is .Some(n) { if n.leaves_enter(e) { s.seats[i].memory.sheet.e.rules.list = false } } }
             let was = s.seats[i].memory.sheet.e.text.len
@@ -240,14 +237,13 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Step(by) => { let did = s.areas.memory.docs.step(s.app.hosts, b, by); go(mut s, at, move did) }
         .Hold(accept) => { if s.app.docs_refused(b.host, b.id) is .Some(_) { return }; s.seats[i].memory.held = .Some(accept); s.areas.memory.docs.press(b, accept, t); go(mut s, at, client.Did.none()) }
         .LetGo(inside) => { s.seats[i].memory.held = .None; let did = s.areas.memory.docs.let_go(s.app.hosts, inside, t); go(mut s, at, move did) }
-        .Look(ev) => { s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, ev.time_ns); find_typed(mut s, at, move ev) }
+        .Look(ev) => find_typed(mut s, at, move ev)
         .FindStep(next) => step_find(mut s, i, next)
         .Unlook => shut_find(mut s, at)
         .Blink(ns) => {
             let (l, small) = (page_look(s), s.look.clone())
-            s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, ns)
             s.seats[i].memory.sheet.e.tick(l, ns)
-            s.seats[i].memory.finds.field.tick(small, ns)
+            s.seats[i].memory.finds.field.edit.tick(small, ns)
         }
         .Take(n) => take_name(mut s, at, n)
         .Record => s.app.call(.Memory, "record", .Notes, "{\"do\":\"show\",\"host\":${client.quoted(b.host)},\"notebook\":${client.quoted("bot:${b.id}")}}")
@@ -255,8 +251,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     }
     let _ = now(mut s, at)
     let next = s.seats[i].memory.sheet.e.next()
-    if next is .None { next = s.seats[i].memory.finds.field.next() }
-    if next is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].memory.clock + d.ns.to_u64()))) }
+    if next is .None { next = s.seats[i].memory.finds.field.edit.next() }
+    if next is .Some(b) { cmds.after(b.0, msg(at, .Blink(b.1))) }
 }
 
 fn sheet_did(mut s: views.Model, at: views.At, b: client.Item, move did: SheetDid) {
@@ -359,7 +355,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag == "copy" || r.tag == "open" || r.tag == "keep pages" { return }
     if r.tag == "kept pages" { pages_came(mut s, if r.error != "" || r.body == "" { "" } else { client.text_at(std.json.Cursor.new(r.body), "text") }); return }  // (untyped: this app's own file, kept by the shell)
     let (at, what) = views.asked(r.tag)
-    if what == "paste-find" { if s.seated(at) { let k = s.seat(at); find_pasted(mut s, k, client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text")) }; return }
+    if what == "paste-find" { if s.seated(at) { let k = s.seat(at); find_pasted(mut s, k, views.pasted(r)) }; return }
     if what == "paste" {
         if !s.seated(at) { return }
         let i = s.seat(at)

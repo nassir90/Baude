@@ -15,7 +15,7 @@ fn calendar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let short = s.app.prefs.flag(.ShortResets)
     let all = [r.clone() for r in client.resets_ahead(s.areas.accounts.known.shown(), now, z) if short || !r.short]
     v.row("filter", ui.Box { w: .Fixed(w), h: .Hug, min_h: 34.0, gap: 10.0, align: .Center }) { mut v =>
-        views.parts.switch(l, mut v, "short", words.subscriptions.short_resets(), short, .In(at, .Settings(.Flag(.ShortResets, !short))))
+        kit.switch(l, mut v, "short", words.subscriptions.short_resets(), short, .In(at, .Settings(.Flag(.ShortResets, !short))))
         kit.text(l, mut v, "name", words.subscriptions.short_resets(), kit.TEXT, kit.ink(l))
         v.space()
         views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts"))
@@ -47,13 +47,13 @@ fn calendar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     // (no pointer rests on a phone: there they're all written out, and elsewhere what's further off than the calendar goes)
     let listed = [r.clone() for r in all if s.look.touch || r.day >= client.RESET_DAYS]
     if listed.len() == 0 { return }
-    views.parts.boxed(l, mut v, "listed", w) { mut v =>
+    kit.card(l, mut v, "listed", w) { mut v =>
         for i in 0..listed.len() {
             let r = listed[i]
-            if i > 0 { views.parts.rule(l, mut v, "rule${i}") }
+            if i > 0 { kit.card_rule(l, mut v, "rule${i}") }
             let left = client.resets_in(.Some(r.at), now)
             let wide = std.f32.ceil(l.wide(left, kit.TEXT))
-            views.parts.row(l, mut v, "reset${i}", w - 2.0, r.whose(), client.in_full(r.at, z), kit.icon_size(l, MARK), |mut v| { kit.icon(l, mut v, "logo", logo_of(client.provider_logo(r.provider)), MARK, kit.ink(l)) }, wide, |mut v| {
+            kit.row_of(l, mut v, "reset${i}", w - 2.0, kit.Row { title: r.whose(), about: client.in_full(r.at, z), start: kit.icon_size(l, MARK), end: wide }, |mut v| { kit.icon(l, mut v, "logo", logo_of(client.provider_logo(r.provider)), MARK, kit.ink(l)) }, |mut v| {
                 kit.line(l, mut v, "left", left, kit.TEXT, kit.dim(l), wide)
             })
         }

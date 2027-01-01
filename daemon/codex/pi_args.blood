@@ -139,14 +139,3 @@ pub fn pi_folder(session: str) -> str {
     for i in 0..session.len { let c = session.byte(i); if !(wordy(c) || c == '-') { plain = false } }
     if plain && session.len <= 64 { session.clone() } else { daemon.hex(std.crypto.sha256(std.bytes.of_str(session).view_of()))[0..32].clone() }
 }
-
-/// A count of tokens as it's read: 8,192.
-pub fn thousands(n: i64) -> str {
-    let digits = "${n}"
-    let out = ""
-    for i in 0..digits.len {
-        if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }
-        out.push(digits[i..(i + 1)])
-    }
-    out
-}

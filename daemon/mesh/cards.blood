@@ -82,7 +82,7 @@ pub fn profile_checked(text: str, sig: str) -> Option<CardSaid> {
     if operator != operator_id(key) || !signed_by(key, text, sig) { return .None }
     let name = daemon.core.clean_name(daemon.text_at(p, "name"))
     .Some(CardSaid {
-        name: if name == "" { daemon.shorten(operator, 8) } else { name }
+        name: if name == "" { client.shorten(operator, 8) } else { name }
         color: valid_color(daemon.text_at(p, "color")), picture: valid_hash(daemon.text_at(p, "picture"))
         at: daemon.num_at(p, "at"), operator: move operator, key: move key
     })

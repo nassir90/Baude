@@ -207,7 +207,7 @@ fn git_word(cwd: str, args: Vec<str>) -> str needs { Asks } {
 fn find_pull(on: daemon.deps.Where, cwd: str) -> Followed needs { daemon.Away } fails { GhNo } {
     let top = git_word(cwd, ["rev-parse", "--show-toplevel"])
     if top == "" { fail GhNo { text: words.host_errors.not_a_repo() } }
-    let .Some(repo) = daemon.machine.github_of(git_word(top, ["remote", "get-url", "origin"])) else { fail GhNo { text: words.autofix.not_github() } }
+    let .Some(repo) = client.github_of(git_word(top, ["remote", "get-url", "origin"])) else { fail GhNo { text: words.autofix.not_github() } }
     let branch = git_word(top, ["symbolic-ref", "--short", "-q", "HEAD"])
     if branch == "" { fail GhNo { text: words.autofix.no_branch() } }
     let all = gh_says(on, ["pr", "list", "--repo", repo.clone(), "--head", branch.clone(), "--state", "open", "--limit", "30", "--json", "number,title,url,headRepositoryOwner"], 30)?
@@ -216,7 +216,7 @@ fn find_pull(on: daemon.deps.Where, cwd: str) -> Followed needs { daemon.Away } 
     while daemon.next_of(mut it) is .Some(p) {
         let .Some(o) = daemon.node_at(p, "headRepositoryOwner") else { continue }
         if std.text.lower(daemon.text_at(o, "login")) != owner { continue }
-        return Followed { repo, number: daemon.int_at(p, "number"), url: daemon.text_at(p, "url"), title: first_chars(daemon.text_at(p, "title"), 300), branch }
+        return Followed { repo, number: daemon.int_at(p, "number"), url: daemon.text_at(p, "url"), title: client.shorten(daemon.text_at(p, "title"), 300), branch }
     }
     fail GhNo { text: words.autofix.no_pr(branch) }
 }
@@ -365,7 +365,7 @@ pub fn Followed.looked(af: Followed, r: PullRead, now: f64, every: f64, began: O
     news_of("review", daemon.list_at(view, "reviews"), r.me, turns, mut kept, mut found)
     news_of("line", daemon.cursor(r.lines), r.me, turns, mut kept, mut found)
     if kept.seen.len() > FIX_SEEN { kept.seen.drop_front(kept.seen.len() - FIX_SEEN) }
-    if daemon.text_at(view, "title") != "" { kept.title = first_chars(daemon.text_at(view, "title"), 300) }
+    if daemon.text_at(view, "title") != "" { kept.title = client.shorten(daemon.text_at(view, "title"), 300) }
     if daemon.text_at(view, "url") != "" { kept.url = daemon.text_at(view, "url") }
     kept.error = .None
     kept.fails = 0
@@ -397,7 +397,7 @@ fn news_of(kind: str, all: std.json.Cursor, me: str, turns: Vec<(f64, f64)>, mut
         let trusted = may_write_there(std.text.upper(first_of(c, "authorAssociation", "author_association")))
         let path = daemon.text_at(c, "path")
         found.push(FixFound {
-            kind: "comment", id, name: who, url: first_of(c, "url", "html_url"), body: if trusted { .Some(first_chars(body, FIX_BODY)) } else { .None },
+            kind: "comment", id, name: who, url: first_of(c, "url", "html_url"), body: if trusted { .Some(client.shorten(body, FIX_BODY)) } else { .None },
             path: if trusted && kind == "line" && path != "" { .Some(path) } else { .None },
             state: if trusted && kind == "review" { .Some(std.text.replace(std.text.lower(state), "_", " ")) } else { .None }, outside: !trusted,
         })

@@ -49,11 +49,11 @@ pub fn suite_name(id: str) -> str {
 
 /// A card's one line, as tall as a row is: what's waited for, with a wheel, or why there's nothing.
 fn suite_note(s: views.Model, mut v: ui.View<views.Msg>, key: str, said: str, w: f32, waits: bool) {
-    views.parts.row(s.look, mut v, key, w - 2.0, said, "", if waits { 16.0 } else { 0.0 }, { mut v => kit.spinner(s.look, s.kit, mut v, "wheel", 16.0, kit.dim(s.look)) }, 0.0, { mut _v => {} })
+    kit.row_of(s.look, mut v, key, w - 2.0, kit.Row { title: said.clone(), start: if waits { 16.0 } else { 0.0 } }, { mut v => kit.spinner(s.look, s.kit, mut v, "wheel", 16.0, kit.dim(s.look)) }, { mut _v => {} })
 }
 
 fn suites_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    if s.areas.settings.suites.len() == 0 { views.parts.boxed(s.look, mut v, "none", w) { mut v => suite_note(s, mut v, "said", words.subscriptions.no_hosts(), w, false) } }
+    if s.areas.settings.suites.len() == 0 { kit.card(s.look, mut v, "none", w) { mut v => suite_note(s, mut v, "said", words.subscriptions.no_hosts(), w, false) } }
     for h in s.areas.settings.suites {
         let common = ""
         for line in std.text.split(h.answer.parts, "\n") {
@@ -66,7 +66,7 @@ fn suites_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) 
             if h.busy { suite_note(s, mut v, "busy", words.updates.suite_working(), w, true) }
             else {
                 if h.error != "" || h.answer.parts == "" { suite_note(s, mut v, "error", if h.error != "" { h.error } else { words.updates.suite_absent() }, w, false) }
-                if h.error != "" && h.answer.parts != "" { views.parts.rule(s.look, mut v, "after error") }
+                if h.error != "" && h.answer.parts != "" { kit.card_rule(s.look, mut v, "after error") }
                 let offered = false
                 for line in std.text.split(h.answer.parts, "\n") {
                     let n = line.find(" ") ?? line.len; if n == line.len { continue }
@@ -86,15 +86,15 @@ fn suites_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) 
                     let title = if confirm { words.updates.suite_confirm() } else { suite_name(id) }
                     let first = if source && absent { words.updates.suite_move() } else if confirm { words.updates.suite_cancel() } else if absent { words.updates.suite_install() } else { words.updates.suite_update() }
                     let action = if unavailable || source && !absent { "" } else if confirm { "cancel" } else if absent { "install" } else if !offered && version.contains(" → ") { offered = true; "update" } else { "remove" }
-                    views.parts.row(s.look, mut v, id, w - 2.0, title, about, 0.0, { mut _v => {} }, if action == "" { 0.0 } else if confirm || action == "update" { 162.0 } else { 84.0 }, { mut v =>
+                    kit.row_of(s.look, mut v, id, w - 2.0, kit.Row { title: title.clone(), about: about.clone(), end: if action == "" { 0.0 } else if confirm || action == "update" { 162.0 } else { 84.0 } }, { mut _v => {} }, { mut v =>
                         if action != "" { suite_actions(s, at, mut v, h, first, action, id, absent, confirm) }
                     })
                     if source { suite_hint(s.look, mut v, w, absent) }
-                    views.parts.rule(s.look, mut v, "after $id")
+                    kit.card_rule(s.look, mut v, "after $id")
                 }
                 if h.answer.parts != "" {
-                    views.parts.row(s.look, mut v, "automatic", w - 2.0, words.updates.suite_auto(), "", 0.0, { mut _v => {} }, 48.0, { mut v =>
-                        views.parts.switch(s.look, mut v, "switch", words.updates.suite_auto(), h.answer.automatic, msg(at, .Suite(h.host.clone(), "automatic", "")), false)
+                    kit.row_of(s.look, mut v, "automatic", w - 2.0, kit.Row { title: words.updates.suite_auto(), end: 48.0 }, { mut _v => {} }, { mut v =>
+                        kit.switch(s.look, mut v, "switch", words.updates.suite_auto(), h.answer.automatic, msg(at, .Suite(h.host.clone(), "automatic", "")))
                     })
                 }
             }
@@ -112,6 +112,6 @@ fn suite_actions(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: Sui
 fn suite_hint(l: look.Look, mut v: ui.View<views.Msg>, w: f32, absent: bool) {
     let line = if absent { words.updates.suite_handoff() } else { words.updates.suite_wait() }
     v.col("hint", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 9.0 } }) { mut v =>
-        views.parts.para(l, mut v, "handoff", line, kit.TEXT, kit.ink(l), w - 26.0)
+        kit.para(l, mut v, "handoff", line, kit.TEXT, kit.ink(l), w - 26.0)
     }
 }

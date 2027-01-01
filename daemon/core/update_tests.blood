@@ -17,12 +17,6 @@ test "one that isn't signed with the key that was given is nobody's" {
     assert !p.signed_by("made-up", key) && !p.signed_by("made-up", "") && !p.signed_by("made-up", "AAAA")
 }
 
-test "a package's address is beside the feed's, https or this computer's, and nowhere else" {
-    assert beside("https://a.example/x/feed.json?y=1/2", "p.tar.gz") == "https://a.example/x/p.tar.gz"
-    assert beside("https://a.example/x/feed.json", "http://a.example/p") == "" && beside("https://a.example/x/feed.json", "../p") == "" && beside("https://a.example/x/feed.json", "/p") == ""
-    assert may_fetch("http://127.0.0.1:9/feed.json") && !may_fetch("http://a.example/feed.json") && !may_fetch("http://127.0.0.1.a.example/") && !may_fetch("")
-}
-
 test "a build that isn't the installed one looks for nothing, and says there's nowhere to look" {
     let h = daemon.Host.blank()
     provide { std.sys.Host, daemon.Native, daemon.OnDisk } {

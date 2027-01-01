@@ -144,9 +144,8 @@ pub struct Frame {
     /// A read's number: an older one's answer is dropped.
     seq: u64 = 0
     faulted: bool = false
-    filter: kit.Edit
-    find: kit.Edit
-    clock: u64 = 0
+    filter: kit.Field
+    find: kit.Field
     /// It's in a narrow place.
     slim: bool = false
     /// There, the pages are shown in the table's place.
@@ -209,7 +208,7 @@ fn made(mut s: views.Model, at: views.At, w: Which) -> u64 {
     if s.areas.resources.frames.find_index(|f| f.at == at && f.which == w) is .Some(i) { return i }
     s.areas.resources.made += 1
     let l = s.look.clone()
-    s.areas.resources.frames.push(Frame { n: s.areas.resources.made, which: w, at, filter: views.parts.field(l, ""), find: views.parts.field(l, "") })
+    s.areas.resources.frames.push(Frame { n: s.areas.resources.made, which: w, at, filter: kit.Field.on_page(l, ""), find: kit.Field.on_page(l, "") })
     s.areas.resources.frames.len() - 1
 }
 
@@ -270,7 +269,7 @@ fn Frame.rows(mut f: Frame, page: str, what: str, move columns: Vec<client.Table
     }
     f.table.what = what.clone()
     f.table.rows = move rows
-    f.table.query = f.filter.text.trim().lower()
+    f.table.query = f.filter.edit.text.trim().lower()
     f.table.only = f.keeps()
     f.table.settle()
     f.count(now)
@@ -691,9 +690,8 @@ fn does(mut s: views.Model, n: u64, move e: Ev, mut cmds: ui.Cmds<views.Msg>) {
         .Find(ev) => typed(mut s, i, true, move ev, mut cmds)
         .Blink(find, ns) => {
             let l = s.look.clone()
-            s.areas.resources.frames[i].clock = std.num.max<u64>(s.areas.resources.frames[i].clock, ns)
-            if find { s.areas.resources.frames[i].find.tick(l, ns) } else { s.areas.resources.frames[i].filter.tick(l, ns) }
-            blink(s, i, find, mut cmds)
+            if find { s.areas.resources.frames[i].find.edit.tick(l, ns) } else { s.areas.resources.frames[i].filter.edit.tick(l, ns) }
+            blink(mut s, i, find, mut cmds)
         }
         .Sort(c) => s.areas.resources.frames[i].table.sort(c)
         .Value(c, v, add) => {
@@ -754,10 +752,10 @@ fn does(mut s: views.Model, n: u64, move e: Ev, mut cmds: ui.Cmds<views.Msg>) {
     }
 }
 
-priv fn blink(s: views.Model, i: u64, find: bool, mut cmds: ui.Cmds<views.Msg>) {
-    let f = s.areas.resources.frames[i]
-    let next = if find { let e = f.find.clone(); e.next() } else { let e = f.filter.clone(); e.next() }
-    if next is .Some(d) { cmds.after(d, msg(f.at, f.n, .Blink(find, f.clock + d.ns.to_u64()))) }
+priv fn blink(mut s: views.Model, i: u64, find: bool, mut cmds: ui.Cmds<views.Msg>) {
+    let (at, n) = (s.areas.resources.frames[i].at, s.areas.resources.frames[i].n)
+    let next = if find { s.areas.resources.frames[i].find.edit.next() } else { s.areas.resources.frames[i].filter.edit.next() }
+    if next is .Some(b) { cmds.after(b.0, msg(at, n, .Blink(find, b.1))) }
 }
 
 priv fn typed(mut s: views.Model, i: u64, find: bool, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
@@ -765,46 +763,41 @@ priv fn typed(mut s: views.Model, i: u64, find: bool, move ev: ui.InputEvent, mu
     let at = s.areas.resources.frames[i].at
     let db = s.areas.resources.frames[i].which is .Databases
     if db && ev.mods.shift { if ev.kind is .Key { key: .Enter, .. } { dbs_step(mut s, i, false); return } }
-    s.areas.resources.frames[i].clock = std.num.max<u64>(s.areas.resources.frames[i].clock, ev.time_ns)
-    let did = if find { s.areas.resources.frames[i].find.apply(l, move ev) } else { s.areas.resources.frames[i].filter.apply(l, move ev) }
-    match move did {
+    let did = if find { s.areas.resources.frames[i].find.hear(l, move ev) } else { s.areas.resources.frames[i].filter.hear(l, move ev) }
+    match s.clip(.Resources, "paste ${s.areas.resources.frames[i].n} ${if find { "1" } else { "0" }}", move did) {
         .Changed => if !find { refilter(mut s, i) }
         .Send => if find { next_found(mut s, i) } else if db { dbs_step(mut s, i, true) }
         .Escape => {
             if find { finding(mut s, i, false); s.focus(at.window, hold_id(s, s.areas.resources.frames[i])) }
-            else if db && s.areas.resources.frames[i].filter.text != "" { s.areas.resources.frames[i].filter = views.parts.field(l, ""); refilter(mut s, i) }
+            else if db && s.areas.resources.frames[i].filter.edit.text != "" { s.areas.resources.frames[i].filter = kit.Field.on_page(l, ""); refilter(mut s, i) }
             else if !key(mut s, i, .Escape) { if at.pane == 0 { let _ = s.shut(at) } }
             return
         }
-        .Copy { text, cut } => { s.app.call(.Resources, "copy", .Copy, text); if cut && !find { refilter(mut s, i) } }
-        .Paste => s.app.call(.Resources, "paste ${s.areas.resources.frames[i].n} ${if find { "1" } else { "0" }}", .Paste, "")
         .Tab { .. } => s.focus(at.window, hold_id(s, s.areas.resources.frames[i]))
         _ => {}
     }
-    blink(s, i, find, mut cmds)
+    blink(mut s, i, find, mut cmds)
 }
 
 fn pasted(mut s: views.Model, r: client.Reply) {
-    if r.op == "err" || r.error != "" { return }
     let part = r.tag.splitn(" ", 3)
     if part.len() < 3 { return }
     let .Some(i) = frame_at(s, try { std.num.parse_u64(part[1])? } catch { _ => 0 }) else { return }
-    let text = client.text_at(std.json.Cursor.new(r.body), "text")
-    let l = s.look.clone()
-    if part[2] == "1" { let _ = s.areas.resources.frames[i].find.paste(text); s.areas.resources.frames[i].find.fit(l) }
-    else { let _ = s.areas.resources.frames[i].filter.paste(text); s.areas.resources.frames[i].filter.fit(l); refilter(mut s, i) }
+    let text = views.pasted(r)
+    if part[2] == "1" { let _ = s.areas.resources.frames[i].find.put(s.look, text) }
+    else if s.areas.resources.frames[i].filter.put(s.look, text) { refilter(mut s, i) }
     s.touch(.Resources)
 }
 
 priv fn refilter(mut s: views.Model, i: u64) {
     if s.areas.resources.frames[i].which is .Databases { dbs_find(mut s, i); return }
-    s.areas.resources.frames[i].table.query = s.areas.resources.frames[i].filter.text.trim().lower()
+    s.areas.resources.frames[i].table.query = s.areas.resources.frames[i].filter.edit.text.trim().lower()
     s.areas.resources.frames[i].table.settle()
     s.areas.resources.frames[i].count(s.now())
 }
 
 priv fn next_found(mut s: views.Model, i: u64) {
     let .Some(k) = s.areas.resources.frames[i].tab() else { return }
-    let q = s.areas.resources.frames[i].find.text.clone()
+    let q = s.areas.resources.frames[i].find.edit.text.clone()
     if s.areas.resources.frames[i].dock[k].log.next(q) is .Some(hit) { s.areas.resources.frames[i].dock[k].to = .Some(hit); s.areas.resources.frames[i].dock[k].follow = false }
 }

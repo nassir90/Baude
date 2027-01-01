@@ -17,7 +17,7 @@ fn update_suite(parts: Vec<str>, body: str, feed: str, target: str, key: str, en
         let url = if r.signed_by(app, target, key) { client.beside(feed, r.file) } else { "" }
         if id == "suite-engine" {
             if r.name == "" && old == "" || old != "" && r.name == old { url = "-" }
-            else if url == "" || old != "" && !daemon.core.newer_version(old, r.name) { fail CliError { why: "suite-engine: invalid or older host release" } }
+            else if url == "" || old != "" && !client.later_version(r.name, old) { fail CliError { why: "suite-engine: invalid or older host release" } }
         }
         for field in [id.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone()] { argv.push(field.clone()) }
     }

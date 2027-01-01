@@ -157,7 +157,7 @@ fn container_row(o: str, docker: Vec<str>, now: f64) -> TableRow needs { std.sys
     let state = std.text.lower(any_text(o, "State"))
     let status = any_text(o, "Status")
     let names = any_text(o, "Names")
-    if names == "" { names = first_chars(id, 12) }
+    if names == "" { names = client.shorten(id, 12) }
     let name = names[0..byte_from(names, 0, ',')].clone()
     let ports = std.text.join([tidied(p) for p in std.text.split(any_text(o, "Ports"), ",") if tidied(p) != ""], ", ")
     let running = state == "running"
@@ -185,7 +185,7 @@ fn image_row(o: str, now: f64) -> TableRow needs { std.sys.Clock } {
     let size = any_text(o, "Size")
     let bare = if id.starts_with("sha256:") { id[7..id.len].clone() } else { id.clone() }
     let cells: Vec<TableCell> = [
-        plain_cell(repo), plain_cell(tag), TableCell { text: first_chars(bare, 12), key: daemon.quoted(id) },
+        plain_cell(repo), plain_cell(tag), TableCell { text: client.shorten(bare, 12), key: daemon.quoted(id) },
         TableCell { text: size.clone(), key: docker_size(size) }, age_cell(created_at(o), now),
     ]
     TableRow { id: if repo == "<none>" || tag == "<none>" { id.clone() } else { name.clone() }, name, cells, actions: ["remove"] }
@@ -200,7 +200,7 @@ fn network_row(o: str, now: f64) -> TableRow needs { std.sys.Clock } {
     let name = any_text(o, "Name")
     let id = any_text(o, "ID")
     let cells: Vec<TableCell> = [
-        plain_cell(name), plain_cell(any_text(o, "Driver")), plain_cell(any_text(o, "Scope")), TableCell { text: first_chars(id, 12), key: daemon.quoted(id) }, age_cell(created_at(o), now),
+        plain_cell(name), plain_cell(any_text(o, "Driver")), plain_cell(any_text(o, "Scope")), TableCell { text: client.shorten(id, 12), key: daemon.quoted(id) }, age_cell(created_at(o), now),
     ]
     TableRow { id: if id == "" { name.clone() } else { id.clone() }, name: name.clone(), cells, actions: if one_of(name, PREDEFINED) { [] } else { ["remove"] } }
 }

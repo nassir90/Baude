@@ -2,7 +2,7 @@ namespace daemon.machine
 
 test "what's said of a name the glossary has" {
     provide { std.sys.Host } {
-        let r = SignalRef { surface: "MAX_ITEMS", canonical: "MAX_ITEMS", kind: "constant", status: "resolved", data: "{\"db\": {\"engine\": \"ArangoDB\"}, \"input\": [1, \"x\", null]}", locations: ["{\"role\": \"defined\", \"path\": \"src/main.rs\", \"line\": 2, \"note\": null, \"rev\": \"abc\"}"] }
+        let r = SignalRef { surface: "MAX_ITEMS", canonical: "MAX_ITEMS", kind: "constant", status: "resolved", data: "{\"db\": {\"engine\": \"ArangoDB\"}, \"input\": [{\"name\": \"a\"}, {\"name\": \"b\"}, {\"name\": \"c\"}]}", locations: ["{\"role\": \"defined\", \"path\": \"src/main.rs\", \"line\": 2, \"note\": null, \"rev\": \"abc\"}"] }
         assert r.icon() == .Some("arango")
         assert r.summary() == "Defined in src/main.rs:2, on abc"
         r.kind = "tool"
@@ -15,7 +15,7 @@ test "what's said of a name the glossary has" {
         assert env.row() == "1 set, 2 read" && env.summary() == "Env var: 1 set, 2 read"
         assert SignalRef { kind: "file", status: "resolved", canonical: "a/b/c.txt" }.row() == "a/b"
         assert SignalRef { kind: "service", status: "resolved", locations: ["{\"path\": \"/x/compose.yaml\", \"line\": 4}"] }.summary() == "Service (compose.yaml:4)"
-        assert ref_date("2026-10-17T14:03:00") == "17 Oct 2026, 14:03" && ref_date("soon") == "soon"
+        assert client.signal.date_said("2026-10-17T14:03:00", client.Zone {}) == "17 Oct 2026, 14:03" && client.signal.date_said("soon", client.Zone {}) == "soon"
     }
 }
 

@@ -203,9 +203,12 @@ test "what's the caller's" {
     assert press(mut e, "cmd+v") is .Paste
     e.rules = kit.Rules { list: true }
     assert press(mut e, "down") is .List { key } && key is .Down && press(mut e, "enter") is .List { .. } && press(mut e, "tab") is .List { .. }
-    e.rules = kit.Rules { mac: false }
+    // (a keyboard that isn't a Mac's, whatever the box was made for)
+    e.rules = kit.Rules {}
     set(mut e, "one two|")
-    let _ = press(mut e, "cmd+left")
+    let other = l()
+    other.mac = false
+    let _ = e.apply(other, ui.InputEvent { mods: ui.Mods { cmd: true }, ..event(.Key { key: .Left, repeat: false }) })
     assert show(e) == "one |two"
 }
 

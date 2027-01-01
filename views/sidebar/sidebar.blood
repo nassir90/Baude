@@ -135,7 +135,6 @@ pub struct Seat {
     hand: Hand = Hand {}
     fitted: f32 = 0.0
     said: kit.Edit = kit.Edit {}
-    clock: u64 = 0
     typed: str = ""
     /// The open list's lit row: the keys', or the one under the pointer held since the list's button was pressed.
     under: Option<u64> = .None

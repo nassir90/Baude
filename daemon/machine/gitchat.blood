@@ -204,8 +204,6 @@ fn ChatRead.answer(mut c: ChatRead, command: str, call: str, out: str) {
     }
 }
 
-fn is_short_sha(t: str) -> bool { t.len >= 7 && t.len <= 40 && hex_run(t, 0) == t.len }
-
 /// `[topic abcdef1] Fix it`, as git says a commit.
 fn commit_said(line: str) -> Option<GitEvent> {
     if !line.starts_with("[") { return .None }
@@ -213,7 +211,7 @@ fn commit_said(line: str) -> Option<GitEvent> {
     if close + 1 >= line.len || line.byte(close + 1) != ' ' { return .None }
     let w = std.text.split(line[1..close].clone(), " ")
     if w.len() == 3 && w[1] == "(root-commit)" { let _ = w.remove(1) ?? "" }
-    if w.len() != 2 || w[0] == "" || has_space(w[0]) || !is_short_sha(w[1]) { return .None }
+    if w.len() != 2 || w[0] == "" || has_space(w[0]) || !client.is_commit(w[1]) { return .None }
     .Some(GitEvent { kind: "commit", sha: w[1].clone(), branch: w[0].clone(), subject: line[close + 2..line.len].clone() })
 }
 
@@ -241,5 +239,5 @@ fn push_said(line: str) -> Option<GitEvent> {
 fn merge_said(line: str) -> Option<str> {
     if !line.starts_with("Updating ") { return .None }
     let w = std.text.split(line[9..line.len].clone(), "..")
-    if w.len() == 2 && is_short_sha(w[0]) && is_short_sha(w[1]) { .Some(w[1].clone()) } else { .None }
+    if w.len() == 2 && client.is_commit(w[0]) && client.is_commit(w[1]) { .Some(w[1].clone()) } else { .None }
 }

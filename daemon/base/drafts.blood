@@ -14,7 +14,7 @@ pub enum DraftKept {
 /// `was`: the draft kept now (a ChatDraft, "" for none); `asked`: a draft_save.
 pub fn save_draft(was: str, asked: std.json.Cursor, now: f64) -> DraftKept {
     let text = text_at(asked, "text")
-    if shorten(text, daemon.constants.DRAFT_CHARS_MAX.to_u64()).len < text.len { return .TooLong }
+    if client.shorten(text, daemon.constants.DRAFT_CHARS_MAX.to_u64()).len < text.len { return .TooLong }
     let old = if was == "" { "{\"text\":\"\",\"rev\":0}" } else { was.clone() }
     let c = cursor(old)
     let epoch = int_at(c, "epoch")
@@ -30,7 +30,7 @@ pub fn save_draft(was: str, asked: std.json.Cursor, now: f64) -> DraftKept {
     f.int("epoch", at + (if sends { 1i64 } else { 0i64 }))
     let id = (sent ?? "").clone()
     f.opt_text("sent", if id != "" { .Some(id) } else { sent_was })
-    f.opt_text("head", if opt_text(asked, "head") is .Some(head) { .Some(shorten(head, 64)) } else { .None })
+    f.opt_text("head", if opt_text(asked, "head") is .Some(head) { .Some(client.shorten(head, 64)) } else { .None })
     f.num("at", now)
     .Saved { draft: f.finish(), new: true }
 }

@@ -580,7 +580,7 @@ fn kube_go(mut s: views.Model, i: u64, kind: str, name: str, space: str, resourc
         }
     }
     let l = s.look.clone()
-    s.areas.resources.frames[i].filter = views.parts.field(l, "")
+    s.areas.resources.frames[i].filter = kit.Field.on_page(l, "")
     s.areas.resources.frames[i].note_till = 0
     kube_page(mut s, i, client.page_key(p))
     s.areas.resources.frames[i].kube.pending = client.kube_id(if p.namespaced { space } else { "" }, name)

@@ -808,3 +808,58 @@ test "a message's files aren't among its words" {
     // (what's written about one is words still)
     for said in ["Attached file: none", "$line\n\nSee that.", "It says Attached file: [b](</b>)"] { let (w, f) = client.without_files(said); assert w == said && f.is_empty() }
 }
+
+/// Ticks a second at a time, its host there all along: when each of these went again.
+fn went_again(mut a: client.App, lines: Vec<str>, seconds: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from = a.now
+    for s in 1..seconds + 1 {
+        a.line("here", "{\"op\":\"ping\"}")
+        a.tick(from + s * 1000)
+        for o in a.out { if lines.any(|x| x == o.data) { out.push(s) } }
+        a.out.clear()
+    }
+    out
+}
+
+test "a page and a join its host says nothing to are asked for again by themselves, as they were, and the first answer is the one" {
+    let a = joined()
+    a.out.clear()
+    a.see("here", "s1")
+    let asked = [o.data.clone() for o in a.out if o.data.contains("\"op\":\"attach\"") || o.data.contains("\"op\":\"transcript\"")]
+    assert asked.len() == 2
+    a.out.clear()
+    // (after thirty seconds, then a minute, then two)
+    assert went_again(mut a, asked, 100) == [30, 30, 90, 90]
+    let page = req_of([x.clone() for x in asked if x.contains("transcript")][0])
+    a.line("here", "{\"op\":\"transcript\",\"req\":${page},\"session\":\"s1\",\"offset\":350848,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    let more = [o.data.clone() for o in a.out]
+    let n = a.out.len()
+    a.line("here", "{\"op\":\"transcript\",\"req\":${page},\"session\":\"s1\",\"offset\":350848,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    assert a.out.len() == n && more.len() == n
+    let join = [x.clone() for x in asked if x.contains("attach")]
+    assert went_again(mut a, join, 200) == [110]
+}
+
+test "a file its host says nothing of is gone on with by itself, from what's there" {
+    let a = joined()
+    a.hosts[0].info.takes_files = true
+    let size: u64 = 300000
+    let _ = a.send_to("here", "s1", "", [film(size)])
+    let first = pieces(mut a)
+    a.out.clear()
+    have(mut a, first[0], 0)
+    assert read_last(mut a, size) == (0, 262144)
+    let lost = pieces(mut a)
+    a.out.clear()
+    let n: u64 = 0
+    while pieces(mut a).len() == 0 && n < 100 { n += 1; a.line("here", "{\"op\":\"ping\"}"); a.tick(a.now + 1000) }
+    let asks = pieces(mut a)
+    assert n == 30 && asks.len() == 1 && !asks[0].contains("\"data\"")
+    a.out.clear()
+    // (what's said at last of the piece is of the go before)
+    have(mut a, lost[0], 262144)
+    assert a.out.len() == 0
+    have(mut a, asks[0], 262144)
+    assert read_last(mut a, size) == (0, 262144) && pieces(mut a).len() == 0
+}

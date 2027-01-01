@@ -164,6 +164,7 @@ test "links find their page" {
     assert client.md_page("Home", "Work/Plans.md#later", pages) == "Work:Plans"
     assert client.md_page("Home", "file:///sample/docs/Work.md", pages) == "Work"
     assert client.md_page("Home", "New%20one.md", pages) == "New one"
+    assert client.md_page("Home", "Caf%C3%A9%2C%20open.md", ["Café, open"]) == "Café, open"
     assert client.md_page("Home", "a.png", pages) == ""
 }
 

@@ -109,7 +109,7 @@ priv fn step_of(mut io: Io, mut x: Helper, step: std.json.Value) {
     if kind != "GENERIC" || x.calls.len() == 0 { return }
     let id = x.calls.remove(0) ?? ""
     let failed = daemon.js.text_in(step, "status") == "ERROR"
-    let (tail, _) = tail_of(daemon.js.said_in(step, if failed { "error" } else { "content" }), MOST_OUTPUT)
+    let tail = client.last_chars(daemon.js.said_in(step, if failed { "error" } else { "content" }), MOST_OUTPUT)
     tool_result(mut io, x.tool, id, daemon.js.s(tail), failed)
     if x.report.is_none() || x.calls.len() > 0 || x.done { return }
     x.done = true

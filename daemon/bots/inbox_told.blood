@@ -84,7 +84,7 @@ fn to_model(mut h: daemon.Host, id: str, model: str, effort: Option<str>) needs 
     f.int("ask_timeout", 1)
     f.text("ask_default", "deny")
     f.text("start_key", key)
-    f.text("title", daemon.shorten(a.title(), 60))
+    f.text("title", client.shorten(a.title(), 60))
     daemon.chats.start_own(mut h, f.finish(), key)
 }
 
@@ -126,7 +126,7 @@ fn proposed(mut h: daemon.Host, id: str, said: str, failed: str) needs { daemon.
     }
     let p = was.clone()
     if button < 0 || button >= v.buttons.len().to_i64() {
-        let words_said = daemon.shorten(daemon.trimmed(said).to_owned(), 500)
+        let words_said = client.shorten(daemon.trimmed(said).to_owned(), 500)
         p.status = .Failed
         p.text = if failed != "" { failed.clone() } else if words_said != "" { words_said } else { "no answer" }
     } else {
@@ -144,7 +144,7 @@ fn proposed(mut h: daemon.Host, id: str, said: str, failed: str) needs { daemon.
         p.status = .Ready
         p.button = .Some(button)
         p.values = values.json()
-        p.text = daemon.shorten(daemon.trimmed(daemon.text_at(c, "why")).to_owned(), 1000)
+        p.text = client.shorten(daemon.trimmed(daemon.text_at(c, "why")).to_owned(), 1000)
     }
     h.bots.inbox.asks[i].proposal = .Some(p)
     save_ask(mut h, id)

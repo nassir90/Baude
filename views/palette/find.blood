@@ -106,12 +106,10 @@ fn find_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds
     let l = s.look.clone()
     let back = ev.mods.shift
     let did = s.seats[i].palette.find.field.hear(l, move ev)
-    match move did {
+    match s.clip(.Palette, at.tag("find paste"), move did) {
         .Changed => { s.seats[i].palette.find.hunt = .None; s.seats[i].palette.find.gone = ""; look_for(mut s, at) }
         .Send => step_find(mut s, at, back)
         .Escape => { shut_find(mut s, at); return }
-        .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { look_for(mut s, at) } }
-        .Paste => s.app.call(.Palette, at.tag("find paste"), .Paste, "")
         _ => {}
     }
     blink_find(mut s, at, mut cmds)
@@ -119,7 +117,7 @@ fn find_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds
 
 fn blink_find(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].palette.find.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.FindBlink(b.1)))) }
+    if s.seats[i].palette.find.field.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.FindBlink(b.1)))) }
 }
 
 /// What its transcript calls from its `after`: looks in what's been read in.

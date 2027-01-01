@@ -98,13 +98,13 @@ fn chat_rows(s: views.Model, at: views.At, w: f32, all: Vec<client.Row>, bots: b
     for i in 0..all.len() {
         let r = all[i]
         if r.bot != bots { continue }
-        if n > 0 { views.parts.rule(l, mut v, "rule ${n}") }
+        if n > 0 { kit.card_rule(l, mut v, "rule ${n}") }
         n += 1
         let name = if r.title.trim() == "" { words.common.untitled() } else { r.title.clone() }
         let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
         let bin: f32 = if l.roomy() { 48.0 } else { 34.0 }
         let color = match r.dot { .None => ui.Color.clear(), .Working => kit.dim(l), .Waiting => ui.Color.from_rgb(0xe5a50a, 1.0), .Done => ui.Color.from_rgb(0x3584e4, 1.0) }
-        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 4.0, bottom: 4.0 }, style: ground }) { mut v => {
+        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: kit.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 4.0, bottom: 4.0 }, style: ground }) { mut v => {
             kit.face(l, s.kit, mut v, "face", name, 32.0, views.sidebar.photo_by(s, r.host, r.chat))
             kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 2.0 - 16.0 - 32.0 - 8.0 * 3.0 - 16.0 - bin, 40.0), look.SANS_BOLD)
             v.space()
@@ -122,8 +122,8 @@ fn trash_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let wide = std.f32.ceil(l.wide(back, kit.TEXT)) + 40.0
     let all = s.app.phone.trash
     for i in 0..all.len() {
-        if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
-        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v => {
+        if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
+        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: kit.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v => {
             kit.line(l, mut v, "name", if all[i].name == "" { words.common.untitled() } else { all[i].name.clone() }, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 2.0 - 20.0 - 8.0 - wide, 40.0), look.SANS_BOLD)
             v.space()
             kit.button(l, s.kit, mut v, "back", kit.Button { label: back.clone() }, to(at, .Phone(.Restore(all[i].id.clone()))))
@@ -140,7 +140,7 @@ fn name_room(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let own = std.f32.ceil(l.wide(title, kit.TEXT)) + 1.0
     let most = std.num.max<f32>(w - 2.0 - 24.0 - own - 12.0 - 6.0 - arrow, 40.0)
     let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
-    v.row("row", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0), style: ground }) { mut v => {
+    v.row("row", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: kit.ROW, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0), style: ground }) { mut v => {
         kit.text(l, mut v, "title", title, kit.TEXT, kit.ink(l))
         v.space()
         let said = kit.cut(l, mut v, p.name, kit.TEXT, most)

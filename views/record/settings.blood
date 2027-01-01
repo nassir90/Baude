@@ -4,7 +4,7 @@ namespace views.record
 /// Its text's width, which is its own and not Baude's, and whether its spelling's looked at.
 pub fn own_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     toggle(s, mut v, w, "full", words.meta_settings.full_width(), "", s.areas.record.store.full_width, msg(at, .Full))
-    views.parts.rule(s.look, mut v, "rule spelling")
+    kit.card_rule(s.look, mut v, "rule spelling")
     toggle(s, mut v, w, "spelling", words.proofing.check(), lacking(s.areas.record.lacks), s.areas.record.store.spell_check, msg(at, .Spelling))
 }
 
@@ -20,7 +20,7 @@ pub fn lacking(what: str) -> str {
 
 fn toggle(s: views.Model, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, about: str, on: bool, move does: views.Msg, off: bool = false) {
     let l = s.look
-    views.parts.row(l, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v => views.parts.switch(l, mut v, "switch", title, on, does.clone()) }, off)
+    kit.row_of(l, mut v, key, w, kit.Row { title: title.clone(), about: about.clone(), end: 48.0, off }, { mut _v => {} }, { mut v => kit.switch(l, mut v, "switch", title, on, does.clone(), off, false, false) })
 }
 
 /// After what every app's Settings has: what it's made of, what the backup has in it.
@@ -28,8 +28,8 @@ pub fn last_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>
     let st = s.areas.record.store
     let l = s.look
     let (title, about) = version(s)
-    views.parts.row(l, mut v, "version", w, title, about, 0.0, { mut _v => {} }, 0.0, { mut _v => {} })
-    views.parts.rule(l, mut v, "rule backup")
+    kit.row_of(l, mut v, "version", w, kit.Row { title: title.clone(), about: about.clone() }, { mut _v => {} }, { mut _v => {} })
+    kit.card_rule(l, mut v, "rule backup")
     toggle(s, mut v, w, "backup", "Include glossary and chats in backup", folder_of(s, "${s.areas.record.folder}/notebooks-backup.zip"), st.backup_all, msg(at, .BackupAll))
 }
 
@@ -74,13 +74,13 @@ pub fn size_said(n: u64) -> str {
 pub fn exports(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let one = here(s) is .Some(_)
-    if one { goes(s, at, w, mut v, "one", "Export Notebook…", weight_said(s.areas.record.weights.0), false); views.parts.rule(l, mut v, "rule") }
+    if one { goes(s, at, w, mut v, "one", "Export Notebook…", weight_said(s.areas.record.weights.0), false); kit.card_rule(l, mut v, "rule") }
     goes(s, at, w, mut v, "all", "Export All Notebooks…", weight_said(s.areas.record.weights.1), true)
 }
 
 fn goes(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>, key: str, title: str, size: str, all: bool) {
     let l = s.look
-    views.parts.row(l, mut v, key, w, title, size, 0.0, { mut _v => {} }, 16.0, { mut v => kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) }, false, true)
+    kit.row_of(l, mut v, key, w, kit.Row { title: title.clone(), about: size.clone(), end: 16.0, live: true }, { mut _v => {} }, { mut v => kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) })
     v.on_click(msg(at, .Export(all)))
     v.describe(0, title)
 }

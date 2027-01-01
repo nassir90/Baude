@@ -84,9 +84,13 @@ class Host:
             w = way[op]; return w(m) if callable(w) else w
         if op == 'subscribe': return [{'op': 'sessions', 'sessions': json.loads(json.dumps(SESSIONS[host]).replace('{DIR}', str(self.folder)))}]
         if op == 'transcript':
+            if not any(s['id'] == m.get('session') for s in SESSIONS[host]): return [{'op': 'error', 'error': f"no session {m.get('session')}"}]
             data = ''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in TRANSCRIPT).encode(); at = m.get('offset') or 0
+            if at < 0: at = max(len(data) + at, 0)
             piece = data[at:at + min(m.get('limit') or 1 << 20, 9000)]
-            return [{'op': 'transcript', 'session': m.get('session'), 'data': base64.b64encode(piece).decode(), 'size': len(data), 'next': at + len(piece)}]
+            piece = piece[:piece.rfind(b'\n') + 1] or data[at:data.find(b'\n', at) + 1]       # (whole lines, or the one that's longer than that)
+            if m.get('exact'): piece = data[at:at + m['limit']]
+            return [{'op': 'transcript', 'session': m.get('session'), 'offset': at, 'data': base64.b64encode(piece).decode(), 'size': len(data), 'next': at + len(piece)}]
         if op == 'attach': return [{'op': 'attached', 'session': next(s for s in SESSIONS[host] if s['id'] == m['session']), 'asks': []}]
         if op == 'input':
             words = m['msg']['message']['content'][0]['text']
@@ -282,6 +286,8 @@ def same_lines(what, line):
 # What we do otherwise, on purpose: Rust's Grep without rg matches a line with its line end, so `$` never does but at a file's last; rg, and ours, do.
 OTHERWISE = {'Grep {"pattern": "^t.o$", "path": "a.txt"}'}
 
+# (and read_chat asks for a little of a chat's end, and more as it's needed, of its host alone: what it answers is the same)
+
 def without_access(line):
     """tools/list, but for `access` and `archive_chats`, which the Rust list hasn't, `chats`, which gives more here (test/chats_under.py), and what it says of call_op and Bash, which ours lets."""
     line = line.replace(': never through Bash', '') if isinstance(line, str) else line
@@ -317,7 +323,7 @@ def main():
             a, b = same_lines(what, a), same_lines(what, b)
             quiet += (b or '(nothing').startswith('(nothing')
             if a != b and what not in OTHERWISE and not what.startswith('chats '): here += 1; print(f'  {part}: {what}\n    answers differ {first_difference(a, b)}')
-            if asked_a != asked_b and not what.startswith('chats '): here += 1; print(f'  {part}: {what}\n    asks differ\n' + '\n'.join(f'      {"rust" if g in asked_a else "ours"} {g[:600]}' for g in sorted(set(asked_a) ^ set(asked_b)) or [f'{len(asked_a)} by rust, {len(asked_b)} by ours']))
+            if asked_a != asked_b and not what.startswith(('chats ', 'read_chat ')): here += 1; print(f'  {part}: {what}\n    asks differ\n' + '\n'.join(f'      {"rust" if g in asked_a else "ours"} {g[:600]}' for g in sorted(set(asked_a) ^ set(asked_b)) or [f'{len(asked_a)} by rust, {len(asked_b)} by ours']))
         print(f'{part}: {"the same" if not here else f"{here} differences"} ({len(rust)} answers{f', {quiet} of them none' if quiet else ''})'); bad += here
     print(f'{n} answers, {bad} differences'); sys.exit(bool(bad))
 

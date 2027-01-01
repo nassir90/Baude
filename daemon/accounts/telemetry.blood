@@ -122,9 +122,9 @@ priv enum How { At, Must, Text, OrNull, Seconds, Count, Flag, Word { of: Vec<str
 priv fn put_field(mut f: daemon.Fields, c: std.json.Cursor, key: str, how: How) {
     match how {
         .At => f.num(key, places(daemon.opt_num(c, key) ?? 0.0, 1000.0)),
-        .Must => f.text(key, cut(daemon.text_at(c, key), TEXT_MAX)),
-        .Text => { let t = daemon.text_at(c, key); if t != "" { f.text(key, cut(t, TEXT_MAX)) } }
-        .OrNull => { let t = daemon.text_at(c, key); f.opt_text(key, if t == "" { .None } else { .Some(cut(t, TEXT_MAX)) }) }
+        .Must => f.text(key, client.shorten(daemon.text_at(c, key), TEXT_MAX)),
+        .Text => { let t = daemon.text_at(c, key); if t != "" { f.text(key, client.shorten(t, TEXT_MAX)) } }
+        .OrNull => { let t = daemon.text_at(c, key); f.opt_text(key, if t == "" { .None } else { .Some(client.shorten(t, TEXT_MAX)) }) }
         .Seconds => if daemon.opt_num(c, key) is .Some(n) { if n >= 0.0 { f.num(key, places(n, 1000.0)) } },
         .Count => if daemon.opt_int(c, key) is .Some(n) { if n >= 0 { f.int(key, n) } },
         .Flag => if daemon.opt_flag(c, key) is .Some(b) { f.flag(key, b) },
@@ -137,7 +137,7 @@ priv fn put_field(mut f: daemon.Fields, c: std.json.Cursor, key: str, how: How) 
 pub struct Ver { pub commit: str = "", pub wire: Option<i64> = .None }
 
 priv fn put_ver(mut f: daemon.Fields, v: Ver) {
-    f.opt_text("commit", if v.commit == "" { .None } else { .Some(cut(v.commit, 12)) })
+    f.opt_text("commit", if v.commit == "" { .None } else { .Some(client.shorten(v.commit, 12)) })
     f.raw("wire", if v.wire is .Some(n) { "${n}" } else { "null" })
 }
 
@@ -196,16 +196,13 @@ priv fn some_of(c: std.json.Cursor, key: str, most: u64, kept: std.json.Cursor -
 /// A row with one of its texts cut: to its first characters, or (`end`) its last.
 priv fn cut_field(x: std.json.Cursor, key: str, most: u64, end: bool = false) -> str {
     let t = daemon.text_at(x, key)
-    let n = std.text.char_count(t)
-    if n <= most { return daemon.raw_of(x) }
-    let kept = cut(t, most)
-    if end { kept = t[cut(t, n - most).len..t.len].clone() }
-    daemon.set_field(daemon.raw_of(x), key, daemon.quoted(kept))
+    if std.text.char_count(t) <= most { return daemon.raw_of(x) }
+    daemon.set_field(daemon.raw_of(x), key, daemon.quoted(if end { client.last_chars(t, most) } else { client.shorten(t, most) }))
 }
 
 /// A count: what a function took by itself and in what, and how a program ended, only of those.
 fn count_row(x: std.json.Cursor) -> str {
-    let (kind, name) = (daemon.text_at(x, "kind"), cut(daemon.text_at(x, "name"), TEXT_MAX))
+    let (kind, name) = (daemon.text_at(x, "kind"), client.shorten(daemon.text_at(x, "name"), TEXT_MAX))
     if name == "" || daemon.int_at(x, "count") < 0 { return "" }
     // (a part said by its copy's key)
     if kind == "part" || kind == "menu" { name = daemon.machine.counted_name(name) }
@@ -225,7 +222,7 @@ fn count_row(x: std.json.Cursor) -> str {
 priv fn within_row(w: std.json.Cursor) -> str {
     let f = daemon.Fields.new()
     f.text("kind", daemon.text_at(w, "kind"))
-    f.text("name", cut(daemon.text_at(w, "name"), TEXT_MAX))
+    f.text("name", client.shorten(daemon.text_at(w, "name"), TEXT_MAX))
     f.num("seconds", places(daemon.num_at(w, "seconds"), 1000000.0))
     f.finish()
 }
@@ -233,10 +230,10 @@ priv fn within_row(w: std.json.Cursor) -> str {
 /// A line of a profile.
 priv fn line_row(x: std.json.Cursor) -> str {
     let f = daemon.Fields.new()
-    f.text("file", cut(daemon.text_at(x, "file"), TEXT_MAX))
+    f.text("file", client.shorten(daemon.text_at(x, "file"), TEXT_MAX))
     put_field(mut f, x, "line", .Raw)
-    f.text("function", cut(daemon.text_at(x, "function"), TEXT_MAX))
-    f.opt_text("code", if daemon.opt_text(x, "code") is .Some(t) { .Some(cut(t, TEXT_MAX)) } else { .None })
+    f.text("function", client.shorten(daemon.text_at(x, "function"), TEXT_MAX))
+    f.opt_text("code", if daemon.opt_text(x, "code") is .Some(t) { .Some(client.shorten(t, TEXT_MAX)) } else { .None })
     put_field(mut f, x, "hits", .Raw)
     put_field(mut f, x, "seconds", .Raw)
     f.finish()
@@ -305,11 +302,11 @@ priv fn sender_row(c: std.json.Cursor, trace: str, count: i64, last: f64) -> str
 priv fn sent_by(c: std.json.Cursor) -> daemon.Fields {
     let f = daemon.Fields.new()
     let app = daemon.text_at(c, "app")
-    f.text("app", if app == "" { "?" } else { cut(app, TEXT_MAX) })
+    f.text("app", if app == "" { "?" } else { client.shorten(app, TEXT_MAX) })
     put_field(mut f, c, "host", .OrNull)
     f.raw("pid", if daemon.opt_int(c, "pid") is .Some(n) { "${n}" } else { "null" })
     let commit = daemon.text_at(c, "commit")
-    f.opt_text("commit", if commit == "" { .None } else { .Some(cut(commit, 12)) })
+    f.opt_text("commit", if commit == "" { .None } else { .Some(client.shorten(commit, 12)) })
     f
 }
 
@@ -338,7 +335,7 @@ fn merged_senders(old: str, new: str) -> str {
 /// A told error as it's kept, `.None` for one with no fingerprint, type or count.
 fn error_row(c: std.json.Cursor, app: str, v: Ver) -> Option<ErrorRow> {
     let count = daemon.int_at(c, "count")
-    let print = cut(daemon.text_at(c, "fingerprint"), TEXT_MAX)
+    let print = client.shorten(daemon.text_at(c, "fingerprint"), TEXT_MAX)
     if print == "" || daemon.text_at(c, "type") == "" || count < 1 { return .None }
     let (first, last) = (places(daemon.num_at(c, "first"), 1000.0), places(daemon.num_at(c, "last"), 1000.0))
     let f = daemon.Fields.new()
@@ -346,11 +343,11 @@ fn error_row(c: std.json.Cursor, app: str, v: Ver) -> Option<ErrorRow> {
     put_field(mut f, c, "kind", .Must)
     f.text("fingerprint", print)
     put_field(mut f, c, "type", .Must)
-    f.text("message", cut(daemon.text_at(c, "message"), ERROR_TEXT))
+    f.text("message", client.shorten(daemon.text_at(c, "message"), ERROR_TEXT))
     put_field(mut f, c, "file", .OrNull)
     f.raw("line", if daemon.opt_int(c, "line") is .Some(n) { "${n}" } else { "null" })
     put_field(mut f, c, "function", .OrNull)
-    let stack: Vec<str> = if daemon.node_at(c, "stack") is .Some(s) { [cut(x, TEXT_MAX) for x in texts_in(s)] } else { [] }
+    let stack: Vec<str> = if daemon.node_at(c, "stack") is .Some(s) { [client.shorten(x, TEXT_MAX) for x in texts_in(s)] } else { [] }
     let tail: Vec<str> = []
     for i in 0..stack.len() { if stack.len() - i <= 20 { tail.push(stack[i].clone()) } }
     f.raw("stack", daemon.quoted_all(tail))
@@ -359,13 +356,13 @@ fn error_row(c: std.json.Cursor, app: str, v: Ver) -> Option<ErrorRow> {
     f.num("last", last)
     // (its own commit and wire where it says either, else the teller's)
     let said = daemon.text_at(c, "commit") != "" || daemon.opt_int(c, "wire") is .Some(_)
-    let commit = if said { cut(daemon.text_at(c, "commit"), TEXT_MAX) } else { cut(v.commit, 12) }
+    let commit = if said { client.shorten(daemon.text_at(c, "commit"), TEXT_MAX) } else { client.shorten(v.commit, 12) }
     let wire = if said { daemon.opt_int(c, "wire") } else { v.wire }
     f.opt_text("commit", if commit == "" { .None } else { .Some(commit.clone()) })
     f.raw("wire", if wire is .Some(n) { "${n}" } else { "null" })
     let first_commit = daemon.text_at(c, "first_commit")
     if first_commit == "" { first_commit = commit }
-    f.opt_text("first_commit", if first_commit == "" { .None } else { .Some(cut(first_commit, TEXT_MAX)) })
+    f.opt_text("first_commit", if first_commit == "" { .None } else { .Some(client.shorten(first_commit, TEXT_MAX)) })
     for key in ["screen", "part", "wire_op"] { put_field(mut f, c, key, .OrNull) }
     f.raw("code", if daemon.node_at(c, "code") is .Some(x) { daemon.raw_of(x) } else { "null" })
     let trace = "null"

@@ -10,7 +10,7 @@ const LIVE_S: f64 = 180.0
 const NOT_HERE: str = "That chat isn't on this computer"
 
 /// What's typed to find a chat, and which row's picked.
-pub struct Finder { edit: kit.Edit = kit.Edit {}, lit: u64 = 0, reveal: bool = false }
+pub struct Finder { field: kit.Field = kit.Field {}, lit: u64 = 0, reveal: bool = false }
 
 fn chat_page(id: str) -> views.Page { views.Page { area: .Record, what: "chat", host: client.HERE.clone(), id: id.clone() } }
 
@@ -128,9 +128,7 @@ fn folder_of(s: views.Model, cwd: str) -> str {
 fn choose_chat(mut s: views.Model, at: views.At) {
     let place = views.At { window: at.window }
     if s.is_open(place, .Record, "chats") { return }
-    let edit = views.parts.field(s.look, "")
-    edit.rules.list = true
-    s.areas.record.finder = Finder { edit: move edit }
+    s.areas.record.finder = Finder { field: kit.Field.new(s.look, "", true) }
     s.open(place, views.Over { area: .Record, kind: .Dialog, what: "chats", w: CHATS_W, h: CHATS_H })
     let w = s.window(place)
     s.focus(at.window, views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("card").child("in").child("search").child("text"))
@@ -144,33 +142,26 @@ fn chats_found(s: views.Model) -> Vec<u64> {
     for i in 0..list.len() { if !list[i].draft && (list[i].bot is .Some(_) || list[i].title.trim() != "") { all.push(i) } }
     all.sort_by(|a, b| client.last_used(list[b]).to_i64().cmp(client.last_used(list[a]).to_i64()))
     all.truncate(std.num.min<u64>(all.len(), CHATS_MOST))
-    let q = s.areas.record.finder.edit.text.trim().lower()
+    let q = s.areas.record.finder.field.edit.text.trim().lower()
     if q != "" { all.retain(|i| client.chat_title(list[i]).lower().contains(q) || list[i].cwd.lower().contains(q)) }
     all
 }
 
+/// Something else is looked for: the first of what's found is lit, and in sight.
+fn found_anew(mut s: views.Model) { s.areas.record.finder.lit = 0; s.areas.record.finder.reveal = true }
+
 fn find_chat(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
     let l = s.look.clone()
-    let did = s.areas.record.finder.edit.apply(l, move ev)
-    match move did {
-        .Changed => { s.areas.record.finder.lit = 0; s.areas.record.finder.reveal = true }
+    let did = s.areas.record.finder.field.hear(l, move ev)
+    match s.clip(.Record, "paste-chat", move did) {
+        .Changed => found_anew(mut s)
         .List { key } => {
-            let n = chats_found(s).len()
             let lit = s.areas.record.finder.lit
-            match key {
-                .Down => lit += 1
-                .Up => if lit > 0 { lit -= 1 }
-                .PageDown => lit += 8
-                .PageUp => lit = if lit > 8 { lit - 8 } else { 0 }
-                .Enter => { take_chat(mut s, at, lit); return }
-                _ => return
-            }
-            s.areas.record.finder.lit = if n > 0 { std.num.min<u64>(lit, n - 1) } else { 0 }
+            if key is .Enter { take_chat(mut s, at, lit); return }
+            s.areas.record.finder.lit = kit.lit_by(.Some(lit), chats_found(s).len(), key) ?? 0
             s.areas.record.finder.reveal = true
         }
         .Escape => { let _ = s.shut(at) }
-        .Copy { text, .. } => s.app.call(.Record, "copy", .Copy, text)
-        .Paste => s.app.call(.Record, "paste-chat", .Paste, "")
         _ => {}
     }
 }
@@ -188,7 +179,7 @@ priv fn chat_h(l: look.Look) -> f32 { l.line(kit.TEXT) + l.line(kit.SMALL) + 17.
 
 fn draw_chats(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look
-    views.parts.dialog(l, mut v, "Open a chat", room.w, room.h) { mut v => chats_all(s, at, room, mut v) }
+    kit.dialog(l, mut v, "Open a chat", room.w, room.h) { mut v => chats_all(s, at, room, mut v) }
 }
 
 priv fn chats_all(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
@@ -209,7 +200,7 @@ priv fn chats_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Ms
 
 priv fn chats_in(s: views.Model, at: views.At, inner: f32, tall: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
-    views.parts.draw_field(l, mut v, "search", s.areas.record.finder.edit, "Search chats", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Find(move ev)) })
+    kit.field(l, mut v, "search", s.areas.record.finder.field, "Search chats", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Find(move ev)) })
     if !chats_known(s) { v.row("wait", ui.Box { h: .Fixed(80.0), align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "turning", 24.0, kit.dim(l)) }; return }
     let found = chats_found(s)
     if found.len() == 0 { return }

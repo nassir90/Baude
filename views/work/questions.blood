@@ -20,7 +20,7 @@ pub enum SideAct {
 /// The boxes of a chat's side questions, the same wherever they're shown.
 struct Asking { host: str, id: str, boxes: Vec<(u64, kit.Edit)> = [] }
 
-fn side_rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, rolls: true, mac: l.mac } }
+fn side_rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, rolls: true } }
 
 fn State.box_of(mut k: State, host: str, id: str, key: u64, l: look.Look) -> (u64, u64) {
     let a = k.asking.find_index(|x| x.id == id && x.host == host) ?? k.asking.len()
@@ -114,17 +114,14 @@ fn side_on(mut s: views.Model, at: views.At, host: str, id: str, move act: SideA
             if key != 0 && s.seated(thread_at(at, key)) && views.chat.boxed_key(mut s, thread_at(at, key), ev) { return }
             s.seats[i].work.box = key
             let (a, b) = s.areas.work.box_of(host, id, key, s.look)
-            s.areas.work.clock_ns = std.num.max<u64>(s.areas.work.clock_ns, ev.time_ns)
             let to: views.composer.Box = .Side { host: host.clone(), id: id.clone(), key }
             let was = views.composer.names_before(mut s, at, to, ev)
             let did = s.areas.work.asking[a].boxes[b].1.apply(s.look, ev.clone())
-            match move did {
+            match s.clip(.Work, at.tag("paste ${key}"), move did) {
                 .Send => side_send(mut s, at, me, key)
                 .Changed => side_typed(mut s, me, key)
                 .Escape => { if !views.composer.names_away(mut s, at, to) { cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) } }
                 .List { key: pressed } => views.composer.names_key(mut s, pressed)
-                .Copy { text, cut } => { s.app.call(.Work, "copy", .Copy, text); if cut { side_typed(mut s, me, key) } }
-                .Paste => s.app.call(.Work, at.tag("paste ${key}"), .Paste, "")
                 _ => {}
             }
             if !(ev.kind is .Blur) { views.composer.names_after(mut s, at, to, was, ev.rect) }
@@ -132,7 +129,6 @@ fn side_on(mut s: views.Model, at: views.At, host: str, id: str, move act: SideA
         }
         .Blink(key, ns) => {
             let (a, b) = s.areas.work.box_of(host, id, key, s.look)
-            s.areas.work.clock_ns = std.num.max<u64>(s.areas.work.clock_ns, ns)
             s.areas.work.asking[a].boxes[b].1.tick(s.look, ns)
             side_blink(mut s, at, me, key, mut cmds)
         }
@@ -161,7 +157,7 @@ fn side_fill(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
 
 fn side_blink(mut s: views.Model, at: views.At, me: client.Item, key: u64, mut cmds: ui.Cmds<views.Msg>) {
     let (a, b) = s.areas.work.box_of(me.host, me.id, key, s.look)
-    if s.areas.work.asking[a].boxes[b].1.next() is .Some(d) { cmds.after(d, msg(at, .Side(.Blink(key, s.areas.work.clock_ns + d.ns.to_u64())))) }
+    if s.areas.work.asking[a].boxes[b].1.next() is .Some(x) { cmds.after(x.0, msg(at, .Side(.Blink(key, x.1)))) }
 }
 
 fn side_typed(mut s: views.Model, me: client.Item, key: u64) {

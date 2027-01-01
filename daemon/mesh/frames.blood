@@ -95,11 +95,11 @@ pub fn peer_hello(c: std.json.Cursor, given: bool) -> Option<wire.HostHello> {
     if !daemon.is_id(id) { return .None }
     let name = daemon.opt_text(c, "name") ?? ""
     let h = wire.HostHello {
-        name: .Some(if name == "" { daemon.shorten(id, 8) } else { daemon.shorten(name, 64) })
-        group: .Some(daemon.shorten(daemon.opt_text(c, "group") ?? "", 64))
-        host: .Some(daemon.shorten(daemon.opt_text(c, "host") ?? "", 255))
+        name: .Some(if name == "" { client.shorten(id, 8) } else { client.shorten(name, 64) })
+        group: .Some(client.shorten(daemon.opt_text(c, "group") ?? "", 64))
+        host: .Some(client.shorten(daemon.opt_text(c, "host") ?? "", 255))
         version: .Some(daemon.opt_int(c, "version") ?? 0)
-        bonjour: if daemon.opt_text(c, "bonjour") is .Some(b) { .Some(daemon.shorten(b, 255)) } else { .None }
+        bonjour: if daemon.opt_text(c, "bonjour") is .Some(b) { .Some(client.shorten(b, 255)) } else { .None }
         dial: if daemon.opt_flag(c, "dial") == .Some(false) { .Some(false) } else { .None }
         key: if daemon.opt_text(c, "key") is .Some(k) { valid_key(k) } else { .None }
         parts: if daemon.opt_flag(c, "parts") == .Some(true) { .Some(true) } else { .None }
@@ -332,15 +332,21 @@ pub fn MeshFrame.read(line: str, given: bool) -> MeshFrame {
     .Nothing
 }
 
+/// Those that hold a file's bytes: what's read of one here, a picture or film of an ask's, a person's, a Bot's or a theme's, and what's sent
+/// with a message (each of its pieces, and its being dropped, in order).
+const FILES: Vec<str> = ["attach_file", "bot_picture", "file", "inbox_picture_data", "operator_picture", "theme_file"]
+
 /// How a message goes among its tunnel's: a host's listing of its chats, sent as they change, in place of one before it (each
 /// says all there is), and a part of one after what's been asked for. (Not a subscribe's answer, which has its req, nor the
 /// host's Info alone. Nor the first part: a change passing it would come before there's a list, and the host's Info in it
-/// take the place of a newer one.) Read no further than it must: one's megabytes long.
+/// take the place of a newer one.) A piece of a file, either way, after all else: whoever waits for it waits for no more than it,
+/// and it keeps its place among the others. Read no further than it must: one's megabytes long.
 pub fn goes(msg: str) -> Goes {
     let .Some(c) = line_object(msg) else { return .Next }
     let it = c
     let op = false
     let list = false
+    let asked = false
     let (part, first_part) = (false, false)
     let sorted = true
     let first = true
@@ -350,11 +356,14 @@ pub fn goes(msg: str) -> Goes {
         let f: Option<std.json.Field> = try { it.next_field()? } catch { _ => .None }
         let .Some(f) = f else { break }
         if f.key_eq("op") {
-            if wire.str_of(f.value) != "sessions" { return .Next }
+            let said = wire.str_of(f.value)
+            if FILES.contains(said) { return .Bulk }
+            if said != "sessions" || asked { return .Next }
             op = true
             op_first = first
         } else if f.key_eq("req") {
-            if !wire.null(f.value) { return .Next }
+            // (asked for, or an answer: a file's piece it may yet be)
+            if !wire.null(f.value) { asked = true; if op { return .Next } }
         } else if f.key_eq("sessions") {
             if !(daemon.kind_of(f.value) is .Array) { return .Next }
             list = true

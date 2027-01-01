@@ -1,0 +1,32 @@
+/// Text cut to so many characters, never through the middle of one: the one way to, the host's too.
+namespace client
+
+/// Where a text's first `n` characters end.
+fn chars_end(text: str, n: u64) -> u64 {
+    // (no character is over four bytes, nor under one)
+    if text.len <= n { return text.len }
+    let at: u64 = 0
+    let left = n
+    while left > 0 && at < text.len {
+        at += std.text.scalar_len(text.byte(at))
+        left -= 1
+    }
+    std.num.min<u64>(at, text.len)
+}
+
+/// Its first `most` characters.
+pub fn shorten(text: str, most: u64) -> str { text[0..chars_end(text, most)].clone() }
+
+/// Its last `most` characters.
+pub fn last_chars(text: str, most: u64) -> str {
+    let n = std.text.char_count(text)
+    if n <= most { text.clone() } else { text[chars_end(text, n - most)..text.len].clone() }
+}
+
+/// At most `n` characters of it, the middle put out for a "…": its start and end are what tell names apart.
+pub fn cut_middle(text: str, n: u64) -> str {
+    let count = std.text.char_count(text)
+    if count <= n || n < 3 { return text.clone() }
+    let head = (n - 1) / 2
+    "${text[0..chars_end(text, head)]}…${text[chars_end(text, count - (n - 1 - head))..text.len]}"
+}

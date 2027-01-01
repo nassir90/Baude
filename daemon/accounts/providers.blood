@@ -413,20 +413,20 @@ fn published_provider(p: str) -> str {
     while daemon.next_of(mut it) is .Some(m) {
         if models.len() == 200 { break }
         let f = daemon.Fields.new()
-        f.text("value", daemon.shorten(daemon.text_at(m, "value"), 200))
-        f.text("displayName", daemon.shorten(daemon.text_at(m, "displayName"), 200))
-        f.text("id", daemon.shorten(daemon.text_at(m, "id"), 200))
+        f.text("value", client.shorten(daemon.text_at(m, "value"), 200))
+        f.text("displayName", client.shorten(daemon.text_at(m, "displayName"), 200))
+        f.text("id", client.shorten(daemon.text_at(m, "id"), 200))
         for key in ["tools", "thinking", "window"] { if daemon.node_at(m, key) is .Some(v) { f.raw(key, daemon.raw_of(v)) } }
-        if daemon.opt_text(m, "version") is .Some(t) { f.text("version", daemon.shorten(t, 32)) }
-        if daemon.opt_text(m, "digest") is .Some(t) { f.text("digest", daemon.shorten(t, 80)) }
+        if daemon.opt_text(m, "version") is .Some(t) { f.text("version", client.shorten(t, 32)) }
+        if daemon.opt_text(m, "digest") is .Some(t) { f.text("digest", client.shorten(t, 80)) }
         let input: Vec<str> = []
-        for x in daemon.texts_at(m, "input") { if input.len() < 8 { input.push(daemon.shorten(x, 32)) } }
+        for x in daemon.texts_at(m, "input") { if input.len() < 8 { input.push(client.shorten(x, 32)) } }
         f.raw("input", daemon.quoted_all(input))
         models.push(f.finish())
     }
     let f = daemon.Fields.new()
     f.text("id", daemon.text_at(c, "id"))
-    f.text("name", daemon.shorten(daemon.text_at(c, "name"), 64))
+    f.text("name", client.shorten(daemon.text_at(c, "name"), 64))
     f.text("kind", daemon.text_at(c, "kind"))
     f.flag("http", daemon.flag_at(c, "http"))
     f.raw("models", "[${std.text.join(models, ",")}]")

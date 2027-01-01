@@ -114,7 +114,7 @@ fn clean_label(name: str) -> str {
         on = letter || on && seen_mark(c)
     }
     let short = daemon.tidy(out, LABEL_MOST + 1)
-    if std.text.char_count(short) > LABEL_MOST { "${std.text.trim_end(daemon.shorten(short, LABEL_MOST - 1))}…" } else { short }
+    if std.text.char_count(short) > LABEL_MOST { "${std.text.trim_end(client.shorten(short, LABEL_MOST - 1))}…" } else { short }
 }
 
 /// What's left of a name when case, accents and signs are looked past.
@@ -134,7 +134,7 @@ fn label_among(names: Vec<(str, str)>, id: str) -> Option<(str, bool)> {
     let .Some(i) = names.find_index(|n| n.0 == id) else { return .None }
     let label = clean_label(names[i].1)
     let bare = bare_label(label)
-    if bare == "" { return .Some((daemon.shorten(id, 8), false)) }
+    if bare == "" { return .Some((client.shorten(id, 8), false)) }
     let twice = bare == "you" || bare == "host" || bare == "owner" || names.any(|n| n.0 != id && bare_label(clean_label(n.1)) == bare)
     .Some((label, twice))
 }

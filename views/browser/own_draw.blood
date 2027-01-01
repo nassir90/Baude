@@ -99,7 +99,7 @@ fn draw_own(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Ms
                     if k.own.finding {
                         if field(k, "find") is .Some(i) {
                             tall -= views.parts.FIND_H
-                            views.parts.find_bar(l, s.kit, mut v, "find", seen_box(k, i), "Find in page", if k.own.lost { words.find.no_matches() } else { "" }, w - 2.0, |move e: ui.InputEvent| -> views.Msg { msg(at, .Box("find", move e)) }, own(at, .Find(true)), own(at, .Find(false)), own(at, .Unfind))
+                            views.parts.find_bar(l, s.kit, mut v, "find", kit.Field { edit: seen_box(k, i), page: true }, "Find in page", if k.own.lost { words.find.no_matches() } else { "" }, w - 2.0, |move e: ui.InputEvent| -> views.Msg { msg(at, .Box("find", move e)) }, own(at, .Find(true)), own(at, .Find(false)), own(at, .Unfind))
                         }
                     }
                     if now is .Some(t) {

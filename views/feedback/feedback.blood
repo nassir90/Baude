@@ -71,7 +71,6 @@ const GONE_MS: i64 = 120
 pub struct State {
     pub note: client.Note = client.Note {}
     edit: kit.Edit = kit.Edit {}
-    clock: u64 = 0
     saving: bool = false
     /// The Capture bar shows, in that window.
     bar: u32 = 0
@@ -125,8 +124,7 @@ pub struct State {
     next_read: u64 = 0
     again: u64 = 0
     busy: bool = false
-    reply: kit.Edit = kit.Edit {}
-    reply_clock: u64 = 0
+    reply: kit.Field = kit.Field {}
     pics: Vec<Pic> = []
     wrote: Vec<Wrote> = []
     looks: u64 = 0
@@ -162,19 +160,16 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Edit(ev) => {
             let r = ev.rect
             if views.voice.typed(mut s, at, .Note, ev, ui.Rect { x: r.x + r.w - CORNER - 28.0, y: r.y + r.h + FOOT - CORNER - 28.0, w: 28.0, h: 28.0 }, mut cmds) { return }
-            s.areas.feedback.clock = std.num.max<u64>(s.areas.feedback.clock, ev.time_ns)
             let did = s.areas.feedback.edit.apply(s.look, ev.clone())
-            match move did {
+            match s.clip(.Feedback, "paste", move did) {
                 .Changed => typed(mut s, at, mut cmds)
                 .Send => save(mut s, at)
                 .Escape => { let _ = s.shut(at) }
-                .Copy { text, cut } => { s.app.call(.Feedback, "copy", .Copy, text); if cut { typed(mut s, at, mut cmds) } }
-                .Paste => s.app.call(.Feedback, "paste", .Paste, "")
                 _ => {}
             }
             blink(mut s, at, mut cmds)
         }
-        .Blink(ns) => { s.areas.feedback.clock = std.num.max<u64>(s.areas.feedback.clock, ns); s.areas.feedback.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
+        .Blink(ns) => { s.areas.feedback.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
         .Focus => focus_note(mut s, at)
         .Keep => { s.areas.feedback.saving = false; keep_note(mut s) }
         .Cancel => { s.areas.feedback.straight = ""; forget_note(mut s); let _ = s.shut(at) }
@@ -202,7 +197,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Read => { read_fixes(mut s); s.touch(.Feedback) }
         .Deep(deep) => { let k = s.seat(at); s.seats[k].feedback.deep = deep; s.touch(.Feedback) }
         .Reply(ev) => reply(mut s, at, ev, mut cmds)
-        .ReplyBlink(ns) => { s.areas.feedback.reply_clock = std.num.max<u64>(s.areas.feedback.reply_clock, ns); s.areas.feedback.reply.tick(s.look, ns); reply_blink(mut s, at, mut cmds) }
+        .ReplyBlink(ns) => { s.areas.feedback.reply.edit.tick(s.look, ns); reply_blink(mut s, at, mut cmds) }
         .Words(key, x, y, w) => press_words(mut s, key, x, y, w)
         .Sure(what) => if s.areas.feedback.fixes.can_write && !s.areas.feedback.busy { s.open(at, views.Over { area: .Feedback, kind: .Dialog, what: what.clone(), w: 400.0 }) }
         .Do(what) => { if open_as(s, at, MERGE) || open_as(s, at, DISCARD) { let _ = s.shut(at) }; act_on(mut s, at, what); s.touch(.Feedback) }
@@ -225,7 +220,7 @@ fn held(mut s: views.Model, at: views.At, shown: bool, mut cmds: ui.Cmds<views.M
 }
 
 fn show(mut s: views.Model, at: views.At) {
-    s.areas.feedback.edit = kit.Edit.new(s.areas.feedback.note.text, kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true, mac: s.look.mac })
+    s.areas.feedback.edit = kit.Edit.new(s.areas.feedback.note.text, kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true })
     let n = s.areas.feedback.edit.text.len
     s.areas.feedback.edit.select(n, n)
     s.areas.feedback.edit.name = words.feedback.title()
@@ -267,7 +262,7 @@ fn typed(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
 }
 
 fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
-    if s.areas.feedback.edit.next() is .Some(d) { cmds.after(d, .In(at, .Feedback(.Blink(s.areas.feedback.clock + d.ns.to_u64())))) }
+    if s.areas.feedback.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Feedback(.Blink(b.1)))) }
 }
 
 fn write(mut s: views.Model, name: str, text: str) { s.app.call(.Feedback, "keep", .Keep, "{\"name\":\"${name}\",\"text\":${client.quoted(text)}}") }
@@ -555,8 +550,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("note pic ") { put_pic(mut s, r.tag[9..r.tag.len].clone(), if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "data") } else { "" }); s.touch(.Feedback); return }
     if r.tag == "target" { where_came(mut s, r); return }
     if r.tag == "paste reply" {
-        let _ = s.areas.feedback.reply.paste(client.pasted_words(r.body))
-        s.areas.feedback.reply.fit(s.look)
+        let _ = s.areas.feedback.reply.put(s.look, client.pasted_words(r.body))
         s.touch(.Feedback)
         return
     }

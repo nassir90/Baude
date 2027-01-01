@@ -950,7 +950,7 @@ pub fn GitCard.when(c: GitCard, z: Zone) -> (str, str) {
 pub fn GitCard.total(c: GitCard) -> (str, i64, i64, str) {
     let (added, removed): (i64, i64) = (0, 0)
     for f in c.files { added += f.added; removed += f.removed }
-    let files = if c.said.more_files { words.git.more_files(grouped(c.files.len().to_i64())) } else { words.git.files(c.files.len()) }
+    let files = if c.said.more_files { words.git.more_files(in_threes(c.files.len().to_i64())) } else { words.git.files(c.files.len()) }
     (files, added, removed, if c.said.parents.len() > 1 { words.git.against_parent(sha_start(c.said.parents[0], 7)) } else { "" })
 }
 

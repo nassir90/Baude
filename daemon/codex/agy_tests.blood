@@ -215,6 +215,5 @@ test "agy: settings it has are applied, others refused" {
 }
 
 test "the end of a long output" {
-    assert tail_of("abc", 5) == ("abc", false)
-    assert tail_of("aébc", 3) == ("ébc", true)
+    assert client.last_chars("abc", 5) == "abc" && client.last_chars("aébc", 3) == "ébc"
 }

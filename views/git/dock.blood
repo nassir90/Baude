@@ -350,7 +350,7 @@ pub fn lines_of(d: client.Patch, only: Option<u64>, two: bool, size: f32) -> kit
         names.push(client.name_and_folder(f.path).0.clone())
         if only is .None {
             lines.push(kit.lines.Line { kind: .Head, said: if f.was == "" { f.path.clone() } else { "${f.was} → ${f.path}" }, part, end: if f.binary { words.git.binary() } else { "" }
-                plus: if f.added > 0 { words.git.added(client.grouped(f.added.to_i64())) } else { "" }, less: if f.removed > 0 { words.git.removed(client.grouped(f.removed.to_i64())) } else { "" } })
+                plus: if f.added > 0 { words.git.added(client.in_threes(f.added.to_i64())) } else { "" }, less: if f.removed > 0 { words.git.removed(client.in_threes(f.removed.to_i64())) } else { "" } })
         }
         for i in f.from..f.to {
             let r = d.rows[i]

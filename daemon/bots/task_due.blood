@@ -103,7 +103,7 @@ fn fire(mut h: daemon.Host, chat: str, t: KeptTask, g: KeptTrigger, kind: str, e
 fn setter_name(h: daemon.Host, set: daemon.Origin) -> str {
     let who = h.core.access.who(set)
     if who == "" { return h.mesh.m.name_of(set.member) }
-    if h.mesh.m.profile_of(who) is .Some(p) { p.name.clone() } else { daemon.shorten(who, 8) }
+    if h.mesh.m.profile_of(who) is .Some(p) { p.name.clone() } else { client.shorten(who, 8) }
 }
 
 /// A branch was looked at: one moved since it was seen runs its task, unless that's running (it's looked at again after).

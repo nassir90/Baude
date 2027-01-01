@@ -156,7 +156,7 @@ pub fn Transcript.line(mut t: Transcript, line: str) {
         t.prompts += 1
         if t.first_prompt is .None {
             let typed = match daemon.field(c, "message") { .Some(m) => prompt_texts(m), .None => [] }
-            t.first_prompt = .Some(if typed.len() > 0 { command_text(typed[0]) } else { "" })
+            t.first_prompt = .Some(if typed.len() > 0 { client.command_text(typed[0]) } else { "" })
         }
     }
 }
@@ -176,15 +176,6 @@ pub fn time_of(text: str) -> Option<f64> {
     .Some(whole.to_f64() + (at - whole * 1_000_000_000).to_f64() / 1_000_000_000.0)
 }
 
-/// Whether a text's one the host or Claude put in, not one that was typed.
-priv fn not_typed(text: str) -> bool {
-    let t = text.trim_start()
-    for lead in ["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", "[Request interrupted by user"] {
-        if t.starts_with(lead) { return true }
-    }
-    false
-}
-
 /// The parts of a user's message the person wrote: its texts, leading reminders taken off, what was put in left out.
 pub fn prompt_texts(message: std.json.Cursor) -> Vec<str> {
     let texts: Vec<str> = []
@@ -195,8 +186,8 @@ pub fn prompt_texts(message: std.json.Cursor) -> Vec<str> {
     }
     let out: Vec<str> = []
     for t in texts {
-        let said = strip_reminders(t)
-        if said.trim() != "" && !is_image_scale_note(said) && !not_typed(said) { out.push(said) }
+        let said = client.unreminded(t)
+        if said.trim() != "" && !client.put_beside(said) && !client.not_typed(said) { out.push(said) }
     }
     out
 }
@@ -213,48 +204,6 @@ pub fn is_prompt(c: std.json.Cursor) -> bool {
         if is_block(b, "image") { pictured = true }
     }
     pictured || prompt_texts(m).len() > 0
-}
-
-/// A text without the <system-reminder> blocks a client put before it.
-pub fn strip_reminders(text: str) -> str {
-    let rest = text.clone()
-    let any = false
-    while true {
-        let after = rest.trim_start()
-        if !after.starts_with("<system-reminder>") { break }
-        let .Some(end) = std.text.find_sub_in(after, 0, after.len, "</system-reminder>") else { break }
-        rest = after[end + 18..after.len].clone()
-        any = true
-    }
-    if any { rest.trim_start() } else { text.clone() }
-}
-
-/// Claude Code's note of how a picture was made smaller, on lines of its own.
-pub fn is_image_scale_note(text: str) -> bool {
-    if text.starts_with("<baude-original>") && text.ends_with("</baude-original>") { return true }
-    if of_film(text) { return true }
-    let any = false
-    for l in std.text.lines(text) {
-        let line = l.trim()
-        if line == "" { continue }
-        if !(line.starts_with("[Image: original ") && line.ends_with("to map to original image.]")) { return false }
-        any = true
-    }
-    any
-}
-
-/// '<command-name>/foo</command-name><command-args>x</command-args>' -> '/foo x'.
-pub fn command_text(text: str) -> str {
-    let .Some(name) = tagged(text, "command-name") else { return text.clone() }
-    "${name} ${tagged(text, "command-args") ?? ""}".trim()
-}
-
-priv fn tagged(text: str, name: str) -> Option<str> {
-    let open = "<${name}>"
-    let .Some(at) = std.text.find_sub_in(text, 0, text.len, open) else { return .None }
-    let from = at + open.len
-    let .Some(end) = std.text.find_sub_in(text, from, text.len, "</${name}>") else { return .None }
-    .Some(text[from..end].trim())
 }
 
 /// What was typed as a chat's title.

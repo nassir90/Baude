@@ -48,19 +48,19 @@ fn general(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     group(s, mut v, "meta", words.meta_settings.title(), w) { mut v =>
         meta(s, at, w - 2.0, mut v)
         if s.areas.voice.here {
-            views.parts.rule(s.look, mut v, "rule speaks")
+            kit.card_rule(s.look, mut v, "rule speaks")
             switch(s, at, mut v, w - 2.0, "speaks", words.meta_settings.speaks(), words.meta_settings.speaks_about(), s.app.prefs.flag(.MetaSpeaks), .MetaSpeaks)
         }
-        if s.app.phone.here && s.areas.settings.assistant is .Some(state) { views.parts.rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, state, mut v) }
-        if s.app.phone.here && s.areas.settings.over_apps is .Some(may) { views.parts.rule(s.look, mut v, "rule over"); over_apps(s, at, w - 2.0, may, mut v) }
+        if s.app.phone.here && s.areas.settings.assistant is .Some(state) { kit.card_rule(s.look, mut v, "rule assistant"); assistant(s, at, w - 2.0, state, mut v) }
+        if s.app.phone.here && s.areas.settings.over_apps is .Some(may) { kit.card_rule(s.look, mut v, "rule over"); over_apps(s, at, w - 2.0, may, mut v) }
     }
     group(s, mut v, "looks", "", w) { mut v => looks(s, at, w - 2.0, mut v) }
     if s.record { group(s, mut v, "record", "", w) { mut v => views.record.last_rows(s, at, w - 2.0, mut v) } } else if s.app.updates.here { group(s, mut v, "build", "", w) { mut v => build(s, at, w - 2.0, mut v) } }
     group(s, mut v, "size", words.window.size(), w) { mut v =>
         size(s, at, mut v, w - 2.0, "text", words.meta_settings.text_scale(), .Text)
-        views.parts.rule(s.look, mut v, "rule 1")
+        kit.card_rule(s.look, mut v, "rule 1")
         size(s, at, mut v, w - 2.0, "icon", words.meta_settings.icon_scale(), .Icon)
-        views.parts.rule(s.look, mut v, "rule 2")
+        kit.card_rule(s.look, mut v, "rule 2")
         size(s, at, mut v, w - 2.0, "global", words.meta_settings.global_scale(), .Zoom)
     }
     if s.record { group(s, mut v, "export", "", w) { mut v => views.record.exports(s, at, w - 2.0, mut v) } }
@@ -72,14 +72,14 @@ fn build(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let u = s.app.updates
     let nothing: f32 = 0.0
-    views.parts.row(l, mut v, "version", w, if u.mine.runs == "" { u.mine.label() } else { words.updates.version(u.mine.name) }, if !u.mine.release && u.mine.folder != "" { words.updates.source_checkout_undated(u.mine.folder) } else { u.mine.runs.clone() }, nothing, { mut _v => {} }, nothing, { mut _v => {} })
+    kit.row_of(l, mut v, "version", w, kit.Row { title: if u.mine.runs == "" { u.mine.label() } else { words.updates.version(u.mine.name) }, about: if !u.mine.release && u.mine.folder != "" { words.updates.source_checkout_undated(u.mine.folder) } else { u.mine.runs.clone() }, start: nothing, end: nothing }, { mut _v => {} }, { mut _v => {} })
     if !u.on() { return }
-    views.parts.rule(l, mut v, "rule")
+    kit.card_rule(l, mut v, "rule")
     let r: Option<client.Release> = if u.busy() { .None } else { u.ready() }
     let (name, about, does) = if r is .Some(x) { (words.update_bar.update_to(x.name), x.label(), views.Msg.In(at, .Dialogs(.UpdateAsk))) } else { (words.update_bar.check(), "", views.Msg.In(at, .Dialogs(.UpdatesCheck))) }
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
     let there = r.is_some()
-    views.parts.row(l, mut v, "updates", w, if u.placing() { u.placing_said() } else { u.status() }, about, nothing, { mut _v => {} }, if u.placing() { 0.0 } else { wide }, { mut v => if !s.app.updates.placing() { update_button(s, mut v, name, there, wide, does.clone()) } })
+    kit.row_of(l, mut v, "updates", w, kit.Row { title: if u.placing() { u.placing_said() } else { u.status() }, about: about.clone(), start: nothing, end: if u.placing() { 0.0 } else { wide } }, { mut _v => {} }, { mut v => if !s.app.updates.placing() { update_button(s, mut v, name, there, wide, does.clone()) } })
 }
 
 /// Whether Baude is the phone's digital assistant and what's left to do for it, and the way to Android's page where that's chosen: an
@@ -90,7 +90,7 @@ fn assistant(s: views.Model, at: views.At, w: f32, state: str, mut v: ui.View<vi
     let name = if on { words.phone_settings.assistant_change() } else { words.phone_settings.assistant_set() }
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
     let about = match state { "on" => words.phone_settings.assistant_is(), "old" => words.phone_settings.assistant_old(), "power" => words.phone_settings.assistant_power(), _ => words.phone_settings.assistant_not() }
-    views.parts.row(l, mut v, "assistant", w, words.phone_settings.assistant(), about, 0.0, { mut _v => {} }, wide, { mut v =>
+    kit.row_of(l, mut v, "assistant", w, kit.Row { title: words.phone_settings.assistant(), about: about.clone(), end: wide }, { mut _v => {} }, { mut v =>
         kit.answer(l, s.kit, mut v, "go", name, if on { .Plain } else { .Suggested }, wide, msg(at, .Assistant))
     })
 }
@@ -100,7 +100,7 @@ fn over_apps(s: views.Model, at: views.At, w: f32, may: bool, mut v: ui.View<vie
     let l = s.look
     let name = if may { words.phone_settings.assistant_change() } else { words.phone_settings.over_apps_allow() }
     let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
-    views.parts.row(l, mut v, "over apps", w, words.phone_settings.over_apps(), if may { words.phone_settings.over_apps_on() } else { words.phone_settings.over_apps_off() }, 0.0, { mut _v => {} }, wide, { mut v =>
+    kit.row_of(l, mut v, "over apps", w, kit.Row { title: words.phone_settings.over_apps(), about: if may { words.phone_settings.over_apps_on() } else { words.phone_settings.over_apps_off() }, end: wide }, { mut _v => {} }, { mut v =>
         kit.answer(l, s.kit, mut v, "go", name, if may { .Plain } else { .Suggested }, wide, msg(at, .OverApps))
     })
 }
@@ -111,15 +111,15 @@ fn update_button(s: views.Model, mut v: ui.View<views.Msg>, name: str, there: bo
 
 fn feedback(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(s.look, s.look.c.window_fg_color, 0.04)) })
-    v.row("send", ui.Box { h: .Hug, min_h: views.parts.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
+    v.row("send", ui.Box { h: .Hug, min_h: kit.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
         kit.text(s.look, mut v, "name", words.fixes.send_feedback(), kit.TEXT, kit.ink(s.look))
         kit.icon(s.look, mut v, "go", .GoNext, 16.0, kit.ink(s.look))
     }
     v.on_click(msg(at, .Feedback))
     v.describe(0, words.fixes.send_feedback())
     if !s.record { return }
-    views.parts.rule(s.look, mut v, "rule ongoing")
-    v.row("ongoing", ui.Box { h: .Hug, min_h: views.parts.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
+    kit.card_rule(s.look, mut v, "rule ongoing")
+    v.row("ongoing", ui.Box { h: .Hug, min_h: kit.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
         kit.text(s.look, mut v, "name", words.window.ongoing_feedback(), kit.TEXT, kit.ink(s.look))
         kit.icon(s.look, mut v, "go", .GoNext, 16.0, kit.ink(s.look))
     }
@@ -129,8 +129,8 @@ fn feedback(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
 
 fn group(s: views.Model, mut v: ui.View<views.Msg>, key: str, title: str, w: f32, body: |mut ui.View<views.Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
-        if title != "" { views.parts.para(s.look, mut v, "heading", title, kit.TEXT, kit.ink(s.look), w, look.SANS_BOLD) }
-        views.parts.boxed(s.look, mut v, "card", w) { mut v => body(mut v) }
+        if title != "" { kit.para(s.look, mut v, "heading", title, kit.TEXT, kit.ink(s.look), w, look.SANS_BOLD) }
+        kit.card(s.look, mut v, "card", w) { mut v => body(mut v) }
     }
 }
 
@@ -140,15 +140,15 @@ fn drop(
 ) {
     let l = s.look
     let side = (if dot is .Some(_) { 18.0 } else { 0.0 }) + (if mark is .Some(_) { 6.0 + kit.icon_size(l, 16.0) } else { 0.0 })
-    views.parts.row(l, mut v, key, w, title, about, 0.0, { mut _v => {} }, views.parts.drop_w(l, value) + side, { mut v =>
-        views.parts.drop(s, mut v, "pick", title, value, views.menu(at, .Settings, key), off, 0.0, 260.0, dot, mark, true)
-    }, off)
+    kit.row_of(l, mut v, key, w, kit.Row { title: title.clone(), about: about.clone(), end: kit.drop_w(l, value) + side, off }, { mut _v => {} }, { mut v =>
+        kit.drop(s.look, s.kit, mut v, "pick", title, value, views.menu(at, .Settings, key), off, 0.0, 260.0, dot, mark, true)
+    })
 }
 
 fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, about: str, on: bool, f: client.Flag, off: bool = false) {
-    views.parts.row(s.look, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v =>
-        views.parts.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) }, off)
-    }, off)
+    kit.row_of(s.look, mut v, key, w, kit.Row { title: title.clone(), about: about.clone(), end: 48.0, off }, { mut _v => {} }, { mut v =>
+        kit.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) }, off, false, false)
+    })
     // (all of its row turns it; the switch is what the keys and a reader stop at. A finger's turns it as it's lifted without having
     // moved: put down on it to scroll the page, it stays as it was)
     if off { return }
@@ -159,7 +159,7 @@ fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: 
 
 /// Meta's settings in one line, as a chat's are over it: where its model runs, the model and its effort.
 fn meta(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    v.row("line", ui.Box { w: .Fixed(w), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 2.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v => views.frame.meta_line(s, at, w - 10.0, mut v) }
+    v.row("line", ui.Box { w: .Fixed(w), h: .Hug, min_h: kit.ROW, align: .Center, gap: 2.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v => views.frame.meta_line(s, at, w - 10.0, mut v) }
 }
 
 /// Whether General has a row for a setting Meta names.
@@ -177,14 +177,14 @@ pub fn one_h(s: views.Model, name: str, w: f32) -> f32 {
     let l = s.look
     let about = match name { "theme" => s.areas.settings.refused.clone(), _ => "" }
     // (its words stop short of what's at its end: the narrowest that can be)
-    let said = l.line(kit.TEXT) + if about == "" { 0.0 } else { 2.0 + views.parts.tall(l, about, views.parts.ABOUT, std.num.max<f32>(w - 200.0, 40.0)) }
-    std.num.max<f32>(views.parts.ROW, said + 16.0) + 2.0
+    let said = l.line(kit.TEXT) + if about == "" { 0.0 } else { 2.0 + kit.para_h(l, about, kit.ABOUT, std.num.max<f32>(w - 200.0, 40.0)) }
+    std.num.max<f32>(kit.ROW, said + 16.0) + 2.0
 }
 
 /// A setting's own row, in a card, for where Meta shows one under what it said: it does all it does in General.
 pub fn one(s: views.Model, at: views.At, name: str, w: f32, mut v: ui.View<views.Msg>) {
     let p = s.app.prefs
-    views.parts.boxed(s.look, mut v, "setting", w) { mut v =>
+    kit.card(s.look, mut v, "setting", w) { mut v =>
         let in_w = w - 2.0
         match name {
             "meta_model" | "meta_effort" => meta(s, at, in_w, mut v)
@@ -207,9 +207,9 @@ fn font_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     if !waits { drop(s, at, mut v, w, "font", words.shared_settings.code_font(), "", font); return }
     let again = words.shared_settings.restart()
     let side = std.f32.ceil(s.look.wide(again, kit.TEXT)) + 34.0
-    views.parts.row(s.look, mut v, "font", w, words.shared_settings.code_font(), words.shared_settings.code_font_next_start(font, s.called()), 0.0, { mut _v => {} }, views.parts.drop_w(s.look, font) + side, { mut v =>
+    kit.row_of(s.look, mut v, "font", w, kit.Row { title: words.shared_settings.code_font(), about: words.shared_settings.code_font_next_start(font, s.called()), end: kit.drop_w(s.look, font) + side }, { mut _v => {} }, { mut v =>
         kit.button(s.look, s.kit, mut v, "again", kit.Button { label: again.clone() }, msg(at, .StartAgain))
-        views.parts.drop(s, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false, 0.0, 260.0, .None, .None, true)
+        kit.drop(s.look, s.kit, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false, 0.0, 260.0, .None, .None, true)
     })
 }
 
@@ -222,20 +222,20 @@ fn looks(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let p = s.app.prefs
     if s.record { views.record.own_rows(s, at, w, mut v) } else { switch(s, at, mut v, w, "full", words.meta_settings.full_width(), "", p.flag(.FullWidth), .FullWidth) }
-    views.parts.rule(l, mut v, "rule 1")
+    kit.card_rule(l, mut v, "rule 1")
     switch(s, at, mut v, w, "wrap", words.code_view.wrap(), "", p.flag_or(.CodeWrap, !s.look.touch), .CodeWrap)
-    views.parts.rule(l, mut v, "rule 2")
+    kit.card_rule(l, mut v, "rule 2")
     if has_code_fonts(s) {
         font_row(s, at, w, mut v)
-        views.parts.rule(l, mut v, "rule 3")
+        kit.card_rule(l, mut v, "rule 3")
     }
     accent_row(s, at, w, mut v)
     if l.touch {
-        views.parts.rule(l, mut v, "rule 10")
+        kit.card_rule(l, mut v, "rule 10")
         drop(s, at, mut v, w, "appearance", words.phone_settings.appearance(), "", appearance_said(p.word(.Appearance)))
     }
     if themes(s).len() > 1 {
-        views.parts.rule(l, mut v, "rule 4")
+        kit.card_rule(l, mut v, "rule 4")
         drop(s, at, mut v, w, "theme", words.shared_settings.theme(), s.areas.settings.refused, client.theme_label(p.word(.Theme)))
         // (what can be picked under it: XP's Sidebar)
         if worn(s) is .Some(t) {
@@ -244,32 +244,32 @@ fn looks(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
                 let on = choice_of(s, t.name, o)
                 let said = on.clone()
                 for q in o.choices { if q.id == on { said = named(q.title, q.id) } }
-                views.parts.rule(l, mut v, "option rule ${i}")
+                kit.card_rule(l, mut v, "option rule ${i}")
                 drop(s, at, mut v, w, "option ${o.id}", named(o.title, o.id), "", said)
             }
         }
     }
     let u = s.app.updates
     if u.listed is .Some(on) {
-        views.parts.rule(l, mut v, "rule 6")
-        views.parts.row(l, mut v, "listed", w, words.window.show_in(words.install.applications()), "", 0.0, { mut _v => {} }, 48.0, { mut v => views.parts.switch(l, mut v, "switch", words.window.show_in(words.install.applications()), on, if u.lives { msg(at, .None) } else { msg(at, .Listed(!on)) }) }, u.lives)
+        kit.card_rule(l, mut v, "rule 6")
+        kit.row_of(l, mut v, "listed", w, kit.Row { title: words.window.show_in(words.install.applications()), end: 48.0, off: u.lives }, { mut _v => {} }, { mut v => kit.switch(l, mut v, "switch", words.window.show_in(words.install.applications()), on, if u.lives { msg(at, .None) } else { msg(at, .Listed(!on)) }, u.lives, false, false) })
     }
     if u.installs {
-        views.parts.rule(l, mut v, "rule 7")
+        kit.card_rule(l, mut v, "rule 7")
         switch(s, at, mut v, w, "metered", words.updates.metered(), "", p.flag(.MeteredUpdates), .MeteredUpdates)
     }
     if u.here && !u.installs && !s.record {
         let can = u.by_itself()
-        views.parts.rule(l, mut v, "rule 7")
+        kit.card_rule(l, mut v, "rule 7")
         switch(s, at, mut v, w, "auto", words.updates.auto_restart(), if u.mine.release { "" } else { words.updates.local_rebuilds() }, can && p.flag(.AutoUpdate), .AutoUpdate, !can)
-        views.parts.rule(l, mut v, "rule 8")
+        kit.card_rule(l, mut v, "rule 8")
         switch(s, at, mut v, w, "rebuild", words.updates.restart_on_rebuild(), "", p.flag(.RestartOnRebuild), .RestartOnRebuild)
     }
-    views.parts.rule(l, mut v, "rule 5")
+    kit.card_rule(l, mut v, "rule 5")
     if s.record {
         let can = u.by_itself()
         switch(s, at, mut v, w, "auto", words.updates.auto_restart(), if can { words.updates.auto_restart_from(u.source_host()) } else { words.updates.no_upstream() }, can && p.flag(.AutoUpdate), .AutoUpdate, !can)
-        views.parts.rule(l, mut v, "rule 9")
+        kit.card_rule(l, mut v, "rule 9")
     }
     switch(s, at, mut v, w, "notify", words.shared_settings.notifications(), "", p.flag(.Notify), .Notify)
 }
@@ -282,7 +282,7 @@ fn size(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: st
     let (low, high) = of.range()
     let said = "${std.f64.round(now * 100.0).to_u64()}%"
     let wide = std.f32.ceil(l.wide("200%", kit.TEXT)) + 8.0
-    views.parts.row(l, mut v, key, w, title, "", 0.0, { mut _v => {} }, wide + 2.0 * (kit.SHORT + 6.0), { mut v =>
+    kit.row_of(l, mut v, key, w, kit.Row { title: title.clone(), end: wide + 2.0 * (kit.SHORT + 6.0) }, { mut _v => {} }, { mut v =>
         kit.line(l, mut v, "value", said, kit.TEXT, kit.ink(l), wide)
         step(s, at, mut v, "less", .ListRemove, "${title} −", of, false, now <= low)
         step(s, at, mut v, "more", .ListAdd, "${title} +", of, true, now >= high)

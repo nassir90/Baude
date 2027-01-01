@@ -130,11 +130,9 @@ fn name_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds
     let i = s.seat(at)
     let l = s.look.clone()
     let did = s.seats[i].dialogs.field.hear(l, move ev)
-    match move did {
+    match s.clip(.Dialogs, at.tag("paste"), move did) {
         .Send => { if naming_phone(s, at) { phone_named(mut s, at) } else { named(mut s, at) }; return }
         .Escape => { let _ = s.shut(at); return }
-        .Copy { text, cut } => { let _ = cut; s.app.call(.Dialogs, "copy", .Copy, text) }
-        .Paste => s.app.call(.Dialogs, at.tag("paste"), .Paste, "")
         _ => {}
     }
     blink_name(mut s, at, mut cmds)
@@ -144,20 +142,16 @@ fn name_blinked(mut s: views.Model, at: views.At, ns: u64, mut cmds: ui.Cmds<vie
     if asked_name(s, at) == "" && !naming_phone(s, at) && folder_for(s, at) is .None { return }
     let i = s.seat(at)
     let l = s.look.clone()
-    s.seats[i].dialogs.field.blinked(l, ns)
+    s.seats[i].dialogs.field.edit.tick(l, ns)
     blink_name(mut s, at, mut cmds)
 }
 
-fn blink_name(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) { if s.seats[s.seat(at)].dialogs.field.blink() is .Some(b) { cmds.after(b.0, to(at, .Blink(b.1))) } }
+fn blink_name(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) { if s.seats[s.seat(at)].dialogs.field.edit.next() is .Some(b) { cmds.after(b.0, to(at, .Blink(b.1))) } }
 
 fn pasted(mut s: views.Model, at: views.At, r: client.Reply) {
     let folder = folder_for(s, at) is .Some(_)
     if asked_name(s, at) == "" && !naming_phone(s, at) && !folder { return }
-    let text = client.text_at(std.json.Cursor.new(r.body), "text")
-    let l = s.look.clone()
-    let i = s.seat(at)
-    if text != "" { s.seats[i].dialogs.field.put(l, text) }
-    if folder { list_folders(mut s, at) }
+    if s.seats[s.seat(at)].dialogs.field.put(s.look, views.pasted(r)) && folder { list_folders(mut s, at) }
 }
 
 fn name_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {

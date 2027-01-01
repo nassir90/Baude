@@ -4,7 +4,7 @@ namespace views.composer
 const PAPER: str = "paper"
 const PAPER_W: f32 = 720.0
 
-struct Paper { id: str = "", name: kit.Field = kit.Field {}, text: kit.Edit = kit.Edit {}, clock: u64 = 0 }
+struct Paper { id: str = "", name: kit.Field = kit.Field {}, text: kit.Edit = kit.Edit {} }
 
 pub enum PaperDo {
     Name(ui.InputEvent)
@@ -33,7 +33,7 @@ fn offer(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
     let h = offer_row(l)
     let button = std.f32.ceil(l.wide(words.attachments.paste_file(), kit.SMALL)) + 18.0
-    let said = cut_to(l, words.attachments.long_paste(client.grouped(client.how_long(long).to_i64())), kit.SMALL, w - SIDE * 2.0 - button - h - 16.0)
+    let said = cut_to(l, words.attachments.long_paste(client.in_threes(client.how_long(long).to_i64())), kit.SMALL, w - SIDE * 2.0 - button - h - 16.0)
     v.row("paste", ui.Box { h: .Fixed(h + 6.0), gap: 8.0, align: .Center, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 6.0 } }) { mut v =>
         words_of(l, mut v, "said", said, kit.SMALL, faded(l, l.quiet(0.55)), std.f32.ceil(l.wide(said, kit.SMALL)) + 1.0)
         kit.button(l, s.kit, mut v, "file", kit.Button { label: words.attachments.paste_file(), small: true, h, pad: 8.0, text: kit.SMALL }, .In(at, .Composer(.PasteFile)))
@@ -83,7 +83,7 @@ fn paper_shape(l: look.Look, w: f32, h: f32) -> kit.edit.Shape {
 fn open_paper(mut s: views.Model, at: views.At, f: client.Attachment) {
     let i = s.seat(at)
     let l = s.look.clone()
-    let e = kit.Edit.new(f.paste_text(), kit.Rules { lines: true, enter: .Breaks, tab: .Leaves, mac: l.mac })
+    let e = kit.Edit.new(f.paste_text(), kit.Rules { lines: true, enter: .Breaks, tab: .Leaves })
     e.name = words.attachments.paste_text()
     e.select(0, 0)
     e.shape = paper_shape(l, PAPER_W - 52.0, 300.0)
@@ -110,11 +110,10 @@ fn paper_on(mut s: views.Model, at: views.At, move m: PaperDo, mut cmds: ui.Cmds
     match move m {
         .Shut => { let _ = s.shut(at) }
         .Save => paper_saved(mut s, at)
-        .NameBlink(ns) => { s.seats[i].composer.paper.name.blinked(l, ns); paper_blink(mut s, at, true, mut cmds) }
-        .TextBlink(ns) => { s.seats[i].composer.paper.clock = std.num.max<u64>(s.seats[i].composer.paper.clock, ns); s.seats[i].composer.paper.text.tick(l, ns); paper_blink(mut s, at, false, mut cmds) }
+        .NameBlink(ns) => { s.seats[i].composer.paper.name.edit.tick(l, ns); paper_blink(mut s, at, true, mut cmds) }
+        .TextBlink(ns) => { s.seats[i].composer.paper.text.tick(l, ns); paper_blink(mut s, at, false, mut cmds) }
         .Name(ev) => { let did = s.seats[i].composer.paper.name.hear(l, move ev); paper_did(mut s, at, true, move did, mut cmds) }
         .Text(ev) => {
-            s.seats[i].composer.paper.clock = std.num.max<u64>(s.seats[i].composer.paper.clock, ev.time_ns)
             let want = paper_shape(l, ev.rect.w, ev.rect.h)
             if ev.rect.w > 0.0 && s.seats[i].composer.paper.text.shape != want { s.seats[i].composer.paper.text.shape = want; s.seats[i].composer.paper.text.fit(l) }
             let did = s.seats[i].composer.paper.text.apply(l, move ev)
@@ -124,11 +123,9 @@ fn paper_on(mut s: views.Model, at: views.At, move m: PaperDo, mut cmds: ui.Cmds
 }
 
 fn paper_did(mut s: views.Model, at: views.At, name: bool, move did: kit.Did, mut cmds: ui.Cmds<views.Msg>) {
-    match move did {
+    match s.clip(.Composer, at.tag(if name { "paper name" } else { "paper text" }), move did) {
         .Send => { paper_saved(mut s, at); return }
         .Escape => { let _ = s.shut(at); return }
-        .Copy { text, .. } => s.app.call(.Composer, "copy", .Copy, text)
-        .Paste => s.app.call(.Composer, at.tag(if name { "paper name" } else { "paper text" }), .Paste, "")
         .Tab { .. } => s.focus(at.window, paper_ask(s, at, !name), true)
         _ => {}
     }
@@ -137,17 +134,15 @@ fn paper_did(mut s: views.Model, at: views.At, name: bool, move did: kit.Did, mu
 
 fn paper_blink(mut s: views.Model, at: views.At, name: bool, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if name { if s.seats[i].composer.paper.name.blink() is .Some(b) { cmds.after(b.0, .In(at, .Composer(.Paper(.NameBlink(b.1))))) } }
-    else if s.seats[i].composer.paper.text.next() is .Some(d) { cmds.after(d, .In(at, .Composer(.Paper(.TextBlink(s.seats[i].composer.paper.clock + d.ns.to_u64()))))) }
+    if name { if s.seats[i].composer.paper.name.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Composer(.Paper(.NameBlink(b.1))))) } }
+    else if s.seats[i].composer.paper.text.next() is .Some(b) { cmds.after(b.0, .In(at, .Composer(.Paper(.TextBlink(b.1))))) }
 }
 
 fn paper_pasted(mut s: views.Model, at: views.At, name: bool, r: client.Reply) {
     if !paper_open(s, at) { return }
-    let text = client.text_at(std.json.Cursor.new(r.body), "text")  // (untyped: the shell's own)
-    if text == "" { return }
-    let l = s.look.clone()
+    let text = views.pasted(r)
     let i = s.seat(at)
-    if name { s.seats[i].composer.paper.name.put(l, text) } else { let _ = s.seats[i].composer.paper.text.paste(text); s.seats[i].composer.paper.text.fit(l) }
+    if name { let _ = s.seats[i].composer.paper.name.put(s.look, text) } else { let _ = s.seats[i].composer.paper.text.paste(text); s.seats[i].composer.paper.text.fit(s.look) }
     s.touch(.Composer)
 }
 
@@ -185,7 +180,7 @@ fn paper_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<vie
             let shape = paper_shape(l, w - 2.0, tall - 2.0)
             if p.text.shape == shape { p.text.draw(mut v, l, "words", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Paper(.Text(move ev)))) }) } else { let e = p.text.clone(); e.shape = shape; e.fit(l); e.draw(mut v, l, "words", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Paper(.Text(move ev)))) }) }
         }
-        kit.text(l, mut v, "long", words.attachments.paste_long(client.grouped(client.how_long(p.text.text).to_i64())), kit.SMALL, kit.dim(l))
+        kit.text(l, mut v, "long", words.attachments.paste_long(client.in_threes(client.how_long(p.text.text).to_i64())), kit.SMALL, kit.dim(l))
         v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
             kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, .In(at, .Composer(.Paper(.Shut))))
             kit.answer(l, s.kit, mut v, "save", words.common.save(), .Suggested, each, .In(at, .Composer(.Paper(.Save))), p.text.text.trim() == "")

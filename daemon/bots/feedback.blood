@@ -32,7 +32,7 @@ pub fn captures_of(m: std.json.Cursor) -> Vec<Capture> fails { daemon.Said } {
         let given = daemon.text_at(c, "png")
         if given.len > (most + 2) / 3 * 4 { fail wrong("feedback capture exceeds the image limit") }
         let png = try { std.enc.base64_decode_vec(given, .Standard)? } catch { _ => fail wrong("feedback capture isn't base64") }
-        if png.len() > most || daemon.machine.picture_mime(png) != "image/png" { fail wrong("feedback capture isn't a PNG within the image limit") }
+        if png.len() > most || client.media_of(png) != "image/png" { fail wrong("feedback capture isn't a PNG within the image limit") }
         let (width, height) = (daemon.int_at(c, "width"), daemon.int_at(c, "height"))
         if width < 1 || width > 10000 || height < 1 || height > 10000 { fail wrong("feedback capture has no size") }
         let regions: Vec<(i64, i64, i64, i64)> = []
@@ -59,7 +59,7 @@ pub fn note_title(said: str) -> str {
         while t.starts_with("#") { t = t[1..t.len].clone() }
         t = daemon.trimmed(t).to_owned()
         if t == "" { continue }
-        return if std.text.char_count(t) <= 90 { t } else { "${std.text.trim_end(first_chars(t, 89))}…" }
+        return if std.text.char_count(t) <= 90 { t } else { "${std.text.trim_end(client.shorten(t, 89))}…" }
     }
     "Feedback"
 }
@@ -100,11 +100,11 @@ fn feed(job: FeedJob, mut seen: GhSeen) -> str needs { daemon.Away } fails { dae
     if daemon.node_at(daemon.cursor(filed_before(job.dir)), note) is .Some(made) { return filed_line(daemon.raw_of(made), repo) }
     let folder = daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/feedback/android-${note}")
     let context: Vec<str> = []
-    for x in daemon.texts_at(c, "context") { if context.len() < 20 { context.push("- ${first_chars(x, 300)}") } }
+    for x in daemon.texts_at(c, "context") { if context.len() < 20 { context.push("- ${client.shorten(x, 300)}") } }
     keep_note(folder, said, context, caps)?
     let shown = if caps.len() == 0 { Map.new<str, str>() } else { put_pictures(job.on, job.root, folder, repo, "baude-note-${note}", caps.len()) }
     let body = daemon.trimmed(said).to_owned()
-    body = if body == "" { "(no text)" } else { first_chars(body, 60000) }
+    body = if body == "" { "(no text)" } else { client.shorten(body, 60000) }
     if context.len() > 0 { body.push("\n\n## Context\n${std.text.join(context, "\n")}") }
     for n in 1..caps.len() + 1 {
         body.push("\n\n## Capture ${n}\n\n${if shown.get_cloned("${n}") is .Some(at) { "![capture ${n}](${at})" } else { "_(Capture ${n}: kept with the note in Baude, not uploaded.)_" }}")

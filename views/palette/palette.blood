@@ -119,8 +119,6 @@ const WIDE: f32 = 760.0
 const HIGH: f32 = 520.0
 /// Rows at most.
 const SHOWN_MOST: u64 = 400
-/// A page key's step.
-const PAGE: i64 = 10
 
 /// The person did something, in that place.
 pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
@@ -133,37 +131,28 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             let did = s.seats[i].palette.field.hear(l, move ev)
             match move did {
                 .Changed => { s.seats[i].palette.moved = false; search(mut s, i) }
-                .List { key } => match key {
-                    .Up => step(mut s, i, -1)
-                    .Down => step(mut s, i, 1)
-                    .PageUp => step(mut s, i, 0 - PAGE)
-                    .PageDown => step(mut s, i, PAGE)
-                    .Enter => {
-                        let p = s.seats[i].palette
-                        if p.pick < p.shown.len() { let key = key_of(p.things.names[p.shown[p.pick]]); go(mut s, at, key, mut cmds) }
-                        return
-                    }
-                    _ => {}
-                }
+                .List { key } => if key is .Enter {
+                    let p = s.seats[i].palette
+                    if p.pick < p.shown.len() { let name = key_of(p.things.names[p.shown[p.pick]]); go(mut s, at, name, mut cmds) }
+                    return
+                } else { step(mut s, i, key) }
                 .Escape => { let _ = s.shut(at); return }
-                .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { search(mut s, i) } }
-                .Paste => s.app.call(.Palette, at.tag("paste"), .Paste, "")
                 _ => {}
             }
             blink(mut s, at, mut cmds)
         }
-        .Blink(ns) => { if is_up(s, at) { let l = s.look.clone(); s.seats[i].palette.field.blinked(l, ns); blink(mut s, at, mut cmds) } }
+        .Blink(ns) => { if is_up(s, at) { let l = s.look.clone(); s.seats[i].palette.field.edit.tick(l, ns); blink(mut s, at, mut cmds) } }
         .Pick(key) => go(mut s, at, key, mut cmds)
         .Chat { host, id } => if s.record { views.record.read_chat(mut s, at, host, id) } else { s.show(at, views.Page.chat(host, id)) }
         .Name { host, name, kind, path, line, leads } => go_to(mut s, at, host, name, kind, path, line, leads)
         .Beat => { if busy(s, at) { s.later(at, BEAT_MS, .Palette(.Beat), "palette.beat") } }
         .Find(ev) => find_typed(mut s, at, move ev, mut cmds)
-        .FindBlink(ns) => { if s.seats[i].palette.find.open { let l = s.look.clone(); s.seats[i].palette.find.field.blinked(l, ns); blink_find(mut s, at, mut cmds) } }
+        .FindBlink(ns) => { if s.seats[i].palette.find.open { let l = s.look.clone(); s.seats[i].palette.find.field.edit.tick(l, ns); blink_find(mut s, at, mut cmds) } }
         // (its box has the keys after a press on a button, so Enter goes on and Escape closes it)
         .FindStep(back) => { step_find(mut s, at, back); keys_to_find(mut s, at) }
         .FindShut => shut_find(mut s, at)
         .AllTyped(ev) => all_on(mut s, at, move ev, mut cmds)
-        .AllBlink(ns) => { if all_up(s, at) { let l = s.look.clone(); s.seats[i].palette.all.field.blinked(l, ns); blink_all(mut s, at, mut cmds) } }
+        .AllBlink(ns) => { if all_up(s, at) { let l = s.look.clone(); s.seats[i].palette.all.field.edit.tick(l, ns); blink_all(mut s, at, mut cmds) } }
         .AllTick => all_tick(mut s, at)
         .AllNarrow(how) => narrowed(mut s, at, how)
         .AllPick(n) => { s.seats[i].palette.all.search.choose(n); all_chosen(mut s, at) }
@@ -207,7 +196,7 @@ fn is_up(s: views.Model, at: views.At) -> bool { s.is_open(at, .Palette, "names"
 
 fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].palette.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.Blink(b.1)))) }
+    if s.seats[i].palette.field.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.Blink(b.1)))) }
 }
 
 /// ⌘K. In it again it stays as it is.
@@ -251,11 +240,9 @@ fn search(mut s: views.Model, i: u64) {
     s.seats[i].palette.reveal = true
 }
 
-fn step(mut s: views.Model, i: u64, by: i64) {
-    let n = s.seats[i].palette.shown.len()
-    if n == 0 { return }
-    let to = std.num.clamp<i64>(s.seats[i].palette.pick.to_i64() + by, 0, n.to_i64() - 1)
-    s.seats[i].palette.pick = to.to_u64()
+fn step(mut s: views.Model, i: u64, key: ui.KeyIn) {
+    let .Some(to) = kit.lit_by(.Some(s.seats[i].palette.pick), s.seats[i].palette.shown.len(), key) else { return }
+    s.seats[i].palette.pick = to
     s.seats[i].palette.moved = true
     s.seats[i].palette.reveal = true
 }
@@ -279,27 +266,17 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if what.starts_with("search ") && s.seated(at) { all_replied(mut s, at, what, r); return }
     if what == "all paste" && s.seated(at) && all_up(s, at) {
         let i = s.seat(at)
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
-        let l = s.look.clone()
-        if text != "" { s.seats[i].palette.all.field.put(l, text); all_typed(mut s, at) }
+        if s.seats[i].palette.all.field.put(s.look, views.pasted(r)) { all_typed(mut s, at) }
         return
     }
     if what == "find paste" && s.seated(at) {
         let i = s.seat(at)
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
-        if text == "" || !s.seats[i].palette.find.open { return }
-        let l = s.look.clone()
-        s.seats[i].palette.find.field.put(l, text)
-        look_for(mut s, at)
+        if s.seats[i].palette.find.open && s.seats[i].palette.find.field.put(s.look, views.pasted(r)) { look_for(mut s, at) }
         return
     }
     if what == "paste" && s.seated(at) && is_up(s, at) {
         let i = s.seat(at)
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
-        if text == "" { return }
-        let l = s.look.clone()
-        s.seats[i].palette.field.put(l, text)
-        search(mut s, i)
+        if s.seats[i].palette.field.put(s.look, views.pasted(r)) { search(mut s, i) }
     }
 }
 

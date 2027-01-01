@@ -120,12 +120,11 @@ fn divider(all: Vec<Choice>) -> u64 { all.find_index(|c| !c.on) ?? 0 }
 
 fn first_lit(s: views.Model, at: views.At) -> str { let all = choices(s, at); if all.len() > 0 { all[0].key.clone() } else { "" } }
 
-/// The one lit moves by that many, and stops at the list's ends.
-fn step(mut s: views.Model, at: views.At, by: i64) {
+/// The one lit moves as the key has it.
+fn step(mut s: views.Model, at: views.At, key: ui.KeyIn) {
     let all = choices(s, at)
-    if all.len() == 0 { return }
     let k = s.seat(at)
-    let to = match all.find_index(|c| c.key == s.seats[k].inbox.lit) { .Some(i) => std.num.clamp<i64>(i.to_i64() + by, 0, all.len().to_i64() - 1).to_u64(), .None => 0 }
+    let .Some(to) = kit.lit_by(all.find_index(|c| c.key == s.seats[k].inbox.lit), all.len(), key) else { return }
     s.seats[k].inbox.lit = all[to].key.clone()
     // (the row it's at, brought into sight)
     s.seats[k].inbox.reveal = .Some(to)

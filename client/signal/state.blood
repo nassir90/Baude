@@ -132,7 +132,7 @@ pub fn Signal.came(mut g: Signal, text: str) {
     let h = Heard.read(text)
     let top = h.first("top")
     g.root = if top == "" { g.cwd.clone() } else { top }
-    g.github = github_of(h.first("origin"))
+    g.github = client.github_of(h.first("origin")) ?? ""
     if b.defined {
         g.defined = defined_in(h)
         g.ready = true

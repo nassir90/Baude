@@ -23,7 +23,7 @@ pub fn folder_base(name: str) -> str {
         if c < 32 || (c >= 127 && c < 160) || "/\\:*?\"<>|()[]{}".contains(name[at..at + d.len]) { out.push("-") } else { out.push(name[at..at + d.len]) }
         at += d.len
     }
-    let base = bare(daemon.shorten(bare(out), 64))
+    let base = bare(client.shorten(bare(out), 64))
     if base == "" { "Bot" } else { base }
 }
 
@@ -53,7 +53,7 @@ pub fn BotRef.json(b: BotRef) -> str {
 /// Its name in single spaces, 60 characters at most and "Bot" if it has none; its host `host` where it says none. None if its id isn't one.
 pub fn clean_ref(id: str, name: str, its_host: str, host: str) -> Option<BotRef> {
     if !daemon.is_id(id) { return .None }
-    let said = daemon.shorten(std.text.join(daemon.words_of(name), " "), 60)
+    let said = client.shorten(std.text.join(daemon.words_of(name), " "), 60)
     .Some(BotRef { id: id.clone(), name: if said == "" { "Bot" } else { said }, host: if its_host == "" { host.clone() } else { its_host.clone() } })
 }
 

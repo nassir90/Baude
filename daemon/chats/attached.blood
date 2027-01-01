@@ -153,7 +153,7 @@ pub fn safe_name(given: str) -> str {
     while name.starts_with(".") { name = name[1..name.len].clone() }
     while name.ends_with(".") { name = name[0..name.len - 1].clone() }
     let (stem, tail) = name_parts(name)
-    let ext = daemon.shorten(tail, 16)
+    let ext = client.shorten(tail, 16)
     if stem.len + ext.len > FILE_NAME_MOST {
         let most = FILE_NAME_MOST - ext.len
         let end: u64 = 0

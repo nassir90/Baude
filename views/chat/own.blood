@@ -2,7 +2,7 @@
 namespace views.chat
 
 /// One of them: its row's key, which question of it, and what's in it. The form (`client.AskState`) has the words too: they're what's sent.
-pub struct Own { key: u64, question: u64, e: kit.Edit, clock: u64 = 0 }
+pub struct Own { key: u64, question: u64, e: kit.Edit }
 
 fn own_at(c: Seat, key: u64, question: u64) -> Option<u64> { c.owns.find_index(|o| o.key == key && o.question == question) }
 
@@ -35,7 +35,7 @@ fn own_ready(mut s: views.Model, i: u64, l: look.Look) {
     for w in want {
         let b = w.bit.clone()
         if own_at(s.seats[i].chat, w.key, w.question) is .None {
-            s.seats[i].chat.owns.push(Own { key: w.key, question: w.question, e: kit.Edit.new(b.text, kit.Rules { lines: false, enter: .Sends, mac: l.mac }) })
+            s.seats[i].chat.owns.push(Own { key: w.key, question: w.question, e: kit.Edit.new(b.text, kit.Rules { lines: false, enter: .Sends }) })
         }
         let .Some(n) = own_at(s.seats[i].chat, w.key, w.question) else { continue }
         // (inside its edge, a point wide)
@@ -51,12 +51,9 @@ fn own_on(mut s: views.Model, at: views.At, key: u64, question: u64, move e: ui.
     let i = s.seat(at)
     let l = s.areas.chat.look.clone()
     let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
-    s.seats[i].chat.owns[n].clock = std.num.max<u64>(s.seats[i].chat.owns[n].clock, e.time_ns)
     let did = s.seats[i].chat.owns[n].e.apply(l, move e)
-    match move did {
+    match s.clip(.Chat, at.tag("paste own ${key} ${question}"), move did) {
         .Changed => own_wrote(mut s, at, key, question)
-        .Copy { text, cut } => { s.app.call(.Chat, at.tag("copied"), .Copy, text); if cut { own_wrote(mut s, at, key, question) } }
-        .Paste => s.app.call(.Chat, at.tag("paste own ${key} ${question}"), .Paste, "")
         .Escape => { if key == NOTED { let _ = s.shut(at) } else { box_again(mut s, at) }; return }
         .Send => if key == NOTED { mark_saved(mut s, at); return }
         _ => {}
@@ -67,14 +64,13 @@ fn own_on(mut s: views.Model, at: views.At, key: u64, question: u64, move e: ui.
 fn own_blink(mut s: views.Model, at: views.At, key: u64, question: u64, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
-    if s.seats[i].chat.owns[n].e.next() is .Some(d) { cmds.after(d, .In(at, .Chat(.Blink(key, question, s.seats[i].chat.owns[n].clock + d.ns.to_u64())))) }
+    if s.seats[i].chat.owns[n].e.next() is .Some(b) { cmds.after(b.0, .In(at, .Chat(.Blink(key, question, b.1)))) }
 }
 
 fn own_tick(mut s: views.Model, at: views.At, key: u64, question: u64, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let l = s.areas.chat.look.clone()
     let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
-    s.seats[i].chat.owns[n].clock = std.num.max<u64>(s.seats[i].chat.owns[n].clock, ns)
     s.seats[i].chat.owns[n].e.tick(l, ns)
     own_blink(mut s, at, key, question, mut cmds)
 }

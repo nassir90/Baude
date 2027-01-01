@@ -50,122 +50,21 @@ fn field_said(object: str, key: str) -> str {
 fn field_text(object: str, key: str) -> str { daemon.text_at(daemon.cursor(object), key) }
 fn field_true(object: str, key: str) -> bool { daemon.truthy_at(daemon.cursor(object), key) }
 
-fn kind_words(kind: str) -> str {
-    match kind {
-        "file" => words.lookup.file()
-        "commit" => words.lookup.commit()
-        "branch" => words.lookup.branch()
-        "pr" => words.lookup.pull_request()
-        "env" => words.lookup.env_var()
-        "constant" => words.lookup.constant()
-        "symbol" => words.lookup.code_symbol()
-        "config" => words.lookup.config_key()
-        "service" => words.lookup.r#service()
-        "k8s" => words.lookup.kubernetes_object()
-        "package" => words.lookup.package()
-        "cli" => words.common.command()
-        "external" => words.lookup.external_tool()
-        "tool" => words.lookup.tool()
-        "subagent" => words.lookup.subagent_type()
-        "skill" => words.lookup.skill()
-        "route" => words.lookup.http_route()
-        _ => ""
-    }
-}
-
 fn time_of(t: str) -> Option<std.time.Timestamp> { try { .Some(std.time.parse_rfc3339(t)?) } catch { _ => .None } }
 
-/// An ISO time as local "17 Oct 2026, 14:03"; as it's written if it isn't one.
-fn ref_date(iso: str) -> str needs { std.sys.Clock } {
-    if iso == "" { return "" }
-    if time_of(iso) is .Some(t) {
-        let z = try { std.time.local(t)? } catch { _ => std.time.utc(t) }
-        return "${z.date.day.to_u64()} ${std.time.format_civil(z, "%b %Y, %H:%M")}"
-    }
-    // (one that names no zone is this host's own)
-    if time_of("${iso}Z") is .Some(t) { let z = std.time.utc(t); return "${z.date.day.to_u64()} ${std.time.format_civil(z, "%b %Y, %H:%M")}" }
-    iso.clone()
+/// The same as the apps read one, and the clock of this computer at its time: what's said of a name is client/signal's.
+fn SignalRef.known(r: SignalRef) -> (client.signal.Ref, client.Zone) needs { std.sys.Clock } {
+    let zone = client.Zone { h24: true }
+    if time_of(field_text(r.data, "date")) is .Some(t) { zone.shifts.push(client.Shift { since: 0, offset: std.sys.Clock.zone_offset(t) catch { _ => 0 } }) }
+    let known = client.signal.Ref.read(wire.SignalRef { surface: r.surface.clone(), kind: r.kind.clone(), canonical: r.canonical.clone(), status: r.status.clone(), reason: r.reason.clone(), data: r.data.clone(), locations: r.locations.clone() })
+    (known, zone)
 }
-
-fn first_upper(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${std.text.upper(t[0..n])}${t[n..t.len]}" }
-fn first_lower(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${std.text.lower(t[0..n])}${t[n..t.len]}" }
-
-/// Where an environment variable is set, read and kept secret, counted.
-fn env_counts(locations: Vec<str>) -> str {
-    let out: Vec<str> = []
-    for role in ["secret source", "set", "read"] {
-        let n = locations.count(|l: str| -> bool { field_text(l, "role") == role })
-        if n > 0 { out.push("$n $role") }
-    }
-    if out.len() == 0 { words.lookup.env_var_mentioned() } else { std.text.join(out, ", ") }
-}
-
-fn described(r: SignalRef, head: str) -> str {
-    let about = field_text(r.data, "description")
-    if about == "" { head.clone() } else { "$head · ${first_chars(about, 90)}" }
-}
-
-fn number_said(data: str, key: str) -> str { let t = field_said(data, key); if t == "null" { "0" } else { t } }
 
 /// One line on what a name is: its kind, how its lookup went, what that found and where.
-pub fn SignalRef.summary(r: SignalRef) -> str needs { std.sys.Clock } {
-    match r.status {
-        "pending" => return words.lookup.looking_it_up()
-        "not_found" => return "Not found: ${r.reason}"
-        "stale" => return "Stale: ${first_lower(words.lookup.stale())}"
-        _ => {}
-    }
-    if field_true(r.data, "plain") { return words.lookup.plain() }
-    if r.status == "ambiguous" {
-        let n = "${r.locations.len()}"
-        return if field_true(r.data, "pick") { words.lookup.matches_pick(n, field_said(r.data, "pick"), r.reason) } else { words.lookup.matches(n, r.reason) }
-    }
-    match r.kind {
-        "commit" => return "${field_text(r.data, "subject")} (${ref_date(field_text(r.data, "date"))}, +${number_said(r.data, "added")} −${number_said(r.data, "removed")})"
-        "branch" => return "${field_text(r.data, "subject")} (${ref_date(field_text(r.data, "date"))})"
-        "pr" => {
-            let state = if field_true(r.data, "state") { field_said(r.data, "state") } else { words.lookup.on_github() }
-            let title = if field_true(r.data, "title") { field_said(r.data, "title") } else { "" }
-            return std.text.replace("#${field_said(r.data, "number")} $title ($state)", "  ", " ")
-        }
-        "env" => return words.lookup.env_var_counts(env_counts(r.locations))
-        "tool" => {
-            let name = if field_true(r.data, "tool") { field_said(r.data, "tool") } else { r.canonical.clone() }
-            let n: u64 = 0
-            let inputs = daemon.list_at(daemon.cursor(r.data), "input")
-            while daemon.next_of(mut inputs) is .Some(_) { n += 1 }
-            return described(r, if n > 0 { words.lookup.tool_inputs(n, name) } else { words.lookup.tool_named(name) })
-        }
-        "subagent" | "skill" => return described(r, "${kind_words(r.kind)} ${r.canonical}")
-        _ => {}
-    }
-    let noted = field_true(r.data, "note")
-    if one_of(r.kind, ["service", "k8s", "package", "cli", "external"]) || (noted && r.locations.len() == 0) {
-        let head = if noted { field_text(r.data, "note") } else if kind_words(r.kind) != "" { kind_words(r.kind) } else { words.common.name() }
-        if r.locations.len() == 0 { return head }
-        let path = field_text(r.locations[0], "path")
-        let line = if field_true(r.locations[0], "line") { ":${field_said(r.locations[0], "line")}" } else { "" }
-        return "$head (${if path.starts_with("/") { daemon.base_name(path) } else { path }}$line)"
-    }
-    if !one_of(r.kind, ["constant", "route", "symbol", "config"]) || r.locations.len() == 0 { return r.canonical.clone() }
-    let l = r.locations[0].clone()
-    let at = field_text(l, "path")
-    if field_true(l, "line") { at.push(":${field_said(l, "line")}") }
-    if field_true(l, "note") { at.push(" (${field_said(l, "note")})") }
-    let role = daemon.capitalize(field_text(l, "role"))
-    if field_true(l, "rev") { words.lookup.located_on(role, at, field_said(l, "rev")) } else { words.lookup.located(role, at) }
-}
+pub fn SignalRef.summary(r: SignalRef) -> str needs { std.sys.Clock } { let (known, zone) = r.known(); known.said(zone) }
 
 /// The summary, but what the catalogue's row says better on its own.
-fn SignalRef.row(r: SignalRef) -> str needs { std.sys.Clock } {
-    if r.status == "not_found" { return first_upper(r.reason) }
-    if r.status == "stale" { return words.lookup.stale() }
-    if r.status == "resolved" && !field_true(r.data, "plain") {
-        if r.kind == "file" { return folder_of(without_end(r.canonical, "/")) }
-        if r.kind == "env" { return first_upper(env_counts(r.locations)) }
-    }
-    r.summary()
-}
+fn SignalRef.row(r: SignalRef) -> str needs { std.sys.Clock } { let (known, zone) = r.known(); known.line(zone) }
 
 /// A path's part before its last slash, "" without one.
 fn folder_of(path: str) -> str { if daemon.last_place_of(path, "/") is .Some(i) { path[0..i].clone() } else { "" } }

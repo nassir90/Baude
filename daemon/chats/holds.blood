@@ -6,7 +6,7 @@ fn needs_level(l: daemon.core.Level) -> str { words.agent_access.required(l.titl
 /// A member as a person would know it: by its name, with its id where another has the same.
 fn member_said(h: daemon.Host, w: Writer) -> str {
     let .Member { by } = w else { return words.agent_access.unknown_member() }
-    let short = daemon.shorten(by.id, 8)
+    let short = client.shorten(by.id, 8)
     let .Some(name) = daemon.mesh.member_label(h, by.id) else { return words.agent_access.departed(short) }
     if name.1 { "“${name.0}” (${short})" } else { "“${name.0}”" }
 }

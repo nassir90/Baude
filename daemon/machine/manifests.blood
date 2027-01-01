@@ -217,7 +217,7 @@ pub struct Chart {
 }
 
 /// The first of its 63 characters, as Helm's helpers cut a name.
-fn cut_63(t: str) -> str { without_end(first_chars(t, 63), "-") }
+fn cut_63(t: str) -> str { without_end(client.shorten(t, 63), "-") }
 
 fn Chart.value(c: Chart, key: str) -> str { c.values.lookup_str(key) ?? "" }
 
@@ -344,7 +344,7 @@ fn template_pipeline(expr: str, c: Chart, release: str) -> Option<str> {
         let stage = tidied(stages[i])
         let (word, rest) = word_and_rest(stage)
         match word {
-            "trunc" => { if rest == "" || digits_end(rest, 0) != rest.len { return .None }; v = first_chars(v, int_of(rest).to_u64()) }
+            "trunc" => { if rest == "" || digits_end(rest, 0) != rest.len { return .None }; v = client.shorten(v, int_of(rest).to_u64()) }
             "trimSuffix" => { let end = quoted_whole(rest)?; if end != "" && v.ends_with(end) { v = v[0..v.len - end.len].clone() } }
             "default" => { let other = quoted_whole(rest)?; if v == "" { v = other } }
             "lower" => { if rest != "" { return .None }; v = std.text.lower(v) }

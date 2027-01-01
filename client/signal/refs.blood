@@ -96,18 +96,18 @@ pub fn kind_words(kind: str) -> (str, str) {
 
 fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
-/// An ISO time on the viewer's clock: 17 Oct 2026, 14:03. As it's written if it isn't one.
+/// An ISO time on the viewer's clock: 17 Oct 2026, 14:03; one that names no zone as it reads. As it's written if it isn't one.
 pub fn date_said(iso: str, zone: client.Zone) -> str {
     if iso == "" { return "" }
-    let ns = try { std.time.parse_rfc3339(iso.replace(" ", "T"))?.ns } catch { _ => return iso.clone() }
-    let m = zone.moment(ns.to_f64() / 1000000000.0)
+    let when = iso.replace(" ", "T")
+    let m = if seconds(when) is .Some(at) { zone.moment(at) } else if seconds("${when}Z") is .Some(at) { client.Zone {}.moment(at) } else { return iso.clone() }
     "${m.date.day.to_u64()} ${std.time.month_short(m.date.month)} ${m.date.year}, ${two(m.hour)}:${two(m.minute)}"
 }
 
+fn seconds(iso: str) -> Option<f64> { try { .Some(std.time.parse_rfc3339(iso)?.ns.to_f64() / 1000000000.0) } catch { _ => .None } }
+
 pub fn first_up(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].upper()}${t[n..t.len]}" }
 fn first_down(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].lower()}${t[n..t.len]}" }
-pub fn letters(t: str, most: u64) -> str { let n: u64 = 0; let i: u64 = 0; while i < t.len && n < most { i += t.decode_char(i).len; n += 1 }; t[0..i].clone() }
-
 fn Ref.role_count(r: Ref, role: str) -> u64 { r.locations.count(|l| l.role == role) }
 
 /// Where an environment variable is kept secret, set and read, counted.
@@ -117,7 +117,7 @@ fn Ref.env_counts(r: Ref) -> str {
     if out.len() == 0 { words.lookup.env_var_mentioned() } else { std.text.join(out, ", ") }
 }
 
-fn Ref.described(r: Ref, head: str) -> str { let d = r.of("description"); if d == "" { head.clone() } else { "${head} · ${letters(d, 90)}" } }
+fn Ref.described(r: Ref, head: str) -> str { let d = r.of("description"); if d == "" { head.clone() } else { "${head} · ${client.shorten(d, 90)}" } }
 
 /// One line on what it is.
 pub fn Ref.said(r: Ref, zone: client.Zone) -> str {
@@ -241,7 +241,7 @@ pub fn Ref.inputs(r: Ref) -> Vec<Input> {
     let out: Vec<Input> = []
     if client.node_at(std.json.Cursor.new(r.data), "input") is .Some(list) {
         let e = list
-        while client.next_of(mut e) is .Some(x) { out.push(Input { name: client.text_at(x, "name"), sort: letters(client.text_at(x, "type"), 200), required: client.flag_at(x, "required"), doc: client.text_at(x, "doc") }) }
+        while client.next_of(mut e) is .Some(x) { out.push(Input { name: client.text_at(x, "name"), sort: client.shorten(client.text_at(x, "type"), 200), required: client.flag_at(x, "required"), doc: client.text_at(x, "doc") }) }
     }
     out
 }

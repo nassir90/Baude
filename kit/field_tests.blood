@@ -7,6 +7,15 @@ test "a form field is visible by its fill on both grounds" {
         assert field_style(l, l.c.frame, false).border is .None
         assert field_style(l, l.c.frame, true).border_w > 0.0
         assert field_style(l, l.c.frame, false, true).border == .Some(l.c.destructive_color)
-        assert field_shape(l, 140.0).ground == .Some(look.mix(l.c.dialog_bg_color, ink, 0.08))
+        assert Field.new(l, "").edit.shape.ground == .Some(look.mix(l.c.dialog_bg_color, ink, 0.08))
+        assert Field.on_page(l, "").edit.shape.ground == .Some(look.mix(l.c.frame, ink, 0.08))
     }
+}
+
+test "a field keeps its dots, its ground and its words as it's typed in" {
+    let l = look.Look.of(true)
+    let f = Field.on_page(l, "", true)
+    let _ = f.hear(l, ui.InputEvent { kind: .Text { text: "abc" }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 30.0), mods: ui.Mods {}, time_ns: 7 })
+    assert f.text() == "abc" && f.edit.shape.masked && f.edit.shape.width == 200.0
+    assert !f.put(l, "") && f.put(l, "d") && f.text() == "abcd"
 }

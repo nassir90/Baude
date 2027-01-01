@@ -89,19 +89,6 @@ fn json_pages(v: std.json.Cursor) -> str {
 
 // Names
 
-/// The byte `n` characters in, or the end.
-fn chars_end(text: str, n: u64) -> u64 {
-    // (no character is over four bytes, nor under one)
-    if text.len <= n { return text.len }
-    let at: u64 = 0
-    let left = n
-    while left > 0 && at < text.len {
-        at += std.text.scalar_len(text.byte(at))
-        left -= 1
-    }
-    std.num.min<u64>(at, text.len)
-}
-
 fn first_line(text: str) -> view str from { text } { text[0..std.text.find_sub_in(text, 0, text.len, "\n") ?? text.len] }
 
 /// snake_case, camelCase and kebab-case as lower-case words: file_path → "file path", -n → "n".

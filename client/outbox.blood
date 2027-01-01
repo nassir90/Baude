@@ -946,6 +946,7 @@ fn App.outbox_tick(mut a: App) {
         if a.outbox.sends[i].queued && !a.takes_once(a.outbox.sends[i].host) { a.outbox.sends[i].due = a.now + a.outbox.sends[i].wait; continue }
         a.give(i)
     }
+    a.uploads_tick()
     // (one looked for may go)
     while a.outbox.sends.find_index(|m| m.old && m.due != 0 && a.now >= m.due) is .Some(i) { a.old_look(i) }
     for i in 0..a.outbox.starts.len() {

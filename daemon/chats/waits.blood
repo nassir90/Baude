@@ -74,8 +74,8 @@ priv fn on_waits(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     if skip is .Some(n) { if !notify || n < 0 || n > 1 { skip = .None } }
     let w = Wait {
         writer: .Some(writer), chat: daemon.text_at(on, "session"), host, of_chat: daemon.text_at(on, "kind") == "chat", text: daemon.opt_text(on, "text"),
-        offset: daemon.opt_int(on, "offset") ?? 0, title: if daemon.opt_text(on, "title") is .Some(t) { .Some(daemon.shorten(t, 200)) } else { .None },
-        until: daemon.opt_num(on, "until") ?? 0.0, notify, skip, key: filled(.Some(daemon.shorten(daemon.text_at(on, "key"), 64))), followed: notify,
+        offset: daemon.opt_int(on, "offset") ?? 0, title: if daemon.opt_text(on, "title") is .Some(t) { .Some(client.shorten(t, 200)) } else { .None },
+        until: daemon.opt_num(on, "until") ?? 0.0, notify, skip, key: filled(.Some(client.shorten(daemon.text_at(on, "key"), 64))), followed: notify,
     }
     if h.chats.all[i].meta.waits_on.find_index(|x| x.same(w)) is .Some(at) { w.asked = h.chats.all[i].meta.waits_on[at].asked }
     let replaced = unfollow(mut h, id, w)

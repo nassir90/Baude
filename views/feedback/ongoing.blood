@@ -118,20 +118,14 @@ fn lay(mut s: views.Model, wide: f32) -> bool {
 }
 
 fn reply(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
-    s.areas.feedback.reply_clock = std.num.max<u64>(s.areas.feedback.reply_clock, ev.time_ns)
-    let did = s.areas.feedback.reply.apply(s.look, ev.clone())
-    match move did {
-        .Send => act_on(mut s, at, .Reply)
-        .Copy { text, .. } => s.app.call(.Feedback, "copy", .Copy, text)
-        .Paste => s.app.call(.Feedback, "paste reply", .Paste, "")
-        _ => {}
-    }
+    let did = s.areas.feedback.reply.hear(s.look, ev.clone())
+    if s.clip(.Feedback, "paste reply", move did) is .Send { act_on(mut s, at, .Reply) }
     s.touch(.Feedback)
     reply_blink(mut s, at, mut cmds)
 }
 
 fn reply_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
-    if s.areas.feedback.reply.next() is .Some(d) { cmds.after(d, .In(at, .Feedback(.ReplyBlink(s.areas.feedback.reply_clock + d.ns.to_u64())))) }
+    if s.areas.feedback.reply.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Feedback(.ReplyBlink(b.1)))) }
 }
 
 /// What's picked stays; where it's gone, the first listed is, and what was typed was about the one gone.
@@ -148,7 +142,7 @@ fn keep_picked(mut s: views.Model) {
 }
 
 fn pick(mut s: views.Model, key: str) {
-    if s.areas.feedback.picked != key { s.areas.feedback.reply = views.parts.field(s.look, "") }
+    if s.areas.feedback.picked != key { s.areas.feedback.reply = kit.Field.on_page(s.look, "") }
     s.areas.feedback.picked = key.clone()
     look_up(mut s)
 }
@@ -193,7 +187,7 @@ fn put_pic(mut s: views.Model, key: str, png: str) {
 fn act_on(mut s: views.Model, at: views.At, what: wire.FixesWhat) {
     let .Some(f) = the_one(s) else { return }
     let reply = what is .Reply
-    let text = s.areas.feedback.reply.value().trim()
+    let text = s.areas.feedback.reply.text().trim()
     if s.areas.feedback.busy || !s.areas.feedback.fixes.can_write || (reply && (text == "" || f.status != client.FIX_READY || !f.ours)) { return }
     let .Some(host) = fixes_host(s) else { return }
     s.areas.feedback.busy = true
@@ -204,7 +198,7 @@ fn acted(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
     s.areas.feedback.busy = false
     let why = if r.error != "" { r.error.clone() } else { wire.FixesReply.read(std.json.Cursor.new(r.body)).error }
     if why != "" { let end = std.text.find_sub_in(why, 0, why.len, "\n") ?? why.len; s.toast(at, why[0..end].clone()) }
-    else if what == "reply" { s.areas.feedback.reply = views.parts.field(s.look, "") }
+    else if what == "reply" { s.areas.feedback.reply = kit.Field.on_page(s.look, "") }
     read_fixes(mut s)
     // (a round's first comment takes a few seconds)
     s.areas.feedback.again = s.now() + 6000
@@ -319,7 +313,7 @@ fn list_row(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<
 
 /// Words over two lines at most, the second cut.
 fn two_lines(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32, ink: ui.Color, w: f32) {
-    let lines = views.parts.wrap(l, text, size, w)
+    let lines = kit.wrap(l, text, size, w)
     v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
         kit.line(l, mut v, "first", lines[0], size, ink, w)
         if lines.len() > 1 { kit.line(l, mut v, "second", if lines.len() > 2 { "${lines[1]} ${lines[2]}" } else { lines[1] }, size, ink, w) }
@@ -355,7 +349,7 @@ fn detail(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<vi
     let inner = w - 36.0
     let now = s.now().to_f64() / 1000.0
     v.col("one", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
-        views.parts.para(l, mut v, "title", f.title, 20.0, kit.ink(l), inner, look.SANS_BOLD)
+        kit.para(l, mut v, "title", f.title, 20.0, kit.ink(l), inner, look.SANS_BOLD)
         v.row("where", ui.Box { w: .Fixed(inner), h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             pill(l, f.status, mut v)
             let place = f.place_said()
@@ -424,13 +418,13 @@ fn entry_in(s: views.Model, at: views.At, f: client.Fix, n: u64, w: f32, now: f6
     let each = (w - 12.0) / 2.0
     for k in 0..e.shots.len() {
         let x = e.shots[k]
-        if x.label != "" { views.parts.para(l, mut v, "label ${k}", x.label, kit.TEXT, kit.ink(l), w) }
+        if x.label != "" { kit.para(l, mut v, "label ${k}", x.label, kit.TEXT, kit.ink(l), w) }
         v.row("shot ${k}", ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
             for after in [false, true] {
                 let path = if after { x.after.clone() } else { x.before.clone() }
                 v.col(if after { "after" } else { "before" }, ui.Box { w: .Fixed(each), h: .Hug, gap: 4.0 }) { mut v =>
                     kit.text(l, mut v, "side", if after { words.fixes.after() } else { words.fixes.before() }, 12.0, kit.dim(l))
-                    if path == "" { views.parts.para(l, mut v, "none", if after { words.fixes.none() } else { words.fixes.not_there_before() }, 12.0, kit.dim(l), each) }
+                    if path == "" { kit.para(l, mut v, "none", if after { words.fixes.none() } else { words.fixes.not_there_before() }, 12.0, kit.dim(l), each) }
                     else { pic(s, at, mut v, "pic", path, each) }
                 }
             }
@@ -513,7 +507,7 @@ fn foot(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<view
     let edge = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.borders)) })
     v.rect("edge", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: edge })
     v.col("foot", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
-        if hint != "" { views.parts.para(l, mut v, "hint", hint, 12.0, kit.dim(l), inner) }
+        if hint != "" { kit.para(l, mut v, "hint", hint, 12.0, kit.dim(l), inner) }
         let acts: Vec<(str, str, str, u8, Msg)> = []
         if stop { acts.push(("stop", words.common.stop(), words.fixes.stop_tip(), 0u8, .Do(.Stop))) }
         if reopen { acts.push(("reopen", words.fixes.reopen(), words.fixes.reopen_tip(), 0u8, .Do(.Reopen))) }
@@ -530,7 +524,7 @@ fn foot(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<view
         if apart { box_of(s, at, inner, mut v) }
         v.row("deeds", ui.Box { w: .Fixed(inner), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             if replies && !apart { box_of(s, at, inner - taken, mut v) } else { v.spacer("room", .Fill, .Fixed(1.0)) }
-            if replies { deed(s, mut v, "reply", words.common.send(), words.fixes.send_tip(), 0u8, writes && a.reply.value().trim() != "", said(at, .Do(.Reply))) }
+            if replies { deed(s, mut v, "reply", words.common.send(), words.fixes.send_tip(), 0u8, writes && a.reply.text().trim() != "", said(at, .Do(.Reply))) }
             if a.busy { kit.spinner(l, s.kit, mut v, "busy", 16.0, kit.dim(l)) }
             for b in acts { deed(s, mut v, b.0, b.1, b.2, b.3, writes, said(at, b.4.clone())) }
         }
@@ -538,7 +532,7 @@ fn foot(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<view
 }
 
 fn box_of(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
-    views.parts.draw_field(s.look, mut v, "box", s.areas.feedback.reply, words.fixes.ask_for_changes(), w, |move ev: ui.InputEvent| -> views.Msg { said(at, .Reply(move ev)) })
+    kit.field(s.look, mut v, "box", s.areas.feedback.reply, words.fixes.ask_for_changes(), w, |move ev: ui.InputEvent| -> views.Msg { said(at, .Reply(move ev)) })
 }
 
 fn deed_w(l: look.Look, name: str) -> f32 { std.f32.ceil(l.wide(name, kit.TEXT, look.SANS_BOLD)) + 29.0 }
@@ -563,12 +557,12 @@ fn sure(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>)
     let inner = room.w - 48.0
     let place = f.place_said()
     v.col("ask", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
-        views.parts.para(l, mut v, "heading", if merge { words.fixes.merge_heading(place) } else { words.fixes.discard_heading(place) }, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
-        views.parts.para(l, mut v, "body", if merge { words.fixes.merge_body("${f.pr}") } else { words.fixes.discard_body("${f.pr}") }, kit.TEXT, kit.ink(l), inner, look.SANS, true)
+        kit.para(l, mut v, "heading", if merge { words.fixes.merge_heading(place) } else { words.fixes.discard_heading(place) }, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
+        kit.para(l, mut v, "body", if merge { words.fixes.merge_body("${f.pr}") } else { words.fixes.discard_body("${f.pr}") }, kit.TEXT, kit.ink(l), inner, look.SANS, true)
         v.row("answers", ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let each = (inner - 12.0) / 2.0
-            views.parts.answer(s, mut v, "no", words.common.cancel(), .Plain, each, said(o.at, .Done))
-            views.parts.answer(s, mut v, "yes", if merge { words.fixes.merge() } else { words.common.discard() }, if merge { .Suggested } else { .Destructive }, each, said(o.at, .Do(if merge { .Merge } else { .Discard })))
+            kit.answer(s.look, s.kit, mut v, "no", words.common.cancel(), .Plain, each, said(o.at, .Done))
+            kit.answer(s.look, s.kit, mut v, "yes", if merge { words.fixes.merge() } else { words.common.discard() }, if merge { .Suggested } else { .Destructive }, each, said(o.at, .Do(if merge { .Merge } else { .Discard })))
         }
     }
 }

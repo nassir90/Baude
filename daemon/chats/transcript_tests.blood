@@ -45,10 +45,6 @@ test "a title keeps what was typed" {
 }
 
 test "what's typed is told from what's put in" {
-    assert daemon.chats.strip_reminders("<system-reminder>a</system-reminder>\n <system-reminder>b</system-reminder>\n\nhi ") == "hi "
-    assert daemon.chats.strip_reminders(" hi <system-reminder>a</system-reminder>") == " hi <system-reminder>a</system-reminder>"
-    assert daemon.chats.strip_reminders("<system-reminder>never shut") == "<system-reminder>never shut"
-    assert daemon.chats.command_text("<command-name>/foo</command-name><command-args> x </command-args>") == "/foo x"
     assert !daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"x\"}}"))
     assert !daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\"},{\"type\":\"text\",\"text\":\"x\"}]}}"))
     assert daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"image\"}]}}"))

@@ -99,14 +99,6 @@ priv fn model_of(since: Option<std.json.Cursor>, all: Option<std.json.Cursor>, m
     model.clone()
 }
 
-pub fn cut(text: str, most: u64) -> str {
-    let n: u64 = 0
-    for i in 0..text.len {
-        if text.byte(i) & 0xC0 != 0x80 { if n == most { return text[0..i].clone() }; n += 1 }
-    }
-    text.clone()
-}
-
 pub fn places(x: f64, by: f64) -> f64 { (x * by).round_ties_even() / by }
 
 /// The row kept of it: `commit` and `wire` are the host's own.
@@ -115,18 +107,18 @@ pub fn Turn.write(t: Turn, commit: str, wire: i64) -> str {
     f.num("at", places(t.at, 1000.0))
     f.text("app", "host")
     f.text("kind", "turn_ended")
-    f.text("host", cut(t.host, 200))
-    f.text("session", cut(t.session, 200))
+    f.text("host", client.shorten(t.host, 200))
+    f.text("session", client.shorten(t.session, 200))
     if t.seconds is .Some(s) { if s >= 0.0 { f.num("seconds", places(s, 1000.0)) } }
-    if t.turn != "" { f.text("turn", cut(t.turn, 200)) }
-    if t.model != "" { f.text("model", cut(t.model, 200)) }
-    if t.effort is .Some(e) { if e != "" { f.text("effort", cut(e, 200)) } }
+    if t.turn != "" { f.text("turn", client.shorten(t.turn, 200)) }
+    if t.model != "" { f.text("model", client.shorten(t.model, 200)) }
+    if t.effort is .Some(e) { if e != "" { f.text("effort", client.shorten(e, 200)) } }
     f.int("tokens_input", t.input)
     f.int("tokens_cache_write", t.cache_write)
     f.int("tokens_cache_read", t.cache_read)
     f.int("tokens_out", t.output)
     if t.cost is .Some(c) { f.num("cost", places(c, 1000000.0)) }
-    f.opt_text("commit", if commit == "" { .None } else { .Some(cut(commit, 12)) })
+    f.opt_text("commit", if commit == "" { .None } else { .Some(client.shorten(commit, 12)) })
     f.int("wire", wire)
     f.opt_text("operator", if t.operator == "" { .None } else { .Some(t.operator.clone()) })
     f.finish()

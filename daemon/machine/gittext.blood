@@ -60,34 +60,6 @@ fn has_space(t: str) -> bool {
     false
 }
 
-fn is_trailer(line: str) -> bool {
-    let low = std.text.lower(line)
-    for who in ["co-authored", "signed-off", "reviewed", "tested", "acked", "reported", "suggested", "helped"] {
-        if low.starts_with("${who}-by: ") { return true }
-    }
-    false
-}
-
-/// What the log and a card call a commit: its subject, but a GitHub merge of a pull request by #n and its name.
-pub fn git_title(subject: str, body: str) -> str {
-    let start = "Merge pull request #"
-    if !subject.starts_with(start) { return subject.clone() }
-    let n = digits(subject[start.len..subject.len])
-    let rest = subject[start.len + n.len..subject.len].clone()
-    if n == "" || !rest.starts_with(" from ") || rest.len == 6 { return subject.clone() }
-    for line in daemon.splitlines(body) {
-        let name = tidied(line)
-        if name == "" { continue }
-        if is_trailer(name) { break }
-        return "#${n} ${name}"
-    }
-    // (from owner/branch: by the branch's name)
-    let from = rest[6..rest.len].clone()
-    let slash = byte_from(from, 0, '/')
-    if slash == 0 || slash + 1 >= from.len || has_space(from) { return subject.clone() }
-    "#${n} ${from[slash + 1..from.len]}"
-}
-
 /// The records of a log in LOG_FORMAT: each begins at an \x1e a hash and an \x1f follow.
 pub fn records(out: str) -> Vec<str> {
     let starts: Vec<u64> = []
@@ -158,7 +130,7 @@ pub fn commit_of(record: str) -> Option<Commit> {
     if f.len() < 10 { return .None }
     .Some(Commit {
         sha: f[0].clone(), parents: daemon.words_of(f[1]), author: f[2].clone(), email: f[3].clone(), at: int_of(f[4]), ct: int_of(f[5]),
-        refs: refs_of(f[6]), subject: f[7].clone(), title: git_title(f[7], f[8]), co: co_authors(f[8], f[3]),
+        refs: refs_of(f[6]), subject: f[7].clone(), title: client.commit_title(f[7], f[8]), co: co_authors(f[8], f[3]),
     })
 }
 
@@ -175,39 +147,6 @@ pub fn shortstat(said: str) -> (i64, i64, i64) {
         if w[1].starts_with("deletion") { removed = int_of(w[0]) }
     }
     (files, added, removed)
-}
-
-/// owner/name of the GitHub repository an address is of, if it's one.
-pub fn github_of(url: str) -> Option<str> {
-    let at: u64 = 0
-    while std.text.find_sub_in(url, at, url.len, "github.com") is .Some(i) {
-        at = i + 10
-        if at >= url.len || (url.byte(at) != ':' && url.byte(at) != '/') { continue }
-        let end = url.len
-        if end > at + 1 && url.byte(end - 1) == '/' { end -= 1 }
-        if end > at + 5 && url[end - 4..end] == ".git" && url.byte(end - 5) != '/' { end -= 4 }
-        let rest = url[at + 1..end].clone()
-        if repo_like(rest) { return .Some(rest) }
-    }
-    .None
-}
-
-/// owner/name: letters, digits, dots, dashes and underscores round one slash.
-pub fn repo_like(t: str) -> bool {
-    let slash = byte_from(t, 0, '/')
-    if slash == 0 || slash + 1 >= t.len { return false }
-    let i: u64 = 0
-    while i < t.len {
-        if i != slash && t.byte(i) != '.' && t.byte(i) != '-' && !wordy(t, i) { return false }
-        i += t.decode_char(i).len
-    }
-    true
-}
-
-pub fn sha_like(t: str) -> bool {
-    if t.len < 4 || t.len > 64 { return false }
-    for i in 0..t.len { if !std.text.is_ascii_hexdigit(t.byte(i)) { return false } }
-    true
 }
 
 /// Every branch, local and remote, most recently changed first, from one listing.
@@ -311,18 +250,6 @@ pub fn checkouts(trees: Vec<Tree>, branches: Vec<Branch>) -> Vec<Branch> {
     out
 }
 
-/// The GitHub user a noreply email names.
-pub fn github_login(email: str) -> Option<str> {
-    let end = "@users.noreply.github.com"
-    if !email.ends_with(end) { return .None }
-    let who = email[0..email.len - end.len].clone()
-    let d = digits_end(who, 0)
-    if d > 0 && d < who.len && who.byte(d) == '+' { who = who[d + 1..who.len].clone() }
-    if who == "" { return .None }
-    for i in 0..who.len { if !std.text.is_ascii_alnum(who.byte(i)) && who.byte(i) != '-' { return .None } }
-    .Some(who)
-}
-
 /// A file a commit changed: lines added and removed, none for a binary file's.
 @derive(Eq) pub struct FileChange {
     pub path: str
@@ -384,7 +311,7 @@ pub fn card_of(info: str) -> Option<Card> {
     if f.len() < 9 { return .None }
     .Some(Card {
         sha: f[0].clone(), parents: daemon.words_of(f[1]), author: f[2].clone(), email: f[3].clone(), at: int_of(f[4]), committer: f[5].clone(),
-        ct: int_of(f[6]), message: tidied(f[7]), co: co_authors(f[7], f[3]), files: numstat(f, 8), login: github_login(f[3]),
+        ct: int_of(f[6]), message: tidied(f[7]), co: co_authors(f[7], f[3]), files: numstat(f, 8), login: some_or_none(client.github_login(f[3])),
     })
 }
 

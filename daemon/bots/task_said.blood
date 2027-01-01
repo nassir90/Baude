@@ -5,16 +5,6 @@ namespace daemon.bots
 const ENDING_MOST: u64 = 1500
 const ENDING_LINES: u64 = 10
 
-/// A text's last so many characters.
-fn tail_of(text: str, most: u64) -> str {
-    let n = std.text.char_count(text)
-    if n <= most { return text.clone() }
-    let skip = n - most
-    let i: u64 = 0
-    for (at, _) in std.text.char_indices(text) { if i == skip { return text[at..].clone() }; i += 1 }
-    ""
-}
-
 /// A word as a shell takes it.
 fn shell_word(w: str) -> str {
     let plain = w != ""
@@ -76,10 +66,10 @@ pub fn finished_text(t: KeptTask, r: KeptRun, log: Vec<(str, str)>, now: f64) ->
     let end = ""
     let said = [l.1.clone() for l in log if l.0 == "say"]
     let lines = [l.1.clone() for l in log if l.0 == "out" || l.0 == "err"]
-    if said.len() > 0 { end = words.tasks.finished_said(tail_of(said[said.len() - 1], ENDING_MOST)) }
+    if said.len() > 0 { end = words.tasks.finished_said(client.last_chars(said[said.len() - 1], ENDING_MOST)) }
     else if lines.len() > 0 {
         let from = if lines.len() > ENDING_LINES { lines.len() - ENDING_LINES } else { 0 }
-        end = words.tasks.finished_output(tail_of(std.text.join([lines[i].clone() for i in from..lines.len()], "\n"), ENDING_MOST))
+        end = words.tasks.finished_output(client.last_chars(std.text.join([lines[i].clone() for i in from..lines.len()], "\n"), ENDING_MOST))
     }
     let why = r.error ?? ""
     let head = asked_head(t.name, t.id, r, if why == "" { "done" } else { why }, now)

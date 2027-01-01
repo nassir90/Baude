@@ -82,17 +82,14 @@ fn all_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui
     let i = s.seat(at)
     let l = s.look.clone()
     let did = s.seats[i].palette.all.field.hear(l, move ev)
-    match move did {
+    match s.clip(.Palette, at.tag("all paste"), move did) {
         .Changed => all_typed(mut s, at)
-        .List { key } => match key {
-            .Up | .Down => { s.seats[i].palette.all.search.step(key is .Down); s.seats[i].palette.all.reveal = true }
-            .PageUp | .PageDown => { for _ in 0..5u64 { s.seats[i].palette.all.search.step(key is .PageDown) }; s.seats[i].palette.all.reveal = true }
-            .Enter => { let now = s.app.now; s.seats[i].palette.all.search.enter(now); all_tick(mut s, at); if !all_up(s, at) { return } }
-            _ => {}
+        .List { key } => if key is .Enter { let now = s.app.now; s.seats[i].palette.all.search.enter(now); all_tick(mut s, at); if !all_up(s, at) { return } } else {
+            let a = s.seats[i].palette.all.search
+            s.seats[i].palette.all.search.pick = kit.lit_by(.Some(a.pick), a.shown.len(), key) ?? 0
+            s.seats[i].palette.all.reveal = true
         }
         .Escape => { let _ = s.shut(at); return }
-        .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { all_typed(mut s, at) } }
-        .Paste => s.app.call(.Palette, at.tag("all paste"), .Paste, "")
         _ => {}
     }
     blink_all(mut s, at, mut cmds)
@@ -100,7 +97,7 @@ fn all_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui
 
 fn blink_all(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].palette.all.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.AllBlink(b.1)))) }
+    if s.seats[i].palette.all.field.edit.next() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.AllBlink(b.1)))) }
 }
 
 /// A pill was pressed: searched again at once.

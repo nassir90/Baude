@@ -261,6 +261,15 @@ def find_in_memory(p):
     p.until(lambda f: (c := f.field) and c.name == "Find", "find's box again", 3)
     p.key("esc")
     p.until(lambda f: not f.find("Previous match"), "the bar gone, by Escape", 3)
+    # As on Record's pages: the one it was at is picked, for what's typed next to go there.
+    p.key("cmd+f")
+    p.until(lambda f: (c := f.field) and c.name == "Find", "find's box once more", 3)
+    p.type("lamp")
+    p.until(said, "a count", 4)
+    p.key("esc")
+    p.until(lambda f: not f.find("Previous match"), "the bar gone again", 3)
+    p.key("cmd+c")
+    p.until(lambda f: p.copied().lower() == "lamp", "the one it was at is picked", 3)
 
 
 @check("D-40", ways=(DARK,), own=True, s=60)

@@ -20,16 +20,16 @@ pub fn groups(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let p = s.areas.telemetry.page
     let host = if s.app.host_at(p.host) is .Some(i) { s.app.hosts[i].called() } else { "" }
     v.col("telemetry", ui.Box { w: .Fixed(w), h: .Hug, gap: 24.0 }) { mut v =>
-        views.parts.boxed(l, mut v, "top", w) { mut v =>
+        kit.card(l, mut v, "top", w) { mut v =>
             let only = s.app.hosts.len() < 2
             // (the menu's Settings', which keeps the pick)
-            views.parts.row(l, mut v, "host", w - 2.0, words.new_session.host(), "", 0.0, { mut _v => {} }, views.parts.drop_w(l, host), { mut v => views.parts.drop(s, mut v, "host", words.new_session.host(), host, views.menu(at, .Settings, "telemetry"), only) })
+            kit.row_of(l, mut v, "host", w - 2.0, kit.Row { title: words.new_session.host(), end: kit.drop_w(l, host) }, { mut _v => {} }, { mut v => kit.drop(s.look, s.kit, mut v, "host", words.new_session.host(), host, views.menu(at, .Settings, "telemetry"), only) })
             switches(s, at, w - 2.0, mut v)
         }
         for g in p.shown() {
             v.col(g.key, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
-                if g.title != "" { views.parts.para(l, mut v, "heading", g.title, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
-                views.parts.boxed(l, mut v, "card", w) { mut v =>
+                if g.title != "" { kit.para(l, mut v, "heading", g.title, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
+                kit.card(l, mut v, "card", w) { mut v =>
                     group_in(s, at, g, w - 2.0, mut v)
                 }
             }
@@ -40,7 +40,7 @@ pub fn groups(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
 fn switches(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let on = s.areas.telemetry.page.switches()
     for i in 0..on.len() {
-        views.parts.rule(s.look, mut v, "rule ${i}")
+        kit.card_rule(s.look, mut v, "rule ${i}")
         draw_row(s, at, "switch ${i}", on[i], w, mut v)
     }
 }
@@ -49,7 +49,7 @@ fn group_in(s: views.Model, at: views.At, g: client.TelemetryGroup, w: f32, mut 
     if g.days.len() > 0 { grid(s, g.days, w, mut v) }
     if g.procs.len() > 0 { table(s, at, g, w, mut v) }
     for i in 0..g.rows.len() {
-        if i > 0 || g.days.len() > 0 { views.parts.rule(s.look, mut v, "rule ${i}") }
+        if i > 0 || g.days.len() > 0 { kit.card_rule(s.look, mut v, "rule ${i}") }
         draw_row(s, at, "row ${i}", g.rows[i], w, mut v)
     }
 }
@@ -59,9 +59,9 @@ fn draw_row(s: views.Model, at: views.At, key: str, r: client.TelemetryRow, w: f
     let before: f32 = if r.app == "" { 0.0 } else { kit.icon_size(l, 16.0) }
     let face = if r.mono { look.MONO } else { look.SANS }
     if r.kind is .Switch(what) {
-        views.parts.row(l, mut v, key, w, r.title, r.under, 0.0, { mut _v => {} }, 48.0, { mut v =>
-            views.parts.switch(l, mut v, "switch", r.title, r.on, if r.off { said(at, .None) } else { said(at, .Turn(what, !r.on)) })
-        }, r.off)
+        kit.row_of(l, mut v, key, w, kit.Row { title: r.title.clone(), about: r.under.clone(), end: 48.0, off: r.off }, { mut _v => {} }, { mut v =>
+            kit.switch(l, mut v, "switch", r.title, r.on, if r.off { said(at, .None) } else { said(at, .Turn(what, !r.on)) }, r.off, false, false)
+        })
         if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
         return
     }
@@ -79,15 +79,15 @@ fn draw_row(s: views.Model, at: views.At, key: str, r: client.TelemetryRow, w: f
     }
     end = std.num.max<f32>(end - 6.0, 0.0) + arrow
     v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
-        views.parts.row(l, mut v, "head", w, r.title, r.under, before, { mut v => kit.icon(l, mut v, "logo", logo(r.app), 16.0, kit.ink(l)) }, end, { mut v =>
+        kit.row_of(l, mut v, "head", w, kit.Row { title: r.title.clone(), about: r.under.clone(), start: before, end: end, off: r.off, live: opens }, { mut v => kit.icon(l, mut v, "logo", logo(r.app), 16.0, kit.ink(l)) }, { mut v =>
             values(l, r, wide, face, mut v)
             if opens { kit.icon(l, mut v, "arrow", .PanDown, 14.0, if open { kit.ink(l) } else { kit.dim(l, 0.7) }) }
-        }, r.off, opens)
+        })
         if opens { v.on_click(said(at, .Fold(r.key.clone()))); v.describe(0, r.title) }
         if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
         if open {
             for i in 0..r.rows.len() {
-                views.parts.rule(l, mut v, "rule ${i}")
+                kit.card_rule(l, mut v, "rule ${i}")
                 v.row("in ${i}", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: IN, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => draw_row(s, at, "row", r.rows[i], w - IN, mut v) }
             }
         }
@@ -165,7 +165,7 @@ fn table(s: views.Model, at: views.At, g: client.TelemetryGroup, w: f32, mut v: 
                 }
             }
         }
-        v.col("line", ui.Box { w: .Fixed(inner), h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v => views.parts.rule(l, mut v, "rule") }
+        v.col("line", ui.Box { w: .Fixed(inner), h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v => kit.card_rule(l, mut v, "rule") }
         v.row("total", ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0 }) { mut v =>
             kit.line(l, mut v, "name", words.telemetry.total(), kit.TEXT, kit.ink(l), first, look.SANS_BOLD)
             v.row("cpu", ui.Box { w: .Fixed(col), h: .Hug }) { mut v => right(l, g.total_cpu, col, true, mut v) }

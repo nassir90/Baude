@@ -426,6 +426,7 @@ pub fn App.tick(mut a: App, now: u64) {
     let late = a.held_up(now)
     // (asked for before the app knew the time)
     if a.now == 0 { for i in 0..a.hosts.len() { if a.hosts[i].id != "" { a.hosts[i].lost = now }; for w in 0..a.hosts[i].ways.len() { a.hosts[i].ways[w].asked = now; a.hosts[i].ways[w].heard = now } } }
+    if a.now == 0 { for w in mut a.wanted { w.due = now + w.wait }; for u in mut a.outbox.uploads { u.heard = now } }
     a.now = now
     a.outbox_tick()
     a.phone_tick()
@@ -566,6 +567,7 @@ fn App.outbox_due(a: App) -> u64 {
     for m in a.outbox.starts { if m.req != 0 && a.there(m.host) { due = first_of(due, m.due) } }
     for m in a.outbox.sends { if m.old && a.there(m.host) { due = first_of(due, m.due) } }
     for x in a.outbox.leaving { due = first_of(due, x.due) }
+    for u in a.outbox.uploads { if a.there(u.host) { due = first_of(due, u.heard + u.wait) } }
     due
 }
 

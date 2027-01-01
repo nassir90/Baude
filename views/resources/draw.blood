@@ -174,7 +174,7 @@ priv fn picks(s: views.Model, f: Frame, room: f32, gap: f32, narrow: bool, mut v
         left -= std.num.min<f32>(each[i], most)
     }
     let w = std.num.max<f32>(if narrow { left } else { std.num.min<f32>(left, 220.0) }, FILTER_LEAST)
-    views.parts.draw_field(l, mut v, "filter", f.filter, if f.which is .Databases { words.common.search() } else { words.kube.filter() }, w, |move e| msg(f.at, f.n, .Filter(move e)))
+    kit.field(l, mut v, "filter", f.filter, if f.which is .Databases { words.common.search() } else { words.kube.filter() }, w, |move e| msg(f.at, f.n, .Filter(move e)))
 }
 
 /// What's left of a bar `w` wide for the pickers and the filter, once its name, its host's and its buttons are in.
@@ -561,7 +561,7 @@ priv fn strip_input(at: views.At, n: u64, shut: u64, start: f32, last: u64, e: u
 }
 
 priv fn find_box(s: views.Model, f: Frame, w: f32, mut v: ui.View<views.Msg>) {
-    views.parts.draw_field(s.look, mut v, "find", f.find, words.code_view.find(), w, |move e| msg(f.at, f.n, .Find(move e)))
+    kit.field(s.look, mut v, "find", f.find, words.code_view.find(), w, |move e| msg(f.at, f.n, .Find(move e)))
 }
 
 priv fn docked(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
@@ -674,7 +674,7 @@ priv fn log_lines(s: views.Model, f: Frame, g: client.Log, finding: bool, room: 
     let cols = log_cols(l, room.w, s.app.prefs.flag(.KubeLogWrap))
     let all = g.lines.len()
     let fit = log_cols(l, room.w, true) + 4
-    let q = if finding { f.find.text.lower() } else { "" }
+    let q = if finding { f.find.edit.text.lower() } else { "" }
     let from = std.num.max<f32>(f.log_top - line * PAST.to_f32(), 0.0)
     let to = f.log_top + std.num.max<f32>(room.h, f.log_high) + line * PAST.to_f32()
     let a: u64 = 0
@@ -734,12 +734,12 @@ priv fn removing(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<vi
     let id = part[1].clone()
     let (head, body) = docker_ask(f, id)
     let l = s.look
-    views.parts.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
         let k: u64 = 0
         for x in body.split("\n\n") { k += 1; kit.pickable(l, s.kit, mut v, "body ${k}", "question ${k}", x, kit.TEXT, kit.ink(l), w, look.SANS, true) }
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
-        views.parts.answer(s, mut v, "remove", words.common.remove(), .Destructive, each, msg(f.at, f.n, .Remove(id.clone())))
+        kit.answer(s.look, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
+        kit.answer(s.look, s.kit, mut v, "remove", words.common.remove(), .Destructive, each, msg(f.at, f.n, .Remove(id.clone())))
     }, 2)
 }
 
@@ -749,11 +749,11 @@ priv fn deleting(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<vi
     let a = f.kube.asked
     let (head, body) = client.delete_words(a.row, a.context, a.local, a.force)
     let l = s.look
-    views.parts.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
         let k: u64 = 0
         for x in body.split("\n\n") { k += 1; kit.pickable(l, s.kit, mut v, "body ${k}", "question ${k}", x, kit.TEXT, kit.ink(l), w, look.SANS, true) }
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
-        views.parts.answer(s, mut v, "delete", if a.force { words.kube.force_delete_response() } else { words.common.delete() }, .Destructive, each, msg(f.at, f.n, .Delete))
+        kit.answer(s.look, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
+        kit.answer(s.look, s.kit, mut v, "delete", if a.force { words.kube.force_delete_response() } else { words.common.delete() }, .Destructive, each, msg(f.at, f.n, .Delete))
     }, 2)
 }

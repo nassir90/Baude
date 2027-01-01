@@ -355,9 +355,24 @@ fn App.login_after(mut a: App, host: str, c: std.json.Cursor) {
 
 fn App.expect(mut a: App, host: str, chat: str, want: Want, body: str) {
     a.req += 1
-    a.wanted.push(Wanted { req: a.req, host: host.clone(), chat: chat.clone(), want })
-    a.tell(host, "{\"req\":${a.req},${body[1..body.len]}")
+    let line = "{\"req\":${a.req},${body[1..body.len]}"
+    a.tell(host, line)
+    a.wanted.push(Wanted { req: a.req, host: host.clone(), chat: chat.clone(), want, body: move line, due: a.now + ANSWER_MS })
 }
+
+/// Its host is there, and says nothing of what it was asked: lost on its way, and nobody would say so. It's asked again as it was, by the same
+/// number: whichever answer comes is the one. (Not a chat's being taken up: that isn't the same twice.)
+fn App.wanted_again(mut a: App) {
+    for w in 0..a.wanted.len() {
+        if !a.asks_again(a.wanted[w]) || a.now < a.wanted[w].due { continue }
+        a.wanted[w].wait = std.num.min<u64>(a.wanted[w].wait * 2, LONGEST_MS)
+        a.wanted[w].due = a.now + a.wanted[w].wait
+        let (host, line) = (a.wanted[w].host.clone(), a.wanted[w].body.clone())
+        a.tell(host, line)
+    }
+}
+
+fn App.asks_again(a: App, w: Wanted) -> bool { !(w.want is .TakeUp) && a.there(w.host) }
 
 fn App.read_on(mut a: App, i: u64) { let from = a.talks[i].next; a.read_from(i, from) }
 
@@ -399,7 +414,8 @@ fn App.ask_older(mut a: App, i: u64, from: u64) {
 
 @derive(Copy, Eq)
 enum Want { Page, Older, Attach, Keep, Senders, TakeUp }
-struct Wanted { req: u64, host: str, chat: str, want: Want }
+/// What's been asked of a chat's host. No answer by `due`, and it's asked again, twice as long after each time.
+struct Wanted { req: u64, host: str, chat: str, want: Want, body: str, due: u64, wait: u64 = ANSWER_MS }
 
 /// Something in it changed: what's drawn of it is made level.
 pub fn App.changed_talk(mut a: App, i: u64) {
@@ -413,6 +429,8 @@ fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Curso
     let .Some(w) = a.wanted.find_index(|x| x.req == req && x.host == host) else { return false }
     let (chat, want) = (a.wanted[w].chat.clone(), a.wanted[w].want)
     let _ = a.wanted.try_remove(w)
+    // (the others asked of it are behind this one, on a slow way)
+    for x in mut a.wanted { if x.host == host { x.due = std.num.max<u64>(x.due, a.now + ANSWER_MS) } }
     let .Some(i) = a.talk_at(host, chat) else { return true }
     if want is .Older && (!a.talks[i].older || a.talks[i].older_req != req) { return true }
     if !(want is .Older) || op == "err" || op == "error" { a.changed_talk(i) }
@@ -629,6 +647,7 @@ fn App.talks_tick(mut a: App) {
     }
     for i in 0..a.talks.len() { let due = a.keep_due(a.talks[i]); if due != 0 && a.now >= due { a.keep_turn(i) } }
     for i in 0..a.talks.len() { let due = a.doubt_due(a.talks[i]); if due != 0 && a.now >= due { a.doubt(i) } }
+    a.wanted_again()
 }
 
 fn App.foreign_due(a: App, t: Chatting) -> u64 { if !t.foreign || !t.shown || !t.attached || t.reading || !t.talk.loaded || !a.there(t.host) { 0 } else { t.looked + FOREIGN_MS } }
@@ -647,6 +666,7 @@ fn App.doubt(mut a: App, i: u64) {
 fn App.talks_due(a: App) -> u64 {
     let due: u64 = 0
     for t in a.talks { due = first_of(first_of(first_of(due, a.keep_due(t)), a.doubt_due(t)), a.foreign_due(t)) }
+    for w in a.wanted { if a.asks_again(w) { due = first_of(due, w.due) } }
     due
 }
 

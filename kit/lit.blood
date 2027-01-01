@@ -5,11 +5,13 @@ namespace kit
 /// The rows a Page key goes over.
 const LIT_PAGE: u64 = 10
 
+/// Whether `key` moves the lit row.
+pub fn lit_moves(key: ui.KeyIn) -> bool { match key { .Up | .Down | .PageUp | .PageDown => true, _ => false } }
+
 /// The row lit after `key`, of `n`: the first where none was, stopping at either end. The same for any other key.
 pub fn lit_by(lit: Option<u64>, n: u64, key: ui.KeyIn) -> Option<u64> {
     if n == 0 { return .None }
-    let moves = match key { .Up | .Down | .PageUp | .PageDown => true, _ => false }
-    if !moves { return lit }
+    if !lit_moves(key) { return lit }
     let .Some(at) = lit else { return .Some(0) }
     let last = n - 1
     .Some(match key {

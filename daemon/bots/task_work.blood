@@ -96,7 +96,7 @@ fn pushed(move p: Pushed, t: KeptTrigger) -> Pushed needs { daemon.Away } {
             p.event.insert("message", if at is .Some(i) { said[i + 1..].clone() } else { "" })
             for x in [("repo", repo), ("branch", branch), ("before", seen), ("after", p.head.clone()), ("commit", p.head.clone())] { p.event.insert(x.0.clone(), x.1.clone()) }
         }
-    } catch { e => { p.wrong = daemon.shorten(e.text, 300); p.event = std.BTreeMap.new<str, str>() } }
+    } catch { e => { p.wrong = client.shorten(e.text, 300); p.event = std.BTreeMap.new<str, str>() } }
     p
 }
 

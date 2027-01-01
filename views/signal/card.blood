@@ -30,20 +30,20 @@ fn card(s: views.Model, at: views.At, r: client.signal.Ref, room: ui.Size, mut v
     head(s, mut v, room.w, r.surface, words.signal.all_names(), tag(at, .Card("")))
     views.work.cards(mut v, "card") { mut v =>
         let kind = r.label()
-        if kind != "" { views.parts.para(l, mut v, "kind", kind, kit.TEXT, kit.dim(l, 0.65), w) }
-        views.parts.para(l, mut v, "canonical", r.canonical, 13.0, kit.ink(l), w, look.MONO)
+        if kind != "" { kit.para(l, mut v, "kind", kind, kit.TEXT, kit.dim(l, 0.65), w) }
+        kit.para(l, mut v, "canonical", r.canonical, 13.0, kit.ink(l), w, look.MONO)
         if !r.told_by_facts() {
             if r.status == .Pending {
                 v.row("looking", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     kit.spinner(l, s.kit, mut v, "busy", 14.0, kit.dim(l))
                     kit.text(l, mut v, "said", words.lookup.looking_it_up(), kit.TEXT, kit.dim(l))
                 }
-            } else { views.parts.para(l, mut v, "status", r.status_text(s.app.zone), kit.TEXT, if r.status == .Stale { l.c.warning_color } else { kit.dim(l) }, w) }
+            } else { kit.para(l, mut v, "status", r.status_text(s.app.zone), kit.TEXT, if r.status == .Stale { l.c.warning_color } else { kit.dim(l) }, w) }
         }
         let facts = r.facts(s.app.zone)
         for i in 0..facts.len() { fact(s, at, mut v, "fact ${i}", facts[i], w) }
         let known = known_as(s, at, r.surface)
-        if known != "" { views.parts.para(l, mut v, "known", known, kit.TEXT, kit.dim(l), w) }
+        if known != "" { kit.para(l, mut v, "known", known, kit.TEXT, kit.dim(l), w) }
         inputs(l, mut v, r, w)
         if r.kind == "tool" && r.status == .Resolved { tool_used(s, at, r, w, mut v) }
         let places = r.places(root)
@@ -70,7 +70,7 @@ fn card(s: views.Model, at: views.At, r: client.signal.Ref, room: ui.Size, mut v
                 }
             }
             let from = r.read_from()
-            if from != "" { views.parts.para(l, mut v, "from", from, kit.SMALL, kit.dim(l, 0.6), w) }
+            if from != "" { kit.para(l, mut v, "from", from, kit.SMALL, kit.dim(l, 0.6), w) }
         }
         running(s, at, r, w, mut v)
         v.row("actions", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0 }) { mut v =>
@@ -89,14 +89,14 @@ const SHOW_CLUSTER: str = "Open this cluster in the Kubernetes view"
 fn inputs(l: look.Look, mut v: ui.View<views.Msg>, r: client.signal.Ref, w: f32) {
     if !r.has("input") { return }
     let all = r.inputs()
-    if all.len() == 0 { views.parts.para(l, mut v, "no inputs", words.signal_card.no_inputs(), kit.TEXT, kit.dim(l, 0.6), w); return }
+    if all.len() == 0 { kit.para(l, mut v, "no inputs", words.signal_card.no_inputs(), kit.TEXT, kit.dim(l, 0.6), w); return }
     heading(l, mut v, "inputs", words.signal_card.inputs(), w)
     views.work.card(l, mut v, "takes") { mut v =>
         for i in 0..all.len() {
             if i > 0 { views.work.rule(l, mut v, "rule ${i}") }
             v.col("input ${i}", ui.Box { w: .Fixed(w - 2.0), h: .Hug, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
-                views.parts.para(l, mut v, "name", "${all[i].name}  ${all[i].sort}${if all[i].required { "  ${words.signal_card.required()}" } else { "" }}", 13.0, kit.ink(l), w - 22.0, look.MONO)
-                if all[i].doc != "" { views.parts.para(l, mut v, "doc", all[i].doc, kit.SMALL, kit.dim(l, 0.75), w - 22.0) }
+                kit.para(l, mut v, "name", "${all[i].name}  ${all[i].sort}${if all[i].required { "  ${words.signal_card.required()}" } else { "" }}", 13.0, kit.ink(l), w - 22.0, look.MONO)
+                if all[i].doc != "" { kit.para(l, mut v, "doc", all[i].doc, kit.SMALL, kit.dim(l, 0.75), w - 22.0) }
             }
         }
     }
@@ -116,7 +116,7 @@ fn indented(said: str) -> str {
 /// Code in a card of its own.
 fn code(l: look.Look, mut v: ui.View<views.Msg>, key: str, said: str, w: f32) {
     let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), radius: 6.0 })
-    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(8.0), style: ground }) { mut v => views.parts.para(l, mut v, "code", indented(said), kit.SMALL, kit.ink(l), w - 16.0, look.MONO) }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(8.0), style: ground }) { mut v => kit.para(l, mut v, "code", indented(said), kit.SMALL, kit.ink(l), w - 16.0, look.MONO) }
 }
 
 /// What a tool gives, its calls in this chat with the last two's inputs, and the kinds of subagents or the skills it can run.
@@ -135,7 +135,7 @@ fn tool_used(s: views.Model, at: views.At, r: client.signal.Ref, w: f32, mut v: 
             if input == "" { continue }
             n += 1
             if last.len() == 2 { let _ = last.try_remove(0) }
-            last.push(client.signal.letters(input, 1500))
+            last.push(client.shorten(input, 1500))
         }
         if n > 0 {
             v.row("called", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
@@ -147,7 +147,7 @@ fn tool_used(s: views.Model, at: views.At, r: client.signal.Ref, w: f32, mut v: 
     }
     if net_of(s, host, chat) is .Some(k) {
         let line = s.areas.signal.nets[k].g.kinds_line(name)
-        if line != "" { views.parts.para(l, mut v, "kinds", line, kit.TEXT, kit.dim(l, 0.7), w) }
+        if line != "" { kit.para(l, mut v, "kinds", line, kit.TEXT, kit.dim(l, 0.7), w) }
     }
 }
 

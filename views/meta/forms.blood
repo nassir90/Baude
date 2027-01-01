@@ -41,7 +41,7 @@ pub fn forms_now(mut s: views.Model) {
                 if s.areas.meta.boxes[k].e.value() != now { s.areas.meta.boxes[k].e.set(now); s.areas.meta.boxes[k].e.fit(l) }
                 continue
             }
-            let e = kit.Edit.new(now, kit.Rules { lines: x.long, enter: if x.long { .Breaks } else { .Sends }, tab: .Leaves, mac: l.mac })
+            let e = kit.Edit.new(now, kit.Rules { lines: x.long, enter: if x.long { .Breaks } else { .Sends }, tab: .Leaves })
             e.shape = form_box(l, 300.0, x.long)
             e.fit(l)
             s.areas.meta.boxes.push(FormBox { form: f.id.clone(), name: x.name.clone(), e: move e })
@@ -56,21 +56,16 @@ fn form_on(mut s: views.Model, at: views.At, id: str, move what: FormDo, mut cmd
         .Pick(field, value) => { let _ = s.app.form_set(id, field, value); forms_now(mut s) }
         .Blink(name, ns) => {
             let .Some(k) = s.areas.meta.boxes.find_index(|b| b.form == id && b.name == name) else { return }
-            s.areas.meta.clock = std.num.max<u64>(s.areas.meta.clock, ns)
             s.areas.meta.boxes[k].e.tick(s.look, ns)
             form_blink(mut s, at, k, mut cmds)
         }
         .Edit(name, ev) => {
             let .Some(k) = s.areas.meta.boxes.find_index(|b| b.form == id && b.name == name) else { return }
             let l = s.look.clone()
-            s.areas.meta.clock = std.num.max<u64>(s.areas.meta.clock, ev.time_ns)
             let did = s.areas.meta.boxes[k].e.apply(l, move ev)
-            let again = false
-            match move did {
+            match s.clip(.Meta, "paste ${id} ${name}", move did) {
                 .Send => { if submitted(mut s, at, id) { s.looks += 1; form_after(mut s, at); return } }
-                .Changed => again = true
-                .Copy { text, cut } => { s.app.call(.Meta, "copy", .Copy, text); again = cut }
-                .Paste => s.app.call(.Meta, "paste ${id} ${name}", .Paste, "")
+                .Changed => form_typed(mut s, k)
                 .Escape => s.focus(at.window, box_id(s, at))
                 .Tab { back } => {
                     let mine: Vec<str> = [b.name.clone() for b in s.areas.meta.boxes if b.form == id]
@@ -80,7 +75,6 @@ fn form_on(mut s: views.Model, at: views.At, id: str, move what: FormDo, mut cmd
                 }
                 _ => {}
             }
-            if again { form_typed(mut s, k) }
             form_blink(mut s, at, k, mut cmds)
         }
     }
@@ -117,7 +111,7 @@ fn form_pasted(mut s: views.Model, tag: str, text: str) {
 
 fn form_blink(mut s: views.Model, at: views.At, k: u64, mut cmds: ui.Cmds<views.Msg>) {
     let (id, name) = (s.areas.meta.boxes[k].form.clone(), s.areas.meta.boxes[k].name.clone())
-    if s.areas.meta.boxes[k].e.next() is .Some(d) { cmds.after(d, .In(at, .Meta(.Form(id, .Blink(name, s.areas.meta.clock + d.ns.to_u64()))))) }
+    if s.areas.meta.boxes[k].e.next() is .Some(b) { cmds.after(b.0, .In(at, .Meta(.Form(id, .Blink(name, b.1))))) }
 }
 
 fn form_box_id(s: views.Model, at: views.At, id: str, name: str) -> ui.Id {
@@ -141,10 +135,10 @@ fn form_h(s: views.Model, f: client.MetaForm, width: f32) -> f32 {
     let w = width - PAD * 2.0 - 2.0
     let h = PAD * 2.0 + 2.0 + kit.TALL
     if shape.heading != "" { h += l.line(kit.TEXT) + 8.0 }
-    if shape.body != "" { h += views.parts.tall(l, shape.body, body_size(shape), w) + 8.0 }
+    if shape.body != "" { h += kit.para_h(l, shape.body, body_size(shape), w) + 8.0 }
     for x in shape.fields { h += (if x.long { LONG + 2.0 } else { kit.TALL }) + 8.0 }
     let says = form_says(s, f)
-    if says != "" { h += views.parts.tall(l, says, kit.SMALL, w) + 8.0 }
+    if says != "" { h += kit.para_h(l, says, kit.SMALL, w) + 8.0 }
     h
 }
 
@@ -175,7 +169,7 @@ fn form(s: views.Model, at: views.At, f: client.MetaForm, width: f32, mut v: ui.
     v.col(id, ui.Box { w: .Fixed(width), h: .Fixed(form_h(s, f, width)), gap: 8.0, pad: ui.Insets.all(PAD + 1.0), style: edge }) { mut v =>
         let head = l.line(kit.TEXT)
         if shape.heading != "" { v.text_box("heading", shape.heading, .Fixed(w), .Fixed(head), v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(kit.TEXT * l.text, look.SANS_BOLD) })) }
-        if shape.body != "" { views.parts.para(l, mut v, "body", shape.body, body_size(shape), if shape.heading == "" { ink } else { dim }, w) }
+        if shape.body != "" { kit.para(l, mut v, "body", shape.body, body_size(shape), if shape.heading == "" { ink } else { dim }, w) }
         for x in shape.fields {
             let tall = if x.long { LONG + 2.0 } else { kit.TALL }
             v.row("line ${x.name}", ui.Box { w: .Fixed(w), h: .Fixed(tall), align: if x.long { .Start } else { .Center } }) { mut v =>
@@ -183,7 +177,7 @@ fn form(s: views.Model, at: views.At, f: client.MetaForm, width: f32, mut v: ui.
                 if x.choice {
                     let now = f.get(x.name)
                     let said = if x.options.find_index(|o| o.0 == now) is .Some(n) { x.options[n].1.clone() } else { "—" }
-                    views.parts.drop(s, mut v, x.name, x.label, said, views.menu(at, .Meta, "form", "${id} ${x.name}"), x.options.len() < 2 || going, 0.0, std.num.min<f32>(PICK, box_w(width) - 40.0))
+                    kit.drop(s.look, s.kit, mut v, x.name, x.label, said, views.menu(at, .Meta, "form", "${id} ${x.name}"), x.options.len() < 2 || going, 0.0, std.num.min<f32>(PICK, box_w(width) - 40.0))
                 } else if s.areas.meta.boxes.find_index(|b| b.form == id && b.name == x.name) is .Some(k) {
                     let e = s.areas.meta.boxes[k].e.clone()
                     let want = form_box(l, box_w(width), x.long)

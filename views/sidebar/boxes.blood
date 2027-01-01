@@ -7,7 +7,7 @@ pub enum Field { Find, Said }
 const FIND_X: f32 = 20.0
 
 fn box_new(l: look.Look, text: str, width: f32, h: f32, ground: ui.Color, leaves: bool) -> kit.Edit {
-    let e = kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, leaves, mac: l.mac })
+    let e = kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, leaves })
     e.shape = shape_of(l, width, h, ground)
     e.fit(l)
     e.select_all()
@@ -27,7 +27,7 @@ fn find_fits(mut s: views.Model, i: u64, w: f32) -> bool {
     let ground = if l.worn(.Find) is .Some(d) { d.rest.on(l.c.frame) } else { kit.solid(l, l.c.window_fg_color, 0.1) }
     let want = shape_of(l, w - 16.0 - top_in(l) * 2.0 - FIND_X * 2.0 - kit.icon_size(l, 16.0) - 4.0 - if typed { 26.0 } else { 0.0 }, find_h(l), ground)
     if s.seats[i].sidebar.find.shape == want && s.seats[i].sidebar.fitted == l.text { return false }
-    s.seats[i].sidebar.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+    s.seats[i].sidebar.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true }
     s.seats[i].sidebar.find.shape = want
     s.seats[i].sidebar.find.fit(l)
     s.seats[i].sidebar.fitted = l.text
@@ -38,21 +38,18 @@ fn find_fits(mut s: views.Model, i: u64, w: f32) -> bool {
 fn box_on(mut s: views.Model, at: views.At, f: Field, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let l = if f is .Find { s.side.clone() } else { s.look.clone() }
-    s.seats[i].sidebar.clock = std.num.max<u64>(s.seats[i].sidebar.clock, e.time_ns)
     if f is .Find {
         if e.kind is .Focus { s.seats[i].sidebar.sought = true }
         else if e.kind is .Blur { s.seats[i].sidebar.seeks = false; s.seats[i].sidebar.sought = false }
     }
     if f is .Said && list_key(mut s, at, e, mut cmds) { return }
     let did = if f is .Find { s.seats[i].sidebar.find.apply(l, move e) } else { s.seats[i].sidebar.said.apply(l, move e) }
-    match move did {
+    match s.clip(.Sidebar, at.tag(if f is .Find { "paste find" } else { "paste said" }), move did) {
         .Changed => box_wrote(mut s, at, f)
         .Send => if f is .Find { step(mut s, at, .Enter) } else { box_enter(mut s, at, mut cmds) }
         .Escape => if f is .Find { step(mut s, at, .Out) } else { let _ = s.shut(at) }
         .Tab { back } => if f is .Said { box_left(mut s, at, back) }
         .Out { down, .. } => if f is .Find { step(mut s, at, if down { .Down } else { .Up }) }
-        .Copy { text, cut } => { s.app.call(.Sidebar, "copy", .Copy, text); if cut { box_wrote(mut s, at, f) } }
-        .Paste => s.app.call(.Sidebar, at.tag(if f is .Find { "paste find" } else { "paste said" }), .Paste, "")
         _ => {}
     }
     box_blink(mut s, at, f, mut cmds)
@@ -79,7 +76,7 @@ fn box_enter(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
 fn list_key(mut s: views.Model, at: views.At, e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> bool {
     let .Key { key, .. } = e.kind else { return false }
     if e.mods.shift || e.mods.opt { return false }
-    let ours = match key { .Up | .Down | .PageUp | .PageDown | .Enter => true, _ => false }
+    let ours = kit.lit_moves(key) || key is .Enter
     let w = s.window(at)
     let n = s.windows[w].over.len()
     if !ours || n == 0 || s.windows[w].over[n - 1].kind is .Dialog { return false }
@@ -111,13 +108,12 @@ fn lit_seen(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: 
 fn box_blink(mut s: views.Model, at: views.At, f: Field, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let next = if f is .Find { s.seats[i].sidebar.find.next() } else { s.seats[i].sidebar.said.next() }
-    if next is .Some(d) { cmds.after(d, msg(at, .Blink(f, s.seats[i].sidebar.clock + d.ns.to_u64()))) }
+    if next is .Some(b) { cmds.after(b.0, msg(at, .Blink(f, b.1))) }
 }
 
 fn box_tick(mut s: views.Model, at: views.At, f: Field, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let l = s.look.clone()
-    s.seats[i].sidebar.clock = std.num.max<u64>(s.seats[i].sidebar.clock, ns)
     if f is .Find { s.seats[i].sidebar.find.tick(l, ns) } else { s.seats[i].sidebar.said.tick(l, ns) }
     box_blink(mut s, at, f, mut cmds)
 }
@@ -152,8 +148,7 @@ fn find_set(mut s: views.Model, at: views.At, text: str) {
     box_wrote(mut s, at, .Find)
 }
 
-fn box_pasted(mut s: views.Model, at: views.At, f: Field, body: str) {
-    let text = client.text_at(std.json.Cursor.new(body), "text")
+fn box_pasted(mut s: views.Model, at: views.At, f: Field, text: str) {
     if text == "" { return }
     let i = s.seat(at)
     let l = s.look.clone()

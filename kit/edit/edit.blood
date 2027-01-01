@@ -50,7 +50,6 @@ pub struct Rules {
     pub ups: bool = false
     /// It's in a page that scrolls itself (`kit.page`): a wheel it has no use of is handed on too (`Did.Pass`).
     pub rolls: bool = false
-    pub mac: bool = true
 }
 
 /// One character to the caret, shown as a chip, sent as `text`. `shot`: a small square for the caller's picture of that number.

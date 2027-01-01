@@ -47,6 +47,9 @@ struct Upload {
     many: u64 = 1
     lost: u64 = 0
     least: u64 = 0xffffffff
+    /// When this go last got anywhere, and how long it may get nowhere before it's gone on with anew.
+    heard: u64 = 0
+    wait: u64 = ANSWER_MS
 }
 
 /// It isn't in the message itself: a file of this computer's, sent to the chat's host.
@@ -213,11 +216,24 @@ fn sent_file(line: str) -> Option<SentFile> {
 fn App.file_from(mut a: App, k: u64) {
     a.outbox.goes += 1
     let u = a.outbox.uploads[k].clone()
-    a.outbox.uploads[k] = Upload { n: a.outbox.goes, msg: u.msg.clone(), id: u.id.clone(), host: u.host.clone(), chat: u.chat.clone(), name: u.name.clone(), path: u.path.clone(), size: u.size, lost: u.lost, many: u.many, whole: u.whole.clone() }
+    a.outbox.uploads[k] = Upload { n: a.outbox.goes, msg: u.msg.clone(), id: u.id.clone(), host: u.host.clone(), chat: u.chat.clone(), name: u.name.clone(), path: u.path.clone(), size: u.size, lost: u.lost, many: u.many, whole: u.whole.clone(), heard: a.now }
     let ask = a.outbox.uploads[k].asked()
     let _ = a.ask(u.host, .Composer, "$FILE_SENT${a.outbox.goes}", ask.write())
     a.file_moved(u.msg)
 }
+
+/// Those that have got nowhere for long with their host there: what was said of one is lost, and nobody would say so. How much of it
+/// is there is asked anew, twice as long after each time.
+fn App.uploads_tick(mut a: App) {
+    for k in 0..a.outbox.uploads.len() {
+        if a.now < a.outbox.uploads[k].heard + a.outbox.uploads[k].wait || !a.there(a.outbox.uploads[k].host) { continue }
+        let wait = std.num.min<u64>(a.outbox.uploads[k].wait * 2, LONGEST_MS)
+        a.file_from(k)
+        a.outbox.uploads[k].wait = wait
+    }
+}
+
+fn Upload.got_on(mut u: Upload, now: u64) { u.heard = now; u.wait = ANSWER_MS }
 
 fn Upload.asked(u: Upload) -> wire.AttachFile { wire.AttachFile { session: u.chat.clone(), id: u.id.clone(), name: u.name.clone(), size: u.size.to_i64() } }
 
@@ -271,6 +287,7 @@ fn App.upload_of(a: App, tag: str, mark: str) -> Option<u64> {
 fn App.file_read_came(mut a: App, tag: str, body: str, error: str) {
     let .Some(k) = a.upload_of(tag, FILE_READ) else { return }
     a.outbox.uploads[k].reading = false
+    a.outbox.uploads[k].got_on(a.now)
     let (name, size, at) = (a.outbox.uploads[k].name.clone(), a.outbox.uploads[k].size, a.outbox.uploads[k].to)
     // (a page has the files picked in it till it's loaded again)
     if error != "" { let gone = a.outbox.uploads[k].path.starts_with("dropped:"); a.file_wont(k, if gone { words.attachments.pick_again(name) } else { words.attachments.unread(name, error) }); return }
@@ -290,6 +307,7 @@ fn App.file_answered(mut a: App, tag: str, c: std.json.Cursor, why: Option<str>)
     let .Some(k) = a.upload_of(tag, FILE_SENT) else { return }
     if why is .Some(w) { a.file_wont(k, w); return }
     let r = wire.FileAttached.read(c)
+    a.outbox.uploads[k].got_on(a.now)
     let u = a.outbox.uploads[k].clone()
     if r.path != "" { a.file_is(k, r.path); return }
     let have = std.num.min<u64>(std.num.max<i64>(r.have, 0).to_u64(), u.size)

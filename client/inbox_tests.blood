@@ -360,6 +360,8 @@ test "an ask's pictures point at where they're kept" {
     assert client.file_url("/k/100%#?(1).png") == "file:///k/100%25%23%3F%281%29.png"
     // (and read back as they were written, by whomever)
     for path in ["/k/100%#?(1).png", "/k/my plan.md", "/k/été.md"] { assert client.file_named(client.file_url(path)) == path }
+    assert client.unpercented("100%") == "100%" && client.unpercented("%zz") == "%zz" && client.unpercented("/a%FFb") == "/a%FFb"
+    assert client.percented("example/shop.js~") == "example%2Fshop.js~" && client.percented_path("a b/é") == "a%20b/%C3%A9"
     assert client.file_named("file://localhost/a%20b.rs:12") == "/a b.rs:12" && client.file_named("file:///a.html#top") == "/a.html"
     assert client.file_and_line("file:///a%20b.rs#L12-L20") == "/a b.rs#L12-L20" && client.file_and_line("file:///a.html#Lamp") == "/a.html" && client.file_and_line("file:///a.rs:3") == "/a.rs:3"
     assert client.file_named("https://a.example/b") == "" && client.file_named("file://elsewhere/b") == ""

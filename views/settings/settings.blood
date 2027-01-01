@@ -80,8 +80,7 @@ pub struct State {
     deciders: Vec<wire.Decider> = []
     deciders_error: str = ""
     /// The lines typed for a new one.
-    lines: Vec<kit.Edit> = []
-    clock: u64 = 0
+    lines: Vec<kit.Field> = []
     /// What the look was last made of.
     listings: u64 = 0
     news: u64 = 0
@@ -301,7 +300,7 @@ fn fade_on(mut s: views.Model) {
 }
 
 pub fn replied(mut s: views.Model, r: client.Reply) {
-    if r.tag.starts_with("paste ") { line_pasted(mut s, if r.tag == "paste 0" { 0 } else { 1 }, client.text_at(std.json.Cursor.new(r.body), "text")); return }
+    if r.tag.starts_with("paste ") { line_pasted(mut s, if r.tag == "paste 0" { 0 } else { 1 }, views.pasted(r)); return }
     if r.tag == "suite" { suite_came(mut s, r); return }
     if r.tag == "deps" || r.tag == "voice" || r.tag.starts_with("decider") { deps_came(mut s, r); return }
     if r.tag.starts_with("theme-file ") { piece_came(mut s, r); return }
@@ -331,7 +330,7 @@ pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.M
     let page = now_on(s)
     if s.windows[s.window(at)].narrow() { filled(s, at, room, page, mut v); return }
     let side: f32 = if w < 560.0 { 14.0 } else { 31.0 }
-    views.parts.dialog(l, mut v, words.window.settings_title(), w, h) { mut v =>
+    kit.dialog(l, mut v, words.window.settings_title(), w, h) { mut v =>
         both(s, at, mut v, page, w, h, side)
     }
 }

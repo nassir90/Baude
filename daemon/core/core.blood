@@ -118,13 +118,6 @@ pub fn stopping(mut h: daemon.Host) needs { daemon.Here } { end_health(mut h) }
 fn text(m: daemon.Message, key: str) -> str { try { m.at().str_or(key, "")? } catch { _ => "" } }
 fn flag(m: daemon.Message, key: str) -> bool { try { m.at().bool_or(key, false)? } catch { _ => false } }
 
-/// Whether it's a git commit's hash.
-pub fn is_commit(s: str) -> bool {
-    if s.len < 7 || s.len > 64 { return false }
-    for i in 0..s.len { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
-    true
-}
-
 fn hello(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
     let i = h.conn_at(who.conn)
     if h.conns[i].origin is .None {
@@ -140,11 +133,11 @@ fn hello(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.
             h.conns[i].origin = daemon.chats.started_by(h, chat)
         }
     }
-    let client = text(m, "client")
-    h.conns[i].client = client.clone()
-    if flag(m, "here") && (client == "baude" || client == "record" || client == "baude-android") {
+    let app = text(m, "client")
+    h.conns[i].client = app.clone()
+    if flag(m, "here") && (app == "baude" || app == "record" || app == "baude-android") {
         let commit = text(m, "commit")
-        h.conns[i].head = .Some(daemon.Head { client, commit: if is_commit(commit) { commit } else { "" } })
+        h.conns[i].head = .Some(daemon.Head { client: app, commit: if client.is_commit(commit) { commit } else { "" } })
     }
     h.reply_line(who, "{\"op\":\"hello\",\"server\":${info_for(h, who.conn, info_fields(h))}}")
 }

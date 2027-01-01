@@ -242,7 +242,13 @@ test "a link in the chat lights a row; one followed opens the merge it came in b
 test "titles, marks and people" {
     assert client.commit_title("Merge pull request #7 from o/feat", "The feature\n") == "#7 The feature"
     assert client.commit_title("Merge pull request #7 from o/feat", "Co-authored-by: x") == "#7 feat"
-    assert client.commit_title("Plain", "") == "Plain"
+    assert client.commit_title("Plain", "") == "Plain" && client.commit_title("Merge pull request #7 from ada/totals", "") == "#7 totals"
+    for odd in ["somewhere", "/x", "ada/", "ada/a b"] { assert client.commit_title("Merge pull request #7 from $odd", "") == "Merge pull request #7 from $odd" }
+    assert client.github_of("git@github.com:example/shop.git") == .Some("example/shop") && client.github_of(" https://github.com/example/shop.io/\n") == .Some("example/shop.io")
+    assert client.github_of("https://example.com/example/shop") is .None && client.github_of("https://github.com/example") is .None
+    assert client.github_of("https://mirror.example/github.com-copies/git@github.com:example/shop") == .Some("example/shop")
+    assert client.repo_like("a/b") && !client.repo_like("a/b/c") && !client.repo_like("a") && !client.repo_like("a/b c") && !client.repo_like("a/") && !client.repo_like("/b")
+    assert client.sha_like("abcD") && !client.sha_like("abc") && !client.sha_like("abcg") && client.is_commit("abcdef0") && !client.is_commit("abcdef") && !client.is_commit("ABCDEF0")
     assert client.title_number("#12 A feature").0 == "#12" && client.title_number("#12 A feature").1 == "A feature"
     assert client.title_number("#nothing to it").0 == "" && client.title_number("Fix #12").0 == ""
     let said = ""
@@ -250,9 +256,9 @@ test "titles, marks and people" {
         match m { .Pull(p) => said.push("${p.number} "), .Ref(t, k) => said.push("${t}:${k} ") }
     }
     assert said == "5 feat:GitRefKind.Head me/x:GitRefKind.Local origin:GitRefKind.Remote v1:GitRefKind.Tag "
-    let cut = client.middle_cut("a-very-long-branch-name-that-goes-on", 24)
+    let cut = client.cut_middle("a-very-long-branch-name-that-goes-on", 24)
     assert cut.starts_with("a-very-long…") && cut.ends_with("that-goes-on")
-    assert client.grouped(12400) == "12,400" && client.grouped(-999) == "-999"
+    assert client.in_threes(12400) == "12,400" && client.in_threes(-999) == "-999"
     assert client.face_url("12345+ada@users.noreply.github.com") == "https://avatars.githubusercontent.com/u/12345?s=40"
     assert client.face_url("ada@users.noreply.github.com") == "https://github.com/ada.png?size=40" && client.face_url("ada@example.com") == ""
     assert client.github_login("12345+ada@users.noreply.github.com") == "ada" && client.github_login("ada@example.com") == ""

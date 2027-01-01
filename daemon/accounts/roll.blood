@@ -366,7 +366,7 @@ pub fn counted_in(r: Reading, legacy: bool) -> Vec<Tally> needs { daemon.Away } 
                 if !daemon.is_object(all) { continue }
                 let it = all
                 while daemon.next_field(mut it) is .Some(f) {
-                    let (i, n) = (t.at(app, kind, cut(daemon.key_of(f), TEXT_MAX)), daemon.as_num(f.value) ?? 0.0)
+                    let (i, n) = (t.at(app, kind, client.shorten(daemon.key_of(f), TEXT_MAX)), daemon.as_num(f.value) ?? 0.0)
                     if kind == "screen" { t.all[i].seconds += n } else { t.all[i].count += n.to_i64() }
                 }
             }

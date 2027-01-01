@@ -20,22 +20,7 @@ fn bare_issue(t: str) -> bool { t.len > 1 && t.byte(0) == 35 && all_of(t, 1, t.l
 pub const SCHEME: str = "baude-ref:"
 
 /// A link's address: the name.
-pub fn address(surface: str) -> str { "${SCHEME}${percent(surface)}" }
-
-const HEX_UP: str = "0123456789ABCDEF"
-fn percent(t: str) -> str {
-    let out = ""
-    let from: u64 = 0
-    for i in 0..t.len {
-        let b = t.byte(i)
-        if letter(b) || digit(b) || among(b, "-_.~/") { continue }
-        if i > from { out.push(t[from..i]) }
-        out.push("%${HEX_UP[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${HEX_UP[(b & 15).to_u64()..(b & 15).to_u64() + 1]}")
-        from = i + 1
-    }
-    out.push(t[from..t.len])
-    out
-}
+pub fn address(surface: str) -> str { "${SCHEME}${client.percented_path(surface)}" }
 
 /// The name a link is to.
 pub fn read_address(to: str) -> Option<str> {

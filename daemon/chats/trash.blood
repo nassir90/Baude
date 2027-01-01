@@ -79,17 +79,7 @@ fn trash_in(path: str, base: str, mac: str) -> str needs { daemon.Away } fails {
     let now = std.sys.Clock.wall()
     let z = try { std.time.local(now)? } catch { _ => std.time.utc(now) }
     std.sys.Fs.make_dir_all("${base}/info")?
-    let _ = daemon.write_whole(note, "[Trash Info]\nPath=${escaped_path(path)}\nDeletionDate=${std.time.format_civil(z, "%Y-%m-%dT%H:%M:%S")}\n", 0, false)?
+    let _ = daemon.write_whole(note, "[Trash Info]\nPath=${client.percented_path(path)}\nDeletionDate=${std.time.format_civil(z, "%Y-%m-%dT%H:%M:%S")}\n", 0, false)?
     try { std.sys.Fs.rename(path, to)? } catch { e => { try { std.sys.Fs.remove(note)? } catch { _ => {} }; fail e } }
     to
-}
-
-fn escaped_path(path: str) -> str {
-    let out = ""
-    for i in 0..path.len {
-        let b = path.byte(i)
-        let plain = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 47 || b == 45 || b == 46 || b == 95 || b == 126
-        if plain { out.push(path[i..i + 1]) } else { out.push("%${daemon.hex([b]).upper()}") }
-    }
-    out
 }

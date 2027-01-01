@@ -319,7 +319,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if op == "copy" { return }
     if op == "folder" { folder_came(mut s, at, r); return }
     if op == "photo" || op == "shrunk" { photo_came(mut s, at, op, r); return }
-    if op == "paste" { if r.error == "" { box_pasted(mut s, at, if chat == "find" { .Find } else { .Said }, r.body) }; return }
+    if op == "paste" { box_pasted(mut s, at, if chat == "find" { .Find } else { .Said }, views.pasted(r)); return }
     if op == "picture" { photo_here(mut s, chat, r); return }
     if op == "dir" { dir_said(mut s, chat, r); return }
     if op == "face" { s.face_came(chat, r); return }

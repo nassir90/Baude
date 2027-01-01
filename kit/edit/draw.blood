@@ -123,7 +123,7 @@ pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint
     if sh.masked { for _c in e.text.chars() { dots.push("\u{2022}") } }
     if sh.masked { v.describe(0, dots) } else { v.describe(if e.rules.read_only { ui.READ_ONLY } else { 0u8 }, if e.atoms.len() == 0 { e.text } else { e.expand(0, e.text.len) }) }
     labelled(mut v, v.scope_id().child(key), at, if e.name != "" { e.name } else { hint })
-    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> { if e.wants(ev) || e.points(l, ev) is .Some(_) { .Send(send(move ev)) } else { .Pass } })
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> { if e.wants(l, ev) || e.points(l, ev) is .Some(_) { .Send(send(move ev)) } else { .Pass } })
 }
 
 /// The words that go on under the box's buttons, and under its mark at the left, fade out before them as code does before its

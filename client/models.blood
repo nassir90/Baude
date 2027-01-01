@@ -668,19 +668,6 @@ pub fn cost_text(cost: Option<f64>, model: str) -> str {
     words.status_bar.cost(said)
 }
 
-/// A count of tokens, short: 950, 24.5k, 1.2M.
-pub fn fmt_tokens(n: u64) -> str {
-    if n >= 1000000 { words.tokens.millions(tenths(n.to_f64() / 1000000.0)) }
-    else if n >= 1000 { words.tokens.thousands(tenths(n.to_f64() / 1000.0)) }
-    else { "${n}" }
-}
-
-priv fn tenths(x: f64) -> str {
-    let s = ""
-    std.text.push_f64_ties_even(mut s, x, 1)
-    if s.ends_with(".0") { s[0..s.len - 2].clone() } else { s }
-}
-
 priv fn tokens_in(n: Option<i64>) -> u64 { std.num.max<i64>(n ?? 0, 0).to_u64() }
 
 /// Whether what a chat holds is more than its model's window: "Context Exhausted" over its box and Send off, till a model
@@ -720,7 +707,7 @@ pub fn context_meter(usage: Option<wire.ContextUsage>, model: str, windows: Wind
     }
     let known = windows.said(model) ?? listed
     if known == 0 { return ContextMeter { said: words.context_usage.nothing(), tip: words.context_usage.tooltip() } }
-    ContextMeter { said: words.context_usage.window_only(fmt_tokens(known)), tip: words.context_usage.window_known(thousands(known)) }
+    ContextMeter { said: words.context_usage.window_only(fmt_tokens(known)), tip: words.context_usage.window_known(in_threes(known.to_i64())) }
 }
 
 /// "Messages: 160k", a line each; those not in the context yet left out.
@@ -730,17 +717,6 @@ priv fn what_fills(u: wire.ContextUsage) -> str {
         if c.tokens <= 0 || c.kind == "deferred" { continue }
         if out != "" { out.push("\n") }
         out.push("${c.name}: ${fmt_tokens(c.tokens.to_u64())}")
-    }
-    out
-}
-
-/// 200000 as "200,000".
-priv fn thousands(n: u64) -> str {
-    let digits = "${n}"
-    let out = ""
-    for i in 0..digits.len {
-        if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }
-        out.push(digits[i..i + 1])
     }
     out
 }
@@ -1006,7 +982,7 @@ pub struct ModelPlace {
 pub struct PlacePicker { pub choices: Vec<ModelPlace>, pub picked: u64 }
 
 /// The button: "local / MLX", cut in its middle past 24 characters.
-pub fn PlacePicker.face(p: PlacePicker) -> str { middle("${p.choices[p.picked].host} / ${p.choices[p.picked].provider}", 24) }
+pub fn PlacePicker.face(p: PlacePicker) -> str { cut_middle("${p.choices[p.picked].host} / ${p.choices[p.picked].provider}", 24) }
 
 /// Where the model a chat runs can run, seen from its host (`host`: what that's called; `local_id`: the id of the host on
 /// this machine, "" for none). One place is a picker too, greyed. `.None` for a model with no places.
@@ -1049,10 +1025,3 @@ priv fn member_name(info: wire.Info, at: u64, local_id: str) -> str {
     if info.mesh.members[at].name != "" { info.mesh.members[at].name.clone() } else { info.mesh.members[at].id.clone() }
 }
 
-/// Text cut to n characters by its middle: "Work la…/ Ollama".
-fn middle(text: str, n: u64) -> str {
-    let count = std.text.char_count(text)
-    if count <= n { return text.clone() }
-    let head = (n - 1) / 2
-    "${text[0..chars_end(text, head)]}…${text[chars_end(text, count - (n - 1 - head))..text.len]}"
-}

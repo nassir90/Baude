@@ -174,7 +174,7 @@ fn branch_row(s: views.Model, at: views.At, b: client.GitBranchRow, w: f32, lit:
 fn branch_key(mut s: views.Model, at: views.At, e: ui.InputEvent) -> bool {
     let .Key { key, .. } = e.kind else { return false }
     if e.mods.shift || e.mods.opt { return false }
-    let ours = match key { .Up | .Down | .PageUp | .PageDown | .Enter => true, _ => false }
+    let ours = kit.lit_moves(key) || key is .Enter
     if !ours { return false }
     let i = s.seat(at)
     let (all, _) = found(s, at)
@@ -217,7 +217,7 @@ fn find_fits(mut s: views.Model, i: u64, w: f32) {
     let l = s.look.clone()
     let want = kit.edit.Shape { width: std.num.max<f32>(w - 24.0 - kit.icon_size(l, 16.0), 20.0), size: kit.TEXT, pad_x: 2.0, pad_y: std.f32.round((FIND_H - l.line(kit.TEXT)) / 2.0), least: FIND_H, most: FIND_H, ground: .Some(kit.glaze_on(l, ground(l), l.c.window_fg_color, 0.1)) }
     if s.seats[i].git.find.shape == want { return }
-    s.seats[i].git.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+    s.seats[i].git.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true }
     s.seats[i].git.find.shape = want
     s.seats[i].git.find.fit(l)
 }

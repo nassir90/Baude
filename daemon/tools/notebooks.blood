@@ -108,7 +108,7 @@ fn notebook_call(c: Call) -> Said needs { Hands } fails { Fail } {
     let pages = page_names(nb)
     let texts = member(nb, "pages")
     if name == "list_pages" {
-        let listed = daemon.js.list([daemon.js.obj([("page", daemon.js.s(p)), ("chars", daemon.js.n(chars(daemon.js.text_in(texts, p))))]) for p in sorted_pages(pages)])
+        let listed = daemon.js.list([daemon.js.obj([("page", daemon.js.s(p)), ("chars", daemon.js.n(std.text.char_count(daemon.js.text_in(texts, p))))]) for p in sorted_pages(pages)])
         return told_json(daemon.js.obj([("notebook", daemon.js.s(notebook_name(nb))), ("pages", listed)]))
     }
     if name != "read_page" { fail Fail { text: "no tool $name" } }

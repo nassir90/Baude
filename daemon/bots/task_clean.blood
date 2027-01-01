@@ -105,7 +105,7 @@ fn clean_trigger(c: std.json.Cursor, was: Option<KeptTrigger>, fields: Vec<str>,
         out.branch = .Some(branch)
     }
     if daemon.node_at(c, "fills") is .Some(f) {
-        for (k, v) in texts_in(f, false).entries_cloned() { if fields.any(|n| n == k) { out.fills.insert(k.clone(), daemon.shorten(v, 80)) } }
+        for (k, v) in texts_in(f, false).entries_cloned() { if fields.any(|n| n == k) { out.fills.insert(k.clone(), client.shorten(v, 80)) } }
     }
     if old is .Some(o) { if (o.fired ?? 0.0) != 0.0 { out.fired = o.fired } }
     out
@@ -161,10 +161,10 @@ pub fn clean_task(c: std.json.Cursor, was: Option<KeptTask>, now: f64) -> (KeptT
         if daemon.is_object(b) { let it = b; while daemon.next_field(mut it) is .Some(x) { if clean_binding(x.value) is .Some(y) { bindings.insert(daemon.key_of(x), y) } } }
     } else { bindings = old.bindings.clone() }
     for k in bindings.keys_cloned() { if !variables.any(|v| v.name == k) { let _ = bindings.remove(k) } }
-    let name = daemon.shorten(std.text.join(daemon.words_of(given_text(c, "name")), " "), 80)
+    let name = client.shorten(std.text.join(daemon.words_of(given_text(c, "name")), " "), 80)
     if name == "" {
         name = old.name.clone()
-        if script != "" { let first = daemon.splitlines(daemon.trimmed(script).to_owned()); name = if first.len() > 0 { daemon.shorten(first[0], 40) } else { "" } }
+        if script != "" { let first = daemon.splitlines(daemon.trimmed(script).to_owned()); name = if first.len() > 0 { client.shorten(first[0], 40) } else { "" } }
         if name == "" { name = "Task" }
     }
     let timeout = TIMEOUT_S
@@ -185,7 +185,7 @@ pub fn clean_task(c: std.json.Cursor, was: Option<KeptTask>, now: f64) -> (KeptT
 pub fn task_of_routine(c: std.json.Cursor, now: f64) -> (KeptTask, str) needs { std.sys.Clock } {
     let id = daemon.text_at(c, "id")
     if !daemon.is_id(id) { id = version_of(daemon.raw_of(c)) }
-    let t = KeptTrigger { id: "${daemon.shorten(id, 10)}-s", kind: "schedule", next: daemon.opt_num(c, "next") }
+    let t = KeptTrigger { id: "${client.shorten(id, 10)}-s", kind: "schedule", next: daemon.opt_num(c, "next") }
     if daemon.truthy_at(c, "every") { t.every = daemon.opt_int(c, "every") }
     else { let at = daemon.text_at(c, "at"); t.at = .Some(if at == "" { "09:00" } else { at }); t.days = .Some(ints_at(c, "days") ?? [0, 1, 2, 3, 4, 5, 6]) }
     if t.next is .None { t.next = .Some(t.next_run(now)) }
@@ -225,7 +225,7 @@ pub fn loose(given: Option<std.json.Cursor>) -> Values {
         if n > FIELDS_MOST { break }
         let k = daemon.key_of(x)
         if !field_name(k) { continue }
-        match daemon.kind_of(x.value) { .Str | .Number | .Bool => out.set(k, daemon.raw_of(x.value)), _ => out.set(k, daemon.quoted(daemon.shorten(daemon.raw_of(x.value), FIELD_TEXT_MOST))) }
+        match daemon.kind_of(x.value) { .Str | .Number | .Bool => out.set(k, daemon.raw_of(x.value)), _ => out.set(k, daemon.quoted(client.shorten(daemon.raw_of(x.value), FIELD_TEXT_MOST))) }
     }
     out
 }
@@ -234,7 +234,7 @@ pub fn loose(given: Option<std.json.Cursor>) -> Values {
 pub fn described(text: str) -> Option<str> {
     for l in daemon.splitlines(text) {
         let t = daemon.trimmed(l).to_owned()
-        if t != "" { return .Some(if std.text.char_count(t) > 160 { "${daemon.trimmed(daemon.shorten(t, 160))}…" } else { t }) }
+        if t != "" { return .Some(if std.text.char_count(t) > 160 { "${daemon.trimmed(client.shorten(t, 160))}…" } else { t }) }
     }
     .None
 }

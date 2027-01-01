@@ -58,5 +58,5 @@ test "a wheel over what a change puts in is the page's, all of it in sight" {
     let _ = t.put(l, "One", client.Tracked.of("one\ntwo\n", "one\nthree\n"), 1, .None, true, true, ground(l), 0, |_name| false, 340.0, 640.0)
     assert t.greens.len() == 1
     let wheel = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 30.0, precise: true }, x: 10.0, y: 5.0, rect: ui.Rect.new(0.0, 0.0, 340.0, 20.0), mods: ui.Mods {}, time_ns: 0 }
-    assert t.greens[0].e.wants(wheel)
+    assert t.greens[0].e.wants(l, wheel)
 }

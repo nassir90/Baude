@@ -105,7 +105,7 @@ fn updates_start(mut h: daemon.Host) -> bool needs { daemon.Starting } {
     h.core.updates.dir = dir.clone()
     let i = read_installed(dir)
     // (one that's given out has no checkout to be told its commit by)
-    if h.commit == "" && is_commit(i.name) { h.commit = i.name.clone() }
+    if h.commit == "" && client.is_commit(i.name) { h.commit = i.name.clone() }
     if !i.pending { return false }
     if !i.started {
         daemon.js.put(mut i.raw, "pending", daemon.js.obj([("version_code", daemon.js.n(i.code)), ("started", daemon.js.b(true))]))
@@ -250,12 +250,7 @@ pub fn Package.signed_text(p: Package, target: str) -> str { "baude daemon 1\n$t
 
 fn Package.signed_by(p: Package, target: str, key: str) -> bool {
     if p.name.contains("\n") || p.file.contains("\n") { return false }
-    let public = try { std.enc.base64_decode_vec(key, .Standard)? } catch { _ => return false }
-    let sig = try { std.enc.base64_decode_vec(p.sig, .Standard)? } catch { _ => return false }
-    if public.len() != 32 { return false }
-    let k: [u8; 32] = [0u8; 32]
-    for i in 0..32 { k[i] = public[i] }
-    std.crypto.ed25519_verify_bytes(k, p.signed_text(target), sig) == .Valid
+    client.verified(key, p.signed_text(target), p.sig)
 }
 
 /// The newest for a target that a feed lists, whoever signed it.
@@ -271,18 +266,6 @@ pub fn newest_package(feed: str, target: str) -> Option<Package> {
         if if best is .Some(b) { p.code > b.code } else { true } { best = .Some(p) }
     }
     best
-}
-
-/// https, or this computer itself.
-pub fn may_fetch(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://127.0.0.1:") }
-
-/// Its own address, or beside the feed's; "" for one that isn't to be fetched.
-pub fn beside(feed: str, file: str) -> str {
-    if file.contains("://") { return if may_fetch(file) { file.clone() } else { "" } }
-    if file.starts_with("/") || file.contains("..") { return "" }
-    let end = feed.find("?") ?? feed.len
-    while end > 0 && feed.byte(end - 1) != '/' { end -= 1 }
-    "${feed[0..end]}$file"
 }
 
 /// What git says in the checkout, .None if it failed.
@@ -306,7 +289,7 @@ fn package_for(a: FeedLook, head: str) -> Option<FeedLooked> needs { daemon.Away
     let platform = if std.os.linux() { "x86_64-unknown-linux-gnu" } else { "aarch64-apple-darwin" }
     let r = client.newest_release(got.text(), "host-blood", platform)?
     let url = client.beside(feed, r.file)
-    if url == "" || !is_commit(r.commit) || !r.signed_by("host-blood", platform, std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY) { return .None }
+    if url == "" || !client.is_commit(r.commit) || !r.signed_by("host-blood", platform, std.sys.Env.var("BAUDE_SUITE_KEY") ?? client.FEED_KEY) { return .None }
     for commit in [a.started.clone(), head.clone()] {
         if commit != r.commit && git_in(a.root, ["merge-base", "--is-ancestor", commit.clone(), r.commit.clone()]) is .None { return .None }
     }
@@ -378,7 +361,7 @@ fn look_there(asked: FeedLook) -> FeedLooked needs { daemon.Away } {
     let i = if a.dir == "" { Installed {} } else { read_installed(a.dir) }
     a.code = i.code
     if i.url == "" && a.root != "" { return look_for(a) }
-    if !may_fetch(i.url) || i.key == "" { return FeedLooked { what: .Nowhere, fed: true } }
+    if !client.may_fetch(i.url) || i.key == "" { return FeedLooked { what: .Nowhere, fed: true } }
     a.root = ""
     a.url = i.url.clone()
     a.key = i.key.clone()
@@ -407,7 +390,7 @@ fn look_for(a: FeedLook) -> FeedLooked needs { daemon.Away } {
     if p.code <= a.code { return FeedLooked {} }
     if !p.signed_by(target(), a.key) { return FeedLooked { what: .Unsigned, code: p.code, log: "${p.name} isn't signed with the key that was given" } }
     if a.skip.contains(p.code) { return FeedLooked { what: .Broken, code: p.code } }
-    let from = beside(a.url, p.file)
+    let from = client.beside(a.url, p.file)
     if from == "" { return FeedLooked { what: .Broken, code: p.code, log: "${p.name} has no address to fetch it from" } }
     let got = daemon.fetch(daemon.Request { url: from, timeout_ms: 1_800_000, most: p.size + 1 })
     if !got.ok() { return FeedLooked { what: .NotNow } }

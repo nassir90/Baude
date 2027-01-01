@@ -119,4 +119,17 @@ pub fn asked(tag: str) -> (At, str) {
     if dot == 0 || gap < dot { return (At {}, tag.clone()) }
     (At { window: number(tag[0..dot]), pane: number(tag[dot + 1..gap]) }, tag[gap + 1..tag.len].clone())
 }
+
+/// What's been done in a box, its clipboard seen to: what's copied is put there, and with it cut the text is another (`.Changed`).
+/// What's on it comes to `area` as the answer to `paste`.
+pub fn Model.clip(mut s: Model, area: client.Area, paste: str, move did: kit.Did) -> kit.Did {
+    match move did {
+        .Copy { text, cut } => { s.app.call(area, "copy", .Copy, text); if cut { .Changed } else { .Took } }
+        .Paste => { s.app.call(area, paste, .Paste, ""); .Took }
+        other => other
+    }
+}
+/// The words in that answer, for a box of one line. One that takes Markdown has `client.pasted_words`.
+pub fn pasted(r: client.Reply) -> str { if r.error != "" || r.body == "" { "" } else { client.text_at(std.json.Cursor.new(r.body), "text") } }  // (untyped: the shell's own)
+
 priv fn number(t: str) -> u32 { try { std.num.parse_i64(t)?.to_u32() } catch { _ => 0 } }

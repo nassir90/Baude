@@ -44,14 +44,6 @@ pub fn slide<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h + at), pad: pads(0.0, at, 0.0, 0.0), style: box }) { mut v => v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => fill(mut v) } }
 }
 
-/// One thing going as another comes in its place, both at their full size: `t` as `moving` gives it, 0 the first, 1 the second.
-pub fn crossfade<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h: f32, was: |mut ui.View<Msg>| -> (), now: |mut ui.View<Msg>| -> ()) {
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        if t < 1.0 { v.stack("was", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { opacity: 1.0 - t }) }) { mut v => was(mut v) } }
-        if t > 0.0 { v.stack("now", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { opacity: t }) }) { mut v => now(mut v) } }
-    }
-}
-
 /// Turning, all of them together, 0.8 s a turn: eight spokes.
 pub fn spinner<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     let s = icon_size(l, size)

@@ -172,16 +172,6 @@ pub fn Heard.read(text: str) -> Heard {
 pub fn Heard.of(h: Heard, name: str) -> Vec<str> { if h.parts.lookup(name) is .Some(v) { v.clone() } else { [] } }
 fn Heard.first(h: Heard, name: str) -> str { let v = h.of(name); if v.len() > 0 { v[0].clone() } else { "" } }
 
-/// owner/name of a GitHub repository, by its remote's address: "" for any other.
-pub fn github_of(url: str) -> str {
-    let at = (std.text.find_sub_in(url, 0, url.len, "github.com") ?? url.len) + 11
-    if at >= url.len { return "" }
-    let rest = url[at..url.len].trim()
-    if rest.ends_with("/") { rest = rest[0..rest.len - 1].clone() }
-    if rest.ends_with(".git") { rest = rest[0..rest.len - 4].clone() }
-    if std.text.count(rest, "/") == 1 { rest } else { "" }
-}
-
 /// A line grep found.
 struct Hit { path: str, line: i64, text: str }
 

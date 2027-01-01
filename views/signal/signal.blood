@@ -48,8 +48,7 @@ pub struct State {
 
 /// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
 pub struct Seat {
-    want: kit.Edit = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends, tab: .Leaves })
-    clock: u64 = 0
+    want: kit.Field = kit.Field { page: true }
     /// Last position on the host's list. Recheck the id before reading it.
     session_slot: u64 = 0
     card: str = ""
@@ -72,8 +71,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Tools(on) => { s.app.prefs.set_flag(.SignalTools, on); s.app.keep_prefs(); if on && s.areas.signal.tools.empty() { run(mut s, "tools", client.signal.tools_script(true), "") } }
         .Filter(ev) => filter(mut s, at, ev, mut cmds)
         .Blink(ns) => {
-            s.seats[i].signal.clock = std.num.max<u64>(s.seats[i].signal.clock, ns)
-            s.seats[i].signal.want.tick(s.look, ns)
+            s.seats[i].signal.want.edit.tick(s.look, ns)
             filter_blink(mut s, at, mut cmds)
         }
         .Card(name) => if s.windows[s.window(at)].over.len() > 0 { show_name(mut s, at, name) } else { s.seats[i].signal.card = name.clone(); s.seats[i].signal.reading = false }
@@ -101,8 +99,7 @@ pub fn replied(mut s: views.Model, move r: client.Reply) {
     if what.starts_with("place ") { place_came(mut s, at, what, r); return }
     if what != "paste" { return }
     let i = s.seat(at)
-    let _ = s.seats[i].signal.want.paste(client.text_at(std.json.Cursor.new(r.body), "text"))
-    s.seats[i].signal.want.fit(s.look)
+    let _ = s.seats[i].signal.want.put(s.look, views.pasted(r))
     s.touch(.Signal)
 }
 
@@ -191,7 +188,7 @@ fn line(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, about: s
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(std.num.max<f32>(if l.touch { 44.0 } else { 28.0 }, l.line(kit.TEXT))), align: .Center }) { mut v =>
         kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), w - 60.0)
         v.spacer("between", .Fill, .Fixed(1.0))
-        views.parts.switch(l, mut v, "switch", name, on, move msg)
+        kit.switch(l, mut v, "switch", name, on, move msg)
     }
     kit.tip(l, s.kit, mut v, about)
 }

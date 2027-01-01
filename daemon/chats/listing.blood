@@ -162,7 +162,7 @@ priv fn shown(v: std.json.Cursor, depth: u64) -> str {
     match daemon.kind_of(v) {
         .Str => {
             let s = daemon.as_text(v) ?? ""
-            let cut = daemon.shorten(s, PREVIEW)
+            let cut = client.shorten(s, PREVIEW)
             if cut.len < s.len { daemon.quoted("${cut}…") } else { daemon.raw_of(v) }
         }
         .Object => {

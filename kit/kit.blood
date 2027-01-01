@@ -192,7 +192,7 @@ priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move
         .MenuSearch { ev } => { let (levels, q) = (k.levels(l, m), k.typed()); let also = adds(ev); k.adding = also; let p = k.menu_search(l, m, levels.view_of(), move ev, mut cmds); k.adding = false; k.picked = m.named(p.view_of(), q); say(move m, move p, q, also, mut cmds) }
         .MenuBlink => if k.open.len() > 0 && k.open[0].search.len() > 0 {
             k.open[0].search[0].tick(l, k.now)
-            if k.open[0].search[0].next() is .Some(t) { cmds.after(t, Msg.hear(.MenuBlink)) }
+            if k.open[0].search[0].next() is .Some(t) { cmds.after(t.0, Msg.hear(.MenuBlink)) }
         }
         .MenuShut => k.shut(mut cmds)
         .MenuSeen { what, boxes, row, does } => {

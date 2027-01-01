@@ -138,7 +138,14 @@ test "a package's address is its own or beside the feed's, and only by https or 
     assert client.beside("https://a.example/x/apps.json?v=1", "b.zip") == "https://a.example/x/b.zip"
     assert client.beside("https://a.example/x/apps.json", "https://b.example/c.zip") == "https://b.example/c.zip"
     assert client.beside("https://a.example/x/apps.json", "http://b.example/c.zip") == ""
-    assert client.beside("https://a.example/x/apps.json", "../c.zip") == ""
+    assert client.beside("https://a.example/x/apps.json", "../c.zip") == "" && client.beside("https://a.example/x/apps.json", "/c.zip") == ""
+    assert client.may_fetch("http://127.0.0.1:9/feed.json") && !client.may_fetch("http://a.example/feed.json") && !client.may_fetch("http://127.0.0.1.a.example/") && !client.may_fetch("")
+}
+
+test "versions are compared number by number" {
+    assert client.later_version("1.0.100", "1.0.92") && !client.later_version("1.0.92", "1.0.92") && !client.later_version("1.0.9", "1.0.92")
+    assert client.later_version("1.1", "1.0.92") && !client.later_version("1.0", "1.0.0")
+    assert !client.later_version("1.0.93-dev", "1.0.92") && !client.later_version("", "1.0.92") && !client.later_version("1.0.93", "")
 }
 
 test "started again, it says whether it's what the restart was for" {

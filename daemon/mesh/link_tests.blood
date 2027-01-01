@@ -80,6 +80,38 @@ test "what's asked for goes before the parts of a listing still waiting, and tho
     assert !l.room(3)
 }
 
+test "a file's pieces let all else of their tunnel by, one begun too, keep their order, take no room, and come out whole" {
+    let l = LinkOut.new(true)
+    let p = LinkParts {}
+    let (one, two) = ("1${frame(1, LINK_PIECE * 3)}", "2${frame(1, LINK_PIECE * 3)}")
+    let _ = l.push(1, one.clone(), .Bulk)
+    let _ = l.push(1, two.clone(), .Bulk)
+    assert l.room(1) && l.size(1) == one.len + two.len
+    assert took(mut p, piece(mut l)).len() == 0
+    let page = frame(1, LINK_PIECE + 30)
+    let again = [one.clone(), two.clone(), page.clone()]
+    let _ = l.push(1, lined("part"), .Later)
+    let _ = l.push(1, page.clone(), .Next)
+    let _ = l.push(1, "short", .Next)
+    let _ = l.push(1, "close", .Last)
+    let out: Vec<str> = []
+    while out.len() < 3 { out.append_move(took(mut p, piece(mut l))) }
+    assert out == [page, "short", lined("part")]
+    let rest: Vec<str> = []
+    while l.waiting() { rest.append_move(took(mut p, piece(mut l))) }
+    assert rest == [one, two, "close"] && p.size == 0
+    // (let go of halfway: those begun are finished, no more of it goes)
+    let _ = l.push(1, again[0].clone(), .Bulk)
+    let _ = l.push(1, again[1].clone(), .Bulk)
+    let _ = piece(mut l)
+    let _ = l.push(1, again[2].clone(), .Next)
+    let _ = piece(mut l)
+    l.forget(1)
+    let n: u64 = 0
+    while l.waiting() { let _ = piece(mut l); n += 1; assert n < 50 }
+    assert l.room(1) && l.size(1) == 0
+}
+
 test "a part is written as the Rust host writes it" {
     let l = LinkOut.new(true)
     let _ = l.push(3, "a\"\\\n\t\u{1}é${"x".repeat(LINK_PIECE)}", .Next)

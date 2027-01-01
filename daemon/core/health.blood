@@ -88,7 +88,7 @@ pub fn clear_halves(dir: str, before: f64) needs { std.sys.Fs } {
         for e in try { std.sys.Fs.list(folder)? } catch { _ => continue } {
             // (`.<its name>.<12 of 0-9a-f>.tmp`)
             if !e.name.starts_with(".") || !e.name.ends_with(".tmp") || e.name.len < 19 || e.name.byte(e.name.len - 17) != '.' { continue }
-            if !is_commit(e.name[e.name.len - 16..e.name.len - 4]) { continue }
+            if !client.is_commit(e.name[e.name.len - 16..e.name.len - 4]) { continue }
             let path = "$folder/${e.name}"
             try { if std.sys.Fs.lstat(path)?.modified.ns.to_f64() / 1000000000.0 < before { std.sys.Fs.remove(path)? } } catch { _ => {} }
         }

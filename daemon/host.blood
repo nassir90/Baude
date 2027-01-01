@@ -631,7 +631,9 @@ pub fn Host.take(mut h: Host, conn: u64, part: Part, tag: str) -> u64 {
 pub fn Host.write(mut h: Host, id: u64, bytes: [u8]) {
     let i = h.stream_at(id)
     if i == h.streams.len() || h.streams[i].closing { return }
-    if h.streams[i].kind != .Socket {
+    // (a link made from here is a program's, ssh's, and no agent's: what promises something on it waited by itself, as a reply. Held, all that
+    // goes over it waited with it, and was lost where something else couldn't be written)
+    if h.streams[i].kind != .Socket && !(h.streams[i].part is .Mesh) {
         let waits = h.disk.waits(h.mono)
         if waits is .None && h.streams[i].held.len() > 0 { waits = .Some(Waits { from: h.disk.asked, upto: h.disk.asked }) }
         if waits is .Some(w) { h.streams[i].held.push((Waits { from: w.from, upto: w.upto, since: w.since }, bytes.to_vec())); return }
@@ -685,8 +687,8 @@ pub fn Host.taken(mut h: Host, conn: u64) -> Option<str> {
     next_line(mut h, i)
 }
 
-/// Whether something waits for it.
-pub fn Host.waiting(h: Host, conn: u64) -> bool { if h.conn(conn) is .Some(c) { c.queue.len() > 0 } else { false } }
+/// Whether something waits for it: an answer that waited for the disk, and needn't any more, too.
+pub fn Host.waiting(h: Host, conn: u64) -> bool { if h.conn(conn) is .Some(c) { c.queue.len() > 0 || c.late.any(|l| h.disk.ready(l.waits)) } else { false } }
 
 /// A served connection's over.
 pub fn Host.hang_up(mut h: Host, conn: u64) { drop_conn(mut h, conn) }

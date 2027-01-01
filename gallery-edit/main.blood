@@ -80,7 +80,7 @@ fn on(mut s: Model, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Tick(_) => s.boxes[i].e.tick(s.l, s.now)
     }
-    if s.boxes[i].e.next() is .Some(d) { cmds.after(d, .Tick(i)) }
+    if s.boxes[i].e.next() is .Some(d) { cmds.after(d.0, .Tick(i)) }
 }
 
 fn shell(s: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) { sh.window_with(ui.app.MAIN, "Boxes", ui.app.WindowSpec.standard(s.w, if s.boxes.len() > 8 { 1900.0 } else { 720.0 })) }

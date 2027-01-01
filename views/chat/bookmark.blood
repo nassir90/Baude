@@ -26,7 +26,7 @@ fn mark_asked(mut s: views.Model, at: views.At) {
     s.seats[i].chat.marking = Marking { quote: move quote, bot: move bot, name: move name }
     let l = s.look.clone()
     s.seats[i].chat.owns.retain(|o| o.key != NOTED)
-    let e = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends, mac: l.mac })
+    let e = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends })
     e.shape = kit.edit.Shape { width: 460.0 - 40.0 - 2.0, size: BODY, pad_x: 8.0, pad_y: std.num.max<f32>((32.0 - l.line(BODY)) / 2.0, 0.0), least: 32.0, most: 32.0, ground: .Some(kit.solid(l, l.c.window_fg_color, 0.06)) }
     e.fit(l)
     s.seats[i].chat.owns.push(Own { key: NOTED, question: 0, e: move e })

@@ -120,33 +120,30 @@ fn decider_does(mut s: views.Model, what: wire.DecidersWhat, id: str) {
 
 fn decider_add(mut s: views.Model) {
     if s.areas.settings.lines.len() != 2 { return }
-    let (name, url) = (s.areas.settings.lines[0].value().trim().clone(), s.areas.settings.lines[1].value().trim().clone())
+    let (name, url) = (s.areas.settings.lines[0].text().trim().clone(), s.areas.settings.lines[1].text().trim().clone())
     let _ = s.app.ask(owner(s), .Settings, "decider add", wire.Deciders { what: .Add, name: .Some(name), url: .Some(url) }.write())
 }
 
 fn empty_lines(mut s: views.Model) {
     s.areas.settings.lines.clear()
-    for text in ["", DECIDER_URL] { let e = views.parts.field(s.look, text); s.areas.settings.lines.push(move e) }
+    for text in ["", DECIDER_URL] { let e = kit.Field.on_page(s.look, text); s.areas.settings.lines.push(move e) }
 }
 
 /// One of the two lines, or the button after them.
 fn line_id(s: views.Model, at: views.At, i: u64) -> Option<ui.Id> {
     for o in s.windows[s.window(at)].over {
         let form = views.place_over(o).child("card").child("main").child("side").child("body dependencies").child("page").child("deciders").child("card").child("add")
-        if o.area is .Settings { return .Some(if i == 2 { form.child("go") } else { form.child("line ${i}").child("text") }) }
+        if o.area is .Settings { return .Some(if i == 2 { form.child("go") } else { kit.field_id(form, "line ${i}") }) }
     }
     .None
 }
 
 fn line_typed(mut s: views.Model, at: views.At, i: u64, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     if i >= s.areas.settings.lines.len() { return }
-    s.areas.settings.clock = std.num.max<u64>(s.areas.settings.clock, ev.time_ns)
-    let did = s.areas.settings.lines[i].apply(s.look, move ev)
-    match move did {
+    let did = s.areas.settings.lines[i].hear(s.look, move ev)
+    match s.clip(.Settings, "paste ${i}", move did) {
         .Send => decider_add(mut s)
         .Escape => { let _ = s.shut(at) }
-        .Copy { text, cut } => { let _ = cut; s.app.call(.Settings, "copy", .Copy, text) }
-        .Paste => s.app.call(.Settings, "paste ${i}", .Paste, "")
         .Tab { back } => if !(back && i == 0) { if line_id(s, at, if back { i - 1 } else { i + 1 }) is .Some(id) { s.focus(at.window, id) } }
         _ => {}
     }
@@ -155,21 +152,18 @@ fn line_typed(mut s: views.Model, at: views.At, i: u64, move ev: ui.InputEvent, 
 
 fn line_blink(mut s: views.Model, at: views.At, i: u64, mut cmds: ui.Cmds<views.Msg>) {
     if i >= s.areas.settings.lines.len() { return }
-    if s.areas.settings.lines[i].next() is .Some(d) { cmds.after(d, msg(at, .Blink(i, s.areas.settings.clock + d.ns.to_u64()))) }
+    if s.areas.settings.lines[i].edit.next() is .Some(b) { cmds.after(b.0, msg(at, .Blink(i, b.1))) }
 }
 
 fn line_tick(mut s: views.Model, at: views.At, i: u64, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
     if i >= s.areas.settings.lines.len() { return }
-    s.areas.settings.clock = std.num.max<u64>(s.areas.settings.clock, ns)
-    s.areas.settings.lines[i].tick(s.look, ns)
+    s.areas.settings.lines[i].edit.tick(s.look, ns)
     line_blink(mut s, at, i, mut cmds)
 }
 
 fn line_pasted(mut s: views.Model, i: u64, text: str) {
     if i >= s.areas.settings.lines.len() { return }
-    let l = s.look.clone()
-    let _ = s.areas.settings.lines[i].paste(text)
-    s.areas.settings.lines[i].fit(l)
+    let _ = s.areas.settings.lines[i].put(s.look, text)
 }
 
 fn dependencies(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
@@ -177,9 +171,9 @@ fn dependencies(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>)
     v.row("filter", ui.Box { w: .Fixed(w), h: .Hug, justify: .End }) { mut v => views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Settings, "hosts")) }
     let all = s.areas.settings.deps
     for h in all {
-        if all.len() > 1 { views.parts.para(l, mut v, "host ${h.host}", h.name, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
+        if all.len() > 1 { kit.para(l, mut v, "host ${h.host}", h.name, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
         if h.error != "" {
-            group(s, mut v, "wrong ${h.host}", "", w) { mut v => views.parts.row(l, mut v, "wrong", w - 2.0, h.error, "", 0.0, { mut _v => {} }, 0.0, { mut _v => {} }, true) }
+            group(s, mut v, "wrong ${h.host}", "", w) { mut v => kit.row_of(l, mut v, "wrong", w - 2.0, kit.Row { title: h.error.clone(), off: true }, { mut _v => {} }, { mut _v => {} }) }
             continue
         }
         for g in groups_of(s, h) { needed(s, at, w, h.host, g.0, g.1, mut v) }
@@ -191,7 +185,7 @@ fn dependencies(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>)
 fn needed(s: views.Model, at: views.At, w: f32, host: str, name: str, deps: Vec<wire.Dep>, mut v: ui.View<views.Msg>) {
     group(s, mut v, "group ${host} ${name}", group_name(name), w) { mut v =>
         for k in 0..deps.len() {
-            if k > 0 { views.parts.rule(s.look, mut v, "rule ${k}") }
+            if k > 0 { kit.card_rule(s.look, mut v, "rule ${k}") }
             let own = if name == "deps.voice" && k < s.areas.settings.installs.len() { s.areas.settings.installs[k].clone() } else { views.accounts.Install {} }
             let go: Option<views.Msg> = if own.kind != "" { .Some(msg(at, .Install(own.kind.clone()))) } else { .None }
             views.accounts.dep(s, at, mut v, "dep ${deps[k].dep}", w - 2.0, deps[k], "", "$host $name", own, move go)
@@ -208,21 +202,21 @@ fn deciders(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
 fn decider_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let wrong = s.areas.settings.deciders_error.clone()
-    if wrong != "" { views.parts.row(l, mut v, "wrong", w - 2.0, wrong, "", 0.0, { mut _v => {} }, 0.0, { mut _v => {} }, true); return }
+    if wrong != "" { kit.row_of(l, mut v, "wrong", w - 2.0, kit.Row { title: wrong.clone(), off: true }, { mut _v => {} }, { mut _v => {} }); return }
     for d in s.areas.settings.deciders {
         decider_row(s, at, w - 2.0, d, mut v)
-        views.parts.rule(l, mut v, "rule ${d.id}")
+        kit.card_rule(l, mut v, "rule ${d.id}")
     }
     if s.areas.settings.lines.len() != 2 { return }
     v.col("add", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         line(s, at, 0, words.common.name(), w - 26.0, mut v)
         line(s, at, 1, words.deciders.url(), w - 26.0, mut v)
-        views.parts.pill(l, mut v, "go", words.deciders.add(), false, msg(at, .DeciderAdd), w - 26.0, kit.TALL)
+        kit.chip(l, mut v, "go", words.deciders.add(), false, msg(at, .DeciderAdd), w - 26.0, kit.TALL)
     }
 }
 
 fn line(s: views.Model, at: views.At, i: u64, hint: str, w: f32, mut v: ui.View<views.Msg>) {
-    views.parts.draw_field(s.look, mut v, "line ${i}", s.areas.settings.lines[i], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Line(i, move ev)) })
+    kit.field(s.look, mut v, "line ${i}", s.areas.settings.lines[i], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Line(i, move ev)) })
 }
 
 fn decider_row(s: views.Model, at: views.At, w: f32, d: wire.Decider, mut v: ui.View<views.Msg>) {
@@ -230,7 +224,7 @@ fn decider_row(s: views.Model, at: views.At, w: f32, d: wire.Decider, mut v: ui.
     let said = decider_said(d)
     let wide = std.num.min<f32>(std.f32.ceil(l.wide(said, kit.TEXT)), w * 0.5)
     let id = d.id.clone()
-    views.parts.row(l, mut v, "decider ${id}", w, d.name, "", 0.0, { mut _v => {} }, wide + 2.0 * (kit.SHORT + 6.0), { mut v =>
+    kit.row_of(l, mut v, "decider ${id}", w, kit.Row { title: d.name.clone(), end: wide + 2.0 * (kit.SHORT + 6.0) }, { mut _v => {} }, { mut v =>
         kit.line(l, mut v, "said", said, kit.TEXT, kit.dim(l), wide)
         kit.button(l, s.kit, mut v, "test", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, tip: words.deciders.r#test() }, msg(at, .Decider(.Test, id.clone())))
         kit.button(l, s.kit, mut v, "remove", kit.Button { icon: .UserTrash, kind: .Flat, small: true, tip: words.common.remove() }, msg(at, .Decider(.Remove, id.clone())))

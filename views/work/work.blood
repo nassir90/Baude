@@ -27,7 +27,6 @@ pub enum Msg {
 pub struct State { chats: Vec<Known> = [], wanted: Option<Wanted> = .None
     /// Every chat's side questions and their boxes.
     side: client.SideQuestions = client.SideQuestions {}, asking: Vec<Asking> = []
-    clock_ns: u64 = 0
     /// Tasks asked to stop from the list Rotate shows.
     stopping: Vec<str> = []
 }

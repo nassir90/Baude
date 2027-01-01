@@ -298,7 +298,7 @@ pub fn command_words(description: str, command: str) -> str {
     }
     let text = std.text.join(from.split_whitespace(), " ")
     if text.char_count() <= 80 { return text }
-    "${daemon.shorten(text, 79)}…"
+    "${client.shorten(text, 79)}…"
 }
 
 /// "Command running in background with ID: <id>. Output is being written to: <path>" -> the id.

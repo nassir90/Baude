@@ -127,7 +127,7 @@ fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, exp
 fn refresh_engine(body: str, feed: str, target: str, key: str, engine: str) -> bool needs { std.sys.Host, Native, OnDisk } fails { CliError } {
     let .Some(r) = client.newest_release(body, "host-blood", target) else { return false }
     let old = host_build(engine).name
-    if old != "" && !daemon.core.newer_version(old, r.name) { return false }
+    if old != "" && !client.later_version(r.name, old) { return false }
     let url = client.beside(feed, r.file)
     if !r.signed_by("host-blood", target, key) || url == "" { fail CliError { why: "invalid signed host package" } }
     let _ = suite_run(["/bin/sh", "-ec", "$SUITE_LOCK\nexclusive\n$ENGINE_SH\n$ENGINE_SWITCH\n$ENGINE_PRUNE", "engine", engine.clone(), url, r.name.clone(), "${r.size}", r.sha256.clone(), real(engine), own_exe()])?

@@ -80,7 +80,7 @@ pub fn CodeFind.step(mut f: CodeFind, on: bool) {
 pub fn CodeFind.label(f: CodeFind) -> str {
     if f.query == "" { return "" }
     let .Some(i) = f.hit else { return words.find.no_matches() }
-    let (at, n) = (grouped((i + 1).to_i64()), grouped(f.hits.len().to_i64()))
+    let (at, n) = (in_threes((i + 1).to_i64()), in_threes(f.hits.len().to_i64()))
     if f.more { words.code_view.match_of_more(at, n) } else { words.code_view.match_of(at, n) }
 }
 

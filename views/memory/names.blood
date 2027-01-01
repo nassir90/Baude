@@ -79,14 +79,10 @@ pub fn Names.leaves_enter(n: Names, ev: ui.InputEvent) -> bool {
 /// A key while the list is up. False: the lit row's to be put in.
 pub fn Names.key(mut n: Names, key: ui.KeyIn) -> bool {
     if n.rows.len() == 0 { return true }
-    let last = n.rows.len() - 1
-    match key {
-        .Down => n.lit = if n.sign != 64 && !n.moved { 0 } else { std.num.min<u64>(n.lit + 1, last) }
-        .Up => n.lit = if n.lit > 0 { n.lit - 1 } else { 0 }
-        .PageDown => n.lit = std.num.min<u64>(n.lit + 10, last)
-        .PageUp => n.lit = if n.lit > 10 { n.lit - 10 } else { 0 }
-        _ => return false
-    }
+    if !kit.lit_moves(key) { return false }
+    // (+'s and #'s lists show none lit till an arrow's used: Down lights the first)
+    let was: Option<u64> = if key is .Down && n.sign != 64 && !n.moved { .None } else { .Some(n.lit) }
+    n.lit = kit.lit_by(was, n.rows.len(), key) ?? 0
     n.moved = true
     n.reveal = true
     true

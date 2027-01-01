@@ -218,11 +218,11 @@ fn images_in(content: std.json.Cursor) -> u64 {
 
 /// Whether a user's line has something they sent: words that aren't the note beside a scaled picture, or a picture.
 fn sent_in(content: std.json.Cursor) -> bool {
-    if daemon.as_text(content) is .Some(t) { return !is_image_scale_note(t) }
+    if daemon.as_text(content) is .Some(t) { return !client.put_beside(t) }
     if !(daemon.kind_of(content) is .Array) { return false }
     let it = content
     while daemon.next_of(mut it) is .Some(b) {
-        if is_block(b, "image") || is_block(b, "text") && !is_image_scale_note(daemon.text_at(b, "text")) { return true }
+        if is_block(b, "image") || is_block(b, "text") && !client.put_beside(daemon.text_at(b, "text")) { return true }
     }
     false
 }

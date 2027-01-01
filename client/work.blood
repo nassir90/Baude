@@ -364,19 +364,10 @@ pub fn Task.describe(t: Task, status: str, u: TaskUsage) -> str {
     if t.agent_type != "" { bits.push(t.agent_type.clone()) }
     if !(status is "running" | "completed" | "interrupted") { bits.push(status.clone()) }
     if u.tool_uses > 0 { bits.push(words.side_panel.tool_uses(u.tool_uses)) }
-    if u.tokens > 0 { bits.push(words.side_panel.tokens(tokens_text(u.tokens))) }
+    if u.tokens > 0 { bits.push(words.side_panel.tokens(fmt_tokens(u.tokens))) }
     if u.ms > 0 { bits.push(span(std.num.max<f64>(u.ms.to_f64() / 1000.0, 1.0))) }
     if status == "running" && t.activity != "" { bits.push(t.activity.clone()) }
     std.text.join(bits, " · ")
-}
-
-/// "900", "9.1k", "1.2M".
-pub fn tokens_text(n: u64) -> str {
-    if n < 1000 { return "${n}" }
-    let unit: u64 = if n >= 1000000 { 1000000 } else { 1000 }
-    let tenths = (n * 10 + unit / 2) / unit
-    let said = if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
-    if unit == 1000 { words.tokens.thousands(said) } else { words.tokens.millions(said) }
 }
 
 /// One row of the Subagents or Processes page.

@@ -136,7 +136,7 @@ pub fn joined(run: Vec<Turn>) -> str {
         if !(daemon.kind_of(c) is .Array) { continue }
         let it = c
         while daemon.next_of(mut it) is .Some(b) {
-            if !is_block(b, "text") || of_film(daemon.text_at(b, "text")) { blocks.push(daemon.raw_of(b)); continue } // (untyped: an agent's content block)
+            if !is_block(b, "text") || client.of_film(daemon.text_at(b, "text")) { blocks.push(daemon.raw_of(b)); continue } // (untyped: an agent's content block)
             let text = daemon.text_at(b, "text")
             if text != "" { texts.push(text) }
         }

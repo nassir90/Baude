@@ -32,7 +32,7 @@ test "the videos a message names are those of its chat's own folder" {
     let got = films_in(text, "/r", "tea")
     assert got.len() == 1 && got[0].name == "video-1.mp4" && got[0].path == "/r/tea/video-1.mp4"
     assert names_film(text) && !names_film("Attached file: [notes.txt](</r/tea/notes.txt>)")
-    assert of_film("<baude-film path=\"/r\">x</baude-film>") && of_film("<baude-frame>0:01.0</baude-frame>") && !of_film("the wheel")
+    assert client.of_film("<baude-film path=\"/r\">x</baude-film>") && client.of_film("<baude-frame>0:01.0</baude-frame>") && !client.of_film("the wheel")
 }
 
 test "a video sent with a message is given its agent as frames with their times, and where it is" {
@@ -56,7 +56,7 @@ test "a video sent with a message is given its agent as frames with their times,
         assert films_as_frames(root, "desk", "tea", got, "/nowhere", path) == got
         // (an agent that opens a video itself has it whole, and no frames)
         let whole = films_as_frames(root, "desk", "tea", msg, "/nowhere", path, true)
-        assert whole.contains("what's this") && whole.contains("open $film with") && !whole.contains("\"type\":\"image\"") && of_film("<baude-film path=")
+        assert whole.contains("what's this") && whole.contains("open $film with") && !whole.contains("\"type\":\"image\"") && client.of_film("<baude-film path=")
         let none = films_as_frames(root, "desk", "tea", msg, "/nowhere", "/nowhere-at-all")
         assert none.contains("<baude-film") || none.contains("no ffmpeg")
     }

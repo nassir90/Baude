@@ -213,7 +213,7 @@ fn own_cell(which: str, o: KubeObject, m: KubeMeters) -> (str, str) needs { std.
             if is_said(r) && !is_number(r) && n is .None { return ("", "\"\"") }
             (said_raw(r), if is_number(r) { "${number_in(r).to_i64()}" } else { "${n ?? 0}" })
         }
-        "updated" => by_text(first_chars(said_raw(o.at("updated")), 19))
+        "updated" => by_text(client.shorten(said_raw(o.at("updated")), 19))
         "subjects" => by_text(joined(["${or_none_said(member(x, "kind"))}/${or_none_said(member(x, "name"))}" for x in items_of(o.at("subjects"))]))
         "stored version" => { for v in items_of(o.at("spec.versions")) { if is_said(member(v, "storage")) { return by_value(member(v, "name")) } }; ("", "\"\"") }
         _ => ("", "\"\"")

@@ -630,7 +630,7 @@ fn own_replied(mut s: views.Model, r: client.Reply) -> bool {
     if what == "paste" {
         let l = s.look.clone()
         let key = std.mem.replace(mut s.seats[k].browser.pasting, "")
-        if field(s.seats[k].browser, key) is .Some(i) { let _ = s.seats[k].browser.fields[i].e.paste(client.text_at(c, "text")); s.seats[k].browser.fields[i].e.fit(l) }
+        if field(s.seats[k].browser, key) is .Some(i) { let _ = s.seats[k].browser.fields[i].e.paste(views.pasted(r)); s.seats[k].browser.fields[i].e.fit(l) }
         own_did(mut s, at, key, .Changed, true)
         return true
     }

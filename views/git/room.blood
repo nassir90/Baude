@@ -214,14 +214,14 @@ fn exact(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f3
 fn delta(l: look.Look, mut v: ui.View<views.Msg>, key: str, added: i64, removed: i64, size: f32) {
     if added <= 0 && removed <= 0 { return }
     v.row(key, ui.Box { w: .Hug, align: .Center, gap: l.wide(" ", size) }) { mut v =>
-        if added > 0 { exact(l, mut v, "more", words.git.added(client.grouped(added)), size, l.c.diff_added) }
-        if removed > 0 { exact(l, mut v, "less", words.git.removed(client.grouped(removed)), size, l.c.diff_removed) }
+        if added > 0 { exact(l, mut v, "more", words.git.added(client.in_threes(added)), size, l.c.diff_added) }
+        if removed > 0 { exact(l, mut v, "less", words.git.removed(client.in_threes(removed)), size, l.c.diff_removed) }
     }
 }
 fn delta_wide(l: look.Look, added: i64, removed: i64, size: f32) -> f32 {
     let w: f32 = 0.0
-    if added > 0 { w += std.f32.ceil(l.wide(words.git.added(client.grouped(added)), size)) }
-    if removed > 0 { w += std.f32.ceil(l.wide(words.git.removed(client.grouped(removed)), size)) }
+    if added > 0 { w += std.f32.ceil(l.wide(words.git.added(client.in_threes(added)), size)) }
+    if removed > 0 { w += std.f32.ceil(l.wide(words.git.removed(client.in_threes(removed)), size)) }
     if added > 0 && removed > 0 { w += l.wide(" ", size) }
     w
 }

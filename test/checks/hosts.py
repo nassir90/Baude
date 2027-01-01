@@ -380,3 +380,145 @@ def far_chat_first(p):
         p.row(title)
     p.settle(0.4, 4)
     p.shot("far-chats-listed.png")
+
+
+def far_pictures(p, link):
+    """A chat on Attic opened over a link of so many bytes a second, its dozen large pictures asked for and on their way. What's come by it since."""
+    from checks.composer import noise
+    far = p.rig.root / "attic/home/projects/clock/plates"
+    far.mkdir(parents=True, exist_ok=True)
+    for k in range(12): noise(far / f"plate{k}.png")
+    with contextlib.closing(p.rig.host("attic")) as h:
+        chat = next(c["id"] for c in h.chats().values() if c.get("title") == "Mend the attic window")
+        h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": "SAY " + "\n\n".join(f"![{k}]({far}/plate{k}.png)" for k in range(12)) + "\n\nall there."}})
+        p.until(lambda f: h.chats()[chat]["state"] in ("idle", "stopped") and "all there." in json.dumps(p.rig.said(chat, "attic")[-3:]), "its plates said", 20)
+    p.rest(0.5)
+    p.rig.link("far", "slow", str(link))
+    before = p.rig.went("far")[1]
+    p.go("Mend the attic window")
+    p.show("all there.", 15, inside=p.pane)
+    for _ in range(4):
+        p.scroll(p.pane, -p.pane.h * 0.9)
+        p.rest(0.15)
+    return lambda: p.rig.went("far")[1] - before
+
+
+@check("6-22", own=True, ways=(DARK,), s=90)
+def far_chat_past_pictures(p):
+    "A chat on another host opens at once while another's large pictures are still coming over the same slow link"
+    came = far_pictures(p, 1_000_000)
+    began = time.time()
+    p.go("Sweep the attic stairs")
+    p.until(lambda f: len(f.words(p.pane).split()) > 30 and "all there." not in f.words(p.pane), "its text", 40)
+    took, by = time.time() - began, came()
+    p.shot("far-chat-past-pictures.png")
+    expect(took < 5, f"its text took {took:.1f} s, {by} bytes of the pictures before it")
+    p.rest(2)
+    expect(came() > by + 1_000_000, f"the pictures were all there by then: {by}, {came()}")
+    # (and they come all the same)
+    p.go("Mend the attic window")
+    last = [came()]
+    p.until(lambda f: (last.append(came()) or last[-1] > 9_000_000), "the pictures too", 40)
+
+
+@check("6-22", own=True, ways=(DARK,), s=90)
+def far_picture_sent_past_pictures(p):
+    "Words and a picture sent to a chat on another host get there while another chat's large pictures are still coming: it isn't left at 0 bytes sent"
+    from checks.composer import picture
+    p.go_to("Sweep the attic stairs")
+    p.settle(0.3, 4)
+    came = far_pictures(p, 1_000_000)
+    p.go("Sweep the attic stairs")
+    p.until(lambda f: p.box and "all there." not in f.words(p.pane), "it", 5)
+    words = p.fresh("see this one")
+    p.press(p.box)
+    p.type(words)
+    p.verb(f"dropfiles Message <- {picture('lantern.png', 1400, 900)}")
+    p.need("Remove lantern.png", 4)
+    began, zero = time.time(), 0
+    p.key("cmd+enter")
+    def there(f):
+        nonlocal zero
+        if any("Sending lantern.png: 0 " in l.text for l in f.lines): zero = time.time() - began
+        return p.host_has(words, "attic", p.rig.ids["attic/willow-1"]) == 1
+    p.until(there, "it with its host", 40)
+    took, by = time.time() - began, came()
+    p.shot("far-picture-past-pictures.png")
+    expect(took < 6, f"it took {took:.1f} s, at 0 bytes till {zero:.1f}, {by} bytes of the pictures before it")
+
+
+def waits_on(p, chat, **more):
+    """A chat's wait on one of Attic's, as its host has one kept (`baude-daemon follow`): the program."""
+    import rig as rigs
+    with contextlib.closing(p.rig.host("attic")) as h: far = h.ask("hello", client="test")["server"]["id"]
+    on = {"session": chat, "host": far, "kind": "chat", "text": "words nobody ever said", "offset": 0, "until": time.time() + 3600, "notify": True, "skip": 0, "resumed": True, **more}
+    one = subprocess.Popen([str(rigs.DAEMON), "follow", "--socket", p.rig.d["sockets"]["workshop"], p.rig.ids["juniper"]],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**p.rig.env("workshop"), "HOME": str(p.rig.root)})
+    one.stdin.write(json.dumps(on) + "\n")
+    one.stdin.close()
+    one.stdin = None        # (`communicate` would write to it)
+    return one
+
+
+@check(own=True, ways=(DARK,), s=110)
+def far_wait_reads_once(p):
+    "A chat waiting on one of another host's over a slow link reads that one's transcript once, however long it takes, and goes on waiting; on one that's been archived it waits no more"
+    chat = p.rig.ids["attic/willow-1"]
+    at = next((p.rig.root / "attic").rglob(f"{chat}.jsonl"))
+    line = next(x for x in reversed(at.read_text().splitlines()) if '"assistant"' in x)
+    row = json.loads(line)
+    with open(at, "a") as f:
+        for k in range(40):
+            row = {**row, "uuid": f"00000000-0000-4000-8000-{k:012}", "parentUuid": row["uuid"], "message": {**row["message"], "content": [{"type": "text", "text": base64.b64encode(os.urandom(60_000)).decode()}]}}
+            f.write(json.dumps(row) + "\n")
+    whole = at.stat().st_size * 4 / 3
+    p.rig.link("far", "slow", "200000")     # (some 22 s of it: longer than a silent channel is kept)
+    before = p.rig.went("far")[1]
+    one = waits_on(p, chat)
+    try:
+        p.rest(whole / 200_000 + 24)
+        came = p.rig.went("far")[1] - before
+        expect(one.poll() is None, f"it's over: {one.stdout.read() if one.poll() is not None else ''}")
+        expect(whole * 0.9 < came < whole * 1.25, f"{came} bytes came, of a transcript of {whole:.0f} as it's sent")
+    finally:
+        one.terminate()
+    p.rig.link("far", "ok")
+    with contextlib.closing(p.rig.host("attic")) as h: h.ask("archive", session=chat)
+    two = waits_on(p, chat)
+    try: said = two.communicate(timeout=10)[0]
+    except subprocess.TimeoutExpired: two.kill(); raise Wrong("it still waits on a chat that's archived")
+    expect(json.loads(said)["superseded"], f"it told of it: {said}")
+
+
+@check("6-22", own=True, ways=(DARK,), s=80)
+def far_page_lost(p):
+    "What a chat on another host is asked for is lost on its way while its host is there all along: it's asked for again by itself, and the chat's there without the app being opened again"
+    p.row("Sweep the attic stairs")
+    p.rig.link("far", "ignore", '"op":"transcript"')
+    p.go("Sweep the attic stairs")
+    p.rest(4)
+    expect(len(p.now.words(p.pane).split()) < 30, "it was there at once: nothing was lost")
+    p.until(lambda f: len(f.words(p.pane).split()) > 30, "its text, asked for again", 45)
+    expect("Can't connect" not in p.now.all, "its host is said to be gone")
+    p.shot("far-page-lost.png")
+
+
+@check("6-22", own=True, ways=(DARK,), s=80)
+def far_upload_lost(p):
+    "What a picture's host is asked as it's sent is lost on its way while it's there all along: it goes on by itself, and isn't left at 0 bytes sent"
+    from checks.composer import picture
+    p.go_to("Sweep the attic stairs")
+    p.settle(0.3, 4)
+    words = p.fresh("and this one")
+    p.press(p.box)
+    p.type(words)
+    p.verb(f"dropfiles Message <- {picture('wick.png', 1400, 900)}")
+    p.need("Remove wick.png", 4)
+    p.rig.link("far", "ignore", '"op":"attach_file"')
+    p.key("cmd+enter")
+    p.until(lambda f: any("Sending wick.png: 0 " in l.text for l in f.lines), "it at 0 bytes", 5)
+    p.rest(3)
+    expect(any("Sending wick.png: 0 " in l.text for l in p.now.lines), "it got on at once: nothing was lost")
+    p.until(lambda f: p.host_has(words, "attic", p.rig.ids["attic/willow-1"]) == 1, "it with its host", 45)
+    p.until(lambda f: not any("Sending wick.png" in l.text for l in f.lines), "nothing more said of it going", 5)
+    p.shot("far-upload-lost.png")

@@ -1,0 +1,35 @@
+/// What goes over a link while something's still being written to the disk.
+namespace daemon.mesh
+
+fn wrote_later(mut h: daemon.Host) {
+    h.disk.begin()
+    let _ = h.disk.push(.Whole { path: "/nowhere/a", bytes: [], mode: 0 }, .Some("couldn't be saved"))
+    let _ = h.disk.next()
+}
+
+test "a link made from here goes on while the disk is written, and loses nothing when that fails; an agent waits" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let h = daemon.Host.blank()
+        let link = h.child(.Mesh, "wire", daemon.Command { argv: ["ssh"], input: true })
+        let agent = h.child(.Chats, "agent", daemon.Command { argv: ["claude"], input: true })
+        wrote_later(mut h)
+        h.write(link, "a part of somebody's page\n")
+        h.write(agent, "said\n")
+        assert h.pending(link) == 26 && h.pending(agent) == 0
+    }
+}
+
+test "an answer that waited long for the disk goes as soon as that's done, not with whatever's said next" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let h = daemon.Host.blank()
+        let conn = h.serve(.Mesh, "x", daemon.Origin {})
+        wrote_later(mut h)
+        h.reply_line(daemon.Who { conn, req: "7" }, "{\"op\":\"renamed\"}")
+        assert h.waiting(conn) && h.taken(conn) is .None
+        // (it lets the others by by now)
+        h.mono += 1000
+        assert h.taken(conn) is .None && !h.waiting(conn)
+        let _ = h.disk.wrote([])
+        assert h.waiting(conn) && (h.taken(conn) ?? "").contains("renamed") && !h.waiting(conn)
+    }
+}

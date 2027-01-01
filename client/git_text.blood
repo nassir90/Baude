@@ -10,31 +10,10 @@ pub enum GitMark { Pull(wire.PullInfo), Ref(str, GitRefKind) }
 /// A name's longest before it's cut in the middle.
 pub const CHIP_CHARS: u64 = 24
 
-/// 12400 as "12,400".
-pub fn grouped(n: i64) -> str {
-    let s = "${n}"
-    let out = ""
-    for i in 0..s.len { if i > 0 && (s.len - i) % 3 == 0 && s.byte(i - 1) != '-' { out.push(",") }; out.push(s[i..i + 1]) }
-    out
-}
-
 /// A time in full, as the Git page has it: 00:00 Mon 4th May 2020.
 pub fn full_time(at: i64, z: Zone) -> str {
     let m = z.moment(at.to_f64())
     "${m.clock(true)} ${std.time.weekday_short(std.time.weekday(m.date))} ${words.time.day_of_month(m.date.day.to_u64())} ${std.time.month_long(m.date.month)} ${m.date.year}"
-}
-
-priv fn letter_starts(s: str) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..s.len { if s.byte(i) & 0xc0 != 0x80 { out.push(i) } }
-    out
-}
-
-/// A long name cut in the middle: its start and end are what tell branches apart.
-pub fn middle_cut(name: str, most: u64) -> str {
-    let at = letter_starts(name)
-    if at.len() <= most { return name.clone() }
-    "${name[0..at[most / 2 - 1]]}…${name[at[at.len() - (most - most / 2)]..name.len]}"
 }
 
 /// The remote a ref's on and its branch there (origin/main), if it's a remote's.
@@ -80,7 +59,7 @@ pub fn git_marks(refs: Vec<str>, prs: Vec<wire.PullInfo>) -> Vec<GitMark> {
     for kind in kinds {
         for n in named {
             if n.1 != kind { continue }
-            let text = middle_cut(n.0, CHIP_CHARS)
+            let text = cut_middle(n.0, CHIP_CHARS)
             if kind is .Remote && remote_of(n.0) is .Some(x) {
                 if x.1 == "HEAD" && branched { continue }
                 if named.any({ h => (h.1 is .Head || h.1 is .Local) && h.0 == x.1 }) { text = x.0.clone() }
@@ -159,7 +138,7 @@ pub fn branch_tip(b: wire.Branch) -> str { said_with([b.label.clone(), branch_tr
 
 /// "+12 −3", a side with none left out.
 pub fn delta_said(added: i64, removed: i64) -> str {
-    said_with([if added > 0 { words.git.added(grouped(added)) } else { "" }, if removed > 0 { words.git.removed(grouped(removed)) } else { "" }], " ")
+    said_with([if added > 0 { words.git.added(in_threes(added)) } else { "" }, if removed > 0 { words.git.removed(in_threes(removed)) } else { "" }], " ")
 }
 
 /// "with Claude and Bo Sample".
@@ -222,6 +201,34 @@ priv fn trailer(line: str) -> bool {
     false
 }
 
+/// A commit's id as git and hosts write it: 7 to 64 digits, 0 to 9 and a to f.
+pub fn is_commit(s: str) -> bool { s.len >= 7 && s.len <= 64 && std.enc.is_lower_hex(s) }
+
+/// What may be one as a person types it: from 4 of its digits on, in either case.
+pub fn sha_like(t: str) -> bool { t.len >= 4 && t.len <= 64 && std.enc.is_lower_hex(std.text.lower(t)) }
+
+/// owner/name of the GitHub repository an address is of ("git@github.com:ada/shop.git"), if it's one's.
+pub fn github_of(url: str) -> Option<str> {
+    let url = url.trim()
+    let at: u64 = 0
+    while std.text.find_sub_in(url, at, url.len, "github.com") is .Some(i) {
+        at = i + 10
+        if at >= url.len || (url.byte(at) != ':' && url.byte(at) != '/') { continue }
+        let end = url.len
+        if end > at + 1 && url.byte(end - 1) == '/' { end -= 1 }
+        if end > at + 5 && url[end - 4..end] == ".git" && url.byte(end - 5) != '/' { end -= 4 }
+        let rest = url[at + 1..end].clone()
+        if repo_like(rest) { return .Some(rest) }
+    }
+    .None
+}
+
+/// owner/name: letters, digits, dots, dashes and underscores round one slash.
+pub fn repo_like(t: str) -> bool {
+    let (name, owner) = name_and_folder(t)
+    name != "" && owner != "" && !owner.contains("/") && std.text.skip_bytes(t, 0, |b| std.text.is_ascii_alnum(b) || b == 47 || b == 46 || b == 45 || b == 95) == t.len
+}
+
 /// What a commit's called: a pull request GitHub merged by #78 and its name (the merge's body's first line), else its
 /// subject.
 pub fn commit_title(subject: str, body: str) -> str {
@@ -239,10 +246,8 @@ pub fn commit_title(subject: str, body: str) -> str {
         break
     }
     let from = rest[6..rest.len].clone()
-    let (_, folder) = name_and_folder(from)
-    if folder == "" || from.contains(" ") { return subject.clone() }
-    let cut: u64 = 0
-    while from.byte(cut) != '/' { cut += 1 }
+    let cut = std.text.find_byte_in(from, 0, from.len, 47)
+    if cut == 0 || cut + 1 >= from.len || std.text.split_whitespace(from).len() != 1 { return subject.clone() }
     "#${number} ${from[cut + 1..from.len]}"
 }
 

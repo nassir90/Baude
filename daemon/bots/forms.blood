@@ -52,8 +52,8 @@ pub fn clean_field(c: std.json.Cursor) -> wire.TaskField fails { daemon.Said } {
                 while daemon.next_of(mut it) is .Some(x) {
                     if out.choices.len() == 50 { break }
                     match daemon.kind_of(x) {
-                        .Str => out.choices.push(daemon.shorten(daemon.as_text(x) ?? "", 80))
-                        .Number => out.choices.push(daemon.shorten(daemon.raw_of(x), 80))
+                        .Str => out.choices.push(client.shorten(daemon.as_text(x) ?? "", 80))
+                        .Number => out.choices.push(client.shorten(daemon.raw_of(x), 80))
                         .Bool => out.choices.push(if daemon.truthy(x) { "True" } else { "False" })
                         .Null | .Array | .Object => {}
                     }
@@ -128,7 +128,7 @@ pub fn coerce(f: wire.TaskField, given: std.json.Cursor) -> str fails { daemon.S
         .Text | .Choice | .Unknown => {
             let text = if kind is .Null { "" } else { daemon.as_text(given) ?? daemon.raw_of(given) }
             if f.r#type is .Choice && !f.choices.contains(text) { fail daemon.Said { text: "${f.name} is one of ${std.text.join(f.choices, ", ")}" } }
-            daemon.quoted(daemon.shorten(text, FIELD_TEXT_MOST))
+            daemon.quoted(client.shorten(text, FIELD_TEXT_MOST))
         }
     }
 }

@@ -67,7 +67,6 @@ pub struct Seat {
     /// The column's branch the keys have lit, and whether it's to be brought into sight.
     lit: Option<u64> = .None
     reveal: bool = false
-    clock: u64 = 0
     /// Its host wasn't there to answer: asked again once it is.
     lost: bool = false
 }
@@ -310,7 +309,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Pulled(p, by, how) => pulled(mut s, at, p, by, how)
         .Find(e) => find_on(mut s, at, move e, mut cmds)
-        .Blink(ns) => { let l = s.look.clone(); s.seats[i].git.clock = std.num.max<u64>(s.seats[i].git.clock, ns); s.seats[i].git.find.tick(l, ns); blink(mut s, at, mut cmds) }
+        .Blink(ns) => { let l = s.look.clone(); s.seats[i].git.find.tick(l, ns); blink(mut s, at, mut cmds) }
     }
     send(mut s, at)
     let _ = level(mut s, at)
@@ -328,17 +327,20 @@ fn said_on(mut s: views.Model, at: views.At, a: kit.page.Act, mut cmds: ui.Cmds<
     if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), msg(at, .None)) }
 }
 
+/// Another branch is looked for: the first that's found is lit, and in sight.
+fn sought(mut s: views.Model, i: u64) {
+    s.seats[i].git.lit = if s.seats[i].git.find.text.trim() == "" { .None } else { .Some(0) }
+    s.seats[i].git.reveal = true
+}
+
 fn find_on(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
     let l = s.look.clone()
-    s.seats[i].git.clock = std.num.max<u64>(s.seats[i].git.clock, e.time_ns)
     if branch_key(mut s, at, e) { return }
-    match s.seats[i].git.find.apply(l, move e) {
-        // (what's typed lights the first it finds)
-        .Changed => { s.seats[i].git.lit = if s.seats[i].git.find.text.trim() == "" { .None } else { .Some(0) }; s.seats[i].git.reveal = true }
+    let did = s.seats[i].git.find.apply(l, move e)
+    match s.clip(.Git, at.tag("paste"), move did) {
+        .Changed => sought(mut s, i)
         .Escape => { s.seats[i].git.find.set(""); s.seats[i].git.lit = .None }
-        .Copy { text, .. } => s.app.call(.Git, at.tag("copy"), .Copy, text)
-        .Paste => s.app.call(.Git, at.tag("paste"), .Paste, "")
         _ => {}
     }
     s.seats[i].git.find.fit(l)
@@ -347,7 +349,7 @@ fn find_on(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui
 
 fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
     let i = s.seat(at)
-    if s.seats[i].git.find.next() is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].git.clock + d.ns.to_u64()))) }
+    if s.seats[i].git.find.next() is .Some(b) { cmds.after(b.0, msg(at, .Blink(b.1))) }
 }
 
 /// A divider held: how far it's gone since it was taken.
@@ -382,9 +384,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         send(mut s, at)
         want_faces(mut s, at)
     } else if what == "paste" {
-        let text = client.text_at(std.json.Cursor.new(r.body), "text")
-        let l = s.look.clone()
-        if text != "" { let _ = s.seats[i].git.find.paste(text); s.seats[i].git.find.fit(l) }
+        if s.seats[i].git.find.paste(views.pasted(r)) is .Changed { s.seats[i].git.find.fit(s.look); sought(mut s, i) }
     } else if what == "url" && r.error != "" { s.toast(at, r.error) }
     let _ = level(mut s, at)
 }

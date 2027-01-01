@@ -7,7 +7,7 @@ test "attached: a picture's kind and size are read from its first bytes" {
     assert client.media_of([0x25, 0x50, 0x44, 0x46, 0x2d]) == "application/pdf"
     assert client.media_of([0x23, 0x20, 0x68]) == ""
     let jpeg: [u8] = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x20, 0x03, 0x01, 0x22]
-    assert client.picture_size(jpeg) == (800, 600)
+    assert client.picture_size(jpeg) == .Some((800, 600))
     assert client.Attachment { name: "a.png", media_type: "image/png", data: DOT }.dims() == (3, 2)
 }
 

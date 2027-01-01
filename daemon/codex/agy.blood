@@ -268,20 +268,6 @@ priv fn agy_output(update: std.json.Value) -> str {
     try { std.json.format_pretty(line)? } catch { _ => line }
 }
 
-/// The last `most` characters of a text, and whether any were cut.
-pub fn tail_of(text: str, most: u64) -> (str, bool) {
-    let n = text.char_count()
-    if n <= most { return (text.clone(), false) }
-    let skip = n - most
-    let at: u64 = 0
-    while skip > 0 && at < text.len {
-        at += 1
-        while at < text.len && text.byte(at) >= 128 && text.byte(at) < 192 { at += 1 }
-        skip -= 1
-    }
-    (text[at..text.len].clone(), true)
-}
-
 // ---- what it's sent
 
 priv fn Session.rpc(mut w: Session, mut io: Io, method: str, move params: std.json.Value, move then: Then) -> u64 {
@@ -575,7 +561,9 @@ priv fn Session.tool(mut w: Session, mut io: Io, update: std.json.Value) {
     }
     let status = daemon.js.text_in(update, "status")
     if status != "completed" && status != "failed" { return }
-    let (output, cut) = tail_of(agy_output(update), MOST_OUTPUT)
+    let all = agy_output(update)
+    let output = client.last_chars(all, MOST_OUTPUT)
+    let cut = output.len < all.len
     tool_result(mut io, "", id, daemon.js.s(if cut { "[Earlier output truncated]\n$output" } else { output }), status == "failed")
     let _ = w.tools.remove(id)
 }

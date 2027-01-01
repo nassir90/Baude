@@ -186,7 +186,7 @@ fn log_put(mut h: daemon.Host, chat: str, run: str, l: LogLine) needs { daemon.H
     let .Some(s) = store_at(mut h, chat) else { return }
     if !h.bots.tasks.stores[s].runs.contains(run) { return }
     let secrets = masks(h.bots.tasks.stores[s], run)
-    let text = daemon.shorten(mask_text(l.text, secrets), LOG_TEXT_MOST)
+    let text = client.shorten(mask_text(l.text, secrets), LOG_TEXT_MOST)
     let f = daemon.Fields.new()
     if l.pictures != "" { f.raw("pictures", l.pictures) }
     f.num("at", round3(h.now))
@@ -242,13 +242,13 @@ fn run_line(mut h: daemon.Host, run: str, l: LogLine) needs { daemon.Here } {
     let chat = h.bots.tasks.going[g].chat.clone()
     log_put(mut h, chat, run, l)
     if h.bots.tasks.going[g].stop != "" || h.bots.tasks.going[g].stop_on.len() == 0 { return }
-    let seen = daemon.shorten(l.text, SEEN_MOST)
+    let seen = client.shorten(l.text, SEEN_MOST)
     let .Some(k) = h.bots.tasks.going[g].stop_on.find_index(|t| seen.contains(t)) else { return }
     let hit = h.bots.tasks.going[g].stop_on[k].clone()
     let secrets: Vec<str> = if store_at(mut h, chat) is .Some(s) { masks(h.bots.tasks.stores[s], run) } else { [] }
     let said = mask_text(l.text, secrets)
-    h.bots.tasks.going[g].stopped_on = .Some(StoppedOn { pattern: hit, kind: l.kind.clone(), line: daemon.shorten(said, SEEN_MOST) })
-    stop_run(mut h, run, words.tasks.stopped_on(daemon.shorten(said, ENDING_MOST)))
+    h.bots.tasks.going[g].stopped_on = .Some(StoppedOn { pattern: hit, kind: l.kind.clone(), line: client.shorten(said, SEEN_MOST) })
+    stop_run(mut h, run, words.tasks.stopped_on(client.shorten(said, ENDING_MOST)))
 }
 
 // ---- begun

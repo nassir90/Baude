@@ -69,7 +69,7 @@ pub fn KeptAsk.reopen(mut a: KeptAsk) {
 
 /// An answer in words is all that's written and not taken yet, one after another.
 pub fn KeptAsk.join_comments(mut a: KeptAsk) {
-    let said = daemon.shorten(std.text.join([c.text.clone() for c in a.comments if c.pending && c.text != ""], "\n\n"), ASK_TEXT_MOST)
+    let said = client.shorten(std.text.join([c.text.clone() for c in a.comments if c.pending && c.text != ""], "\n\n"), ASK_TEXT_MOST)
     if std.mem.take(mut a.answer) is .Some(was) {
         let x = was.clone()
         if x.button == -1 { x.text = .Some(said) }
@@ -91,7 +91,7 @@ pub fn title_of(v: KeptVersion) -> str {
         let from: u64 = 0
         while from < said.len && said.byte(from) == 35 { from += 1 }
         let rest = daemon.trimmed(said[from..said.len]).to_owned()
-        if rest != "" && !rest.starts_with("![") && !rest.starts_with("|") { return daemon.shorten(rest, ASK_TITLE_MOST) }
+        if rest != "" && !rest.starts_with("![") && !rest.starts_with("|") { return client.shorten(rest, ASK_TITLE_MOST) }
     }
     ""
 }

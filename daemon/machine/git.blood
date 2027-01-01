@@ -89,7 +89,7 @@ pub fn github_repo(mut g: GitKept, top: str) -> Option<str> needs { Runs } {
     if place is .Some(p) {
         for r in g.repos { if r.stamp == stamp && r.place == p { return r.repo.clone() } }
     }
-    let repo = github_of(git_line(mut g, top, ["remote", "get-url", "origin"]))
+    let repo = client.github_of(git_line(mut g, top, ["remote", "get-url", "origin"]))
     if place is .Some(p) {
         g.repos.retain(|r: KeptRepo| -> bool { r.place != p })
         if g.repos.len() >= KEPT_MOST { g.repos.drop_front(1) }

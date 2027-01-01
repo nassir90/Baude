@@ -5,8 +5,109 @@ namespace client
 struct Change3 { start: u64, end: u64, rows: Vec<str>, side: u8 }
 struct Changes3 { start: u64, end: u64, hunks: Vec<Change3> }
 
-/// Changes a page's worth of which is looked for before the rest is taken as replaced whole.
-const EDITS_MOST: u64 = 1000
+/// Lines a0..a1 made lines b0..b1.
+@derive(Copy, Eq) struct LineRun { a0: u64, a1: u64, b0: u64, b1: u64 }
+
+/// Past this many lines changed, two texts are matched by the lines each has once.
+const DIFF_MOST: i64 = 1000
+
+/// Where they differ, in order: the one comparison of two texts by lines (or by any rows).
+fn line_runs(a: Vec<str>, b: Vec<str>) -> Vec<LineRun> {
+    // (each line as a number: they're compared many times)
+    let ids = Map.new<str, u64>()
+    let x: Vec<u64> = []
+    let y: Vec<u64> = []
+    for l in a { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; x.push(n) }
+    for l in b { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; y.push(n) }
+    let top: u64 = 0
+    while top < x.len() && top < y.len() && x[top] == y[top] { top += 1 }
+    let ex = x.len()
+    let ey = y.len()
+    while ex > top && ey > top && x[ex - 1] == y[ey - 1] { ex -= 1; ey -= 1 }
+    let pairs = if shortest_edit(x, y, top, ex, ey) is .Some(p) { p } else { once_each(x, y, top, ex, ey, ids.len()) }
+    pairs.push((ex, ey))
+    let out: Vec<LineRun> = []
+    let i = top
+    let j = top
+    for p in pairs {
+        if i < p.0 || j < p.1 { out.push(LineRun { a0: i, a1: p.0, b0: j, b1: p.1 }) }
+        i = p.0 + 1
+        j = p.1 + 1
+    }
+    out
+}
+
+/// The lines both keep, by the fewest changes (Myers); .None past DIFF_MOST of them.
+priv fn shortest_edit(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64) -> Option<Vec<(u64, u64)>> {
+    let n = (ex - top).to_i64()
+    let m = (ey - top).to_i64()
+    let most = std.num.min<i64>(n + m, DIFF_MOST)
+    let off = most + 1
+    let v: Vec<i64> = Vec.filled((2 * off + 1).to_u64(), 0)
+    // (of each round only what it could have reached: -d..d)
+    let rounds: Vec<Vec<i64>> = []
+    let end: i64 = -1
+    let d: i64 = 0
+    while d <= most && end < 0 {
+        rounds.push([v[(k + off).to_u64()] for k in (0 - d - 1)..(d + 2) if k + off >= 0 && k + off <= 2 * off])
+        let k = 0 - d
+        while k <= d {
+            let at = (k + off).to_u64()
+            let i = if k == 0 - d || k != d && v[at - 1] < v[at + 1] { v[at + 1] } else { v[at - 1] + 1 }
+            let j = i - k
+            while i < n && j < m && x[top + i.to_u64()] == y[top + j.to_u64()] { i += 1; j += 1 }
+            v[at] = i
+            if i >= n && j >= m { end = d; break }
+            k += 2
+        }
+        d += 1
+    }
+    if end < 0 { return .None }
+    let out: Vec<(u64, u64)> = []
+    let i = n
+    let j = m
+    let r = end
+    while r >= 0 {
+        let was = rounds[r.to_u64()].clone()
+        let k = i - j
+        let at = (k + r + 1).to_u64()
+        let back = if k == 0 - r || k != r && was[at - 1] < was[at + 1] { k + 1 } else { k - 1 }
+        let bi = was[(back + r + 1).to_u64()]
+        let bj = bi - back
+        while i > bi && j > bj && i > 0 && j > 0 { i -= 1; j -= 1; out.push((top + i.to_u64(), top + j.to_u64())) }
+        if r > 0 { i = bi; j = bj }
+        r -= 1
+    }
+    out.reverse()
+    .Some(out)
+}
+
+/// The lines each has once and the other too, the longest run of them that's in order in both.
+priv fn once_each(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64, ids: u64) -> Vec<(u64, u64)> {
+    let none: u64 = 18446744073709551615
+    let in_x: Vec<u64> = Vec.filled(ids, 0)
+    let in_y: Vec<u64> = Vec.filled(ids, 0)
+    let place: Vec<u64> = Vec.filled(ids, none)
+    for i in top..ex { in_x[x[i]] += 1 }
+    for j in top..ey { in_y[y[j]] += 1; place[y[j]] = j }
+    let all: Vec<(u64, u64)> = [(i, place[x[i]]) for i in top..ex if in_x[x[i]] == 1 && in_y[x[i]] == 1]
+    // (the longest rising run, by the smallest end of each length)
+    let ends: Vec<u64> = []
+    let before: Vec<u64> = Vec.filled(all.len(), none)
+    for i in 0..all.len() {
+        let lo: u64 = 0
+        let hi = ends.len()
+        while lo < hi { let mid = (lo + hi) / 2; if all[ends[mid]].1 < all[i].1 { lo = mid + 1 } else { hi = mid } }
+        if lo > 0 { before[i] = ends[lo - 1] }
+        if lo == ends.len() { ends.push(i) } else { ends[lo] = i }
+    }
+    let out: Vec<(u64, u64)> = []
+    if ends.len() == 0 { return out }
+    let at = ends[ends.len() - 1]
+    while at != none { out.push(all[at]); at = before[at] }
+    out.reverse()
+    out
+}
 
 /// Its lines, each with what ended it.
 fn kept_lines(text: str) -> Vec<str> {
@@ -32,74 +133,8 @@ priv fn chars_of(text: str) -> Vec<str> {
     out
 }
 
-/// The rows both have, in order, as places in each: the shortest edit's (Myers).
-priv fn same_rows(a: Vec<str>, b: Vec<str>) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let from: u64 = 0
-    while from < a.len() && from < b.len() && a[from] == b[from] { out.push((from, from)); from += 1 }
-    let tail: u64 = 0
-    while tail < a.len() - from && tail < b.len() - from && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
-    let n = (a.len() - from - tail).to_i64()
-    let m = (b.len() - from - tail).to_i64()
-    let most = std.num.min(n + m, EDITS_MOST.to_i64())
-    let off = most + 1
-    let v = [0i64 for _ in 0..(2 * most + 3).to_u64()]
-    let trace: Vec<Vec<i64>> = []
-    let found = false
-    let e: i64 = 0
-    while n > 0 && m > 0 && e <= most && !found {
-        trace.push(v.clone())
-        let k = 0 - e
-        while k <= e {
-            let x = if stepped_down(v, off, k, e) { v[(off + k + 1).to_u64()] } else { v[(off + k - 1).to_u64()] + 1 }
-            let y = x - k
-            while x < n && y < m && a[from + x.to_u64()] == b[from + y.to_u64()] { x += 1; y += 1 }
-            v[(off + k).to_u64()] = x
-            if x >= n && y >= m { found = true; break }
-            k += 2
-        }
-        e += 1
-    }
-    if found {
-        let mid: Vec<(u64, u64)> = []
-        let x = n
-        let y = m
-        let d = trace.len()
-        while d > 0 {
-            d -= 1
-            let k = x - y
-            let was: i64 = 0
-            if d > 0 {
-                let at = if stepped_down(trace[d], off, k, d.to_i64()) { k + 1 } else { k - 1 }
-                was = trace[d][(off + at).to_u64()]
-                let was_y = was - at
-                while x > was && y > was_y { x -= 1; y -= 1; mid.push((from + x.to_u64(), from + y.to_u64())) }
-                y = was_y
-            } else { while x > 0 && y > 0 { x -= 1; y -= 1; mid.push((from + x.to_u64(), from + y.to_u64())) } }
-            x = was
-        }
-        for i in 0..mid.len() { out.push(mid[mid.len() - 1 - i]) }
-    }
-    for i in 0..tail { out.push((a.len() - tail + i, b.len() - tail + i)) }
-    out
-}
-
-priv fn stepped_down(v: Vec<i64>, off: i64, k: i64, e: i64) -> bool {
-    k == 0 - e || (k != e && v[(off + k - 1).to_u64()] < v[(off + k + 1).to_u64()])
-}
-
 priv fn hunks(a: Vec<str>, b: Vec<str>, side: u8) -> Vec<Change3> {
-    let out: Vec<Change3> = []
-    let at_a: u64 = 0
-    let at_b: u64 = 0
-    let same = same_rows(a, b)
-    same.push((a.len(), b.len()))
-    for (x, y) in same {
-        if x > at_a || y > at_b { out.push(Change3 { start: at_a, end: x, rows: [b[i].clone() for i in at_b..y], side }) }
-        at_a = x + 1
-        at_b = y + 1
-    }
-    out
+    [Change3 { start: r.a0, end: r.a1, rows: b[r.b0..r.b1].to_vec(), side } for r in line_runs(a, b)]
 }
 
 /// `was` becoming `now` a change at a time, the lowest on the page first: what's between two of them is never touched. More than `STAGES_MOST`: all at once.

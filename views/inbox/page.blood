@@ -164,7 +164,6 @@ fn drag_tab(mut s: views.Model, at: views.At, n: u64, dx: f32, how: ui.DragKind)
 pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
     if !(page.area is .Inbox) { return false }
     let k = s.seat(at)
-    s.seats[k].inbox.clock = std.num.max<u64>(s.seats[k].inbox.clock, t_ns)
     let moved = revealed(mut s, at, mut w, t_ns)
     let opened = open_ask(s)
     if w.rect_of(views.place(at, .Inbox).child("inbox")) is .Some(r) { s.seats[k].inbox.room = r }

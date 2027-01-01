@@ -121,7 +121,7 @@ pub fn lines_of(line: str) -> Option<str> {
     if !daemon.is_object(c) || daemon.truthy_at(c, "error") { return .Some("") }
     let all: Vec<str> = []
     for l in daemon.splitlines(daemon.text_at(c, "screen")) {
-        if daemon.trimmed(l) != "" { all.push(daemon.shorten(l.trim_end().clone(), PEEK_COLS)) }
+        if daemon.trimmed(l) != "" { all.push(client.shorten(l.trim_end().clone(), PEEK_COLS)) }
     }
     if all.len() > PEEK_LINES { all.drop_front(all.len() - PEEK_LINES) }
     .Some(daemon.quoted_all(all))

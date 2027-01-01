@@ -220,7 +220,7 @@ fn docker_act(args: Vec<str>, page: str, what: str, id: str) -> str needs { Runs
         said = docker_run(args, [docker_kind(page), "rm", id.clone()], 120)?
     } else { fail docker_error(words.docker.cant_do(what)) }
     if tidied(said) != "" { return tidied(said) }
-    words.docker.done(what, if id.char_count() == 64 { first_chars(id, 12) } else { id.clone() })
+    words.docker.done(what, if id.char_count() == 64 { client.shorten(id, 12) } else { id.clone() })
 }
 
 /// The first of a request's names a program would take for an option: that one's said, "" if none is.

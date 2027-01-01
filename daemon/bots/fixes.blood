@@ -228,7 +228,7 @@ pub fn git_out(root: str, args: Vec<str>, uses: daemon.GitUse, seconds: u64) -> 
 /// OWNER/NAME of the GitHub repository a checkout came from.
 pub fn code_repo(root: str) -> Option<str> needs { Asks } {
     if root == "" { return .None }
-    daemon.machine.github_of(git_word(root, ["config", "--get", "remote.origin.url"]))
+    client.github_of(git_word(root, ["config", "--get", "remote.origin.url"]))
 }
 
 /// Where new feedback's filed: the private repository the checkout's has if gh shows it, else the checkout's own.

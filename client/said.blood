@@ -1,0 +1,61 @@
+/// A message's words as somebody typed them: what Claude Code, a client and the host put before or beside them told apart. The one
+/// reading of it, for the chat, its title, search and agents' tools. (Its sender's line: sender.blood.)
+namespace client
+
+/// What the host put in of a video for its agent.
+pub fn of_film(text: str) -> bool { text.starts_with("<baude-film") || text.starts_with("<baude-frame>") }
+
+/// A block of a message that's nobody's words: of a video, where a picture's or a PDF's original is, or Claude Code's notes of how
+/// pictures were made smaller, a line each.
+pub fn put_beside(text: str) -> bool {
+    if of_film(text) || text.starts_with("<baude-original>") && text.ends_with("</baude-original>") { return true }
+    let any = false
+    for l in std.text.split(text, "\n") {
+        let line = l.trim()
+        if line == "" { continue }
+        if !line.starts_with("[Image: original ") || !line.ends_with("to map to original image.]") { return false }
+        any = true
+    }
+    any
+}
+
+/// How Claude Code says a turn was stopped.
+const STOP: str = "[Request interrupted by user"
+fn stops(text: str) -> bool { text.trim_start_view().starts_with(STOP) }
+
+/// Whether a text, its reminders off, is one the host or Claude put in, not one that was typed.
+pub fn not_typed(text: str) -> bool {
+    let t = text.trim_start()
+    for lead in ["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", STOP] { if t.starts_with(lead) { return true } }
+    false
+}
+
+/// A text without the <system-reminder> blocks put before it.
+pub fn unreminded(text: str) -> str {
+    let rest = text.clone()
+    let any = false
+    loop {
+        let t = rest.trim_start()
+        if !t.starts_with("<system-reminder>") { break }
+        let .Some(end) = std.text.find_sub_in(t, 0, t.len, "</system-reminder>") else { break }
+        rest = t[end + 18..t.len].clone()
+        any = true
+    }
+    if any { rest.trim_start() } else { move rest }
+}
+
+/// A command as it was typed, from how Claude Code keeps it: <command-name>/foo</command-name><command-args>x</command-args> is "/foo x". Any
+/// other text as it is.
+pub fn command_text(text: str) -> str {
+    let t = text.trim_start()
+    if !t.starts_with("<command-name>") && !t.starts_with("<command-message>") || !t.contains("</command-name>") { return text.clone() }
+    "${in_tag(t, "command-name") ?? ""} ${in_tag(t, "command-args") ?? ""}".trim()
+}
+
+/// The inside of a tag, trimmed; to the end when it isn't closed.
+fn in_tag(text: str, name: str) -> Option<str> {
+    let open = "<${name}>"
+    let at = std.text.find_sub_in(text, 0, text.len, open)? + open.len
+    let end = std.text.find_sub_in(text, at, text.len, "</${name}>") ?? text.len
+    .Some(text[at..end].trim())
+}

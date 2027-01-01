@@ -8,6 +8,8 @@
 ///   sender can't be told to wait, is let go of past LINK_PASSED_MAX.
 /// - Of a tunnel's listings of a host's chats (each says all there is) only the newest waits, as a connection's own do: on a
 ///   slow link dozens of megabytes each piled up. One in parts lets what's asked for meanwhile by.
+/// - So do files: a chat's pictures are megabytes, and a page of another chat, or what's said to an upload, waited behind them
+///   all till they'd come. One begun lets them by too, between its parts: the other end puts parts together by their numbers.
 namespace daemon.mesh
 
 /// An end that sends nothing, or takes nothing, this long (seconds) is gone.
@@ -30,6 +32,8 @@ pub enum Goes {
     Listing
     /// What can wait: a part of the listing (Sessions' `more`).
     Later
+    /// What waits for all those: a piece of a file, after the ones before it.
+    Bulk
     /// After everything: the tunnel's close.
     Last
 }
@@ -37,8 +41,15 @@ pub enum Goes {
 /// A frame's line on its way: how many of its bytes have gone, and its number if it's going in parts.
 struct LinkGoing { line: str, sent: u64 = 0, part: i64 = 0, goes: Goes = .Next }
 
-/// What a tunnel has waiting, in order, from `at`; `later`: how much of it can wait and isn't begun.
-struct LinkQueue { tunnel: u64, waiting: Vec<LinkGoing> = [], at: u64 = 0, size: u64 = 0, later: u64 = 0 }
+/// What waits in one of a tunnel's lanes, in order, from `at`, and how many bytes of it haven't gone.
+struct LinkLane { waiting: Vec<LinkGoing> = [], at: u64 = 0, size: u64 = 0 }
+
+/// A tunnel's lanes: while there's something in one, what's in those after it waits.
+struct LinkQueue { tunnel: u64, lanes: Vec<LinkLane> = [LinkLane {}, LinkLane {}, LinkLane {}] }
+
+fn Goes.lane(g: Goes) -> u64 { match g { .Next => 0, .Listing => 0, .Later => 1, .Bulk => 2, .Last => 2 } }
+
+fn LinkQueue.size(q: LinkQueue) -> u64 { q.lanes[0].size + q.lanes[1].size + q.lanes[2].size }
 
 pub struct LinkOut {
     first: Vec<str> = []
@@ -67,38 +78,31 @@ pub fn LinkOut.push(mut l: LinkOut, tunnel: u64, move line: str, goes: Goes) -> 
         l.queues.push(LinkQueue { tunnel })
         l.turns.push(tunnel)
     }
+    let n = goes.lane()
     if goes == .Listing {
-        for w in l.queues[i].at..l.queues[i].waiting.len() {
-            if l.queues[i].waiting[w].goes != .Listing || l.queues[i].waiting[w].sent > 0 { continue }
-            let old = l.queues[i].waiting[w].line.len
-            l.queues[i].size = l.queues[i].size - std.num.min(old, l.queues[i].size)
-            let _ = l.queues[i].waiting.remove(w) ?? LinkGoing { line: "" }
+        for w in l.queues[i].lanes[n].at..l.queues[i].lanes[n].waiting.len() {
+            if l.queues[i].lanes[n].waiting[w].goes != .Listing || l.queues[i].lanes[n].waiting[w].sent > 0 { continue }
+            let old = l.queues[i].lanes[n].waiting[w].line.len
+            l.queues[i].lanes[n].size -= std.num.min(old, l.queues[i].lanes[n].size)
+            let _ = l.queues[i].lanes[n].waiting.remove(w) ?? LinkGoing { line: "" }
             break
         }
     }
-    l.queues[i].size += line.len
-    if goes == .Later { l.queues[i].later += line.len }
-    let going = LinkGoing { line: move line, goes }
-    let at = l.queues[i].waiting.len()
-    if l.queues[i].later > 0 && (goes == .Next || goes == .Listing) {
-        for w in l.queues[i].at..l.queues[i].waiting.len() {
-            if l.queues[i].waiting[w].goes == .Later && l.queues[i].waiting[w].sent == 0 { at = w; break }
-        }
-    }
-    try { l.queues[i].waiting.insert(at, move going)? } catch { _ => {} }
-    l.queues[i].size
+    l.queues[i].lanes[n].size += line.len
+    l.queues[i].lanes[n].waiting.push(LinkGoing { line: move line, goes })
+    l.queues[i].size()
 }
 
 /// A tunnel's let go of: what it has waiting isn't sent (but a frame partly gone is finished, so the other end doesn't
 /// keep half of one).
 pub fn LinkOut.forget(mut l: LinkOut, tunnel: u64) {
     let .Some(i) = l.queue_of(tunnel) else { return }
-    let at = l.queues[i].at
-    let begun = at < l.queues[i].waiting.len() && l.queues[i].waiting[at].sent > 0
-    if !begun { l.done(i); return }
-    l.queues[i].waiting.truncate(at + 1)
-    l.queues[i].later = 0
-    l.queues[i].size = l.queues[i].waiting[at].line.len - l.queues[i].waiting[at].sent
+    for lane in mut l.queues[i].lanes {
+        let begun = lane.at < lane.waiting.len() && lane.waiting[lane.at].sent > 0
+        lane.waiting.truncate(if begun { lane.at + 1 } else { lane.at })
+        lane.size = if begun { lane.waiting[lane.at].line.len - lane.waiting[lane.at].sent } else { 0 }
+    }
+    if l.queues[i].size() == 0 { l.done(i) }
 }
 
 priv fn LinkOut.done(mut l: LinkOut, i: u64) {
@@ -107,14 +111,13 @@ priv fn LinkOut.done(mut l: LinkOut, i: u64) {
     let _ = l.queues.swap_remove(i) ?? LinkQueue { tunnel }
 }
 
-/// Whether a tunnel has room for more. (The parts of a listing not begun take none: what's behind them where they come from
-/// is to go ahead of them.)
+/// Whether a tunnel has room for more. (What can wait takes none: what's behind it where it comes from is to go ahead of it.)
 pub fn LinkOut.room(l: LinkOut, tunnel: u64) -> bool {
-    if l.queue_of(tunnel) is .Some(i) { l.queues[i].size - std.num.min(l.queues[i].later, l.queues[i].size) < LINK_FULL } else { true }
+    if l.queue_of(tunnel) is .Some(i) { l.queues[i].lanes[0].size < LINK_FULL } else { true }
 }
 
 pub fn LinkOut.size(l: LinkOut, tunnel: u64) -> u64 {
-    if l.queue_of(tunnel) is .Some(i) { l.queues[i].size } else { 0 }
+    if l.queue_of(tunnel) is .Some(i) { l.queues[i].size() } else { 0 }
 }
 
 /// The next piece to write, on the end of `out`, if anything's waiting: a first frame, or the next tunnel's: its short
@@ -129,52 +132,52 @@ pub fn LinkOut.piece(mut l: LinkOut, mut out: std.bytes.Bytes) -> bool {
     let tunnel = l.turns[0]
     let _ = l.turns.remove(0) ?? tunnel
     let .Some(i) = l.queue_of(tunnel) else { return true }
-    let from = out.len()
-    let gone: u64 = 0
-    while l.queues[i].at < l.queues[i].waiting.len() {
-        let at = l.queues[i].at
-        let len = l.queues[i].waiting[at].line.len
-        if l.parts && len > LINK_PIECE {
-            if out.len() > from { break }
-            if l.queues[i].waiting[at].part == 0 {
-                l.numbered += 1
-                l.queues[i].waiting[at].part = l.numbered
-            }
-            let sent = l.queues[i].waiting[at].sent
-            if sent == 0 { l.queues[i].begun() }
-            let end = std.num.min(sent + LINK_PIECE, len)
-            while !l.queues[i].waiting[at].line.is_char_boundary(end) { end -= 1 }
-            let more = end < len
-            out.push_str("{\"op\":\"part\",\"n\":")
-            out.push_u64(l.queues[i].waiting[at].part.to_u64())
-            out.push_str(",\"data\":")
-            std.json.push_str(mut out, l.queues[i].waiting[at].line[sent..end])
-            out.push_str(if more { ",\"more\":true}\n" } else { ",\"more\":false}\n" })
-            gone = end - sent
-            l.queues[i].waiting[at].sent = end
-            if !more { l.queues[i].step() }
-            break
-        }
-        if out.len() > from && out.len() - from + len > LINK_PIECE { break }
-        out.push_str(l.queues[i].waiting[at].line)
-        out.push_byte('\n')
-        gone += len
-        l.queues[i].begun()
-        l.queues[i].step()
-    }
-    if l.queues[i].at >= l.queues[i].waiting.len() { l.done(i); return true }
-    l.queues[i].size = l.queues[i].size - std.num.min(gone, l.queues[i].size)
-    l.turns.push(tunnel)
+    l.numbered = l.queues[i].piece(mut out, l.parts, l.numbered)
+    if l.queues[i].lanes.all(|k| k.at >= k.waiting.len()) { l.done(i) } else { l.turns.push(tunnel) }
     true
 }
 
-/// Its first frame begins to go: it waits no longer.
-priv fn LinkQueue.begun(mut q: LinkQueue) {
-    if q.waiting[q.at].goes == .Later { q.later = q.later - std.num.min(q.waiting[q.at].line.len, q.later) }
+/// A tunnel's next piece, of the first of its lanes with something in it. `numbered`: how many frames went in parts before, and now.
+fn LinkQueue.piece(mut q: LinkQueue, mut out: std.bytes.Bytes, parts: bool, numbered: i64) -> i64 {
+    let .Some(n) = q.lanes.find_index(|k| k.at < k.waiting.len()) else { return numbered }
+    let from = out.len()
+    let gone: u64 = 0
+    let count = numbered
+    while q.lanes[n].at < q.lanes[n].waiting.len() {
+        let at = q.lanes[n].at
+        let len = q.lanes[n].waiting[at].line.len
+        if parts && len > LINK_PIECE {
+            if out.len() > from { break }
+            if q.lanes[n].waiting[at].part == 0 {
+                count += 1
+                q.lanes[n].waiting[at].part = count
+            }
+            let sent = q.lanes[n].waiting[at].sent
+            let end = std.num.min(sent + LINK_PIECE, len)
+            while !q.lanes[n].waiting[at].line.is_char_boundary(end) { end -= 1 }
+            let more = end < len
+            out.push_str("{\"op\":\"part\",\"n\":")
+            out.push_u64(q.lanes[n].waiting[at].part.to_u64())
+            out.push_str(",\"data\":")
+            std.json.push_str(mut out, q.lanes[n].waiting[at].line[sent..end])
+            out.push_str(if more { ",\"more\":true}\n" } else { ",\"more\":false}\n" })
+            gone = end - sent
+            q.lanes[n].waiting[at].sent = end
+            if !more { q.lanes[n].step() }
+            break
+        }
+        if out.len() > from && out.len() - from + len > LINK_PIECE { break }
+        out.push_str(q.lanes[n].waiting[at].line)
+        out.push_byte('\n')
+        gone += len
+        q.lanes[n].step()
+    }
+    q.lanes[n].size -= std.num.min(gone, q.lanes[n].size)
+    count
 }
 
 /// Its first frame gone: its bytes given back at once, its place now and then (a queue of thousands isn't moved for each).
-priv fn LinkQueue.step(mut q: LinkQueue) {
+priv fn LinkLane.step(mut q: LinkLane) {
     q.waiting[q.at].line = ""
     q.at += 1
     if q.at < 64 || q.at * 2 < q.waiting.len() { return }

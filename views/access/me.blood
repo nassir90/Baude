@@ -11,12 +11,12 @@ fn me_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let m = s.areas.access.me
     if !m.known || m.old {
-        views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "said", w, if m.old { words.mesh_versions.older() } else { "" }, !m.old && m.home != "", s.kit) }
+        kit.card(l, mut v, "card", w) { mut v => note_row(l, mut v, "said", w, if m.old { words.mesh_versions.older() } else { "" }, !m.old && m.home != "", s.kit) }
         return
     }
     let o = m.me ?? wire.Operator {}
     v.col("me", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
-        views.parts.boxed(l, mut v, "card", w) { mut v =>
+        kit.card(l, mut v, "card", w) { mut v =>
             if m.me is .None { set_up(s, at, mut v, m.busy, w) } else { mine(s, at, mut v, o, w) }
         }
         if m.said != "" { sign_line(l, mut v, "said", .DialogError, m.said, l.c.error_color, w) }
@@ -70,25 +70,25 @@ fn mine(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, o: wire.Operato
             if other { kit.button(l, s.kit, mut v, "save", kit.Button { label: words.common.save(), kind: .Suggested, w: keep, busy: s.areas.access.me.busy }, msg(at, .Named)) }
         }
     }
-    views.parts.rule(l, mut v, "rule colour")
+    kit.card_rule(l, mut v, "rule colour")
     let all = colours(o.color)
     let one = RING + APART
     let wide = one * all.len().to_f32()
     let room = w - 26.0 - 90.0
     let across = std.num.max<u64>(if wide <= room { all.len() } else { (all.len() + 1) / 2 }, 1)
     // (the last disc ends where the field does, its ring's room outside that)
-    v.row("colour", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+    v.row("colour", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: kit.ROW, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
         kit.text(l, mut v, "title", words.operators.color(), kit.TEXT, kit.ink(l))
         v.space()
         swatches(l, at, mut v, all, o.color, across)
     }
-    views.parts.rule(l, mut v, "rule picture")
+    kit.card_rule(l, mut v, "rule picture")
     let choose = words.operators.choose_picture()
     let remove = words.bot_settings.remove_picture()
     let photo = o.picture != ""
     let rw = if photo { little_w(l, remove) } else { 0.0 }
     let cw = little_w(l, choose)
-    views.parts.row(l, mut v, "picture", w, words.inbox.picture(), "", 0.0, |mut v| {}, cw + (if photo { rw + 12.0 } else { 0.0 }), |mut v| {
+    kit.row_of(l, mut v, "picture", w, kit.Row { title: words.inbox.picture(), end: cw + (if photo { rw + 12.0 } else { 0.0 }) }, |mut v| {}, |mut v| {
         // (a row's end has 6 between its things, and these want 12)
         if photo { little(l, mut v, "none", remove, false, msg(at, .NoPhoto)); v.rect("apart", ui.Box { w: .Fixed(0.0), h: .Fixed(1.0) }) }
         little(l, mut v, "choose", choose, false, msg(at, .Photo))
@@ -119,15 +119,15 @@ fn machines_card(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: s
     let l = s.look
     v.col(key, ui.Box { w: .Fixed(w), h: .Hug, }) { mut v =>
         heading(l, mut v, "head", name, w, 3.0)
-        views.parts.boxed(l, mut v, "card", w) { mut v =>
+        kit.card(l, mut v, "card", w) { mut v =>
             for i in 0..all.len() {
                 let x = all[i]
-                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
                 let yours = x.operator != ""
                 let label = words.operators.claim()
                 let end = if yours { 0.0 } else { little_w(l, label) }
                 let side = kit.icon_size(l, 16.0)
-                views.parts.row(l, mut v, "machine ${x.id}", w, x.name, x.said, side, |mut v| { kit.icon(l, mut v, "icon", .Computer, 16.0, kit.ink(l)) }, end, |mut v| {
+                kit.row_of(l, mut v, "machine ${x.id}", w, kit.Row { title: x.name.clone(), about: x.said.clone(), start: side, end: end }, |mut v| { kit.icon(l, mut v, "icon", .Computer, 16.0, kit.ink(l)) }, |mut v| {
                     if x.busy { kit.spinner(l, s.kit, mut v, "busy", 16.0, kit.dim(l)) } else { little(l, mut v, "claim", label, false, msg(at, .Claim(x.id.clone()))) }
                 })
             }
@@ -140,11 +140,11 @@ fn others_card(s: views.Model, mut v: ui.View<views.Msg>, all: Vec<wire.Operator
     let l = s.look
     v.col("others", ui.Box { w: .Fixed(w), h: .Hug, }) { mut v =>
         heading(l, mut v, "head", words.operators.others(), w, 3.0)
-        views.parts.boxed(l, mut v, "card", w) { mut v =>
+        kit.card(l, mut v, "card", w) { mut v =>
             for i in 0..all.len() {
-                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
                 let on = client.machines_named(s.app.hosts, all[i].machines)
-                views.parts.row(l, mut v, "operator ${all[i].id}", w, all[i].name, std.text.join(on, ", "), FACE, |mut v| { face(s, mut v, all[i].id, all[i].name, .SystemUsers, FACE) }, 0.0, |mut v| {})
+                kit.row_of(l, mut v, "operator ${all[i].id}", w, kit.Row { title: all[i].name.clone(), about: std.text.join(on, ", "), start: FACE }, |mut v| { face(s, mut v, all[i].id, all[i].name, .SystemUsers, FACE) }, |mut v| {})
             }
         }
     }
@@ -160,11 +160,11 @@ fn invite_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<vie
     let many: u64 = 0
     for h in s.app.hosts { if h.there() && !h.phone && h.info.operator != "" { many += 1 } }
     let heading = words.operators.invite()
-    views.parts.alert(l, s.kit, mut v, room, if heading.ends_with("…") { heading[0..heading.len - 3].clone() } else { heading.clone() }, |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, if heading.ends_with("…") { heading[0..heading.len - 3].clone() } else { heading.clone() }, |mut v, w: f32| {
         invite_form(s, at, mut v, i, host, many, w)
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "close", if i.code != "" { words.common.done() } else { words.common.cancel() }, .Plain, each, msg(at, .Close))
-        views.parts.answer(s, mut v, "make", words.operators.invite_code(), .Suggested, each, msg(at, .AskInvite), i.busy || i.code != "")
+        kit.answer(s.look, s.kit, mut v, "close", if i.code != "" { words.common.done() } else { words.common.cancel() }, .Plain, each, msg(at, .Close))
+        kit.answer(s.look, s.kit, mut v, "make", words.operators.invite_code(), .Suggested, each, msg(at, .AskInvite), i.busy || i.code != "")
     }, 2)
 }
 
@@ -172,21 +172,21 @@ fn invite_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<vie
 fn join_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
     let l = s.look
     let .Some(j) = s.areas.access.me.join else { return }
-    views.parts.alert(l, s.kit, mut v, room, words.operators.invite_code(), |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, words.operators.invite_code(), |mut v, w: f32| {
         join_form(s, at, mut v, j, w)
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
-        views.parts.answer(s, mut v, "join", words.operators.join_do(), .Suggested, each, msg(at, .AskJoin), j.busy || typed(s, .Code) == "")
+        kit.answer(s.look, s.kit, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
+        kit.answer(s.look, s.kit, mut v, "join", words.operators.join_do(), .Suggested, each, msg(at, .AskJoin), j.busy || typed(s, .Code) == "")
     }, 2)
 }
 
 fn invite_form(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: client.Invite, host: str, many: u64, w: f32) {
     let l = s.look
     v.col("form", ui.Box { w: .Fixed(w), gap: 12.0 }) { mut v =>
-        views.parts.boxed(l, mut v, "picks", w) { mut v =>
-            views.parts.row(l, mut v, "host", w, words.new_session.host(), "", 0.0, |mut v| {}, views.parts.drop_w(l, host, 180.0), |mut v| { views.parts.drop(s, mut v, "host", words.new_session.host(), host, views.menu(at, .Access, "to"), many < 2, 0.0, 180.0) })
-            views.parts.rule(l, mut v, "rule")
-            views.parts.row(l, mut v, "level", w, words.operators.invite_level(host), i.level.means(), 0.0, |mut v| {}, views.parts.drop_w(l, i.level.name()), |mut v| { views.parts.drop(s, mut v, "level", words.operators.invite_level(host), i.level.name(), views.menu(at, .Access, "invited")) })
+        kit.card(l, mut v, "picks", w) { mut v =>
+            kit.row_of(l, mut v, "host", w, kit.Row { title: words.new_session.host(), end: kit.drop_w(l, host, 180.0) }, |mut v| {}, |mut v| { kit.drop(s.look, s.kit, mut v, "host", words.new_session.host(), host, views.menu(at, .Access, "to"), many < 2, 0.0, 180.0) })
+            kit.card_rule(l, mut v, "rule")
+            kit.row_of(l, mut v, "level", w, kit.Row { title: words.operators.invite_level(host), about: i.level.means(), end: kit.drop_w(l, i.level.name()) }, |mut v| {}, |mut v| { kit.drop(s.look, s.kit, mut v, "level", words.operators.invite_level(host), i.level.name(), views.menu(at, .Access, "invited")) })
         }
         if i.said != "" { sign_line(l, mut v, "said", .DialogError, i.said, l.c.error_color, w) }
         if i.code != "" {
@@ -197,8 +197,8 @@ fn invite_form(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: clien
                     v.space()
                     kit.button(l, s.kit, mut v, "copy", kit.Button { label: words.common.copy(), icon: .EditCopy, small: true }, msg(at, .Copy(i.code.clone())))
                 }
-                views.parts.para(l, mut v, "text", i.code, 11.0, kit.ink(l), w - 24.0, look.MONO)
-                views.parts.para(l, mut v, "until", words.operators.invite_until(client.clock_ahead(i.until, secs(s), s.app.zone)), views.parts.ABOUT, kit.dim(l), w - 24.0)
+                kit.para(l, mut v, "text", i.code, 11.0, kit.ink(l), w - 24.0, look.MONO)
+                kit.para(l, mut v, "until", words.operators.invite_until(client.clock_ahead(i.until, secs(s), s.app.zone)), kit.ABOUT, kit.dim(l), w - 24.0)
             }
         }
     }

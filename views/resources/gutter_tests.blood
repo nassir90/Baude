@@ -2,7 +2,7 @@ namespace views.resources
 
 fn gutter_page(s: views.Model, mut v: ui.View<views.Msg>) {
     v.col("root", ui.Box { w: .Fixed(360.0), h: .Fixed(700.0) }) { mut v =>
-        whole(s, Frame { n: 1, which: .Docker, at: views.At {}, filter: views.parts.field(s.look, ""), find: views.parts.field(s.look, "") }, ui.Size { w: 360.0, h: 700.0 }, mut v)
+        whole(s, Frame { n: 1, which: .Docker, at: views.At {}, filter: kit.Field.on_page(s.look, ""), find: kit.Field.on_page(s.look, "") }, ui.Size { w: 360.0, h: 700.0 }, mut v)
     }
 }
 

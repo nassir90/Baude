@@ -29,9 +29,9 @@ fn loose_text(a: std.json.Value, key: str) -> str { if daemon.js.truthy_in(a, ke
 fn universal(text: str) -> str { if text.contains("\r") { std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n") } else { text.clone() } }
 
 fn cut_out(text: str) -> str {
-    let n = chars(text)
+    let n = std.text.char_count(text)
     if n <= OUT_MAX { return text.clone() }
-    "${daemon.shorten(text, OUT_MAX)}\n(… ${n - OUT_MAX} more characters)"
+    "${client.shorten(text, OUT_MAX)}\n(… ${n - OUT_MAX} more characters)"
 }
 
 /// A pattern's characters, and whether a name is one it means: *, ?, [seq] and [!seq], as fnmatch has them (* matches / too);
@@ -255,7 +255,7 @@ fn grep(c: Call, at: str, pattern: str, glob: Option<str>) -> str needs { Hands 
             n += 1
             if !re.is_match_bytes_at(line, 0) || (line == "" && n > 1 && size == 0 && words.ends_with("\n") && n > times(words, "\n")) { continue }
             let said = "$path:$n:$line"
-            size += chars(said)
+            size += std.text.char_count(said)
             out.push(said)
         }
         if size > OUT_MAX { break }

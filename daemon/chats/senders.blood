@@ -37,7 +37,7 @@ pub fn sent_by(h: daemon.Host, conn: u64, m: std.json.Cursor) -> str {
         else { return "" }
         f.text("host", o.member)
         let name = daemon.mesh.name_of(h, o.member)
-        if name != "" && name != daemon.shorten(o.member, 8) { f.text("host_name", name) }
+        if name != "" && name != client.shorten(o.member, 8) { f.text("host_name", name) }
         word(mut f, "operator", h.operator(conn))
         return clean_sender(f.finish())
     }

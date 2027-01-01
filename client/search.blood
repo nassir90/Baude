@@ -192,10 +192,6 @@ fn best_first(move all: Vec<FoundLine>) -> Vec<FoundLine> {
     out
 }
 
-pub fn AllSearch.step(mut s: AllSearch, down: bool) {
-    if down { if s.pick + 1 < s.shown.len() { s.pick += 1 } } else if s.pick > 0 { s.pick -= 1 }
-}
-
 /// Enter: the one picked is `chosen`, or the first of what's typed once that's been searched.
 pub fn AllSearch.enter(mut s: AllSearch, now: u64) {
     if s.asked == s.typed && s.due == 0 && s.ours && (s.shown.len() > 0 || s.waits == 0) { let at = s.pick; s.choose(at); return }

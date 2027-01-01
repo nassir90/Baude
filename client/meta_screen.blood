@@ -88,7 +88,7 @@ fn App.meta_made(mut a: App, r: Reply) -> bool {
         return true
     }
     let _ = a.send_to(m.host.clone(), chat.clone(), m.task.clone(), [])
-    let label = words.meta_screen.started(cut_chars(unbroken(m.task), 60), name)
+    let label = words.meta_screen.started(shorten(unbroken(m.task), 60), name)
     let id = a.meta.journal.record(m.key, label, .Started { host: m.host.clone(), chat: chat.clone() })
     a.meta.screens.push(ScreenAsk { by: m.by.clone(), key: m.key.clone(), tool: "go_to", to: "${CHAT_AT}${m.host}/${chat}", first: "${id}: ${label}" })
     true

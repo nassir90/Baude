@@ -43,8 +43,8 @@ fn dress(l: look.Look, key: str, w: f32, on: Mode, corner: f32) -> kit.edit.Shap
 }
 
 fn rules_of(l: look.Look, key: str) -> kit.Rules {
-    if key.starts_with("reply ") { kit.Rules { lines: true, enter: .Sends, tab: .Lists, markdown: true, rolls: true, ups: true, mac: l.mac } }
-    else { kit.Rules { lines: false, enter: .Sends, tab: .Leaves, leaves: key == "find", rolls: true, mac: l.mac } }
+    if key.starts_with("reply ") { kit.Rules { lines: true, enter: .Sends, tab: .Lists, markdown: true, rolls: true, ups: true } }
+    else { kit.Rules { lines: false, enter: .Sends, tab: .Leaves, leaves: key == "find", rolls: true } }
 }
 
 /// The card an ask's box is on, by the box's name: a reply's, or a form's field's.
@@ -227,7 +227,7 @@ fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut 
         // (one scrolled out of sight is told so too)
         if key.starts_with("reply ") && !open_ask(s) && typed_in(s, k) is .None { s.seats[k].inbox.away = true } else { s.seats[k].inbox.typing = "" }
     }
-    if key == "find" { if e.kind is .Key { key: pressed_, .. } { if pressed_ == .PageDown || pressed_ == .PageUp { step(mut s, at, if pressed_ == .PageDown { 10 } else { -10 }); s.touch(.Inbox); return false } } }
+    if key == "find" { if e.kind is .Key { key: pressed_, .. } { if pressed_ == .PageDown || pressed_ == .PageUp { step(mut s, at, pressed_); s.touch(.Inbox); return false } } }
     let (to, spot, typing) = (views.composer.Box.Reply(key.clone()), e.rect, !(e.kind is .Blur))
     let names = key.starts_with("reply ")
     let long = if names { views.composer.names_before(mut s, at, to, e) } else { 0 }
@@ -282,8 +282,7 @@ fn taller(mut s: views.Model, k: u64, key: str) {
 fn blink(mut s: views.Model, at: views.At, key: str, mut cmds: ui.Cmds<views.Msg>) {
     let k = s.seat(at)
     let .Some(i) = box_at(s, k, key) else { return }
-    let clock = s.seats[k].inbox.clock
-    if s.seats[k].inbox.boxes[i].e.next() is .Some(d) { cmds.after(d, msg(at, .Blink(key.clone(), clock + d.ns.to_u64()))) }
+    if s.seats[k].inbox.boxes[i].e.next() is .Some(b) { cmds.after(b.0, msg(at, .Blink(key.clone(), b.1))) }
 }
 
 /// What a box has typed in it now, put where it belongs.
@@ -361,23 +360,18 @@ pub fn corner_moved(mut s: views.Model, at: views.At, key: str) {
 }
 
 fn done(mut s: views.Model, at: views.At, k: u64, key: str, move did: kit.Did, mut cmds: ui.Cmds<views.Msg>) -> bool {
-    match move did {
+    match s.clip(.Inbox, at.tag(if key.starts_with("reply ") { "paste ${key[6..key.len]}" } else { "text ${key}" }), move did) {
         .Changed => return wrote(mut s, k, key)
         .Send => {
             if key.starts_with("reply ") { on(mut s, at, .Say(named(key[6..key.len])), mut cmds) }
             else if key == "find" || key == "note" { on(mut s, at, .Chosen, mut cmds) }
         }
-        .Copy { text, cut } => {
-            s.app.call(.Inbox, at.tag("copied"), .Copy, text)
-            if cut { return wrote(mut s, k, key) }
-        }
-        .Paste => s.app.call(.Inbox, at.tag(if key.starts_with("reply ") { "paste ${key[6..key.len]}" } else { "text ${key}" }), .Paste, "")
         .Atom { n } => if key.starts_with("reply ") {
             let item = named(key[6..key.len])
             let e = s.seats[k].inbox.boxes[box_at(s, k, key) ?? 0].e
             if n < e.atoms.len() { if s.areas.inbox.i.attached(item) is .Some(files) { if views.composer.nth_picture(files, e.atoms[n].shot) is .Some(j) { on(mut s, at, .Look(move item, j), mut cmds) } } }
         }
-        .Out { down, .. } => if key == "find" { step(mut s, at, if down { 1 } else { -1 }) }
+        .Out { down, .. } => if key == "find" { step(mut s, at, if down { .Down } else { .Up }) }
         .Escape => { if !s.shut(at) && !views.chat.paused(mut s, at) { let page = s.here(at); if !pressed(mut s, at, page, .Escape) { let _ = views.voice.escape(mut s, at, .Reply(key.clone())) } } }
         _ => {}
     }

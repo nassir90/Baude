@@ -59,22 +59,22 @@ fn host_access(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: clien
     let name = host_name(s, h.host)
     if named { heading(l, mut v, "head", name, w, 0.0) }
     if h.state is .None {
-        views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "said", w, if h.old { words.mesh_versions.older() } else { h.said }, !h.old && h.said == "", s.kit) }
+        kit.card(l, mut v, "card", w) { mut v => note_row(l, mut v, "said", w, if h.old { words.mesh_versions.older() } else { h.said }, !h.old && h.said == "", s.kit) }
         return
     }
     let all = people_of(s, h.host)
     let rows: Vec<client.AccessPerson> = [r.clone() for r in all if !r.machine]
     let free: Vec<client.AccessPerson> = [r.clone() for r in all if r.machine]
-    views.parts.boxed(l, mut v, "card", w) { mut v =>
+    kit.card(l, mut v, "card", w) { mut v =>
         people_rows(s, at, mut v, h, rows, name, w)
         if h.editable() {
-            views.parts.rule(l, mut v, "rule add")
+            kit.card_rule(l, mut v, "rule add")
             add_row(s, mut v, views.menu(at, .Access, "add", h.host))
         }
     }
     if !free.is_empty() {
         heading(l, mut v, "free head", words.access.unclaimed(), w)
-        views.parts.boxed(l, mut v, "free", w) { mut v => people_rows(s, at, mut v, h, free, name, w) }
+        kit.card(l, mut v, "free", w) { mut v => people_rows(s, at, mut v, h, free, name, w) }
     }
     profiles_card(s, at, mut v, h, name, w)
     log_card(s, at, mut v, h, w)
@@ -82,7 +82,7 @@ fn host_access(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: clien
 
 fn people_rows(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: client.HostAccess, rows: Vec<client.AccessPerson>, host: str, w: f32) {
     for i in 0..rows.len() {
-        if i > 0 { views.parts.rule(s.look, mut v, "rule ${i}") }
+        if i > 0 { kit.card_rule(s.look, mut v, "rule ${i}") }
         person_row(s, at, mut v, h, rows[i], host, w)
         if tried(s, h.host, "", rows[i].who) { trial(s, at, mut v, w) }
     }
@@ -90,7 +90,7 @@ fn people_rows(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: clien
 
 /// A card's last row: whom else it could be for.
 fn add_row(s: views.Model, mut v: ui.View<views.Msg>, what: str) {
-    v.row("add", ui.Box { h: .Fixed(views.parts.ROW), align: .Center, justify: .Center }) { mut v =>
+    v.row("add", ui.Box { h: .Fixed(kit.ROW), align: .Center, justify: .Center }) { mut v =>
         kit.menu_button(s.look, s.kit, mut v, "operator", kit.Button { label: words.access.add_operator(), kind: .Flat, caret: true, glyph: 14.0, gap: 6.0 }, what)
     }
 }
@@ -102,8 +102,8 @@ fn quiet_w(l: look.Look, text: str) -> f32 { std.f32.ceil(l.wide(text, kit.TEXT)
 
 /// One line said in a card, quietly; a spinner while it's waited for.
 fn note_row(l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, text: str, waits: bool, k: kit.State) {
-    v.row(key, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-        if waits { kit.spinner(l, k, mut v, "waits", 16.0, kit.dim(l)) } else { views.parts.para(l, mut v, "text", text, kit.TEXT, kit.dim(l), w - 26.0) }
+    v.row(key, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: kit.ROW, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        if waits { kit.spinner(l, k, mut v, "waits", 16.0, kit.dim(l)) } else { kit.para(l, mut v, "text", text, kit.TEXT, kit.dim(l), w - 26.0) }
     }
 }
 
@@ -119,13 +119,13 @@ fn called(name: str, you: bool) -> str { if you { words.operators.you_named(name
 fn person_row(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: client.HostAccess, p: client.AccessPerson, host: str, w: f32) {
     let l = s.look
     let value = if p.owner { words.access.owner() } else { p.level.name() }
-    let end = if p.owner { quiet_w(l, value) } else if h.editable() { views.parts.drop_w(l, value) } else { quiet_w(l, value) }
-    views.parts.row(l, mut v, "who ${p.who}", w, called(p.name, p.you), "", FACE, |mut v| {
+    let end = if p.owner { quiet_w(l, value) } else if h.editable() { kit.drop_w(l, value) } else { quiet_w(l, value) }
+    kit.row_of(l, mut v, "who ${p.who}", w, kit.Row { title: called(p.name, p.you), start: FACE, end: end }, |mut v| {
         face(s, mut v, p.id, p.name, if p.all { .SystemUsers } else { .Computer }, FACE)
-    }, end, |mut v| {
+    }, |mut v| {
         // (what a level means is said in its list, or here where there's none)
         if p.owner || !h.editable() { quiet(l, mut v, value); if !p.owner { kit.tip(l, s.kit, mut v, p.level.means()) }; return }
-        views.parts.drop(s, mut v, "level", words.operators.invite_level(host), value, views.menu(at, .Access, "level", "${h.host}\n${p.who}"))
+        kit.drop(s.look, s.kit, mut v, "level", words.operators.invite_level(host), value, views.menu(at, .Access, "level", "${h.host}\n${p.who}"))
     })
 }
 
@@ -168,10 +168,10 @@ fn trial_says(s: views.Model, mut v: ui.View<views.Msg>, t: client.Trying, w: f3
     let ink = kit.dim(l)
     v.col("says", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0 }) { mut v =>
         if !t.told && t.said == "" { v.row("waits", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "spinner", 14.0, ink) } }
-        for i in 0..t.lines.len() { views.parts.para(l, mut v, "line ${i}", t.lines[i].text, views.parts.ABOUT, ink, w) }
-        if t.told && t.lines.is_empty() { views.parts.para(l, mut v, "none", words.access.no_change(), views.parts.ABOUT, ink, w) }
-        for i in 0..t.warnings.len() { views.parts.para(l, mut v, "warning ${i}", t.warnings[i], views.parts.ABOUT, ink, w) }
-        if t.said != "" { kit.pickable(l, s.kit, mut v, "said", "trial", t.said, views.parts.ABOUT, kit.solid(l, l.c.error_color), w) }
+        for i in 0..t.lines.len() { kit.para(l, mut v, "line ${i}", t.lines[i].text, kit.ABOUT, ink, w) }
+        if t.told && t.lines.is_empty() { kit.para(l, mut v, "none", words.access.no_change(), kit.ABOUT, ink, w) }
+        for i in 0..t.warnings.len() { kit.para(l, mut v, "warning ${i}", t.warnings[i], kit.ABOUT, ink, w) }
+        if t.said != "" { kit.pickable(l, s.kit, mut v, "said", "trial", t.said, kit.ABOUT, kit.solid(l, l.c.error_color), w) }
     }
 }
 
@@ -180,7 +180,7 @@ fn sign_line(l: look.Look, mut v: ui.View<views.Msg>, key: str, icon: look.Icon,
     let side = kit.icon_size(l, 14.0)
     v.row(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
         v.row("sign", ui.Box { w: .Fixed(side), h: .Fixed(l.line(kit.TEXT)), align: .Center }) { mut v => kit.icon(l, mut v, "icon", icon, 14.0, kit.solid(l, ink)) }
-        views.parts.para(l, mut v, "text", text, kit.TEXT, kit.ink(l), w - side - 8.0)
+        kit.para(l, mut v, "text", text, kit.TEXT, kit.ink(l), w - side - 8.0)
     }
 }
 
@@ -189,18 +189,18 @@ fn profiles_card(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: cli
     if h.profiles.is_empty() { return }
     let l = s.look
     heading(l, mut v, "profiles head", words.access.profiles(), w)
-    views.parts.boxed(l, mut v, "profiles", w) { mut v =>
+    kit.card(l, mut v, "profiles", w) { mut v =>
         for i in 0..h.profiles.len() {
             let p = h.profiles[i]
-            if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+            if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
             let own = p.built_in != .Some(true) && h.editable()
             let side = kit.icon_size(l, 16.0)
-            views.parts.row(l, mut v, "profile ${p.name}", w, p.name, client.policy_said(p.policy, host), 0.0, |mut v| {}, if own { side } else { 0.0 }, |mut v| { kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) }, false, own)
+            kit.row_of(l, mut v, "profile ${p.name}", w, kit.Row { title: p.name.clone(), about: client.policy_said(p.policy, host), end: if own { side } else { 0.0 }, live: own }, |mut v| {}, |mut v| { kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) })
             if own { v.on_click(msg(at, .Profile(h.host.clone(), p.name.clone()))); v.describe(0, p.name) }
         }
         if h.editable() {
-            views.parts.rule(l, mut v, "rule add")
-            last_row(s, mut v, "add", views.parts.ROW, .ListAdd, words.common.add(), msg(at, .Profile(h.host.clone(), "")))
+            kit.card_rule(l, mut v, "rule add")
+            last_row(s, mut v, "add", kit.ROW, .ListAdd, words.common.add(), msg(at, .Profile(h.host.clone(), "")))
         }
     }
 }
@@ -230,20 +230,20 @@ fn log_card(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, h: client.H
     let n = if all { lines.len() } else { std.num.min<u64>(lines.len(), LOG_FIRST) }
     let undoing = if s.areas.access.pages.trying is .Some(t) { if t.host == h.host { t.undo.clone() } else { "" } } else { "" }
     heading(l, mut v, "log head", words.meta.tool_changes(), w)
-    views.parts.boxed(l, mut v, "log", w) { mut v =>
+    kit.card(l, mut v, "log", w) { mut v =>
         for i in 0..n {
             let x = lines[i]
-            if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+            if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
             let when = client.time_ago(x.at, secs(s))
             let label = if x.undone { words.access.undone() } else { words.common.undo() }
             let end = if x.undone { std.f32.ceil(l.wide(label, kit.TEXT)) } else if h.editable() { little_w(l, label) } else { 0.0 }
-            views.parts.row(l, mut v, "change ${x.id}", w, known(s, x.who, x.text), if x.about == "" { when } else { "${x.about} · ${when}" }, 0.0, |mut v| {}, end, |mut v| {
+            kit.row_of(l, mut v, "change ${x.id}", w, kit.Row { title: known(s, x.who, x.text), about: if x.about == "" { when } else { "${x.about} · ${when}" }, end: end, off: x.undone }, |mut v| {}, |mut v| {
                 if x.undone { kit.text(l, mut v, "undone", label, kit.TEXT, kit.dim(l)) } else { little(l, mut v, "undo", label, undoing == x.id, msg(at, .TakeBack(h.host.clone(), x.id.clone()))) }
-            }, x.undone)
+            })
             if undoing == x.id { trial(s, at, mut v, w, 12.0) }
         }
         if !all && lines.len() > LOG_FIRST {
-            views.parts.rule(l, mut v, "rule more")
+            kit.card_rule(l, mut v, "rule more")
             last_row(s, mut v, "more", 40.0, .None, words.git.more_branches("${lines.len() - LOG_FIRST}"), msg(at, .Log(h.host.clone())))
         }
     }
@@ -254,12 +254,12 @@ fn profile_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<vi
     let l = s.look
     let .Some(d) = s.areas.access.draft else { return }
     let host = host_name(s, d.host)
-    views.parts.alert(l, s.kit, mut v, room, words.access.profile(), |mut v, w: f32| {
+    kit.alert(l, s.kit, mut v, room, words.access.profile(), |mut v, w: f32| {
         profile_form(s, at, mut v, d, host, w)
     }, |mut v, each: f32| {
-        views.parts.answer(s, mut v, "cancel", words.common.cancel(), .Plain, each, msg(at, .Close))
-        if d.was != "" { views.parts.answer(s, mut v, "remove", words.common.remove(), .Destructive, each, msg(at, .DropProfile(d.host.clone(), d.was.clone()))) }
-        views.parts.answer(s, mut v, "keep", words.common.save(), .Suggested, each, msg(at, .KeepProfile), typed(s, .Profile) == "")
+        kit.answer(s.look, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, msg(at, .Close))
+        if d.was != "" { kit.answer(s.look, s.kit, mut v, "remove", words.common.remove(), .Destructive, each, msg(at, .DropProfile(d.host.clone(), d.was.clone()))) }
+        kit.answer(s.look, s.kit, mut v, "keep", words.common.save(), .Suggested, each, msg(at, .KeepProfile), typed(s, .Profile) == "")
     }, if d.was != "" { 3 } else { 2 })
 }
 
@@ -268,20 +268,20 @@ fn profile_form(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, d: Draf
     let kinds: Vec<(wire.AgentPolicySandbox, str, str)> = [(.None, "none", words.access.sandbox_off(host)), (.Workspace, "workspace", words.access.sandbox_workspace()), (.ReadOnly, "read_only", words.access.sandbox_read_only())]
     v.col("form", ui.Box { w: .Fixed(w), gap: 12.0 }) { mut v =>
         typing(s, at, mut v, "name", .Profile, words.common.name(), w)
-        views.parts.boxed(l, mut v, "sandbox", w) { mut v =>
+        kit.card(l, mut v, "sandbox", w) { mut v =>
             for i in 0..kinds.len() {
-                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                if i > 0 { kit.card_rule(l, mut v, "rule ${i}") }
                 let on = kinds[i].0 == d.sandbox
                 let side = kit.icon_size(l, 16.0)
-                views.parts.row(l, mut v, kinds[i].1, w, kinds[i].2, "", 0.0, |mut v| {}, side, |mut v| { if on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, kit.ink(l)) } }, false, true)
+                kit.row_of(l, mut v, kinds[i].1, w, kit.Row { title: kinds[i].2.clone(), end: side, live: true }, |mut v| {}, |mut v| { if on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, kit.ink(l)) } })
                 v.on_click(msg(at, .Sandbox(kinds[i].0)))
                 v.describe(if on { ui.SELECTED } else { 0u8 }, kinds[i].2)
             }
         }
         // (with no sandbox it has the machine, whatever a level would say)
         if !(d.sandbox is .None) {
-            views.parts.boxed(l, mut v, "level", w) { mut v =>
-                views.parts.row(l, mut v, "most", w, words.access.title(), "", 0.0, |mut v| {}, views.parts.drop_w(l, d.level.name()), |mut v| { views.parts.drop(s, mut v, "level", words.access.title(), d.level.name(), views.menu(at, .Access, "most")) })
+            kit.card(l, mut v, "level", w) { mut v =>
+                kit.row_of(l, mut v, "most", w, kit.Row { title: words.access.title(), end: kit.drop_w(l, d.level.name()) }, |mut v| {}, |mut v| { kit.drop(s.look, s.kit, mut v, "level", words.access.title(), d.level.name(), views.menu(at, .Access, "most")) })
             }
         }
     }

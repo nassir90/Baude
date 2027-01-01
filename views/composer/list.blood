@@ -203,15 +203,9 @@ fn list_key(mut s: views.Model, i: u64, key: ui.KeyIn) {
 
 /// An arrow's or a page's step along it; .None: the key takes the lit row.
 fn stepped(was: List, key: ui.KeyIn) -> Option<List> {
+    if !kit.lit_moves(key) { return .None }
     let l = was.clone()
-    let last = l.rows.len() - 1
-    match key {
-        .Down => l.lit = std.num.min<u64>(l.lit + 1, last)
-        .Up => l.lit = if l.lit > 0 { l.lit - 1 } else { 0 }
-        .PageDown => l.lit = std.num.min<u64>(l.lit + 10, last)
-        .PageUp => l.lit = if l.lit > 10 { l.lit - 10 } else { 0 }
-        _ => return .None
-    }
+    l.lit = kit.lit_by(.Some(was.lit), was.rows.len(), key) ?? 0
     l.moved = true
     l.reveal = true
     .Some(move l)

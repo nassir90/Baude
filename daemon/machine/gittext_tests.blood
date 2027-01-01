@@ -7,14 +7,6 @@ test "who made a commit with its author" {
     assert co_authors("x\n\nCo-authored-by: <x@example.com>", "")[0].name == "x@example.com"
 }
 
-test "a merge of a pull request goes by its number and name" {
-    assert git_title("Fix it", "why") == "Fix it"
-    assert git_title("Merge pull request #12 from ada/totals", "\nTotals add up\n") == "#12 Totals add up"
-    assert git_title("Merge pull request #12 from ada/totals", "") == "#12 totals"
-    assert git_title("Merge pull request #12 from ada/totals", "Signed-off-by: Ada") == "#12 totals"
-    assert git_title("Merge pull request #12 from somewhere", "") == "Merge pull request #12 from somewhere"
-}
-
 test "a log's records are split where a hash follows" {
     let sha = std.text.repeat("a", 40)
     let r = records("\x1e${sha}\x1fone \x1e not\x1f\n\x1e${sha}\x1ftwo")
@@ -24,15 +16,6 @@ test "a log's records are split where a hash follows" {
     assert shortstat(" 1 file changed, 2 deletions(-)") == (1, 0, 2)
 }
 
-test "GitHub's addresses" {
-    assert github_of("git@github.com:example/shop.git") == .Some("example/shop")
-    assert github_of("https://github.com/example/shop.io/") == .Some("example/shop.io")
-    assert github_of("https://example.com/example/shop") == .None
-    assert github_login("123+ada@users.noreply.github.com") == .Some("ada")
-    assert github_login("ada@example.com") == .None
-    assert repo_like("a/b") && !repo_like("a/b/c") && !repo_like("a")
-    assert sha_like("abcd") && !sha_like("abc") && !sha_like("abcg")
-}
 
 test "branches as git lists them" {
     let line = "refs/heads/topic\x00topic\x00aaaa\x00origin/topic\x00ahead 2, behind 13\x00/w/topic\x00\nrefs/remotes/origin/HEAD\x00origin/HEAD\x00aaaa\x00\x00\x00\x00origin/main\nrefs/remotes/origin/main\x00origin/main\x00bbbb\x00\x00\x00\x00\n"

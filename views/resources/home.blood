@@ -264,7 +264,7 @@ priv fn shares(s: views.Model, f: Frame, n: u64, cols: Vec<wire.KubeShareColumn>
     let l = s.look
     let ground = l.c.frame
     let (head, ink) = head_colors(l)
-    let q = f.filter.text.trim().lower()
+    let q = f.filter.edit.text.trim().lower()
     let (by, down) = (f.kube.home.by[n], f.kube.home.down[n])
     let rows = client.share_order([x.clone() for x in all if q == "" || x.cells.any(|c| c.lower().contains(q))], by, down)
     let most = (if r.shown > 0 { r.shown } else { 10 }).to_u64()

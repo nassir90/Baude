@@ -40,8 +40,6 @@ pub struct Seat {
     here: bool = false
     log: Log = Log {}
     boxes: Vec<Box> = []
-    /// The time by the last thing typed or the last blink, ns.
-    clock: u64 = 0
 }
 
 fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Tasks(move m)) }

@@ -474,7 +474,7 @@ pub fn Mesh.name_of(m: Mesh, member: str) -> str {
     if m.record_at(member) is .Some(i) { let n = (m.records[i].info.hello.name ?? "").clone(); if n != "" { return n } }
     if m.found.find_index({ f => f.id == member }) is .Some(i) { if m.found[i].name != "" { return m.found[i].name.clone() } }
     if m.links.find_index({ l => l.peer.id == member }) is .Some(i) { let n = (m.links[i].peer.name ?? "").clone(); if n != "" { return n } }
-    daemon.shorten(member, 8)
+    client.shorten(member, 8)
 }
 
 /// The members reached now, nearest first.

@@ -108,17 +108,8 @@ pub fn new_id() -> str needs { std.sys.Random } {
 }
 
 /// Its first characters, so many at most.
-pub fn shorten(text: str, most: u64) -> str {
-    let n: u64 = 0
-    for (at, _) in std.text.char_indices(text) {
-        if n == most { return text[0..at].clone() }
-        n += 1
-    }
-    text.clone()
-}
-
 /// On one line, its spaces made one each, and shortened.
-pub fn tidy(text: str, most: u64) -> str { shorten(std.text.join(std.text.split_whitespace(text), " "), most) }
+pub fn tidy(text: str, most: u64) -> str { client.shorten(std.text.join(std.text.split_whitespace(text), " "), most) }
 
 /// A line on stdout, at once.
 pub fn print(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$line\n")? } catch { _ => {} } }

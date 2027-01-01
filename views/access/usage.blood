@@ -27,12 +27,12 @@ struct Line { id: str, name: str, color: str, columns: Vec<i64>, all: i64, whole
 fn usage_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let p = s.areas.access.spent
-    if !p.known() { views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "waits", w, "", true, s.kit) }; return }
+    if !p.known() { kit.card(l, mut v, "card", w) { mut v => note_row(l, mut v, "waits", w, "", true, s.kit) }; return }
     let now = secs(s)
     figures(s, p, now, w, mut v)
     hour(s, at, p, now, w, mut v)
     days(s, at, p, now, w, mut v)
-    for x in p.failed { kit.pickable(l, s.kit, mut v, "failed ${x.host}", "usage ${x.host}", "${host_name(s, x.host)}: ${x.said}", views.parts.ABOUT, kit.dim(l), w) }
+    for x in p.failed { kit.pickable(l, s.kit, mut v, "failed ${x.host}", "usage ${x.host}", "${host_name(s, x.host)}: ${x.said}", kit.ABOUT, kit.dim(l), w) }
 }
 
 /// The last hour, a column a minute.
@@ -48,7 +48,7 @@ fn hour(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: 
     let said = if over is .Some(i) { client.clock_time(client.minute_at(now, i), s.app.zone) } else { words.operators.last_hour() }
     v.col("hour", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
         two_ends(l, mut v, "head", words.operators.burn_rate(), said, w)
-        views.parts.boxed(l, mut v, "card", w) { mut v =>
+        kit.card(l, mut v, "card", w) { mut v =>
             let marks: Vec<str> = [client.clock_time(client.minute_at(now, 0), s.app.zone), client.clock_time(client.minute_at(now, 30), s.app.zone), words.time.now()]
             // (by the minute: the hour's mean till one's pointed at)
             chart(s, at, 1, rows, over, client.MINUTES.to_i64(), marks, w - 2.0, mut v)
@@ -73,10 +73,10 @@ fn figures(s: views.Model, p: client.Spent, now: f64, w: f32, mut v: ui.View<vie
 
 fn figure(s: views.Model, mut v: ui.View<views.Msg>, i: u64, x: (str, i64), w: f32) {
     let l = s.look
-    let tile = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: views.parts.CARD, border_w: 1.0, border: .Some(kit.glaze(l, l.c.borders, if l.dark { 0.5 } else { 0.7 })) })
+    let tile = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: kit.CARD, border_w: 1.0, border: .Some(kit.glaze(l, l.c.borders, if l.dark { 0.5 } else { 0.7 })) })
     v.col_ix(i, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets.xy(14.0, 16.0), style: tile }) { mut v =>
-        kit.line(l, mut v, "name", x.0, views.parts.ABOUT, kit.dim(l), w - 28.0)
-        kit.line(l, mut v, "tokens", client.short_tokens(x.1), 24.0, kit.ink(l), w - 28.0, look.SANS_BOLD)
+        kit.line(l, mut v, "name", x.0, kit.ABOUT, kit.dim(l), w - 28.0)
+        kit.line(l, mut v, "tokens", client.said_count_of(x.1), 24.0, kit.ink(l), w - 28.0, look.SANS_BOLD)
     }
     kit.tip(l, s.kit, mut v, client.in_threes(x.1))
     v.describe(0, "${x.0}: ${client.in_threes(x.1)}")
@@ -102,12 +102,12 @@ fn stretches(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32) {
 fn days(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
     let board = p.board(now, s.app.zone)
-    if board.is_empty() { views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "none", w, words.health.nothing_yet(), false, s.kit) }; return }
+    if board.is_empty() { kit.card(l, mut v, "card", w) { mut v => note_row(l, mut v, "none", w, words.health.nothing_yet(), false, s.kit) }; return }
     let most: i64 = 1
     for r in board { most = std.num.max<i64>(most, r.tokens) }
     v.col("board", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
         stretches(s, at, mut v, w)
-        views.parts.boxed(l, mut v, "card", w) { mut v =>
+        kit.card(l, mut v, "card", w) { mut v =>
             for i in 0..board.len() {
                 place_row(s, mut v, i, board[i], most, w - 2.0)
             }
@@ -120,7 +120,7 @@ fn days(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: 
     let ends: Vec<str> = if n <= 7 { [b.name.clone() for b in board[0].bars] } else { [board[0].bars[0].name.clone(), "", board[0].bars[n - 1].name.clone()] }
     v.col("days", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
         two_ends(l, mut v, "head", words.operators.by_operator(), if over is .Some(i) { board[0].bars[i].name } else { p.stretch.name() }, w)
-        views.parts.boxed(l, mut v, "card", w) { mut v => chart(s, at, 2, rows, over, 0, ends, w - 2.0, mut v) }
+        kit.card(l, mut v, "card", w) { mut v => chart(s, at, 2, rows, over, 0, ends, w - 2.0, mut v) }
     }
 }
 
@@ -137,7 +137,7 @@ fn two_ends(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, said: 
 fn place_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, r: client.Rank, most: i64, w: f32) {
     let l = s.look
     let inner = w - 24.0
-    let said = client.short_tokens(r.tokens)
+    let said = client.said_count_of(r.tokens)
     let place = std.f32.ceil(l.wide("00", kit.TEXT))
     let narrow = inner < 480.0
     let number = if narrow { 64.0 } else { NUMBER }
@@ -182,7 +182,7 @@ fn chart(s: views.Model, at: views.At, which: u64, rows: Vec<Line>, over: Option
         for i in 0..rows.len() {
             let r = rows[i]
             // (in short, as over them; in full where one's pointed at)
-            let number = if over is .Some(c) { client.in_threes(r.columns[c]) } else { client.short_tokens(if mean > 0 { r.all / mean } else { r.all }) }
+            let number = if over is .Some(c) { client.in_threes(r.columns[c]) } else { client.said_count_of(if mean > 0 { r.all / mean } else { r.all }) }
             v.row_ix(i, ui.Box { w: .Fixed(inner), h: .Fixed(ROW_H + 10.0), gap: GAP, align: .Center }) { mut v =>
                 v.row("who", ui.Box { w: .Fixed(who), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     let bold = r.whole && which == 1

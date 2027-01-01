@@ -35,7 +35,7 @@ pub fn clean_variables(c: std.json.Cursor) -> Vec<wire.TaskVariable> fails { dae
         for i in 0..name.len { if name.byte(i) < 32 || name.byte(i) == 127 { bad = true } }
         if bad { fail wrong(words.tasks.variable_needs_name()) }
         let kind = wire.TaskVariableType.of(daemon.text_at(v, "type"))
-        let what = daemon.shorten(std.text.join(daemon.words_of(daemon.text_at(v, "description")), " "), DESCRIBED_MOST)
+        let what = client.shorten(std.text.join(daemon.words_of(daemon.text_at(v, "description")), " "), DESCRIBED_MOST)
         out.push(wire.TaskVariable { name: name.clone(), r#type: if kind is .Unknown { .Text } else { kind }, description: what })
         let k = variable_key(name)
         if keys.any(|x| x == k) { fail wrong(words.tasks.variables_one_name()) }
@@ -45,7 +45,7 @@ pub fn clean_variables(c: std.json.Cursor) -> Vec<wire.TaskVariable> fails { dae
 }
 
 fn some_or(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
-fn bound_text(t: str) -> str { daemon.shorten(daemon.trimmed(t).to_owned(), BOUND_MOST) }
+fn bound_text(t: str) -> str { client.shorten(daemon.trimmed(t).to_owned(), BOUND_MOST) }
 fn bound_at(c: std.json.Cursor, key: str) -> Option<str> { some_or(bound_text(daemon.text_at(c, key))) }
 
 /// A binding as it's kept: its value, or an object of its fields, each trimmed, cut short and left out if it's blank. None

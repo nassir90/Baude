@@ -16,7 +16,7 @@ fn suite_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
 }
 
 fn suite_changed(args: Vec<str>) -> str needs { daemon.Away } {
-    let pref = daemon.join(daemon.home(), ".local/share/baude-blood/automatic")
+    let pref = daemon.join(daemon.suite_home(daemon.home()), "automatic")
     if args[0] == "automatic" {
         try {
             daemon.own_dir(daemon.parent(pref))?

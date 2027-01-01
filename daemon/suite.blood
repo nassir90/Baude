@@ -60,7 +60,7 @@ fn suite(input: Vec<str>) needs { std.sys.Host, Native, OnDisk } fails { CliErro
         if !client.may_fetch(feed) { fail CliError { why: "invalid feed address" } }
         body = suite_run(["/usr/bin/curl", "-q", "-gfsSL", "--proto", "=https,http", "--max-time", "60", "--", feed.clone()])?
     }
-    let engine = join(home(), ".local/share/baude-blood/suite-engine")
+    let engine = join(suite_home(home()), "suite-engine")
     if op == "update" {
         update_suite(parts, body, feed, target, key, engine)?
         return
@@ -108,7 +108,7 @@ fn suite_part(op: str, id: str, body: str, feed: str, target: str, key: str, exp
     }
     if op == "list" && id == "host-blood" {
         // The link is atomic. Listing a host must never compete for the updater's lock.
-        let root = join(home(), ".local/share/baude-blood/host-blood")
+        let root = suite_host(home())
         let path = join(root, "current/bin/baude-daemon")
         if is_file(path) && is_file(join(root, "managed")) {
             let installed = host_build(path).name

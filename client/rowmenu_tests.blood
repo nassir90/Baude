@@ -188,7 +188,6 @@ test "a drag carries what's picked, and goes under no chat of its own family abo
     let p = client.Picks {}
     for k in ["here/a", "here/b"] { p.picked.insert(k.clone()) }
     assert p.dragged("here/a") == ["here/a", "here/b"] && p.dragged("here/c") == ["here/c"]
-    assert client.drag_label(p.dragged("here/a"), "a") == "2 chats" && client.drag_label(["here/c"], "c") == "c"
     // (rows: heading, a, b, c, d)
     assert client.can_drop(r, ["here/a", "here/b"], 3) && !client.can_drop(r, ["here/a", "here/b"], 2)
     assert !client.can_drop(r, ["here/c"], 4) && !client.can_drop(r, ["here/a"], 0) && client.can_drop(r, ["studio/a"], 3)
@@ -203,32 +202,6 @@ test "a nested chat let go on a group comes out from under its parent first" {
     let away = client.Host { link: .Away, ..h.clone() }
     let none = client.drop_in_group([away], ["here/a", "here/d"])
     assert none.0.is_empty() && none.1.is_empty() && none.2 != ""
-}
-
-test "☰ in its sections, with its checks, keys and splits" {
-    let p = client.Prefs.read("{\"read_only_sessions\":[\"watch\"],\"full_width\":true}")
-    let m = client.main_menu(p, "watch", false, true, true)
-    assert m.len() == 5 && m[3][0].does is .Usage
-    assert [x.label.clone() for x in m[0]] == ["Open in Record", "Read-only session"]
-    assert m[0][1].ticked == .Some(true) && m[0][1].on && m[1][0].ticked == .Some(true) && m[1][1].ticked == .Some(true)  // (long lines wrap unless that's switched off)
-    assert m[2].len() == 5 && m[2].all { x => x.split }
-    assert m[4][0].label == "Downloads" && m[4][1].keys == "⌘," && m[4][8].label == "Quit Baude"
-    // archived: ticked and locked, whatever's picked for it
-    let a = client.main_menu(p, "write", true, false, false)
-    assert a.len() == 4 && a[0][1].ticked == .Some(true) && !a[0][1].on && a[3][4].keys == "Ctrl+."
-    assert client.main_menu(p, "write", false, false, false)[0][1].ticked == .Some(false)
-}
-
-test "whose usage ☰ shows, what it said last, and what to ask" {
-    let r = wire.AccountsReply {
-        accounts: [wire.Account { id: "w", provider: .Claude, name: "Work" }], defaults: wire.AccountsReplyDefaults { claude: "w" }
-        last_usage: [("w", wire.UsageReading {})], claude_cli: .Some(true)
-    }
-    let .Some(u) = client.usage_of(r, .Claude, "") else { return assert false }
-    assert u.name == "Work" && u.last is .Some(_) && u.ask == "{\"op\":\"accounts\",\"what\":\"usage\",\"provider\":\"claude\",\"id\":\"w\"}"
-    let .Some(cli) = client.usage_of(r, .Claude, "gone") else { return assert false }
-    assert cli.name == "CLI default" && cli.account == "" && cli.last is .None
-    assert client.usage_of(r, .Codex, "") is .None
 }
 
 test "on another person's host the menu has what you may do there, and says why the rest is greyed" {

@@ -61,7 +61,6 @@ fn slide(mut s: views.Model, at: views.At, by: f32, over: bool, ms: u64, mut cmd
         g.beside = if last || g.gone == 0.0 { "" } else { PAGES[if g.gone < 0.0 { i + 1 } else { i - 1 }].clone() }
         g.off = if last { g.gone / 4.0 } else { std.num.clamp<f32>(g.gone, 0.0 - w, w) }
         s.areas.settings.slide = move g
-        s.touch(.Settings)
         return
     }
     g.held = false
@@ -105,7 +104,6 @@ fn settling(mut s: views.Model, at: views.At) {
     if since == 0 || s.areas.settings.slide.held { return }
     let gone = if s.app.now > since { s.app.now - since } else { 0 }
     let part = std.num.min<f32>(gone.to_f32() / SETTLES.to_f32(), 1.0)
-    s.touch(.Settings)
     if part >= 1.0 || from == 0.0 {
         let w = s.windows[s.window(at)].room.w
         let i = place_of(now_on(s))

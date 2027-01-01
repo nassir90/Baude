@@ -340,7 +340,7 @@ pub fn databases_answer(line: str, mut d: DbKept, mut k: KubeKept) -> str needs 
     let m = daemon.cursor(line)
     let what = daemon.text_at(m, "what")
     let f = daemon.Fields.op("databases")
-    if one_of(what, ["servers", "schema", "rows", "query"]) { f.text("what", what) }
+    if daemon.one_of(what, ["servers", "schema", "rows", "query"]) { f.text("what", what) }
     let began = std.sys.Clock.now()
     let why = try {
         match what {

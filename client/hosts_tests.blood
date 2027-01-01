@@ -619,3 +619,8 @@ test "signing out releases partial files and watches but preserves native calls"
     assert a.replies.any(|r| r.tag == "watch" && r.op == "lost")
     assert a.awaits("", "local")
 }
+
+test "where ssh can go is a name or an address, never an option, and no letter with an accent" {
+    assert client.is_ssh_dest("me@host.local") && client.is_ssh_dest("[fe80::1%en0]")
+    for no in ["", "-oProxyCommand=x", "a b", "a;b", "a\nb", "zoë@host", "日本"] { assert !client.is_ssh_dest(no) }
+}

@@ -45,7 +45,7 @@ fn or_paused(heard: str, paused: bool) -> str { if heard == "" && paused { words
 /// The app's behind another, or the call's chat isn't in sight: it's said on the card what goes on.
 fn float(mut s: views.Model) {
     let now = s.now()
-    panel_drawn(mut s)
+    panel_later(mut s)
     let v = s.areas.voice
     let said = ""
     if v.missed != "" && now >= v.missed_till { s.areas.voice.missed = "" }
@@ -73,10 +73,8 @@ fn float(mut s: views.Model) {
     s.app.call(.Voice, CARD, .Speech, if said == "" { "{\"do\":\"card\",\"on\":false}" } else { said })
 }
 
-/// The one over a picture is drawn again as what it says changes; what's just been said goes from it by itself.
-fn panel_drawn(mut s: views.Model) {
-    let says = if paged(s) { page_says(s) } else { panel_says(s) }
-    if says != s.areas.voice.panel_said { s.areas.voice.panel_said = says; s.touch(.Files); if s.look.touch { s.touch(.Frame) } }
+/// On the one over a picture, what's just been said goes by itself.
+fn panel_later(mut s: views.Model) {
     if (s.areas.voice.panel != 0 || paged(s)) && !s.areas.voice.behind && s.areas.voice.ears.on.len() > 0 { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
 }
 
@@ -121,7 +119,7 @@ fn about(s: views.Model, host: str, chat: str, named: str) -> About {
     let who = name.clone()
     let (at, id) = (host.clone(), chat.clone())
     if s.app.session(host, chat) is .Some(c) {
-        name = client.chat_name(c)
+        name = client.chat_title(c)
         who = name.clone()
         // (a Bot's child has its Bot's picture)
         if c.bot_of is .Some(b) { if b.name != "" { who = b.name.clone() }; id = b.id.clone(); if b.host != "" { at = b.host.clone() } }

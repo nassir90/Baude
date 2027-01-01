@@ -53,7 +53,7 @@ s handlers; gg 5000 -E '@[A-Za-z_][A-Za-z0-9_]*\\.(get|post|put|patch|delete|hea
 
 /// The script for a batch of names. Each one's answers come under its number.
 pub fn script(folder: str, batch: Vec<Want>, defined: bool) -> str {
-    let out = "cd ${shell_word(folder)} || exit 3\n${START}"
+    let out = "cd ${shell_word(folder)} || exit 3\n${client.git_exports()}\n${START}"
     if defined { out.push(DEFINED) }
     if batch.any(|w| w.kind == "route") { out.push(ROUTES) }
     if batch.any(|w| w.kind == "env") { out.push("X=$$(gg 3000 -E 'env_prefix[[:space:]]*=[[:space:]]*[\"'\\''][A-Za-z0-9_]+' -- '*.py')\n") }

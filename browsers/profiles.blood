@@ -35,7 +35,8 @@ pub fn data_home() -> str needs { std.sys.Env } {
 }
 
 pub fn read_file(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
-pub fn write_file(path: str, text: str) needs { std.sys.Fs } { try { std.sys.Fs.write(path, std.bytes.of_str(text).view_of().to_vec())? } catch { _ => () } }
+/// Whole or not at all: the host, the apps and the browser read each other's files while they're written.
+pub fn write_file(path: str, text: str) needs { std.sys.Fs } { try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? } catch { _ => () } }
 pub fn remove_file(path: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(path)? } catch { _ => () } }
 pub fn folder(path: str) needs { std.sys.Fs } { try { std.sys.Fs.make_dir_all(path)? } catch { _ => () } }
 
@@ -99,8 +100,11 @@ pub fn bot_profile(bot: str, name: str) -> Profile needs { std.sys.Fs, std.sys.E
     folder("$at/profiles")
     let lock: Option<std.os.Fd> = try { .Some(std.sys.Fs.open("$at/profiles.lock", .ReadWriteCreate)?) } catch { _ => .None }
     if lock is .Some(fd) { try { std.sys.Fs.lock(fd, .Exclusive)? } catch { _ => () } }
-    let kept = read_profiles(read_file("$at/profiles.json"))
-    if named_after(kept, bot, name) is .Some(now) { write_file("$at/profiles.json", write_profiles(now)); kept = now.clone() }
+    let text = read_file("$at/profiles.json")
+    let kept = read_profiles(text)
+    // (a list that's there and can't be read has the other Bots' in it: it's left)
+    let lost = if text == "" { std.sys.Fs.exists("$at/profiles.json") ?? true } else { parsed(text).is_null() }
+    if !lost && named_after(kept, bot, name) is .Some(now) { write_file("$at/profiles.json", write_profiles(now)); kept = now.clone() }
     if move lock is .Some(fd) { try { std.sys.Fs.close(move fd)? } catch { _ => () } }
     let id = bot_id(bot)
     for p in kept { if p.id == id { return p.clone() } }

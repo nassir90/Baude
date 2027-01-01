@@ -29,7 +29,7 @@ pub fn ChatLine.can_send(l: ChatLine) -> bool { !(l.kind is .HostAway | .Missing
 /// `retrying`: the model's API being tried again, in words.
 pub fn App.chat_line(a: App, host: str, chat: str, why: str = "", retrying: str = "") -> Option<ChatLine> {
     let at = a.host_at(host)
-    let .Some(i) = at else { return .Some(ChatLine { kind: .HostAway, text: if is_host_id(host) { "" } else { words.hosts.looking(host) } }) }   // (known by its id alone: the hosts haven't been said yet)
+    let .Some(i) = at else { return .Some(ChatLine { kind: .HostAway, text: if is_an_id(host) { "" } else { words.hosts.looking(host) } }) }   // (known by its id alone: the hosts haven't been said yet)
     let mine = host == HERE
     let label = host_label(a.hosts[i])
     let name = if mine { "daemon" } else { label.clone() }

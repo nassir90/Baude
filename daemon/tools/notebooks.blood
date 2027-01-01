@@ -80,7 +80,7 @@ fn notebook_call(c: Call) -> Said needs { Hands } fails { Fail } {
     let new = given_text(a, "new_text")?
     let all = given_flag(a, "all")?
     let at = where_is(c, text(a, "host"))?
-    if one_of(name, ["propose_edit", "revise_edit", "withdraw_edit"]) {
+    if daemon.one_of(name, ["propose_edit", "revise_edit", "withdraw_edit"]) {
         let m: Vec<(str, std.json.Value)> = [("notebook", daemon.js.s(needed(notebook, "notebook")?))]
         if name == "propose_edit" { m.push(("page", daemon.js.s(needed(page, "page")?))) } else { m.push(("id", daemon.js.s(needed(id, "id")?))) }
         if name != "withdraw_edit" {

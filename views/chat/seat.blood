@@ -210,7 +210,7 @@ fn gather(mut s: views.Model, at: views.At, h: f32) -> Around {
         x.held = c.held.clone()
         x.held.retain(|h| !s.areas.chat.going.contains(going_key(host, chat, h.id)))
         x.reverts = REVERTS && !c.elsewhere && s.app.owned(host, chat)
-        x.claude = !c.model.starts_with("gpt")
+        x.claude = client.runs_on(c.model) is "claude"
         x.asleep = c.resume_at is .Some(_) || views.composer.asleep(s, host, chat)
     }
     if at.pane >= views.work.THREADS { x.reverts = REVERTS && views.work.takes_back(s, host, chat) }

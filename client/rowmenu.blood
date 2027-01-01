@@ -319,7 +319,7 @@ pub fn trash_words(hosts: Vec<Host>, host: str, chat: str) -> (str, str) {
             if c.id != chat { continue }
             title = if c.bot is .Some(b) { b.name.clone() } else { c.title.clone() }
             copies = c.copies
-            codex = c.model.starts_with("codex/")
+            codex = runs_on(c.model) is "codex"
         }
     }
     if title.trim() == "" { title = words.trash.this_session() }
@@ -443,8 +443,6 @@ fn nest(host: str, chat: str, under: str) -> Send {
 /// What a drag from this row carries: all that's picked where it's one of them, else itself.
 pub fn Picks.dragged(p: Picks, key: str) -> Vec<str> { if p.picked.contains(key) { p.picked.items() } else { [key.clone()] } }
 
-pub fn drag_label(dragged: Vec<str>, title: str) -> str { if dragged.len() == 1 { title.clone() } else { words.meta_chats.chats("${dragged.len()}") } }
-
 /// Whether they can be let go on the row at `onto`: a chat of any host, none of them itself or over it.
 pub fn can_drop(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> bool {
     let to = rows[onto]
@@ -536,117 +534,3 @@ pub fn Prefs.hide_chat(mut p: Prefs, hosts: Vec<Host>, host: str, chat: str, now
 }
 
 // ------------------------------------------------------------------------------------------ ☰ --
-
-@derive(Copy, Eq)
-pub enum MainDo {
-    Record, ReadOnly
-    FullWidth, CodeWrap
-    Kubernetes, Docker, Databases, Terminal, Browser
-    Usage
-    Downloads, Settings, Changelog, Mesh, Feedback, OngoingFeedback, Restart, RestartDaemon, Quit
-}
-
-pub struct MainItem {
-    pub does: MainDo
-    /// "" for the usage row, which draws itself.
-    pub label: str
-    /// The keys shown at its right, "" for none.
-    pub keys: str = ""
-    /// A check, on or off; `.None` for an item that isn't one.
-    pub ticked: Option<bool> = .None
-    pub on: bool = true
-    /// A split: its name opens it on the host picked beside New session, a caret on another (`host_list`; dimmed with
-    /// one host only).
-    pub split: bool = false
-}
-
-/// An item's name in a script, as every Baude has them.
-pub fn MainDo.name(d: MainDo) -> str {
-    match d {
-        .Record => "record", .ReadOnly => "readonly", .FullWidth => "fullwidth"
-        .CodeWrap => "codewrap", .Kubernetes => "kube", .Docker => "docker", .Databases => "dbschema", .Terminal => "terminal", .Browser => "browser"
-        .Usage => "usage", .Downloads => "downloads", .Settings => "settings", .Changelog => "changelog", .Mesh => "mesh", .Feedback => "feedback", .OngoingFeedback => "fixes"
-        .Restart => "restart", .RestartDaemon => "restartdaemon", .Quit => "quitall"
-    }
-}
-
-pub fn MainDo.label(d: MainDo) -> str {
-    match d {
-        .Record => words.bot_memory.open_in_record()
-        .ReadOnly => words.window.read_only()
-        .FullWidth => words.meta_settings.full_width()
-        .CodeWrap => words.code_view.wrap()
-        .Kubernetes => words.window.kubernetes()
-        .Docker => words.window.docker()
-        .Databases => words.window.database_schemas()
-        .Terminal => words.multiplex.terminal_menu()
-        .Browser => words.bot_browser.title()
-        .Usage => ""
-        .Downloads => "Downloads"
-        .Settings => words.window.settings_title()
-        .Changelog => words.changelog.title()
-        .Mesh => words.mesh_versions.title()
-        .Feedback => words.fixes.send_feedback()
-        .OngoingFeedback => words.window.ongoing_feedback()
-        .Restart => words.code_apart.restart_app("Baude")
-        .RestartDaemon => words.code_apart.restart_daemon()
-        .Quit => words.code_apart.quit_app("Baude")
-    }
-}
-
-/// ☰, in sections. `chat` is the open chat's id, `usage` whether there's a subscription to show: its section goes with
-/// it, decided before the menu shows.
-pub fn main_menu(p: Prefs, chat: str, archived: bool, usage: bool, mac: bool) -> Vec<Vec<MainItem>> {
-    let sections: Vec<Vec<MainDo>> = [
-        [.Record, .ReadOnly]
-        [.FullWidth, .CodeWrap]
-        [.Kubernetes, .Docker, .Databases, .Terminal, .Browser]
-        [.Usage]
-        [.Downloads, .Settings, .Changelog, .Mesh, .Feedback, .OngoingFeedback, .Restart, .RestartDaemon, .Quit]
-    ]
-    let out: Vec<Vec<MainItem>> = []
-    for s in sections {
-        if s[0] is .Usage && !usage { continue }
-        let row: Vec<MainItem> = []
-        for d in s {
-            let x = MainItem { does: d, label: d.label() }
-            match d {
-                // (an archived chat is read-only whatever was picked for it, which stays as it was)
-                .ReadOnly => { x.ticked = .Some(archived || p.has_name(.ReadOnlyChats, chat)); x.on = !archived }
-                .FullWidth => { x.ticked = .Some(p.flag(.FullWidth)) }
-                .CodeWrap => { x.ticked = .Some(p.flag(.CodeWrap)) }
-                .Settings => { x.keys = if mac { "⌘," } else { "Ctrl+," } }
-                .Feedback => { x.keys = if mac { "⌘." } else { "Ctrl+." } }
-                .Kubernetes | .Docker | .Databases | .Terminal | .Browser => { x.split = true }
-                _ => {}
-            }
-            row.push(x)
-        }
-        out.push(row)
-    }
-    out
-}
-
-/// ☰'s usage row, from the host's list of accounts: the subscription's name, the reading it had last (greyed till
-/// the new one's here), and what to ask for that. `.None` where the host has no such subscription.
-pub struct Usage { pub name: str, pub account: str, pub last: Option<wire.UsageReading> = .None, pub ask: str }
-
-/// `account` is the chat's, "" for the one a new chat takes.
-pub fn usage_of(r: wire.AccountsReply, provider: wire.AccountsProvider, account: str) -> Option<Usage> {
-    let id = if account != "" { account.clone() } else {
-        match provider { .Codex => r.defaults.codex.clone(), .Antigravity => r.defaults.antigravity.clone(), _ => r.defaults.claude.clone() }
-    }
-    let name = ""
-    for a in r.accounts { if a.id == id && a.provider.text() == provider.text() { name = a.name.clone() } }
-    if name == "" {
-        id = ""
-        let missing = r.missing.any({ m => m.0 == provider.text() })
-        let cli = match provider { .Codex => !missing && r.codex_usage, .Antigravity => !missing && r.antigravity_cli, _ => r.claude_cli ?? true }
-        if !cli { return .None }
-        name = words.subscriptions.cli_default()
-    }
-    let key = if id != "" { id } else { match provider { .Codex => "codex", .Antigravity => "antigravity", _ => "" } }
-    let last: Option<wire.UsageReading> = .None
-    for u in r.last_usage { if u.0 == key { last = .Some(u.1.clone()) } }
-    .Some(Usage { name, account: id.clone(), last, ask: wire.Accounts { what: .Usage, provider, id: .Some(id) }.write() })
-}

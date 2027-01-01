@@ -59,8 +59,6 @@ fn pick_host(mut s: views.Model, at: views.At, key: str) {
     s.areas.record.turn += 1
     untold(mut s)
     changed(mut s)
-    s.touch(.Record)
-    s.touch(.Frame)
 }
 
 /// What's being typed over a title goes in before the page does.
@@ -183,8 +181,6 @@ fn theirs_came(mut s: views.Model, r: client.Reply) {
     if shown {
         show_clashes(mut s)
         if new.len() > 0 { others_wrote(mut s) }
-        s.touch(.Record)
-        s.touch(.Frame)
         if here(s) is .None {
             s.areas.record.store.open = ""
             if s.areas.record.store.notebooks.len() > 0 { let first = s.areas.record.store.notebooks[0].id.clone(); show_book(mut s, views.At {}, first) }
@@ -213,7 +209,6 @@ fn send_theirs(mut s: views.Model) {
         give_back(mut s, i)
         if out != "" { let _ = s.app.ask(key, .Record, "wrote", out) }
     }
-    s.touch(.Record)
 }
 
 /// A host's answer to what was sent, or none.
@@ -258,7 +253,6 @@ fn take_in(mut s: views.Model, body: str) {
             s.areas.record.store.open = ""
             show_book(mut s, views.At {}, if s.areas.record.store.notebooks.len() > 0 { s.areas.record.store.notebooks[0].id.clone() } else { "" })
         }
-        s.touch(.Frame)
     }
     s.areas.record.takes.push(n)
     changed(mut s)
@@ -353,7 +347,6 @@ fn discarded(mut s: views.Model, at: views.At) {
     }
     if !done { s.toast(at, words.hosts.review_again(), "", .None, 4000); return }
     s.areas.record.turn += 1
-    s.touch(.Frame)
     changed(mut s)
 }
 

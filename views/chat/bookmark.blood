@@ -60,19 +60,19 @@ fn mark_box(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Ms
     v.col("bookmark", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "said", words.bookmarks.heading(), 14.0, kit.ink(l), look.SANS_BOLD) }
         v.col("body", ui.Box { align: .Center }) { mut v =>
-            let lines = views.sidebar.wrapped(l, mut v, words.bookmarks.body(m.name), kit.TEXT, w)
+            let lines = kit.wrap(l, words.bookmarks.body(m.name), kit.TEXT, w)
             for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
         }
         // (no more of it than is shown is laid out)
         let few = m.quote[0..std.text.floor_char_boundary(m.quote, std.num.min<u64>(m.quote.len, 3000))]
-        let lines = views.sidebar.wrapped(l, mut v, few, kit.TEXT, w - 12.0)
         let tall = l.line(kit.TEXT)
-        let n = std.num.min<u64>(lines.len(), std.num.max<u64>((QUOTED / tall).to_u64(), 1))
+        let lines = kit.clamp(l, std.text.join(few.split_whitespace(), " "), kit.TEXT, w - 12.0, std.num.max<u64>((QUOTED / tall).to_u64(), 1))
+        let n = lines.len()
         let bar = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.window_fg_color, 0.3)) })
         v.row("quote", ui.Box { h: .Fixed(tall * n.to_f32()), gap: 10.0 }) { mut v =>
             v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(tall * n.to_f32()), style: bar })
             v.col("lines", ui.Box {}) { mut v =>
-                for i in 0..n { v.row_ix(i, ui.Box { h: .Fixed(tall) }) { mut v => kit.text(l, mut v, "line", if i + 1 == n && n < lines.len() { "${lines[i]}…" } else { lines[i].clone() }, kit.TEXT, kit.dim(l)) } }
+                for i in 0..n { v.row_ix(i, ui.Box { h: .Fixed(tall) }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.dim(l)) } }
             }
         }
         let edge = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(l.c.accent_bg_color), bg: .Some(kit.solid(l, l.c.window_fg_color, 0.06)) })

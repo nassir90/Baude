@@ -51,8 +51,6 @@ fn bring_in(mut s: views.Model, at: views.At) {
     let ask = client.ShellAsk { does: "import", browser: x.browser.clone(), path: x.path.clone(), firefox: .Some(x.firefox), passwords: .Some(b.passwords) }
     s.seats[k].browser.own.bring.busy = true
     ask_shell(mut s, at, "own brought", ask)
-    s.touch(.Browser)
-    s.touch(.Frame)
 }
 
 /// Its Bots and its sites are read, then it's asked.
@@ -127,8 +125,6 @@ fn signs_replied(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
         }
         _ => {}
     }
-    s.touch(.Browser)
-    s.touch(.Frame)
 }
 
 priv fn copy_read(mut s: views.Model, at: views.At) {
@@ -161,8 +157,6 @@ fn own_routed(mut s: views.Model, at: views.At, r: client.Reply) {
         own_exits(mut s, id, exit)
     }
     own_begin(mut s, at)
-    s.touch(.Browser)
-    s.touch(.Frame)
 }
 
 /// The network a profile's pages go out by was picked, here or from elsewhere: it's kept, and its windows' bars say so.

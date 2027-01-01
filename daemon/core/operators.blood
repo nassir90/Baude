@@ -47,9 +47,9 @@ fn keep_profile(t: ToKeep) -> Kept needs { daemon.Away } {
     k
 }
 
-/// Made and kept; or the one that's there by now.
+/// Made and kept; or the one that's there by now. (One that can't be read isn't made anew: whoever has it would be somebody else.)
 fn made_key(path: str) -> str needs { daemon.Away } fails { No } {
-    let had = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    let had = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind: .NotFound, .. } => "", std.sys.IoError { kind, .. } => fail No { why: "operator-key: ${daemon.os_text(std.sys.io(kind, ""), "")}" }, _ => "" }
     if daemon.mesh.MeshKey.read(had) is .Some(_) { return had }
     let seed = try { std.sys.Random.bytes(32)? } catch { _ => fail No { why: "no random numbers" } }
     let .Some(key) = daemon.mesh.MeshKey.of(seed) else { fail No { why: "not a key" } }
@@ -91,7 +91,7 @@ fn picture_line(dir: str, id: str, hash: str) -> str needs { daemon.Away } {
     f.text("operator", id)
     // (one that isn't what its name says it is isn't given)
     f.raw("picture", if bytes is .Some(b) { if std.enc.hex_str(std.crypto.sha256(b)) == hash { wire.quoted(std.enc.base64_str(b, .Standard)) } else { "null" } } else { "null" })
-    f.raw("hash", or_null(hash))
+    f.raw("hash", daemon.null_or(hash))
     f.finish()
 }
 

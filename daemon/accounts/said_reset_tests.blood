@@ -16,3 +16,10 @@ test "when a limit resets is read from the words, as the Rust host reads them" {
         assert said_reset("resets Feb 30, 9am (UTC)", now) is .None
     }
 }
+
+test "a message whose next letter is of several bytes" {
+    assert reset_worded("it resets ééé") is .None
+    assert reset_worded("it resets 3…") is .None
+    // (İ is longer small)
+    assert reset_worded("İİİİ's limit · resets 5am (UTC)") is .Some(_)
+}

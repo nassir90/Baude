@@ -70,7 +70,7 @@ fn face_piece_said(mut s: views.Model, id: str, at: i64, r: client.Reply) -> boo
     if bad || got.size <= 0 { face_done(mut s, n, "", 0.0); return true }
     s.areas.files.faces[n].size = got.size
     let kept = "${film_name(f.host, f.path)} ${got.size}"
-    s.app.call(.Files, views.At {}.tag("face ${id}"), .Play, "{\"id\":${client.quoted(id)},\"film\":0,\"face\":${FACE_WIDE},\"far\":${client.quoted(name_of(f.path))},\"size\":${got.size},\"kept\":${client.quoted(kept)}}")
+    s.app.call(.Files, views.At {}.tag("face ${id}"), .Play, "{\"id\":${client.quoted(id)},\"film\":0,\"face\":${FACE_WIDE},\"far\":${client.quoted(client.leaf_of(f.path))},\"size\":${got.size},\"kept\":${client.quoted(kept)}}")
     true
 }
 
@@ -90,5 +90,4 @@ priv fn face_done(mut s: views.Model, n: u64, data: str, length: f64) {
     views.chat.face_came(mut s, f.host, f.path, data, lost)
     faces_came(mut s, f.host, f.path, data, lost)
     faces_go(mut s)
-    s.touch(.Files)
 }

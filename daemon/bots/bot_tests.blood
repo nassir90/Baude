@@ -16,7 +16,6 @@ test "a Bot's folder is named after it" {
     assert names.len() == 99 && names[0] == "Ada" && names[1] == "Ada 2" && names[98] == "Ada 99"
 }
 
-fn a_bot(id: str, folder: str) -> daemon.chats.Meta { daemon.chats.Meta { id: id.clone(), bot: .Some(daemon.chats.Bot { name: "Ada" }), bot_folder: .Some(folder.clone()) } }
 
 fn ref_read(json: str) -> Option<daemon.bots.BotRef> { daemon.bots.ref_at(daemon.cursor(json), "here") }
 

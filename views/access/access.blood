@@ -112,7 +112,6 @@ pub fn begin(mut s: views.Model, at: views.At, page: str) {
             s.later(at, client.SPENT_EVERY_MS, .Access(.Again), LATER)
         }
     }
-    s.touch(.Access)
 }
 
 pub fn end(mut s: views.Model) {
@@ -133,7 +132,6 @@ pub fn share(mut s: views.Model, at: views.At, host: str, chat: str) {
     let asks = s.areas.access.pages.open_chat(host, chat)
     send(mut s, at, "pages", move asks)
     s.open(at, views.Over { area: .Access, kind: .Dialog, what: "share", id: client.chat_key(host, chat), w: 480.0 })
-    s.touch(.Access)
 }
 
 /// The dialog of its own that's on top, "" for none.
@@ -250,7 +248,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         }
         .Named => { let name = typed(s, .Name); let asks = s.areas.access.me.set_name(name); send(mut s, at, "me", move asks) }
         .Color(c) => { let asks = s.areas.access.me.set_color(c); send(mut s, at, "me", move asks) }
-        .Photo => s.app.call(.Access, at.tag("photo"), .Pick, "{\"title\":${client.quoted(words.bot_settings.choose_a_picture())},\"many\":false,\"types\":[\"png\",\"jpg\",\"jpeg\",\"gif\",\"webp\"]}")
+        .Photo => s.pick_face(at, .Access)
         .NoPhoto => { let asks = s.areas.access.me.set_picture(""); send(mut s, at, "me", move asks) }
         .Claim(m) => { let asks = s.areas.access.me.claim(m); send(mut s, at, "me", move asks) }
         .Invite(host) => {
@@ -323,30 +321,9 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
             let b: Box = match mine.tag { "0" => .Name, "1" => .Code, _ => .Profile }
             if s.areas.access.boxes.len() == BOXES { let _ = s.areas.access.boxes[b.at()].put(s.look, views.pasted(r)) }
         }
-        "photo" | "shrunk" => photo_came(mut s, at, kind, r)
+        "photo" | "shrunk" => if s.face_picked(at, .Access, kind, r) is .Some(png) { let asks = s.areas.access.me.set_picture(png); send(mut s, at, "me", move asks) }
         _ => {}
     }
-}
-
-/// The file picked, or the same made small.
-fn photo_came(mut s: views.Model, at: views.At, op: str, r: client.Reply) {
-    if r.error != "" { s.toast(at, words.bot_settings.unreadable(r.error)); return }
-    let c = std.json.Cursor.new(r.body)
-    let ready: Option<client.Ready> = .None
-    if op == "photo" {
-        let .Some(list) = client.node_at(c, "files") else { return }
-        let files = list
-        let .Some(f) = client.next_of(mut files) else { return }
-        if client.text_at(f, "data") == "" {
-            s.app.call(.Access, at.tag("shrunk"), .Read, "{\"path\":${client.quoted(client.text_at(f, "path"))},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
-            return
-        }
-        ready = client.ready_of(client.raw_of(f), "")
-    } else { ready = client.ready_of(r.body, "") }
-    let png = if ready is .Some(a) { a.small.clone() } else { "" }
-    if png == "" { s.toast(at, words.bot_settings.unreadable(words.fixes.image_unreadable())); return }
-    let asks = s.areas.access.me.set_picture(png)
-    send(mut s, at, "me", move asks)
 }
 
 /// A host said something that nobody asked for.

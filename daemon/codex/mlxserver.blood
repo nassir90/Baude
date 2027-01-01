@@ -25,7 +25,8 @@ pub fn Where.keeper(w: Where) -> i64 needs { std.sys.Fs } {
 
 pub fn Where.keep(w: Where, pid: i64) needs { std.sys.Fs } {
     let said = if pid > 0 { daemon.js.obj([("pid", daemon.js.i(pid)), ("port", daemon.js.i(w.mlx_port().to_i64()))]) } else { nothing() }
-    std.sys.write_text(daemon.join(w.run_dir(), "server.json"), daemon.js.line_of(said)) ?? ()
+    // (whole at once: the keeper looks at it without the lock)
+    std.sys.Fs.write_atomic(daemon.join(w.run_dir(), "server.json"), std.bytes.of_str(daemon.js.line_of(said)).view_of()) ?? ()
 }
 
 /// The run lock, which joining, the keeper and counting its users agree under; below 0 where it can't be had. Let go of as

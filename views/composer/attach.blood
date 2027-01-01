@@ -5,87 +5,50 @@ const THUMB: f32 = 48.0
 const CROSS: f32 = 24.0
 const GAP: f32 = 6.0
 
-/// A file the shell is reading, for the box it was picked in: they're put in in the order they were picked.
-struct Reading { n: u64, host: str, chat: str, path: str, size: u64 = 0, folder: bool = false, done: bool = false, ready: Option<client.Ready> = .None }
+/// A chat's box, as what's asked for it is named; and back.
+fn box_key(host: str, chat: str) -> str { "${host}\n${chat}" }
+fn box_of(key: str) -> (str, str) {
+    let cut = std.text.find_byte_in(key, 0, key.len, 10)
+    (key[0..cut].clone(), key[std.num.min<u64>(cut + 1, key.len)..key.len].clone())
+}
 
-/// The paths' files go in the box of that chat, each as soon as those before it have.
-fn attach(mut s: views.Model, host: str, chat: str, paths: Vec<str>) {
-    for p in paths {
-        s.areas.composer.serial += 1
-        let n = s.areas.composer.serial
-        s.areas.composer.reading.push(Reading { n, host: host.clone(), chat: chat.clone(), path: p.clone() })
-        s.app.call(.Composer, "read:${n}", .Read, "{\"path\":${client.quoted(p)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+/// What was given goes in the box of that chat, each as soon as those before it have.
+fn attach(mut s: views.Model, host: str, chat: str, move all: Vec<views.Given>) {
+    for x in move all {
+        match move x {
+            .Whole(a) => pin(mut s, host, chat, move a)
+            .At(path) => { let n = s.areas.composer.reads.add(box_key(host, chat), path); s.read_file(.Composer, "read:${n}", path) }
+        }
     }
 }
 
 /// A picture just taken, for that chat's box.
-pub fn give_picture(mut s: views.Model, host: str, chat: str, path: str) { attach(mut s, host, chat, [path.clone()]) }
+pub fn give_picture(mut s: views.Model, host: str, chat: str, path: str) { attach(mut s, host, chat, [.At(path.clone())]) }
 /// Files for that box are still being read.
-pub fn takes_in(s: views.Model, host: str, chat: str) -> bool { s.areas.composer.reading.any(|x| x.host == host && x.chat == chat) }
+pub fn takes_in(s: views.Model, host: str, chat: str) -> bool { s.areas.composer.reads.any(box_key(host, chat)) }
 /// How many pictures that box has, those on their way too.
 pub fn pictures_in(s: views.Model, host: str, chat: str) -> u64 {
-    let n = s.areas.composer.reading.filter(|x| x.host == host && x.chat == chat).len()
+    let n = s.areas.composer.reads.count(box_key(host, chat))
     if s.areas.composer.at(host, chat) is .Some(k) { for f in s.areas.composer.held[k].files { if f.media_type.starts_with("image/") { n += 1 } } }
     n
 }
 
 fn read_came(mut s: views.Model, r: client.Reply) {
-    let n = try { std.num.parse_i64(r.tag[5..r.tag.len])?.to_u64() } catch { _ => 0 }
-    let .Some(i) = s.areas.composer.reading.find_index(|x| x.n == n) else { return }
-    let path = s.areas.composer.reading[i].path.clone()
-    s.areas.composer.reading[i].done = true
-    if r.error == "" {
-        film_came(mut s, path, r.body)
-        s.areas.composer.reading[i].ready = client.ready_of(r.body, name_of(path))
-        let about = std.json.Cursor.new(r.body)
-        s.areas.composer.reading[i].size = client.size_at(about, "size")
-        s.areas.composer.reading[i].folder = client.flag_at(about, "folder")  // (untyped: the shell's own)
-    }
-    // A page is never told where a file is: what it says goes in what's written, or it can't go at all.
-    if s.areas.composer.reading[i].ready is .None && path.starts_with("dropped:") {
-        let (host, chat) = (s.areas.composer.reading[i].host.clone(), s.areas.composer.reading[i].chat.clone())
-        let _ = s.areas.composer.reading.try_remove(i)
-        let said = client.text_at(std.json.Cursor.new(r.body), "words")
-        if said != "" {
-            write_in(mut s, host, chat, said)
-            let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
-            if s.app.takes_files(to) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: shell read reply)
-        }
+    if s.areas.composer.reads.came(r.tag[5..r.tag.len], r) is .Some(path) { film_came(mut s, path, r.body) }
+    for x in move s.areas.composer.reads.take(mut s.app) {
+        let views.Read { to: box, path, ready, size, folder, words: said, pieces, failed, .. } = move x
+        let (host, chat) = box_of(box)
+        let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
+        if failed != "" { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = "${client.leaf_of(path)}: ${failed}"; continue }
+        if move ready is .Some(a) { pin(mut s, host, chat, move a); continue }
+        // A page is never told where a file is: what it says goes in what's written, or it can't go at all.
+        if said != "" { write_in(mut s, host, chat, said); if s.app.takes_files(to) { give_file(mut s, host, chat, path, size, false) }; continue }
+        if !pieces { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = s.cant_attach(path); continue }
+        // Neither a picture nor a PDF: the file goes to the chat's host with the message. A folder never does: its path is in what's
+        // written, for an agent on this computer alone (and a file's too, its host too old to take one; a page has no path to give).
         // (a host that hasn't said yet, as when the app's just been started again, may take it: if it can't, the message says so as it goes)
-        else if client.flag_at(std.json.Cursor.new(r.body), "pieces") && !s.app.refuses_files(if chat == "" { s.app.new_host.clone() } else { host.clone() }) { give_file(mut s, host, chat, path, client.size_at(std.json.Cursor.new(r.body), "size"), false) }  // (untyped: the shell's own)
-        else { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = if r.error != "" { "${name_of(path)}: ${r.error}" } else { "${name_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can" }; s.touch(.Composer) }
-        return
+        if s.app.elsewhere(to) || path.starts_with("dropped:") || !folder && !s.app.refuses_files(to) { give_file(mut s, host, chat, path, size, folder) } else { write_in(mut s, host, chat, "${path} ") }
     }
-    let going = std.mem.replace(mut s.areas.composer.reading, [])
-    let later: Vec<Reading> = []
-    for x in move going {
-        // (one of the same box before it is still being read)
-        if !x.done || later.any(|y| y.host == x.host && y.chat == x.chat) { later.push(move x); continue }
-        let Reading { host, chat, path, ready, size, folder, .. } = move x
-        match move ready {
-            .Some(a) => {
-                if size > 0 {
-                    a.file.id = s.app.token()
-                    a.file.path = path.clone()
-                    a.file.size = size
-                }
-                pin(mut s, host, chat, move a)
-            }
-            // Neither a picture nor a PDF: the file goes to the chat's host with the message. A folder never does: its path
-            // is in what's written, for an agent on this computer alone (and a file's too, its host too old to take one).
-            .None => {
-                let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
-                if s.app.elsewhere(to) || !folder && !s.app.refuses_files(to) { give_file(mut s, host, chat, path, size, folder) } else { write_in(mut s, host, chat, "${path} ") }
-            }
-        }
-    }
-    s.areas.composer.reading = move later
-}
-
-priv fn name_of(path: str) -> str {
-    let from: u64 = 0
-    for i in 0..path.len { if path.byte(i) == 47 { from = i + 1 } }
-    path[from..path.len].clone()
 }
 
 /// A file of any other kind in the box of a chat on another computer: it goes there with the message. A folder can't.
@@ -93,9 +56,9 @@ fn give_file(mut s: views.Model, host: str, chat: str, path: str, size: u64, fol
     let to = if chat == "" { s.app.new_host.clone() } else { host.clone() }
     let name = if s.app.host_at(to) is .Some(k) { s.app.hosts[k].called() } else { to.clone() }
     let k = held(mut s, host, chat)
-    let why = if folder { words.attachments.folder(name_of(path), name) } else if s.app.refuses_files(to) { words.attachments.host_old(name, name_of(path)) } else { "" }
+    let why = if folder { words.attachments.folder(client.leaf_of(path), name) } else if s.app.refuses_files(to) { words.attachments.host_old(name, client.leaf_of(path)) } else { "" }
     if why != "" { s.areas.composer.held[k].failed = move why; return }
-    s.areas.composer.held[k].files.push(client.Attachment { name: name_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size })
+    s.areas.composer.held[k].files.push(client.Attachment { name: client.leaf_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size })
     s.areas.composer.held[k].failed = ""
     due_in(mut s, 0)
 }
@@ -159,71 +122,25 @@ pub fn asked_for(from: str, host: str, chat: str, into: str = "") -> str {
 
 fn pick_from(mut s: views.Model, at: views.At, from: str) {
     let c = s.seats[s.seat(at)].composer
-    s.app.call(.Composer, "pick:${c.host}\n${c.chat}", .Pick, asked_for(from, c.host, c.chat))
+    s.app.call(.Composer, "pick:${box_key(c.host, c.chat)}", .Pick, asked_for(from, c.host, c.chat))
 }
 
 fn picked(mut s: views.Model, r: client.Reply) {
-    let to = r.tag[5..r.tag.len]
-    let cut = std.text.find_byte_in(to, 0, to.len, 10)
-    let (host, chat) = (to[0..cut].clone(), to[std.num.min<u64>(cut + 1, to.len)..to.len].clone())
-    if r.error != "" { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = r.error.clone(); s.touch(.Composer); return }
-    take_files(mut s, host, chat, std.json.Cursor.new(r.body))
+    let (host, chat) = box_of(r.tag[5..r.tag.len])
+    if r.error != "" { let k = held(mut s, host, chat); s.areas.composer.held[k].failed = r.error.clone(); return }
+    attach(mut s, host, chat, views.given(std.json.Cursor.new(r.body)))
     for i in shown_in(s, host, chat) { let at = s.seats[i].at; if at.pane != AWAY { s.focus(at.window, box_id(at)) } }
 }
 
-/// {files: [{path, name, data?}]}: those with bytes of their own are in at once.
-fn take_files(mut s: views.Model, host: str, chat: str, c: std.json.Cursor) {
-    let .Some(list) = client.node_at(c, "files") else { return }
-    let items = list
-    let paths: Vec<str> = []
-    while client.next_of(mut items) is .Some(f) {
-        if client.kind_of(f) is .Str { paths.push(try { f.as_str()? } catch { _ => "" }); continue }
-        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { pin(mut s, host, chat, move a) }; continue }
-        let path = client.text_at(f, "path")
-        if path != "" { paths.push(move path) }
-    }
-    attach(mut s, host, chat, paths)
-}
-
-/// What's on the clipboard: files are attached, a picture where there are no words but its name or address, else the words,
-/// their lists and marks kept.
+/// What's on the clipboard.
 /// `host` and `chat`: where it was asked for, which that place may not show any more.
 fn pasted(mut s: views.Model, at: views.At, host: str, chat: str, r: client.Reply) {
-    let c = std.json.Cursor.new(r.body)
-    if client.node_at(c, "files") is .Some(f) {
-        let any = f
-        if client.next_of(mut any) is .Some(_) { take_files(mut s, host, chat, c); return }
-    }
-    let text = client.text_at(c, "text")
-    let picture = client.text_at(c, "picture")
-    if picture != "" && (text.trim() == "" || is_address(text)) {
-        if client.ready_of("{\"data\":${client.quoted(picture)},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}", words.attachments.pasted()) is .Some(a) {
-            let path = client.text_at(c, "original_path")  // (untyped: shell clipboard reply)
-            if path != "" {
-                a.file.id = s.app.token()
-                a.file.path = path.clone()
-                a.file.size = client.size_at(c, "size")
-                a.file.name = client.leaf_of(path)
-            }
-            pin(mut s, host, chat, move a)
-            return
-        }
-    }
-    text = client.pasted_words(r.body)
+    let text = match move s.paste_in(r) { .Files(all) => { attach(mut s, host, chat, move all); return }, .Words(t) => t }
     if text == "" { return }
     let .Some(i) = s.seats.find_index(|x| x.at == at && x.composer.open && x.composer.chat == chat && (chat == "" || x.composer.host == host)) else { write_in(mut s, host, chat, text); return }
     let _ = s.seats[i].composer.edit.paste(text)
     s.seats[i].composer.edit.fit(s.look)
     wrote(mut s, i)
-}
-
-/// One word that's a picture's name or a web address: what a browser copies beside a picture.
-priv fn is_address(text: str) -> bool {
-    let t = text.trim()
-    if t.contains("\n") { return false }
-    if (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(" ") { return true }
-    let low = t.lower()
-    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".gif") || low.ends_with(".webp")
 }
 
 /// Files dragged over the window from outside: the box under them takes them, else the first one in the window.
@@ -241,11 +158,10 @@ fn dragged(mut s: views.Model, body: str) {
         if x >= q.room.x && x < q.room.x + q.room.w && y >= q.room.y && y < q.room.y + q.room.h { to = .Some(i); break }
     }
     for i in 0..s.seats.len() { s.seats[i].composer.over = what == "over" && to is .Some(t) && t == i }
-    s.touch(.Composer)
     let .Some(i) = to else { return }
     if what != "drop" { return }
     let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
-    take_files(mut s, host, chat, c)
+    attach(mut s, host, chat, views.given(c))
     let at = s.seats[i].at
     s.focus(at.window, box_id(at))
 }
@@ -296,13 +212,11 @@ pub fn picture_key(f: client.Attachment) -> str {
 /// A chip's size without its ✕.
 /// A video's chip has a small picture of it where there's one (a phone makes one as it's picked): so big a square.
 const FILM: f32 = 36.0
-const FILM_ENDS: [str; 8] = [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".3gp", ".avi", ".mpg"]
-
-fn is_film(f: client.Attachment) -> bool { !f.media_type.starts_with("image/") && FILM_ENDS.any(|e| f.name.lower().ends_with(e)) }
+fn is_film(f: client.Attachment) -> bool { !f.media_type.starts_with("image/") && client.names_a_film(f.name) }
 fn film_key(path: str) -> str { "film ${path}" }
 fn has_film(s: views.Model, f: client.Attachment) -> bool { is_film(f) && f.path != "" && s.kit.pictures.has(film_key(f.path)) }
 /// What's beside a chip's name: a video's small picture, or the icon of what it is.
-fn mark_w(s: views.Model, f: client.Attachment) -> f32 { if has_film(s, f) { FILM } else { icon_px(s.look) } }
+fn mark_w(s: views.Model, f: client.Attachment) -> f32 { if has_film(s, f) { FILM } else { kit.icon_size(s.look, look.ICON) } }
 
 /// A small picture of a video at that path, as the shell read it ({small}), for its chip.
 pub fn film_came(mut s: views.Model, path: str, body: str) {
@@ -374,19 +288,19 @@ fn strip_in(s: views.Model, files: Vec<client.Attachment>, width: f32, left: f32
                         v.describe(0u8, f.name)
                     } else {
                         if has_film(s, f) { kit.picture(s.kit.pictures, mut v, "film", film_key(f.path), FILM, FILM, false, cut) }
-                        else { glyph(l, mut v, if is_film(f) { .VideoXGeneric } else { .XOfficeDocument }, on_view(l, ink)) }
+                        else { kit.icon(l, mut v, "icon", if is_film(f) { .VideoXGeneric } else { .XOfficeDocument }, look.ICON, kit.on_view(l, ink)) }
                         if f.edits() {
                             v.row("open", ui.Box { w: .Hug, h: .Fixed(CROSS), align: .Center }) { mut v =>
                                 v.on_click(look_at(i))
-                                words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0)
+                                words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, kit.on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0)
                             }
                             kit.tip(l, s.kit, mut v, words.attachments.paste_open(f.name))
                             v.describe(0u8, words.attachments.paste_open(f.name))
-                        } else { words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0) }
+                        } else { words_of(l, mut v, "name", client.cut_middle(f.name, 22), kit.TEXT, kit.on_view(l, ink), z.w - 8.0 - mark_w(s, f) + 1.0) }
                     }
                     v.row("cross", ui.Box { w: .Fixed(CROSS), h: .Fixed(CROSS), align: .Center, justify: .Center, style: round }) { mut v =>
                         v.on_click(off(i))
-                        glyph(l, mut v, .WindowClose, on_view(l, ink))
+                        kit.icon(l, mut v, "icon", .WindowClose, look.ICON, kit.on_view(l, ink))
                     }
                     kit.tip(l, s.kit, mut v, words.common.remove())
                     v.describe(0u8, "${words.common.remove()} ${f.name}")

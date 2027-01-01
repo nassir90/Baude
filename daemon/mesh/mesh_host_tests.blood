@@ -7,12 +7,6 @@ test "ssh is asked for a connection of its own" {
     assert strict[0] == "/x/ssh" && strict.contains("StrictHostKeyChecking=yes") && strict[strict.len() - 2] == "box.local"
 }
 
-test "another member's provider has the same id here each time" {
-    assert endpoint_id("6A781C5E-d48f", "ollama") == "mesh-6a781c5e-ollama"
-    assert endpoint_id("6a781c5e-d48f", "openai/my-long-endpoint-name") == "mesh-6a781c5e-openai-my--${std.enc.hex_str(std.crypto.sha1("openai/my-long-endpoint-name"))[0..6]}"
-    assert endpoint_id("m1", "openai/x") == "mesh-m1-openai-x"
-}
-
 test "what runs here is told of other members' models" {
     let s = Sim.of(2)
     s.hosts[1].own.providers = ["{\"id\":\"ollama\",\"name\":\"Ollama\",\"http\":true,\"models\":[{\"value\":\"ollama/q\",\"displayName\":\"Q\",\"id\":\"q\",\"window\":4096}]}", "{\"id\":\"apple\",\"name\":\"Apple\",\"models\":[{\"value\":\"apple\",\"version\":\"3\"}]}"].to_vec()

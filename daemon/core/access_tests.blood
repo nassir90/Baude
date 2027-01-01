@@ -198,7 +198,7 @@ test "an operator's made with a name, and changed where their key is" {
         let made = told(mut h, 1, "{\"op\":\"operator_set\",\"name\":\" Ada\\u202e  L \",\"color\":\"#3b82f6\"}")
         has(made, "\"name\":\"Ada L\",\"color\":\"#3B82F6\",\"picture\":null")
         let ada = h.core.access.owner.clone()
-        assert daemon.is_id(ada) && h.operator(1) == ada && made.contains(ada)
+        assert client.is_an_id(ada) && h.operator(1) == ada && made.contains(ada)
         let png = std.enc.base64_str([0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 1u8], .Standard)
         let again = told(mut h, 1, "{\"op\":\"operator_set\",\"picture\":\"$png\"}")
         has(again, "\"id\":\"$ada\",\"name\":\"Ada L\",\"color\":\"#3B82F6\",\"picture\":\"")
@@ -257,7 +257,7 @@ test "an agent with less round it than it'd now get is stopped as its operator's
         let _ = running(mut h, "c1")
         assert !daemon.chats.contained(h, "c2")
         let _ = told(mut h, 1, "{\"op\":\"access_set\",\"who\":\"operator:$sam\",\"level\":\"baude_write\"}")
-        assert daemon.chats.contained(h, "c2") && daemon.chats.forced(h, "c2") && !daemon.chats.contained(h, "c1")
+        assert daemon.chats.contained(h, "c2") && !daemon.chats.contained(h, "c1")
         let killed = [match d { .Signal { id, signal: 9 } => id, _ => 0 } for d in h.todo]
         assert killed.any(|k| k == theirs) && [k for k in killed if k != 0].len() == 1
     }
@@ -357,5 +357,19 @@ test "a chat changed as another window comes is told to those there already" {
         assert h.conns[h.conn_at(1)].listing == was + 1
         daemon.core.look(mut h)
         assert h.conns[h.conn_at(1)].listing == was + 1
+    }
+}
+
+test "an operator's key that's there and can't be read isn't made anew" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, _) = hosting("${dir.path()}")
+        let key = "${dir.path()}/operator-key"
+        std.sys.write_text(key, "kept")?
+        daemon.set_mode(key, 0)?
+        has(told(mut h, 1, "{\"op\":\"operator_set\",\"name\":\"Ada\",\"color\":\"#3b82f6\"}"), "\"op\":\"error\"")
+        daemon.set_mode(key, 0o600)?
+        assert std.sys.Fs.read_text(key)? == "kept" && h.core.access.owner == ""
     }
 }

@@ -178,7 +178,7 @@ fn proxy_told(mut h: daemon.Host, tunnel: u64, move ev: daemon.Ev) needs { daemo
         .Opened => {
             h.mesh.proxy.asks[i].at = .Hello
             h.mesh.proxy.asks[i].by = h.mono + ASK_HELLO_MS
-            say_to(mut h, tunnel, "{\"op\":\"hello\",\"client\":\"tool\",\"version\":$MESH_VERSION}")
+            say_to(mut h, tunnel, "{\"op\":\"hello\",\"client\":\"tool\",\"version\":${daemon.constants.VERSION}}")
         }
         .Failed(why) => { h.mesh.proxy.asks[i].tunnel = 0; if at == .Rest { ask_told(mut h, id, "") } else { ask_refused(mut h, id, 502, why) } }
         .Closed => { h.mesh.proxy.asks[i].tunnel = 0; ask_late(mut h, id, if at == .Opening { .Hello } else { at }) }

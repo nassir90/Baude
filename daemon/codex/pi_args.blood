@@ -32,8 +32,8 @@ pub fn pi_args(argv: Vec<str>) -> PiArgs {
     PiArgs {
         model: flag_after(argv, "--model") ?? "", resume: flag_after(argv, "--resume") ?? "", effort: flag_after(argv, "--effort") ?? "",
         mode: flag_after(argv, "--permission-mode") ?? "", system: flag_after(argv, "--system-prompt"), append: flag_after(argv, "--append-system-prompt") ?? "",
-        tools: flag_after(argv, "--tools"), mcp: flag_after(argv, "--mcp-config") ?? "", keep: !one_of("--no-session-persistence", argv),
-        serve: one_of("--serve", argv), boot: flag_after(argv, "--boot") ?? "",
+        tools: flag_after(argv, "--tools"), mcp: flag_after(argv, "--mcp-config") ?? "", keep: !daemon.one_of("--no-session-persistence", argv),
+        serve: daemon.one_of("--serve", argv), boot: flag_after(argv, "--boot") ?? "",
     }
 }
 
@@ -78,7 +78,7 @@ pub fn pi_tool_names(tools: Option<str>, servers: Vec<(str, std.json.Value)>) ->
     let out: Vec<str> = []
     for t in asked.split(",") {
         let name = pi_tool(t.trim())
-        if name.len > 0 && !one_of(name, out) { out.push(name) }
+        if name.len > 0 && !daemon.one_of(name, out) { out.push(name) }
     }
     for (name, _) in servers { out.push("mcp__${name}__*") }
     .Some(out)

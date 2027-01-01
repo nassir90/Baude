@@ -78,8 +78,6 @@ fn form_on(mut s: views.Model, at: views.At, id: str, move what: FormDo, mut cmd
             form_blink(mut s, at, k, mut cmds)
         }
     }
-    s.touch(.Meta)
-    s.touch(.Frame)
 }
 
 fn submitted(mut s: views.Model, at: views.At, id: str) -> bool { if s.record && !s.app.forms_up().any({ f => f.id == id && f.name == "model_setup" }) { views.record.form_submit(mut s, at, id) } else { s.app.form_submit(id) } }
@@ -87,8 +85,6 @@ fn submitted(mut s: views.Model, at: views.At, id: str) -> bool { if s.record &&
 /// It's over, or its host's being asked: Meta's box has the keys again.
 fn form_after(mut s: views.Model, at: views.At) {
     forms_now(mut s)
-    s.touch(.Meta)
-    s.touch(.Frame)
     keys_back(mut s, at)
 }
 
@@ -163,8 +159,8 @@ fn form(s: views.Model, at: views.At, f: client.MetaForm, width: f32, mut v: ui.
     let id = f.id.clone()
     let w = width - PAD * 2.0 - 2.0
     let going = f.state is .Going
-    let ink = on_view(l, l.c.window_fg_color)
-    let dim = on_view(l, l.c.window_fg_color.with_alpha(0.55))
+    let ink = kit.on_view(l, l.c.window_fg_color)
+    let dim = kit.on_view(l, l.c.window_fg_color.with_alpha(0.55))
     let edge = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: l.card(8.0), border_w: 1.0, border: .Some(l.seam(l.c.view_bg_color)) })
     v.col(id, ui.Box { w: .Fixed(width), h: .Fixed(form_h(s, f, width)), gap: 8.0, pad: ui.Insets.all(PAD + 1.0), style: edge }) { mut v =>
         let head = l.line(kit.TEXT)
@@ -191,7 +187,7 @@ fn form(s: views.Model, at: views.At, f: client.MetaForm, width: f32, mut v: ui.
             }
         }
         let says = form_says(s, f)
-        if says != "" { kit.pickable(l, s.kit, mut v, "wrong", "form wrong", says, kit.SMALL, on_view(l, l.c.error_color), w) }
+        if says != "" { kit.pickable(l, s.kit, mut v, "wrong", "form wrong", says, kit.SMALL, kit.on_view(l, l.c.error_color), w) }
         v.row("foot", ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL), gap: 8.0, justify: .End, align: .Center }) { mut v =>
             kit.button(l, s.kit, mut v, "cancel", kit.Button { label: if shape.no != "" { shape.no.clone() } else { words.common.cancel() }, disabled: going }, .In(at, .Meta(.Form(id.clone(), .Cancel))))
             kit.button(l, s.kit, mut v, "submit", kit.Button { label: shape.verb, kind: .Suggested, busy: going, disabled: s.app.form_wrong(f) != "" }, .In(at, .Meta(.Form(id.clone(), .Submit))))

@@ -253,7 +253,7 @@ fn docker_told(c: std.json.Cursor, what: str, mut f: daemon.Fields, mut k: Docke
     let context = daemon.text_at(c, "context")
     if context == "" { fail docker_error("docker needs a context") }
     let page = daemon.text_at(c, "page")
-    if !one_of(page, DOCKER_PAGES) { fail docker_error("docker takes a page: ${std.text.join([p.clone() for p in DOCKER_PAGES], ", ")}") }
+    if !daemon.one_of(page, DOCKER_PAGES) { fail docker_error("docker takes a page: ${std.text.join([p.clone() for p in DOCKER_PAGES], ", ")}") }
     let args = context_args(mut k, context)?
     if what == "list" {
         let rows = try { docker_list(args, page)? } catch { e => { f.raw("fault", docker_fault(std.os.macos(), e.said, context)); return } }

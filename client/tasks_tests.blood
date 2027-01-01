@@ -1,6 +1,5 @@
 namespace client_tests
 
-fn wire_task(json: str) -> wire.Task { wire.Task.read(cursor(json)) }
 fn wire_run(json: str) -> wire.TaskRun { wire.TaskRun.read(cursor(json)) }
 fn trigger_in(json: str) -> wire.TaskTrigger { wire.TaskTrigger.read(cursor(json)) }
 
@@ -210,7 +209,7 @@ fn side_asked() -> (client.SideQuestions, Vec<client.Host>) {
     assert sent.ask[0].body.contains("This is a side question") && sent.ask[0].body.contains("why?") && sent.ask[0].body.contains(r#""session":"q1""#)
     let _ = side_says(mut s, r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"(This is a side question…) why?"}}"#)
     let q = side_first(s)
-    assert q.question == "why?" && q.expanded && q.thread.len() == 0 && q.mark() is .Some(.Running) && s.answering(it("s1")) == 1
+    assert q.question == "why?" && q.expanded && q.thread.len() == 0 && q.mark() is .Some(.Running)
     let _ = side_says(mut s, r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"because"}]}}"#)
     let end = side_says(mut s, r#"{"type":"result","is_error":false}"#)
     assert end.ask[0].body.contains("get_context_usage")
@@ -256,10 +255,8 @@ test "a follow-up's taken back: hidden, its words in the box, and cut as what re
     let key = side_first(s).key
     s.typed_in(it("s1"), key, "and?")
     let _ = s.follow_up(hosts, it("s1"), key, "u2")
-    assert side_first(s).can_revert(1) is .None  // not while it answers
     let _ = side_says(mut s, r#"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"text","text":"so"}]}}"#)
     let _ = side_says(mut s, r#"{"type":"result","is_error":false}"#)
-    assert side_first(s).can_revert(0) is .None && side_first(s).can_revert(1) == .Some(1)
     s.typed_in(it("s1"), key, "half")
     s.revert(it("s1"), key, 1)
     assert side_first(s).draft == "and?" && side_first(s).blocks_shown() == 1
@@ -286,8 +283,6 @@ test "a side question's taken up again as its host's back, and starts again if t
     assert did.ask[0].body.contains(r#""op":"start""#)
     let sent = s.replied(answer(did.ask[0].tag, "started", r#"{"session":{"id":"q2"}}"#))
     assert sent.ask[0].body.contains("and?") && sent.ask[0].body.contains(r#""session":"q2""#)
-    assert s.close(it("s1"), key).ask[0].body.contains(r#""op":"detach""#)
-    if s.of(it("s1")) is .Some(c) { assert c.list.len() == 0 } else { assert false }
 }
 
 test "side questions are there after a restart: their answers, what's typed, and one unanswered to ask again" {
@@ -309,7 +304,6 @@ test "side questions are there after a restart: their answers, what's typed, and
     assert did.ask[0].body.contains(r#""op":"start""#) && did.ask[0].body.contains(r#""model":"opus""#)
     let sent = t.replied(answer(did.ask[0].tag, "started", r#"{"session":{"id":"q2"}}"#))
     assert sent.ask[0].body.contains("I asked: why?") && sent.ask[0].body.contains("You answered: because") && sent.ask[0].body.contains("Now: and?")
-    assert side_first(t).can_revert(1) is .None
 }
 
 test "tasks never read from a host that's away: it says so, and not while it's only being tried" {

@@ -5,7 +5,6 @@ namespace daemon.bots
 
 /// The Shared notebook's id: laid out and answered as a Bot's docs are.
 pub const SHARED: str = "shared"
-const PICTURE_MOST: u64 = 2097152
 
 pub enum ShelfAsk {
     /// Its docs made, a memory from before them folded in.
@@ -352,9 +351,9 @@ fn shelf_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daem
             let picture: Option<Vec<u8>> = .None
             if daemon.opt_text(asked, "picture") is .Some(p) {
                 let big = "the picture is too big (2 MB at most)"
-                if p.len > (PICTURE_MOST + 2) / 3 * 4 { return h.fail(who, big) }
+                if p.len > (daemon.constants.BOT_PICTURE_MAX.to_u64() + 2) / 3 * 4 { return h.fail(who, big) }
                 let bytes = try { std.enc.base64_decode_vec(p, .Standard)? } catch { std.Malformed { .. } => return h.fail(who, "invalid base64 picture: ${not_base64(p)}") }
-                if bytes.len() > PICTURE_MOST { return h.fail(who, big) }
+                if bytes.len() > daemon.constants.BOT_PICTURE_MAX.to_u64() { return h.fail(who, big) }
                 picture = .Some(bytes)
             }
             .Name { name, picture }

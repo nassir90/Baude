@@ -257,6 +257,8 @@ fn come_back(c: Call, mut t: Turn, again: Option<std.json.Value>) -> Answered ne
         }
         ch.close()
         match move read { .Ok(.Some(a)) => return a, .Ok(.None) => (), .Err(text) => fail Fail { text } }
+        // (one begun after its time was up was the last; and nobody hears what comes of a call that's been taken back)
+        if began >= t.end || c.stopped() { let a = so_far(t.session, t.told()); a.still_working = true; return a }
         pause = if std.sys.Clock.now() - began > secs(LASTED_S) { 1 } else { std.num.clamp<u64>(pause * 2, 1, PAUSE_S) }
     }
 }
@@ -492,7 +494,7 @@ fn start_session(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
         m.push(("as", daemon.js.s(me)))
     } else if c.setup.meta { m.push(("as_meta", daemon.js.b(true))) }
     else if c.setup.var("BAUDE_SPAWNED_BY") is .Some(bot) {
-        if daemon.is_id(bot) {
+        if client.is_an_id(bot) {
             m.push(("spawned_by", daemon.js.s(bot)))
             if place.host.is_none() {
                 if c.setup.var("BAUDE_TASK_RUN") is .Some(run) {

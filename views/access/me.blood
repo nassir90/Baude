@@ -106,7 +106,7 @@ fn swatches(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, all: Vec<str>
 
 /// One colour: a disc, with a ring round the one that's theirs.
 fn swatch(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, c: str, on: bool) {
-    let ink = kit.hex(c) ?? kit.dim(l)
+    let ink = look.hex(c) ?? kit.dim(l)
     let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if on { kit.ink(l) } else { ui.Color.clear() }), hover_border: .Some(if on { kit.ink(l) } else { kit.glaze(l, l.c.window_fg_color, 0.25) }) })
     let disc = v.style(ui.Style { corners: .Circle, bg: .Some(ink) })
     v.row("colour ${c}", ui.Box { w: .Fixed(RING), h: .Fixed(RING), align: .Center, justify: .Center, style: ring }) { mut v => v.rect("disc", ui.Box { w: .Fixed(RING - 8.0), h: .Fixed(RING - 8.0), style: disc }) }

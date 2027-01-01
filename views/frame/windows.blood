@@ -46,7 +46,6 @@ priv fn end_window(mut s: Model, n: u32) -> bool {
     for x in s.sight(i) { tell_shown(mut s, At { window: n, pane: x.0 }, x.1, false) }
     let _ = s.windows.try_remove(i)
     s.seats.retain(|x| x.at.window != n)
-    s.touch(.Frame)
     true
 }
 

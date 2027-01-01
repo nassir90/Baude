@@ -106,7 +106,6 @@ pub fn date_said(iso: str, zone: client.Zone) -> str {
 
 fn seconds(iso: str) -> Option<f64> { try { .Some(std.time.parse_rfc3339(iso)?.ns.to_f64() / 1000000000.0) } catch { _ => .None } }
 
-pub fn first_up(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].upper()}${t[n..t.len]}" }
 fn first_down(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].lower()}${t[n..t.len]}" }
 fn Ref.role_count(r: Ref, role: str) -> u64 { r.locations.count(|l| l.role == role) }
 
@@ -162,18 +161,18 @@ pub fn Ref.said(r: Ref, zone: client.Zone) -> str {
     if r.locations.len() > 0 && (r.kind == "constant" || r.kind == "route" || r.kind == "symbol" || r.kind == "config") {
         let l = r.locations[0]
         let place = "${l.at()}${if l.note != "" { " (${l.note})" } else { "" }}"
-        return if l.rev != "" { words.lookup.located_on(first_up(l.role), place, l.rev) } else { words.lookup.located(first_up(l.role), place) }
+        return if l.rev != "" { words.lookup.located_on(client.capital(l.role), place, l.rev) } else { words.lookup.located(client.capital(l.role), place) }
     }
     if r.summary != "" { r.summary.clone() } else { r.canonical.clone() }
 }
 
 /// Its dim line in a list: the same, less what the icon already says.
 pub fn Ref.line(r: Ref, zone: client.Zone) -> str {
-    if r.status == .NotFound { return first_up(r.reason) }
+    if r.status == .NotFound { return client.capital(r.reason) }
     if r.status == .Stale { return words.lookup.stale() }
     if r.status == .Resolved && !r.yes("plain") {
         if r.kind == "file" { return folder_of(std.text.trim_matches(r.canonical, "/")) }
-        if r.kind == "env" { return first_up(r.env_counts()) }
+        if r.kind == "env" { return client.capital(r.env_counts()) }
     }
     r.said(zone)
 }

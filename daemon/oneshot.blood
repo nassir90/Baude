@@ -109,7 +109,7 @@ fn oneshot_start(a: Oneshot, prompt: str) -> str needs { std.sys.Host } {
     f.flag("attach", true)
     f.flag("answers", a.input)
     let bot = std.sys.Env.var("BAUDE_SPAWNED_BY") ?? ""
-    if is_id(bot) {
+    if client.is_an_id(bot) {
         f.text("spawned_by", bot)
         let (run, token) = (std.sys.Env.var("BAUDE_TASK_RUN") ?? "", std.sys.Env.var("BAUDE_TASK_TOKEN") ?? "")
         if !away && run != "" && token != "" { f.raw("task_run", "{\"run\":${quoted(run)},\"token\":${quoted(token)}}") }

@@ -327,7 +327,6 @@ fn log_came(mut s: views.Model, r: client.Reply) {
         // (the run before is all there is of it)
         if over && r.op == "kube_end" { if client.flag_at(c, "removed") { said = words.kube.removed_state() } else if s.areas.resources.frames[i].dock[k].before && client.num_at(c, "code") == 0.0 { said = words.kube.previous_run() } }
         if over { s.areas.resources.frames[i].dock[k].state = said; s.app.end_alone(r.tag) }
-        s.touch(.Resources)
         return
     }
     s.app.end_alone(r.tag)
@@ -363,7 +362,6 @@ pub fn placed(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, t_ns:
         if at.window == window && s.areas.resources.frames[i].live { news = measured(mut s, i, mut w, t_ns) || news }
         i += 1
     }
-    if news { s.touch(.Resources) }
     news
 }
 
@@ -468,7 +466,7 @@ pub fn bring(mut s: views.Model, window: u32, what: str, host: str) -> bool {
         let w = s.window(views.At { window: n })
         if s.windows[w].page_at(1).what != what { continue }
         let at = views.At { window: n, pane: 1 }
-        if s.areas.resources.frames.find_index(|f| f.at == at) is .Some(i) { if host != "" && s.areas.resources.frames[i].host != host { s.windows[w].panes[0].page.host = host.clone(); open(mut s, i, host); s.touch(.Resources) } }
+        if s.areas.resources.frames.find_index(|f| f.at == at) is .Some(i) { if host != "" && s.areas.resources.frames[i].host != host { s.windows[w].panes[0].page.host = host.clone(); open(mut s, i, host) } }
         forward(mut s, n)
         return true
     }
@@ -618,12 +616,11 @@ fn key(mut s: views.Model, i: u64, p: views.Press) -> bool {
         .Escape => {
             if f.which is .Databases && f.db.rows is .Some(_) {
                 dbs_does(mut s, i, .RowsShut)
-                s.touch(.Resources)
                 return true
             }
-            if f.paging { s.areas.resources.frames[i].paging = false; s.touch(.Resources); return true }
-            if f.dock.len() > 0 { shut_tab(mut s, i, f.on); s.touch(.Resources); return true }
-            if f.details is .Some(_) { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = ""; s.touch(.Resources); return true }
+            if f.paging { s.areas.resources.frames[i].paging = false; return true }
+            if f.dock.len() > 0 { shut_tab(mut s, i, f.on); return true }
+            if f.details is .Some(_) { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = ""; return true }
             false
         }
         .Find => {
@@ -631,11 +628,11 @@ fn key(mut s: views.Model, i: u64, p: views.Press) -> bool {
             s.focus(f.at.window, filter_id(s, f))
             true
         }
-        .Bigger => if f.which is .Databases { dbs_does(mut s, i, .Zoom(1)); s.touch(.Resources); true } else { false }
-        .Smaller => if f.which is .Databases { dbs_does(mut s, i, .Zoom(-1)); s.touch(.Resources); true } else { false }
-        .Normal => if f.which is .Databases { dbs_does(mut s, i, .Zoom(0)); s.touch(.Resources); true } else { false }
+        .Bigger => if f.which is .Databases { dbs_does(mut s, i, .Zoom(1)); true } else { false }
+        .Smaller => if f.which is .Databases { dbs_does(mut s, i, .Zoom(-1)); true } else { false }
+        .Normal => if f.which is .Databases { dbs_does(mut s, i, .Zoom(0)); true } else { false }
         .Copy => if f.details is .Some(d) { let t = d.lines.copied(); if t == "" { false } else { s.app.call(.Resources, "copy", .Copy, t); true } } else { false }
-        .All => if std.mem.take(mut s.areas.resources.frames[i].details) is .Some(x) { let d = x; d.lines.select_all(); s.areas.resources.frames[i].details = .Some(move d); s.touch(.Resources); true } else { false }
+        .All => if std.mem.take(mut s.areas.resources.frames[i].details) is .Some(x) { let d = x; d.lines.select_all(); s.areas.resources.frames[i].details = .Some(move d); true } else { false }
         _ => false
     }
 }
@@ -786,7 +783,6 @@ fn pasted(mut s: views.Model, r: client.Reply) {
     let text = views.pasted(r)
     if part[2] == "1" { let _ = s.areas.resources.frames[i].find.put(s.look, text) }
     else if s.areas.resources.frames[i].filter.put(s.look, text) { refilter(mut s, i) }
-    s.touch(.Resources)
 }
 
 priv fn refilter(mut s: views.Model, i: u64) {

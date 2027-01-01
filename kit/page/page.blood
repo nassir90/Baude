@@ -210,15 +210,6 @@ fn origin() -> (u64, f32) { (0, 0.0) }
 /// How much of its window's height a page that rides is drawn past each edge.
 const PAST: f32 = 0.5
 
-/// One prose on its own, in a place that isn't scrolled by itself: selecting, copying, links and code boxes as in a page.
-/// `fit` it with `h` as `tall()` gives it, or more.
-pub fn Page.of(move prose: kit.text.Prose, paper: kit.text.Paper = kit.text.Paper {}) -> Page {
-    let p = Page { lead: 0.0, tail: 0.0 }
-    p.rows.push(Row { key: 1, parts: [Part { prose: move prose, paper }] })
-    p.sum_up()
-    p
-}
-
 /// What `lay` is for rows of nothing but words, one part under another, `gap` under each row.
 pub fn Row.stack(mut r: Row, w: f32, l: look.Look, names: kit.text.Names, gap: f32 = 0.0) {
     let y: f32 = 0.0

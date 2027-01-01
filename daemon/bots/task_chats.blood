@@ -25,7 +25,7 @@ pub fn chat_over(mut h: daemon.Host, chat: str, said: str, over: str) needs { da
     if daemon.flag_at(c, "ended") || daemon.flag_at(c, "told") || bot == "" || !h.chats.has(bot) { return }
     let text = mask_text(daemon.trimmed(said).to_owned(), secrets_of(h, bot, run))
     if text == "" { text = words.tasks.agent_said_nothing() }
-    let how = if one_of(over, ["finished", "stopped", "failed"]) { over.clone() } else { "failed" }
+    let how = if daemon.one_of(over, ["finished", "stopped", "failed"]) { over.clone() } else { "failed" }
     log_put(mut h, bot, run, LogLine { kind: "agent", text: text.clone(), session: chat.clone(), over: how.clone(), error: how != "finished" })
     let f = daemon.Fields.new()
     f.text("id", daemon.new_id())

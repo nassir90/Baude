@@ -41,7 +41,6 @@ fn docker_came(mut s: views.Model, r: client.Reply) {
     let seq = try { std.num.parse_u64(part[1])? } catch { _ => 0 }
     let bad = if r.op == "err" || r.op == "lost" || r.error != "" { if r.error != "" { r.error.clone() } else { words.host_status.no_answer() } } else { "" }
     let c = std.json.Cursor.new(r.body)
-    s.touch(.Resources)
     if s.areas.resources.frames[i].which is .Databases { dbs_came(mut s, i, seq, part[2], r, bad); return }
     if s.areas.resources.frames[i].which is .Kube { kube_came(mut s, i, seq, part[2], part[3], r, bad); return }
     match part[2] {

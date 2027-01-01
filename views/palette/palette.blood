@@ -280,7 +280,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Palette)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if !h.op.contains("session") { return }
     for i in 0..s.seats.len() {
@@ -296,7 +296,6 @@ fn again(mut s: views.Model, i: u64) {
     gather(mut s, i)
     if was is .Some(_) { s.seats[i].palette.pick = same_pick(was, pick, s.seats[i].palette.things.names, s.seats[i].palette.shown) }
     s.seats[i].palette.top = top
-    s.touch(.Palette)
 }
 
 /// Its page, in the room it has: fill it.

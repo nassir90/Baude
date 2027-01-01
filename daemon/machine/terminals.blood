@@ -3,10 +3,8 @@
 /// attaches to it again; what it wrote lately is shown first, its program's questions to the terminal left out.
 namespace daemon.machine
 
-/// How long one with nobody at it runs on, how much of what it wrote is kept for one attaching, and how long after it's
-/// told to end it's told again.
-const TERMINAL_KEEP_MS: u64 = 600_000
-const TERMINAL_KEPT: u64 = 262_144
+/// How much of what one wrote is kept for somebody attaching, and how long after it's told to end it's told again.
+const TERMINAL_KEPT: u64 = daemon.constants.TERMINAL_KEPT_BYTES.to_u64()
 const TOLD_AGAIN_MS: u64 = 60_000
 const SIGHUP: i32 = 1
 
@@ -161,7 +159,7 @@ pub fn leave_terminal(mut h: daemon.Host, conn: u64) {
     h.machine.terminals[i].viewers.retain(|v: daemon.Who| -> bool { v.conn != conn })
     if h.machine.terminals[i].viewers.len() > 0 { return }
     h.machine.terminals[i].reattach_until = h.mono + 60_000
-    if h.machine.terminals[i].status is .Some(_) { forget(mut h, i) } else { h.after(.Machine, "left ${h.machine.terminals[i].id}", TERMINAL_KEEP_MS) }
+    if h.machine.terminals[i].status is .Some(_) { forget(mut h, i) } else { h.after(.Machine, "left ${h.machine.terminals[i].id}", daemon.constants.TERMINAL_KEEP_S.to_u64() * 1000) }
 }
 
 fn forget(mut h: daemon.Host, i: u64) {

@@ -84,3 +84,13 @@ test "a relay's two sides" {
     no.lines_down()
     assert no.why == "mcp-relay: no such agent here"
 }
+
+test "a model of this machine's run for another host by this same program, which a package has no other name for" {
+    provide { std.sys.Host, daemon.Native, daemon.OnDisk } {
+        let vars: Map<str, str> = Map.new()
+        vars.insert("BAUDE_PI", "/bin/sh")
+        let a = AgentAsked { id: "1", line: "{}", model: "ollama/tiny", resume: "", host: "Desk", exe: "/its/1.0.1/bin/baude-daemon", on: daemon.codex.Where { vars, home: "" }, folder: "" }
+        let (program, pi, not) = agent_program(a)
+        assert not == "" && pi && program == ["/its/1.0.1/bin/baude-daemon", "pi-claude"]
+    }
+}

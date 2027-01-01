@@ -24,13 +24,9 @@ pub const SIGNS_FACE: u8 = 30
 pub const HEADING: u8 = 31
 /// A theme's titles: the window's, a folder's, a present's tag (32 to 37 are its replies').
 pub const TITLES: u8 = 38
-/// The ruler knows the first ten; a terminal's cells are all as wide.
-pub const FACES: u64 = 10
 
 /// Points at Global Scale 1.
 pub const BODY: f32 = 14.0
-pub const SMALL: f32 = 12.0
-pub const TITLE: f32 = 20.0
 pub const ICON: f32 = 16.0
 
 pub struct Look {

@@ -39,7 +39,6 @@ fn keep_paused(mut s: views.Model) {
     // (the health light says it from here on, nothing over the window)
     for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${host}") }
     if !s.areas.dialogs.paused.contains(host) { s.areas.dialogs.paused.push(host) }
-    s.touch(.Frame)
 }
 
 /// Whenever a host has said something: one kept paused that waits no longer is done with, and one that let go of the hold (its link was
@@ -49,11 +48,11 @@ pub fn paused_still(mut s: views.Model) {
     while n > 0 {
         n -= 1
         let host = s.areas.dialogs.paused[n].clone()
-        let .Some(i) = s.app.host_at(host) else { let _ = s.areas.dialogs.paused.try_remove(n); s.touch(.Frame); continue }
+        let .Some(i) = s.app.host_at(host) else { let _ = s.areas.dialogs.paused.try_remove(n); continue }
         if !(s.app.hosts[i].link is .Joined) { continue }
         if s.app.hosts[i].info.restart is .Some(r) {
             if !r.paused && !s.app.awaits(host, "hold") { let _ = s.app.ask(host, .Dialogs, "hold", wire.Restart { r#do: .Pause }.write()) }
-        } else { let _ = s.areas.dialogs.paused.try_remove(n); s.touch(.Frame) }
+        } else { let _ = s.areas.dialogs.paused.try_remove(n) }
     }
 }
 

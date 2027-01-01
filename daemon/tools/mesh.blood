@@ -24,8 +24,6 @@ pub fn op(name: str, move more: Vec<(str, std.json.Value)>) -> std.json.Value {
 pub fn maybe(mut m: Vec<(str, std.json.Value)>, key: str, v: Option<std.json.Value>) { if v is .Some(x) { m.push((key.clone(), x.clone())) } }
 pub fn maybe_text(mut m: Vec<(str, std.json.Value)>, key: str, v: Option<str>) { if v is .Some(x) { m.push((key.clone(), daemon.js.s(x))) } }
 
-pub fn one_of(x: str, of: [str]) -> bool { for y in of { if x == y { return true } }; false }
-
 /// A list's items, none for anything else.
 pub fn items_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
     if daemon.js.at(v, key) is .Some(.List { items }) { return [items.get(i).clone() for i in 0..items.len()] }
@@ -795,7 +793,7 @@ fn call_op(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
     // (any op, so its fields are whatever the agent gave, but those that say who it's from)
     let msg = op(name, [])
     if args is .Some(.Object { keys, values }) {
-        for i in 0..keys.len() { if !one_of(keys.get(i), ["op", "req", "as", "as_meta", "as_agent"]) { daemon.js.put(mut msg, keys.get(i), values.get(i).clone()) } }
+        for i in 0..keys.len() { if !daemon.one_of(keys.get(i), ["op", "req", "as", "as_meta", "as_agent"]) { daemon.js.put(mut msg, keys.get(i), values.get(i).clone()) } }
     }
     let to = if name == "nest" { let on = text(a, "host"); if on.is_none() { find(c, daemon.js.text_in(msg, "session"), .None, false)?.0 } else { where_is(c, on)? } } else { where_is(c, text(a, "host"))? }  // (untyped: call_op's fields are the agent's own JSON)
     if name == "nest" { under_far(c, to, mut msg)? }

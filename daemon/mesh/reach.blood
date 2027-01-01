@@ -60,7 +60,7 @@ fn Mesh.look_for(mut m: Mesh, token: u64) needs { std.sys.Random } {
     let .Some(i) = m.reach_at(token) else { return }
     let to = m.reaches[i].to.clone()
     let said = m.reaches[i].said.clone()
-    if !daemon.is_id(to) { return m.reach_failed(token, "no such host") }
+    if !client.is_an_id(to) { return m.reach_failed(token, "no such host") }
     if to == m.id { return m.reach_failed(token, "that's this host") }
     let label = m.name_of(to)
     if m.inactive.contains(to) { return m.reach_failed(token, "$label is deactivated here") }
@@ -95,7 +95,7 @@ fn Mesh.look_for(mut m: Mesh, token: u64) needs { std.sys.Random } {
     let acts = MeshActs { card: m.card_of(m.id), acting: m.reaches[i].acting.clone(), most: m.reaches[i].most.clone() }
     let signed = signed_body(to, m.id, m.wall.to_i64(), daemon.new_id().replace("-", ""), sender, acts)
     let sig = m.key.sign(signed)
-    let open = MeshOpen { to: .Some(move to), ttl: .Some(MESH_TTL), r#from: .Some(m.id.clone()), sender: if sender is .Some(s) { s.write() } else { "" }, signed: .Some(move signed), sig: .Some(move sig) }
+    let open = MeshOpen { to: .Some(move to), ttl: .Some(daemon.constants.TTL), r#from: .Some(m.id.clone()), sender: if sender is .Some(s) { s.write() } else { "" }, signed: .Some(move signed), sig: .Some(move sig) }
     m.first_to(way.link, frame_open(tunnel, open))
 }
 

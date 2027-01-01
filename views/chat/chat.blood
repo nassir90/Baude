@@ -155,7 +155,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .None => {}
         .Seek(far) => seek(mut s, at, far)
         .Mark(yes) => if yes { mark_saved(mut s, at) } else { let _ = s.shut(at) }
-        .ToEnd => { to_end(mut s, at); s.touch(.Chat) }
+        .ToEnd => { to_end(mut s, at) }
         .Page(a) => {
             if a is .Turn(by) { cmds.send(.In(at, .Frame(.Turned(by)))); return }
             if a is .Lift { x, y, how } {
@@ -221,7 +221,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             carry(mut s, at, move did)
             box_again(mut s, at)
         }
-        .Coded(text) => { s.seats[i].chat.code = text; s.touch(.Chat) }
+        .Coded(text) => { s.seats[i].chat.code = text }
         .Own(key, question, e) => own_on(mut s, at, key, question, move e, mut cmds)
         .Blink(key, question, ns) => own_tick(mut s, at, key, question, ns, mut cmds)
     }
@@ -579,7 +579,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if what.starts_with("picture ") { picture_came(mut s, what[8..what.len].clone(), r); return }
     if what.starts_with("sound of ") { sound_came(mut s, at, what[9..what.len].clone(), r); return }
     if what == "sound" {
-        if r.error != "" && s.areas.chat.sound is .Some(p) { let p = p.clone(); s.areas.chat.sound = .Some(Sound { on: false, failed: true, ..p }); s.touch(.Chat) }
+        if r.error != "" && s.areas.chat.sound is .Some(p) { let p = p.clone(); s.areas.chat.sound = .Some(Sound { on: false, failed: true, ..p }) }
         return
     }
     if what.starts_with("folder ") { folder_came(mut s, what[7..what.len].clone(), r); return }
@@ -618,7 +618,7 @@ fn not_now(s: views.Model, at: views.At, host: str, chat: str) -> Option<str> {
     .None
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Chat)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.op == "sessions" {
         let did = s.areas.chat.asks.listed(s.app.hosts, h.host)
@@ -626,7 +626,6 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
         carry(mut s, views.At {}, move did)
     }
     if h.op == "playing" || h.op == "played" { sound_heard(mut s, h); return }
-    s.touch(.Chat)
 }
 
 /// A chat's transcript, in a place whose `after` calls `follow` for it: a chat's page, or Meta's.
@@ -771,9 +770,9 @@ pub fn ready(mut s: views.Model, at: views.At, page: views.Page, t_ns: u64) -> b
 /// A key of the window's for that transcript: Escape lets a selection go, ⌘C copies it, ⌘A takes it all.
 pub fn key(mut s: views.Model, at: views.At, p: views.Press) -> bool {
     let i = s.seat(at)
-    if p is .Escape && s.seats[i].chat.page.let_go() { s.touch(.Chat); return true }
+    if p is .Escape && s.seats[i].chat.page.let_go() { return true }
     if p is .Copy { return copied(mut s, at) }
-    if p is .All { s.seats[i].chat.page.select_all(); s.touch(.Chat); return true }
+    if p is .All { s.seats[i].chat.page.select_all(); return true }
     false
 }
 
@@ -872,7 +871,7 @@ pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { if !s.look.
 /// The box under it was given this: ⌘C is the page's while something's selected on it, and a press in the box lets that go.
 pub fn boxed_key(mut s: views.Model, at: views.At, ev: ui.InputEvent) -> bool {
     match ev.kind {
-        .Down { .. } => { let i = s.seat(at); s.seats[i].chat.pressed = false; if s.seats[i].chat.page.let_go() { s.touch(.Chat) }; if s.kit.unpick() { s.touch(.Frame) } }
+        .Down { .. } => { let i = s.seat(at); s.seats[i].chat.pressed = false; let _ = s.seats[i].chat.page.let_go(); let _ = s.kit.unpick() }
         .Key { key: .Char { ch }, .. } => {
             // (a web page says its text boxes' Ctrl as ⌘, whatever the machine)
             let main = (ev.mods.cmd || !s.look.mac && ev.mods.ctrl) && !ev.mods.shift && !ev.mods.opt
@@ -882,7 +881,7 @@ pub fn boxed_key(mut s: views.Model, at: views.At, ev: ui.InputEvent) -> bool {
             }
             // (the box has the keys again after a press in the transcript, but ⌘A is still meant for what was pressed)
             let i = s.seat(at)
-            if main && ch == 'a' && s.seats[i].chat.pressed { s.seats[i].chat.page.select_all(); s.touch(.Chat); return true }
+            if main && ch == 'a' && s.seats[i].chat.pressed { s.seats[i].chat.page.select_all(); return true }
             if !main { s.seats[i].chat.pressed = false }
         }
         _ => {}

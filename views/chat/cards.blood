@@ -76,7 +76,7 @@ fn card(host: str, mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, 
     if c.open_out && gives.output { let n = c.items.len(); gave(mut c, mut r, t, x, l); c.outputs = Span { from: n + 1, to: c.items.len() } }
     if c.ask > 0 && c.ask <= x.cards.len() { asks_for(mut c, mut r, x.cards[c.ask - 1], x, l, 8.0) }
     if t.pictures.len() > 0 {
-        let file = views.files.name_of(t.file_read())
+        let file = client.leaf_of(t.file_read())
         for p in t.pictures { shot(mut c, p); let n = c.shows.len(); c.shows[n - 1].name = file.clone() }
         c.items.push(Item { put: .Pictures, gap: UNDER, count: c.shows.len() })
     }

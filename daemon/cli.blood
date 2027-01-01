@@ -17,7 +17,7 @@ fn HostLine.open(socket: str, ssh: str) -> HostLine needs { std.sys.Host, Native
         if fd < 0 { fail CliError { why: "no host process is running here (${if bad != "" { bad } else { why(fd) }})" } }
         return HostLine { to: fd, from: fd }
     }
-    if !daemon.mesh.is_ssh_dest(ssh) { fail CliError { why: "not somewhere ssh can go: $ssh" } }
+    if !client.is_ssh_dest(ssh) { fail CliError { why: "not somewhere ssh can go: $ssh" } }
     let args: Vec<u8> = []
     for a in daemon.mesh.ssh_argv(std.sys.Env.var("BAUDE_SSH") ?? "", ssh, false) { put(mut args, a) }
     let env: Vec<u8> = []
@@ -143,8 +143,8 @@ fn commanded(command: str, args: Vec<str>, socket: str) needs { std.sys.Host, Na
         "models" | "mesh" => {}
         "link" => f.raw("where", ssh_place(name))
         "unlink" | "activate" | "deactivate" => {
-            if is_id(name) { f.text("id", name) }
-            if if command == "unlink" { !is_id(name) } else { daemon.mesh.is_ssh_dest(name) } { f.raw("where", ssh_place(name)) }
+            if client.is_an_id(name) { f.text("id", name) }
+            if if command == "unlink" { !client.is_an_id(name) } else { client.is_ssh_dest(name) } { f.raw("where", ssh_place(name)) }
         }
         _ => f.text("session", name)
     }

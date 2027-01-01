@@ -29,7 +29,6 @@ test "who's who, and which is you" {
     assert a.operator_name("dddd") == words.operators.unknown_operator()
     assert a.is_other(SAM) && !a.is_other(ADA) && !a.is_other("")
     assert a.starter("here", SAMS) == SAM
-    assert !a.is_others("here")
 }
 
 test "your level on a host is asked, and what a chat lets you do is as it's listed" {

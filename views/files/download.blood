@@ -17,12 +17,12 @@ const LOADED: u64 = 50
 pub fn downloads(s: views.Model) -> Vec<Download> {
     let out: Vec<Download> = []
     let a = s.areas.files
-    for k in 0..a.loads.len() { let x = a.loads[a.loads.len() - 1 - k]; if !x.stopped { out.push(Download { id: x.id.clone(), name: name_of(x.path), host: x.host.clone(), got: x.offset, size: x.size }) } }
-    for g in a.handing { if !g.share { out.push(Download { name: if g.item.name != "" { g.item.name.clone() } else { name_of(g.item.path) }, host: g.item.host.clone(), got: g.offset, size: if g.size > 0 { g.size } else { -1 } }) } }
+    for k in 0..a.loads.len() { let x = a.loads[a.loads.len() - 1 - k]; if !x.stopped { out.push(Download { id: x.id.clone(), name: client.leaf_of(x.path), host: x.host.clone(), got: x.offset, size: x.size }) } }
+    for g in a.handing { if !g.share { out.push(Download { name: if g.item.name != "" { g.item.name.clone() } else { client.leaf_of(g.item.path) }, host: g.item.host.clone(), got: g.offset, size: if g.size > 0 { g.size } else { -1 } }) } }
     let web = s.areas.browser.own.loads
     for x in web { if x.n != 0 && !x.passing { out.push(Download { n: x.n, name: x.name.clone(), host: "", got: (x.part * 1000.0).to_i64(), size: 1000, web: true }) } }
     let over: Vec<Download> = []
-    for n in 0..a.loaded.len() { let x = a.loaded[n]; over.push(Download { n, name: name_of(if x.kept != "" { x.kept } else { x.path }), host: x.host.clone(), got: x.size, size: x.size, kept: x.kept.clone(), opens: x.opens.clone(), why: x.why.clone(), at: x.at, over: true }) }
+    for n in 0..a.loaded.len() { let x = a.loaded[n]; over.push(Download { n, name: client.leaf_of(if x.kept != "" { x.kept } else { x.path }), host: x.host.clone(), got: x.size, size: x.size, kept: x.kept.clone(), opens: x.opens.clone(), why: x.why.clone(), at: x.at, over: true }) }
     for n in 0..web.len() { let x = web[n]; if x.n == 0 && !x.passing { over.push(Download { n, name: x.name.clone(), host: "", kept: x.path.clone(), opens: if x.error == "" { opens(x.path) } else { "" }, why: x.error.clone(), at: x.at * 1000, over: true, web: true }) } }
     over.sort_by { x, y => if x.at > y.at { .Less } else if x.at < y.at { .Greater } else { .Equal } }
     for d in over { out.push(d.clone()) }
@@ -42,7 +42,6 @@ fn load_said(mut s: views.Model, at: views.At, id: str, move t: views.frame.Toas
 fn load_over(mut s: views.Model, x: Load, kept: str, why: str, opens: str = "") {
     try { s.areas.files.loaded.insert(0, Loaded { host: x.host.clone(), path: x.path.clone(), session: x.session.clone(), kept: kept.clone(), why: why.clone(), size: std.num.max<i64>(x.size, 0), at: s.now(), opens: opens.clone() })? } catch { std.NotFound { .. } => {} }
     s.areas.files.loaded.truncate(LOADED)
-    s.touch(.Dialogs)
 }
 
 /// Stopped by the person: once what was asked for is here, so that nothing's written after it's cleared away.
@@ -51,8 +50,6 @@ pub fn download_stop(mut s: views.Model, at: views.At, id: str) {
     s.areas.files.loads[n].stopped = true
     let w = s.window(at)
     s.windows[w].toasts.retain(|t| t.same != "download $id")
-    s.touch(.Frame)
-    s.touch(.Dialogs)
 }
 
 pub fn download_again(mut s: views.Model, at: views.At, n: u64) {
@@ -69,13 +66,12 @@ fn load_anew(mut s: views.Model, at: views.At, host: str, path: str, session: st
 /// Opened in this computer's own app for it.
 pub fn download_open(mut s: views.Model, at: views.At, url: str) { s.app.call(.Files, at.tag("open"), .Url, url) }
 
-pub fn download_unlist(mut s: views.Model, n: u64) { let _ = s.areas.files.loaded.try_remove(n); s.touch(.Dialogs) }
+pub fn download_unlist(mut s: views.Model, n: u64) { let _ = s.areas.files.loaded.try_remove(n) }
 
 /// It's gone from those that go on, and what came of it from the disk.
 fn load_cleared(mut s: views.Model, at: views.At, n: u64) {
     let .Some(x) = s.areas.files.loads.try_remove(n) else { return }
     if x.offset > 0 { s.app.call(.Files, at.tag("unloaded"), .Save, std.json.encode<LoadStop>(LoadStop { id: x.id.clone(), stop: true })) }
-    s.touch(.Dialogs)
 }
 
 @derive(std.Json)
@@ -94,9 +90,8 @@ fn load_most(s: views.Model) -> i64 { if s.look.native { 786432 } else { 3145728
 pub fn download(mut s: views.Model, at: views.At, host: str, path: str, session: str) {
     if s.areas.files.loads.any(|x| !x.stopped && x.host == host && x.path == path) { return }
     let id = s.app.token()
-    load_said(mut s, at, id, views.frame.Toast { n: 0, text: words.file_view.downloading(name_of(path)), part: .Some(0.0) })
+    load_said(mut s, at, id, views.frame.Toast { n: 0, text: words.file_view.downloading(client.leaf_of(path)), part: .Some(0.0) })
     s.areas.files.loads.push(Load { id, host: host.clone(), path: path.clone(), session: session.clone() })
-    s.touch(.Dialogs)
     load_piece(mut s, at, s.areas.files.loads.len() - 1)
 }
 
@@ -127,7 +122,7 @@ fn load_came(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     s.areas.files.loads[n].size = f.size
     s.areas.files.loads[n].offset = end
     s.areas.files.loads[n].tries = 0
-    s.app.call(.Files, at.tag("loaded $id"), .Save, std.json.encode<LoadPiece>(LoadPiece { id: id.clone(), name: name_of(x.path), offset: x.offset, size: f.size, data: f.data.clone() }))
+    s.app.call(.Files, at.tag("loaded $id"), .Save, std.json.encode<LoadPiece>(LoadPiece { id: id.clone(), name: client.leaf_of(x.path), offset: x.offset, size: f.size, data: f.data.clone() }))
 }
 
 const LOAD_TRIES: u64 = 10
@@ -142,8 +137,7 @@ fn load_kept(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     let .Some(n) = s.areas.files.loads.find_index(|x| x.id == id) else { return }
     if r.error != "" { load_missed(mut s, at, n, r.error); return }
     let x = s.areas.files.loads[n].clone()
-    let name = name_of(x.path)
-    s.touch(.Dialogs)
+    let name = client.leaf_of(x.path)
     if x.offset < x.size && x.stopped { load_cleared(mut s, at, n); return }
     if x.offset < x.size {
         load_said(mut s, at, id, views.frame.Toast { n: 0, text: words.file_view.downloading_progress(name, client.file_size(x.offset.to_u64()), client.file_size(x.size.to_u64())), part: .Some(x.offset.to_f32() / x.size.to_f32()) })
@@ -154,7 +148,7 @@ fn load_kept(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     let kept = try { std.json.decode<LoadKept>(r.body)? } catch { _ => LoadKept {} }
     let to = if kept.open != "" { kept.open.clone() } else { opens(kept.path) }
     load_over(mut s, x, kept.path, "", to)
-    let said = "Saved ${if kept.path != "" { name_of(kept.path) } else { name }} to Downloads"
+    let said = "Saved ${if kept.path != "" { client.leaf_of(kept.path) } else { name }} to Downloads"
     let t = views.frame.Toast { n: 0, text: said.clone() }
     if to != "" { t.button = words.common.open(); t.does = .Some(.In(at, .Files(.OpenLoad(to.clone())))) }
     if s.look.mac && kept.path != "" { t.other = words.common.show(); t.other_does = .Some(.In(at, .Files(.Reveal(kept.path.clone())))) }
@@ -167,5 +161,5 @@ fn load_missed(mut s: views.Model, at: views.At, n: u64, why: str) {
     load_cleared(mut s, at, n)
     if x.stopped { return }
     load_over(mut s, x, "", why)
-    load_said(mut s, at, x.id, views.frame.Toast { n: 0, text: words.file_view.download_failed(name_of(x.path), why), button: words.update_bar.retry(), does: .Some(.In(at, .Files(.LoadAnew(x.host.clone(), x.path.clone(), x.session.clone())))) })
+    load_said(mut s, at, x.id, views.frame.Toast { n: 0, text: words.file_view.download_failed(client.leaf_of(x.path), why), button: words.update_bar.retry(), does: .Some(.In(at, .Files(.LoadAnew(x.host.clone(), x.path.clone(), x.session.clone())))) })
 }

@@ -163,7 +163,6 @@ fn dragged(mut s: views.Model, at: views.At, what: str, x: f32, y: f32, up: bool
         s.seats[i].sidebar.under = .None
         if row is .Some(r) { cmds.send(msg(at, all[r].clone())) }
     } else if s.seats[i].sidebar.under != row { s.seats[i].sidebar.under = row } else { return }
-    s.touch(.Sidebar)
 }
 
 fn find_pick(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, label: str) {
@@ -236,14 +235,14 @@ fn question(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Ms
         v.scroll("details", ui.Box { w: .Fixed(w), h: .Hug, max_h: most }) { mut v =>
             v.col("about", ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
                 v.col("head", ui.Box { gap: 0.0, align: .Center }) { mut v =>
-                    let lines = wrapped(l, mut v, q.head, 14.0, w)
+                    let lines = kit.wrap(l, q.head, 14.0, w)
                     for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], 14.0, kit.ink(l), look.SANS_BOLD) } }
                 }
                 // (rotating one that's at work: what would stop, as its host lists it, each with its Stop)
                 let ends = q.sends.len() == 1 && (q.sends[0].op == "rotate" || q.sends[0].op == "handover") && views.work.runs(s, q.sends[0].host, q.sends[0].chat)
                 if q.body != "" {
                     v.col("body", ui.Box { align: .Center }) { mut v =>
-                        let lines = wrapped(l, mut v, if ends { if q.sends[0].op == "handover" { words.handover.anyway_stops() } else { words.sidebar.rotate_anyway_stops() } } else { q.body }, kit.TEXT, w)
+                        let lines = kit.wrap(l, if ends { if q.sends[0].op == "handover" { words.handover.anyway_stops() } else { words.sidebar.rotate_anyway_stops() } } else { q.body }, kit.TEXT, w)
                         for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
                     }
                 }

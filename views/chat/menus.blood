@@ -106,7 +106,7 @@ fn menu_did(mut s: views.Model, at: views.At, what: Pick) {
     match what {
         .Copy => { let _ = copied(mut s, at) }
         .Bookmark => mark_asked(mut s, at)
-        .All => { s.seats[i].chat.page.select_all(); s.touch(.Chat) }
+        .All => { s.seats[i].chat.page.select_all() }
         .CopyLink => {
             let name = views.signal.linked(on.url)
             let text = if name != "" { views.signal.copies(s, host, chat, name).1 } else if file is .Some(f) { if f.line == "" { f.path.clone() } else { "${f.path}:${f.line}" } } else { on.url.clone() }

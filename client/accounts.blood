@@ -71,18 +71,11 @@ pub fn usage_last(all: wire.AccountsReply, program: str, id: str) -> Option<Usag
 @derive(Copy, Eq) enum Window { Week, Hours, Other }
 
 priv fn window_of(key: str) -> Window {
-    if key.contains("five_hour") || key.contains("5_hour") { .Hours } else if key.contains("seven_day") || key.contains("7_day") { .Week } else { .Other }
+    if key.contains("five_hour") || key.contains("5_hour") { .Hours } else if key.contains("seven_day") || key.contains("7_day") || key.contains("week") { .Week } else { .Other }
 }
 
 pub fn limit_name(l: wire.UsageLimit) -> str {
     match window_of(l.key) { .Hours => words.subscriptions.five_hour(), .Week => words.subscriptions.week(), .Other => l.name.clone() }
-}
-
-/// A subscription's limits as they're read everywhere: the week, the five hours, then the rest as they came.
-pub fn week_first(limits: Vec<wire.UsageLimit>) -> Vec<wire.UsageLimit> {
-    let out: Vec<wire.UsageLimit> = []
-    for w in [Window.Week, Window.Hours, Window.Other] { for l in limits { if window_of(l.key) == w { out.push(l.clone()) } } }
-    out
 }
 
 /// Its whole name with when it resets: its tip.
@@ -126,8 +119,7 @@ fn group_at(key: str) -> (u64, str) {
         for part in rest.split("_") {
             if part == "" { continue }
             if name != "" { name.push(" ") }
-            name.push(std.text.upper(part[0..1]))
-            name.push(part[1..part.len])
+            name.push(capital(part))
         }
         return (2, move name)
     }
@@ -313,7 +305,7 @@ pub fn HostAccounts.cards(h: HostAccounts, now: f64, z: Zone) -> Vec<AccountCard
             name: if x.1 is .Some(i) { h.said.accounts[i].name.clone() } else { words.subscriptions.cli_default() }, account: move account
             disabled: h.said.disabled.contains(key), auto_disable: h.said.auto_disable.contains(key), auto_resume: h.said.auto_resume.contains(key)
             lines: if x.0 != "codex" || h.said.codex_usage { .Some(limit_lines(read, 2, now, z)) } else { .None }, stale
-            spent: if read is .Some(u) { limits_used_up(u.limits, x.0) } else { false }
+            spent: if read is .Some(u) { limits_used_up(u.limits, x.0, "") } else { false }
         }
         if read is .Some(u) {
             if u.limits.len() > 0 { c.week = .Some(week_used(u.limits)) }
@@ -327,7 +319,7 @@ pub fn HostAccounts.cards(h: HostAccounts, now: f64, z: Zone) -> Vec<AccountCard
 /// The weekly limits' most used, else any limit's.
 priv fn week_used(limits: Vec<wire.UsageLimit>) -> f64 {
     let most: Option<f64> = .None
-    for l in limits { if l.key.contains("seven_day") || l.key.contains("week") { most = .Some(std.num.max<f64>(most ?? 0.0, l.percent)) } }
+    for l in limits { if window_of(l.key) is .Week { most = .Some(std.num.max<f64>(most ?? 0.0, l.percent)) } }
     if most is .Some(m) { return m }
     let any = 0.0
     for l in limits { any = std.num.max<f64>(any, l.percent) }
@@ -419,14 +411,20 @@ pub fn HostAccounts.kinds(h: HostAccounts) -> Vec<AccountKind> {
 
 // ---- the one a chat runs on
 
+/// Whether a chat's subscription is used up, as its host says it: for the model the chat's on, till its limit resets.
+pub fn is_spent(c: wire.Session, now: f64) -> bool { c.account_exhausted && !(if c.account_resets is .Some(at) { at <= now } else { false }) }
+
+/// Whether what's sent to a chat waits for its subscription, disabled or used up: its host keeps it, and each such message
+/// shows zzz.
+pub fn asleep(c: wire.Session, now: f64) -> bool { c.account_disabled || is_spent(c, now) }
+
 /// What's said over a chat's box while its subscription can't be used, "" while it can.
 pub fn subscription_out(c: wire.Session, now: f64) -> str {
     // (asked of every chat there is with each frame: most are done with here)
     if !c.account_exhausted && !c.account_disabled { return "" }
     let name = if c.account is .Some(a) { a.name.clone() } else { "" }
     if name == "" { name = words.subscriptions.cli_default() }
-    let over = if c.account_resets is .Some(at) { at <= now } else { false }
-    if c.account_exhausted && !over {
+    if is_spent(c, now) {
         let resets = resets_in(c.account_resets, now)
         return if resets != "" { words.subscriptions.exhausted_chat(name, resets) } else { words.subscriptions.exhausted_chat_open(name) }
     }
@@ -706,8 +704,6 @@ pub struct AccountsState {
     /// Those the page shows, in its order.
     pages: Vec<str> = []
     pub form: Option<AccountForm> = .None
-    /// Chats moved to a subscription their hosts have yet to list them on.
-    moved: Map<Item, str> = Map.new<Item, str>()
     logins: Vec<ChatSignIn> = []
     n: u64 = 0
     /// The port listened at for a sign-in's way back, 0 for none.
@@ -781,17 +777,6 @@ pub fn AccountsState.need(mut s: AccountsState, hosts: Vec<Host>, host: str, now
     s.list(hosts, i, now)
 }
 
-/// When the page next has something to read, if it's shown.
-pub fn AccountsState.wake(s: AccountsState) -> Option<f64> {
-    let at: Option<f64> = .None
-    for h in s.hosts {
-        if !s.pages.contains(h.key) { continue }
-        at = sooner(at, .Some(h.read_at + USAGE_EVERY))
-        if h.said.antigravity_cli_pending { at = sooner(at, .Some(h.asked_at + PENDING_EVERY)) }
-    }
-    at
-}
-
 pub fn AccountsState.tick(mut s: AccountsState, hosts: Vec<Host>, now: f64) -> Did {
     let did = Did.none()
     for i in 0..s.hosts.len() {
@@ -828,49 +813,8 @@ pub fn AccountsState.remove(s: AccountsState, hosts: Vec<Host>, c: AccountCard) 
     Did.one(c.host, "switch", wire.Accounts { what: .Remove, id: .Some(a.id.clone()) }.write())
 }
 
-/// The chat goes on under another subscription, from its next turn on.
-pub fn AccountsState.move_chat(s: AccountsState, hosts: Vec<Host>, chat: Item, to: AccountChoice) -> Did {
-    if to.gone { return Did.none() }
-    if joined(hosts, chat.host) is .None { return Did.told(words.sidebar.no_connection()) }
-    Did.one(chat.host, "use:${chat.id}\n${to.id}\n${to.label}", use_account(chat.id, to.id).write())
-}
-
-/// An open chat's picker, on the subscription it was just moved to though its host doesn't list it so yet.
-pub fn AccountsState.picker(s: AccountsState, chat: Item, c: wire.Session) -> Option<AccountPicker> {
-    let .Some(h) = s.of(chat.host) else { return .None }
-    if !h.listed { return .None }
-    let .Some(p) = account_picker(program_of(c.model), .Some(c.clone()), "", h.said) else { return .None }
-    if s.moved.get_view(chat) is .Some(to) {
-        if p.choices.find_index(|x| x.id == to && !x.gone) is .Some(i) { p.choices.retain(|x| !x.gone); p.picked = i }
-    }
-    .Some(p)
-}
-
-/// A new chat's, starting on `draft`.
-pub fn AccountsState.new_picker(s: AccountsState, host: str, model: str, draft: str) -> Option<AccountPicker> {
-    let .Some(h) = s.of(host) else { return .None }
-    if h.listed { account_picker(program_of(model), .None, draft, h.said) } else { .None }
-}
-
-/// Whether what's sent to a chat waits for its subscription: each such message shows zzz.
-pub fn AccountsState.waits(s: AccountsState, host: str, c: wire.Session) -> bool {
-    let said: Option<wire.AccountsReply> = .None
-    if s.of(host) is .Some(h) { if h.listed { said = .Some(h.said.clone()) } }
-    asleep(c, said)
-}
-
-/// A host just listed its chats: those it has on the subscription they were moved to are its word again; and one that
-/// has come back is asked for what the page couldn't get.
+/// A host that has come back is asked for what the page couldn't get.
 pub fn AccountsState.listed(mut s: AccountsState, hosts: Vec<Host>, host: str, now: f64) -> Did {
-    let .Some(k) = joined(hosts, host) else { return Did.none() }
-    let done: Vec<Item> = []
-    s.moved.for_each(|chat, to| {
-        if chat.host != host { return }
-        let .Some(i) = hosts[k].sessions.find_index(|c| c.id == chat.id) else { done.push(chat.clone()); return }
-        let on = if hosts[k].sessions[i].account is .Some(a) { a.id.clone() } else { "" }
-        if on == to && !hosts[k].sessions[i].account_gone { done.push(chat.clone()) }
-    })
-    for chat in done { let _ = s.moved.remove(chat) }
     if !s.pages.contains(host) { return Did.none() }
     let i = s.at(hosts, host)
     if s.hosts[i].error == "" || now - s.hosts[i].asked_at < PENDING_EVERY { return Did.none() }
@@ -929,9 +873,6 @@ pub fn AccountsState.submit(mut s: AccountsState, hosts: Vec<Host>) -> Did {
     if std.mem.take(mut s.form) is .Some(g) { g.busy = true; g.error = ""; g.n = s.n; s.form = .Some(move g) }
     Did.one(host, "form:${s.n}", request.write())
 }
-
-/// The dialog's button, "" while there's none.
-pub fn AccountsState.form_button(s: AccountsState) -> str { if s.form is .Some(f) { f.button() } else { "" } }
 
 fn AccountsState.form_said(mut s: AccountsState, move why: str) {
     if std.mem.take(mut s.form) is .Some(f) { f.busy = false; f.error = move why; s.form = .Some(move f) }
@@ -1080,13 +1021,6 @@ pub fn AccountsState.replied(mut s: AccountsState, hosts: Vec<Host>, r: Reply, n
     for key in unread { if s.hosts[i].reading.insert(key.clone()) { did.ask.push(usage_read(r.host, key)) } }
     if kind == "form" {
         if s.form is .Some(f) { if "${f.n}" == rest { if why == "" { did.add(s.close_form()) } else { s.form_said(move why) } } }
-    } else if kind == "use" {
-        let parts = rest.split("\n")
-        if why != "" { did.tell.push(move why); return did }
-        s.moved.insert(Item { host: r.host.clone(), id: parts[0].clone() }, parts[1].clone())
-        did.tell.push(words.subscriptions.account_note(parts[2]))
-    } else if kind == "chattoken" {
-        did.tell.push(if why == "" { words.subscriptions.token_saved() } else { move why })
     } else if kind == "switch" && why != "" { did.tell.push(move why) }
     did
 }
@@ -1273,14 +1207,6 @@ pub fn AccountsState.login_code(mut s: AccountsState, chat: Item, code: str) -> 
     let body = if s.logins[i].account { wire.Accounts { what: .Code, code: .Some(code.trim().clone()) }.write() } else { wire.LoginCode { code: code.trim().clone() }.write() }
     let tag = "chatlogin:${s.logins[i].n}"
     Did { ask: [Request { host: chat.host.clone(), tag: tag.clone(), body: move body, more_of: move tag }] }
-}
-
-/// A chat's subscription's token replaced from its card: its host starts the chat's agent again on it.
-pub fn AccountsState.login_token(s: AccountsState, hosts: Vec<Host>, chat: Item, c: wire.Session, token: str) -> Did {
-    let .Some(a) = c.account else { return Did.none() }
-    if token.trim() == "" { return Did.none() }
-    if joined(hosts, chat.host) is .None { return Did.told(words.sidebar.no_connection()) }
-    Did.one(chat.host, "chattoken:${chat.id}", wire.Accounts { what: .Token, id: .Some(a.id.clone()), token: .Some(token.trim().clone()), session: .Some(chat.id.clone()) }.write())
 }
 
 fn AccountsState.chat_signing(mut s: AccountsState, n: str, r: Reply) -> Did {

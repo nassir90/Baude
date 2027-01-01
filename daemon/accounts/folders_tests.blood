@@ -39,7 +39,6 @@ test "a new Claude account's folder shares the host's chats and has settings of 
         keep("${dir}/.claude/settings.json", "{}")?
         share(p, mine)
         assert text_of("${mine}/CLAUDE.md") == "rules" && text_of("${mine}/settings.json") == "{\"model\":\"opus\"}"
-        assert own_projects([mine.clone()]).len() == 0
         drop_folder(p, "${dir}/.claude")
         assert there("${dir}/.claude")
         drop_folder(p, mine)
@@ -61,15 +60,3 @@ test "a Codex account with a key, as codex leaves one" {
     }
 }
 
-test "a chat is found under the account whose folder has it" {
-    provide { std.os.Libc, std.sys.SystemFs } {
-        let dir = std.os.temp_dir(daemon.real(".tmp"), "folders")?
-        defer { let _ = (try std.os.remove_all(dir)).ok() }
-        keep("${dir}/one/projects/-x/s1.jsonl", "")?
-        std.sys.Fs.make_dir_all("${dir}/two")?
-        std.sys.Fs.symlink("${dir}/one/projects", "${dir}/two/projects")?
-        let folders: Vec<(str, str)> = [("two", "${dir}/two"), ("one", "${dir}/one")]
-        assert profile_with(folders, "s1") == "one" && profile_with(folders, "s2") == ""
-        assert own_projects(["${dir}/one", "${dir}/two"]) == ["${dir}/one/projects"]
-    }
-}

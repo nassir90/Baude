@@ -72,7 +72,7 @@ pub fn Linked.read(mut l: Linked, path: str, cwd: str) needs { std.sys.Fs, std.s
 /// Whether a file (absolute, ~ expanded) is among them.
 pub fn Linked.has(l: Linked, path: str) -> bool needs { std.sys.Fs } {
     let real = daemon.real(path)
-    if l.found.contains_str(daemon.normpath(path)) || l.found.contains_str(real) { return true }
+    if l.found.contains_str(client.normpath(path)) || l.found.contains_str(real) { return true }
     let base = daemon.base_name(real)
     for p in l.found.items() { if daemon.base_name(p) == base && daemon.real(p) == real { return true } }
     false

@@ -63,14 +63,12 @@ fn apart_told(mut s: views.Model, r: client.Reply) { s.app.apart_told(r.body); a
 
 fn apart_later(mut s: views.Model) {
     let due = s.app.apart_due()
-    if due > s.now() { if !s.is_later("apart") { s.later(views.At {}, due - s.now(), .Dialogs(.ApartDue), "apart") } } else if due != 0 { s.touch(.Composer); s.touch(.Chat) }
+    if due > s.now() { if !s.is_later("apart") { s.later(views.At {}, due - s.now(), .Dialogs(.ApartDue), "apart") } }
 }
 
 /// The line's button: the older one put on the newer code. A host that has no checkout is told to update; one that has starts again.
 pub fn apart_level(mut s: views.Model, at: views.At, older: client.Older) {
     s.app.apart_done()
-    s.touch(.Composer)
-    s.touch(.Chat)
     match older {
         .App => restart_app(mut s)
         .Daemon => {
@@ -98,7 +96,6 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
     }
     // Only packaged Record releases use a feed. Keep local notebooks independent of checkout and launcher handling.
     if s.record && did == "mine" && !client.flag_at(std.json.Cursor.new(r.body), "release") { return } // (untyped: inspect only the release flag before handing the shell reply to Updates)
-    let was = s.app.updates.said
     let next = if did == "progress" {
         s.app.updates.suite_part(client.ShellRan.read(r.body).out)
         client.UpdateNext {}
@@ -125,7 +122,6 @@ fn updates_told(mut s: views.Model, r: client.Reply) {
         if client.flag_at(c, "did") { s.app.toasts.push(if client.flag_at(c, "on") { words.install.installed(client.text_at(c, "path")) } else { words.install.removed(client.text_at(c, "path")) }) }
         else if r.error != "" && s.app.updates.listed is .Some(_) { s.app.toasts.push(r.error.clone()) }
     }
-    if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings); if s.app.updates.suite { s.touch(.Frame) } }
 }
 
 /// How far it is, once a second while it's fetched and put in place.
@@ -157,9 +153,6 @@ fn update_go(mut s: views.Model, at: views.At) {
     }
     updates_next(mut s, move next)
     update_progress(mut s)
-    s.touch(.Sidebar)
-    s.touch(.Settings)
-    s.touch(.Frame)
 }
 
 /// Update pressed: from what, to what, before anything's put in place.

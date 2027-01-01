@@ -5,9 +5,7 @@ namespace daemon.accounts
 const PROVIDERS_AGE_MS: u64 = 15_000
 const SERVER_MS: u64 = 2_000
 const LOOK_MS: u64 = 7_000
-pub const DEFAULT_WINDOW: i64 = 32768
 const OLLAMA_WINDOW: i64 = 4096
-const MLX_WINDOW: i64 = 32768
 const NO_PI: str = "pi isn't installed"
 
 /// A model besides Claude's and Codex's own, as the host lists it. 0 or "": not said.
@@ -52,24 +50,6 @@ pub struct Providers {
     pub waiting: Vec<(daemon.Who, str)> = []
     /// What an Ollama model is, by its digest.
     pub shown: Map<str, str> = Map.new()
-}
-
-pub fn Model.write(m: Model) -> str {
-    let f = daemon.Fields.new()
-    f.text("value", m.value)
-    if m.id != "" { f.text("resolvedModel", m.id) }
-    if m.name != "" { f.text("displayName", m.name) }
-    if m.provider != "" { f.text("provider", m.provider) }
-    if m.provider_name != "" { f.text("providerName", m.provider_name) }
-    if m.tools is .Some(on) { f.flag("tools", on) }
-    if m.thinking { f.flag("thinking", true) }
-    if m.effort { f.flag("supportsEffort", true); f.raw("supportedEffortLevels", "[\"off\",\"low\",\"medium\",\"high\"]") }
-    if m.input.len() > 0 { f.raw("input", daemon.quoted_all(m.input)) }
-    if m.window > 0 { f.int("window", m.window) }
-    if m.size > 0 { f.int("size", m.size) }
-    if m.version != "" { f.text("version", m.version) }
-    if m.digest != "" { f.text("digest", m.digest) }
-    f.finish()
 }
 
 // settings.json's
@@ -263,7 +243,7 @@ fn endpoint_model(m: std.json.Cursor, e: Endpoint, runs: i64) -> Option<Model> {
     if daemon.node_at(m, "architecture") is .Some(a) { if daemon.texts_at(a, "input_modalities").contains("image") { input.push("image") } }
     let window = e.window
     for key in ["loaded_context_length", "max_model_len", "context_length", "context_window", "max_context_length"] { if window == 0 { window = positive(m, key) } }
-    if window == 0 { window = if runs > 0 { runs } else { DEFAULT_WINDOW } }
+    if window == 0 { window = if runs > 0 { runs } else { daemon.constants.DEFAULT_WINDOW } }
     let shown = daemon.text_at(m, "name").trim().clone()
     .Some(Model { value: "openai/${e.id}/${id}", id: id.clone(), name: if shown == "" { id } else { shown }, provider: "openai/${e.id}", provider_name: e.name.clone(), tools: .Some(true), input, window })
 }
@@ -389,7 +369,7 @@ priv fn provider_said(p: Found, mlx: str) -> str {
         f.text("id", if m.id == "" { m.value } else { m.id })
         f.flag("tools", m.tools ?? true)
         f.raw("input", if m.input.len() == 0 { "[\"text\"]" } else { daemon.quoted_all(m.input) })
-        if m.window > 0 { f.int("window", m.window) } else if kind == "mlx" { f.int("window", MLX_WINDOW) }
+        if m.window > 0 { f.int("window", m.window) } else if kind == "mlx" { f.int("window", daemon.codex.MLX_WINDOW) }
         f.flag("thinking", m.thinking || m.effort)
         if m.version != "" { f.text("version", m.version) }
         if m.digest != "" { f.text("digest", m.digest) }
@@ -432,6 +412,3 @@ fn published_provider(p: str) -> str {
     f.raw("models", "[${std.text.join(models, ",")}]")
     f.finish()
 }
-
-/// The providers this host's record has.
-pub fn published_providers(h: daemon.Host) -> Vec<str> { h.accounts.providers.published.clone() }

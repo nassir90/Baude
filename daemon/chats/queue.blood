@@ -45,7 +45,7 @@ pub fn Meta.put_queue(mut m: Meta, turns: Vec<Turn>, upto: Option<str>, writer: 
 }
 
 /// The level whoever wrote a queued message lacks to have it delivered now.
-priv fn queue_lacks(h: daemon.Host, m: Meta, turn: str) -> daemon.core.Level {
+priv fn queue_lacks(h: daemon.Host, m: Meta, turn: str) -> client.Level {
     if m.queue_writers.find_index(|w| w.turn == turn) is .Some(at) { return m.queue_writers[at].writer.lacks(h, m.id, false) }
     Writer.Nobody.lacks(h, m.id, false)
 }
@@ -65,18 +65,18 @@ priv fn on_queue(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
         try { desktop_ready(mut h, id)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
     }
     let was = h.chats.all[i].meta.queued()
-    let ids = [d.clone() for d in daemon.texts_at(c, "drop") if daemon.is_id(d)]
+    let ids = [d.clone() for d in daemon.texts_at(c, "drop") if client.is_an_id(d)]
     let noted = false
     for d in ids { if !h.chats.all[i].meta.dropped.any(|x| x == d) { h.chats.all[i].meta.dropped.push(d.clone()); noted = true } }
     h.chats.all[i].meta.dropped = last_of(h.chats.all[i].meta.dropped, 64)
     let turns: Vec<Turn> = []
-    for t in was.turns { if daemon.is_id(t.id) && !ids.any(|x| x == t.id) { ids.push(t.id.clone()); turns.push(t.clone()) } }
+    for t in was.turns { if client.is_an_id(t.id) && !ids.any(|x| x == t.id) { ids.push(t.id.clone()); turns.push(t.clone()) } }
     let had = turns.len()
     let sender = sent_by(h, who.conn, c)
     for t in adds {
         // (one its agent's been given already, sent again by a head that never heard so, isn't queued behind it; nor one
         // deleted since, from another)
-        if !daemon.is_id(t.id) || ids.any(|x| x == t.id) || h.chats.all[i].meta.taken.any(|x| x == t.id) || h.chats.all[i].meta.dropped.any(|x| x == t.id) { continue }
+        if !client.is_an_id(t.id) || ids.any(|x| x == t.id) || h.chats.all[i].meta.taken.any(|x| x == t.id) || h.chats.all[i].meta.dropped.any(|x| x == t.id) { continue }
         ids.push(t.id.clone())
         // (videos sent with it: what its agent can see of them, taken by the look it waited for)
         let content = t.content.clone()

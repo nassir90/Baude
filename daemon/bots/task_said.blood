@@ -5,11 +5,11 @@ namespace daemon.bots
 const ENDING_MOST: u64 = 1500
 const ENDING_LINES: u64 = 10
 
-/// A word as a shell takes it.
+/// A word as a shell takes it, as it is where nothing in it means anything to one.
 fn shell_word(w: str) -> str {
     let plain = w != ""
-    for i in 0..w.len { let c = w.byte(i); if !(std.text.is_ascii_alnum(c) || "@%+=:,./-_".contains(w[i..i + 1])) { plain = false; break } }
-    if plain { w.clone() } else { "'${w.replace("'", "'\"'\"'")}'" }
+    for i in 0..w.len { let c = w.byte(i); if !(std.text.is_ascii_alnum(c) || std.bytes.find_byte("@%+=:,./-_", 0, 10, c) < 10) { plain = false; break } }
+    if plain { w.clone() } else { client.signal.shell_word(w) }
 }
 
 /// A text as a code block, whatever fences are in it: a log's <module>, __init__ and #s are read as they are.

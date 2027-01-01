@@ -47,7 +47,7 @@ pub fn pi_main(argv: Vec<str>) -> u8 needs { Alone } {
 /// server, so it's given a data folder of its own, and a port where it's to use that server (`mlx`).
 fn pi_misplaced(exe: str, here: Where, mlx: bool) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native, daemon.OnDisk } {
     let own = daemon.own_home()
-    if own != "" && exe != "" && daemon.under(daemon.real(exe), daemon.real(daemon.join(own, ".local/share/baude/daemon"))) { return "" }
+    if daemon.is_installed(exe) { return "" }
     let how = "This build isn't installed: it runs only with a data folder (XDG_DATA_HOME) and a port for MLX's server (BAUDE_MLX_PORT) of its own"
     if here.env("XDG_DATA_HOME") == "" { return "$how. No data folder was given." }
     if own == "" { return "$how. This user's home folder can't be told." }

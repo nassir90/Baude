@@ -1,5 +1,5 @@
 """The hosts as the window shows them: one that's gone, one short of memory, one added; and what's told of their chats outside the window."""
-import contextlib, os, pathlib, subprocess, time
+import contextlib, os, pathlib, signal, subprocess, time
 
 from checks import *
 
@@ -488,6 +488,51 @@ def far_wait_reads_once(p):
     try: said = two.communicate(timeout=10)[0]
     except subprocess.TimeoutExpired: two.kill(); raise Wrong("it still waits on a chat that's archived")
     expect(json.loads(said)["superseded"], f"it told of it: {said}")
+
+
+@check(own=True, ways=(DARK,), s=90)
+def waits_end_with_host(p):
+    "However often a host starts again, each wait of its chats is followed once: what followed it before goes as the host does, updated or killed, and what an older version left running is ended"
+    sock = p.rig.d["sockets"]["workshop"]
+    def followers():
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+        (p.rig.root / "ps.txt").write_text(out)
+        return {int(x.split()[0]) for x in out.splitlines() if sock in x and " follow --" in x}
+    # (a Mac's `ps` can't be run in the hosts' sandbox: theirs says what was listed here)
+    (p.rig.root / "bin/ps").write_text(f"#!/bin/sh\nexec cat {p.rig.root}/ps.txt\n")
+    (p.rig.root / "bin/ps").chmod(0o755)
+    with contextlib.closing(p.rig.host("attic")) as h:
+        far = h.ask("hello", client="test")["server"]["id"]
+        chats = list(h.chats())[:2]
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        h.ask("hello", client="test")
+        for c in chats:
+            h.ask("waits_on", session=p.rig.ids["juniper"], done=False, on={"session": c, "host": far, "kind": "chat", "text": "words nobody ever said", "offset": 0, "until": time.time() + 86400, "notify": True, "key": c[:8]})
+    left = waits_on(p, chats[0])            # (as versions up to 1.0.93 start one: nothing ends it)
+    try:
+        for how in ("updated", "killed"):
+            for _ in range(40):
+                was = followers()
+                if len(was) == (3 if how == "updated" else 2): break
+                time.sleep(0.25)
+            expect(len(was) == (3 if how == "updated" else 2), f"{len(was)} follow its waits before it's {how}")
+            if how == "updated":
+                with contextlib.closing(p.rig.host("workshop")) as h:
+                    h.ask("hello", client="test")
+                    h.ask("quit", restart=True)
+            else:
+                pid = p.rig.d["pids"]["workshop"][0]
+                os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(ChildProcessError): os.waitpid(pid, 0)
+                p.rig.start("workshop")
+            for _ in range(60):
+                time.sleep(0.25)
+                left.poll()                 # (this check's own child: else it's listed when it's ended)
+                now = followers()
+                if len(now) == 2 and not now & was: break
+            expect(len(now) == 2 and not now & was, f"its host {how}: {len(now)} follow its 2 waits, {len(now & was)} of them from before")
+    finally:
+        left.kill()
 
 
 @check("6-22", own=True, ways=(DARK,), s=80)

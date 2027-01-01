@@ -59,7 +59,6 @@ pub fn told(mut s: views.Model, went: bool) {
     s.areas.record.meta.lit.clear()
     drop_quote(mut s)
     shut_gone(mut s)
-    s.touch(.Record)
 }
 
 /// The pages it took away, open as they were: there again they're pages, kept away their tabs go.
@@ -75,11 +74,10 @@ fn shut_gone(mut s: views.Model) {
         shut.push(views.At { window: s.windows[w].id, pane: s.windows[w].panes[p].n })
     } }
     for at in shut { let _ = s.close(at) }
-    s.touch(.Frame)
 }
 
 /// A new conversation knows nothing yet, nor one whose message came back.
-pub fn untold(mut s: views.Model) { s.areas.record.meta.told = .None; s.areas.record.meta.turn.clear(); s.areas.record.meta.undone = false; s.areas.record.meta.lit.clear(); shut_gone(mut s); s.touch(.Record) }
+pub fn untold(mut s: views.Model) { s.areas.record.meta.told = .None; s.areas.record.meta.turn.clear(); s.areas.record.meta.undone = false; s.areas.record.meta.lit.clear(); shut_gone(mut s) }
 
 /// A call of its tools.
 fn tool(mut s: views.Model, r: client.Reply) {
@@ -92,7 +90,7 @@ fn tool(mut s: views.Model, r: client.Reply) {
         }
     }
     if !s.areas.record.ready { s.app.meta_answered(r, "The notebooks aren't open yet.", true); return }
-    if r.op is "open_form" | "fill_form" { form_call(mut s, r); s.touch(.Meta); s.touch(.Frame); return }
+    if r.op is "open_form" | "fill_form" { form_call(mut s, r); return }
     // (what works on the notebook open works on the one it was told is)
     let open = s.areas.record.store.open.clone()
     if s.areas.record.meta.told != .Some(open.clone()) { open = "" }
@@ -113,8 +111,6 @@ fn tool(mut s: views.Model, r: client.Reply) {
             }
         }
     }
-    s.touch(.Record)
-    s.touch(.Meta)
 }
 
 /// Pages were moved, changed or taken away by something else than their own boxes: the tabs go with them.
@@ -132,7 +128,6 @@ fn come_along(mut s: views.Model, moved: Vec<(str, str)>) {
     for w in 0..s.windows.len() { tabs_are(mut s, w) }
     s.areas.record.turn += 1
     s.areas.record.meta.rev += 1
-    s.touch(.Frame)
     changed(mut s)
 }
 
@@ -178,7 +173,6 @@ fn decide(mut s: views.Model, at: views.At, id: str, accept: bool) {
     }
     s.areas.record.meta.decided.push((id.clone(), accept))
     s.app.meta.journal.told.push("(The user ${if accept { "accepted" } else { "rejected" }} your edit ${id} to ${e.page}.)")
-    s.touch(.Meta)
     changed(mut s)
 }
 

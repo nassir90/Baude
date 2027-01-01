@@ -15,7 +15,7 @@ fn mark(l: look.Look, id: str, color: str) -> ui.Color {
     let to = if l.dark { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.from_rgb(0x000000, 1.0) }
     let c = from
     for i in 1..42u64 {
-        if kit.contrast(ground, c) >= 3.0 { return c }
+        if look.contrast(ground, c) >= 3.0 { return c }
         c = look.mix(from, to, i.to_f32() * 0.02)
     }
     c

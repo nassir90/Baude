@@ -47,11 +47,10 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if what.starts_with("tree ") { tree_came(mut s, at, what[5..what.len], r) }
     if what.starts_with("pic ") { pic_came(mut s, what[4..what.len].clone(), r) }
     if what == "path" { s.toast(at, words.code_view.path_copied()) }
-    if what == "paste" { let i = s.seat(at); if s.seats[i].files.code.finding { let _ = s.seats[i].files.code.box.paste(views.pasted(r)); search(mut s, i, true); code_fits(mut s, at) } }
-    s.touch(.Files)
+    if what == "paste" && s.seated(at) { let i = s.seat(at); if s.seats[i].files.code.finding { let _ = s.seats[i].files.code.box.paste(views.pasted(r)); search(mut s, i, true); let _ = code_fits(mut s, at) } }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Files)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { if h.op == "wants" || h.op == "playing" || h.op == "played" { film_heard(mut s, h) } else if h.op == "folders" && h.host == client.SHELL { disk_changed(mut s, h.body) } }
 
 /// Its page, in the room it has: fill it.
@@ -94,7 +93,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
 /// How its page is named on a tab, a pane's bar and the window.
 pub fn titled(s: views.Model, page: views.Page) -> views.Title {
     if page.what != "code" { return views.Title { text: words.lookup.files(), icon: .Folder } }
-    views.Title { text: name_of(page.id), tip: client.pretty_path(page.id, home_of(s, page.host)), icon: .TextXGeneric, host: page.host.clone() }
+    views.Title { text: client.leaf_of(page.id), tip: client.pretty_path(page.id, home_of(s, page.host)), icon: .TextXGeneric, host: page.host.clone() }
 }
 
 /// What this place keeps over a restart, as JSON, and what it was given back.

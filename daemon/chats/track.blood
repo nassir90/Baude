@@ -48,7 +48,7 @@ const WAKE_LATE_S: f64 = 60.0
 /// An id an agent gives, if it's one.
 priv fn given_id(id: Option<str>) -> Option<str> {
     let .Some(i) = id else { return .None }
-    if daemon.is_id(i) { .Some(i.clone()) } else { .None }
+    if client.is_an_id(i) { .Some(i.clone()) } else { .None }
 }
 
 /// What a line changes; whether it did.
@@ -72,7 +72,7 @@ priv fn Track.called(mut t: Track, s: Said, now: f64) -> bool {
         if name == "Agent" || name == "Task" {
             let background = if daemon.node_at(b, "input") is .Some(i) { daemon.flag_at(i, "run_in_background") } else { false }
             t.agent_calls.retain(|c| c.id != id)
-            if daemon.is_id(id) && !t.running.any(|a| a.call == id) {
+            if client.is_an_id(id) && !t.running.any(|a| a.call == id) {
                 let kind = input_text(b, "subagent_type")
                 if kind == .Some("") { kind = .None }
                 t.running.push(RunningAgent { call: id.clone(), what: command_words(input_text(b, "description") ?? "", input_text(b, "prompt") ?? ""), kind, since: now })

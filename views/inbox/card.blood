@@ -601,17 +601,14 @@ fn crossed(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, w: f32
 /// Text on one line with what's searched for shaded in it.
 fn found_line(s: views.Model, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, face: u8) {
     let l = s.look
-    let query = std.text.ascii_lower_str(s.areas.inbox.i.filters.query.trim())
     let said = kit.cut(l, mut v, words, size, w, face)
-    if query == "" { kit.line(l, mut v, key, words, size, color, w, face); return }
-    let low = std.text.ascii_lower_str(said)
+    let found = client.find_in(said, s.areas.inbox.i.filters.query)
+    if found.len() == 0 { kit.line(l, mut v, key, words, size, color, w, face); return }
     let h = l.line(size)
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        let from: u64 = 0
-        while std.text.find_sub_in(low, from, low.len, query) is .Some(i) {
+        for (i, z) in found {
             let x = l.wide(said[0..i], size, face)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, l.wide(said[i..i + query.len], size, face), h), fill: l.c.found_match, radius: 2.0 })
-            from = i + query.len
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, l.wide(said[i..z], size, face), h), fill: l.c.found_match, radius: 2.0 })
         }
         kit.line(l, mut v, "said", words, size, color, w, face)
     }

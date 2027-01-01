@@ -164,7 +164,7 @@ pub fn asked(mut s: views.Model, call: u64, line: str, folder: |str| -> bool) {
 }
 
 /// An agent's command, read by bash: the person's shell only signs in, for the PATH they've set there.
-fn in_bash(shell: str, command: str) -> Vec<str> { [shell.clone(), "-lc", "exec bash -c '${command.replace("'", "'\\''")}'"] }
+fn in_bash(shell: str, command: str) -> Vec<str> { [shell.clone(), "-lc", "exec bash -c ${client.signal.shell_word(command)}"] }
 
 priv fn opens(mut s: views.Model, call: u64, a: Ask, folder: |str| -> bool) {
     if a.argv_bad { failed(mut s, call, "argv is a list of strings"); return }
@@ -180,7 +180,6 @@ priv fn opens(mut s: views.Model, call: u64, a: Ask, folder: |str| -> bool) {
     if a.show { s.app.out.push(client.Out { kind: .Window, data: "{\"window\":$w}" }) } // (untyped: from before the rule)
     if tab(s, n) is .Some(k) { s.areas.terminal.tabs[k].since = .Some(0); touched(mut s, k, a.bot) }
     waits(mut s, Waiting { call, n, began: s.now(), settles: true, opened: true })
-    s.touch(.Terminal)
 }
 
 priv fn at_one(mut s: views.Model, call: u64, a: Ask) {
@@ -307,7 +306,6 @@ priv fn glows(mut s: views.Model) {
         let to = if s.look.still { if lit { 1.0 } else { 0.0 } } else if lit { std.num.min<f32>(was + dt / GLOW_IN, 1.0) } else { std.num.max<f32>(was - dt / GLOW_OUT, 0.0) }
         s.areas.terminal.tabs[k].glow = to
         s.areas.terminal.tabs[k].glowed = if lit || to > 0.0 { now } else { 0 }
-        if to != was { if held { s.touch(.Resources) } else { s.touch(.Terminal) } }
         if lit || to > 0.0 { on = true }
         if (lit && to < 1.0) || (!lit && to > 0.0) { moves = true }
     }

@@ -26,6 +26,3 @@ test "an id made from a name is always the same" {
     assert daemon.uuid_v5("a 1.5 b") == "d4763680-a611-5197-8ed0-e09f6ee15230"
 }
 
-test "a file's text has its lines ended one way" {
-    assert daemon.decode_text(b"a\r\nb\rc") == .Some("a\nb\nc") && daemon.decode_text([255u8]) is .None
-}

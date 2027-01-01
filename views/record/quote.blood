@@ -55,7 +55,7 @@ fn quote_page(mut s: views.Model, at: views.At) {
         for c in e.value().chars() { if n >= skip && n < skip + many { out.push_char(c) }; n += 1 }
         text = move out
     }
-    if quoted(text, page, s.areas.record.store.notebooks[i].id) is .Some(q) { s.areas.record.meta.quote = .Some(move q); s.touch(.Meta) }
+    if quoted(text, page, s.areas.record.store.notebooks[i].id) is .Some(q) { s.areas.record.meta.quote = .Some(move q) }
 }
 
 /// One more of the chat's passages, as many letters of it as there's still room for.
@@ -87,7 +87,7 @@ fn quote_chat(mut s: views.Model, at: views.At) {
     if !adds {
         if t == s.areas.record.meta.picked { return }
         s.areas.record.meta.picked = t.clone()
-        if quoted(t, "", "") is .Some(q) { q.chat = move chat; s.seats[i].chat.page.keep_none(); let _ = s.seats[i].chat.page.keep(); s.areas.record.meta.quote = .Some(move q); s.touch(.Meta); s.touch(.Chat) }
+        if quoted(t, "", "") is .Some(q) { q.chat = move chat; s.seats[i].chat.page.keep_none(); let _ = s.seats[i].chat.page.keep(); s.areas.record.meta.quote = .Some(move q) }
         return
     }
     let n: u64 = 0
@@ -96,8 +96,6 @@ fn quote_chat(mut s: views.Model, at: views.At) {
     let gone = s.seats[i].chat.page.keep()
     s.areas.record.meta.picked = t.clone()
     if s.areas.record.meta.quote.clone() is .Some(q) { for k in gone { q.drop(k) }; q.add(t); while s.seats[i].chat.page.kept_many() > q.picks.len() { s.seats[i].chat.page.unkeep_last() }; s.areas.record.meta.quote = .Some(move q) }
-    s.touch(.Meta)
-    s.touch(.Chat)
 }
 
 /// A press with ⌘ held on one of them lets go of that one.
@@ -109,12 +107,10 @@ fn unquote_chat(mut s: views.Model, at: views.At) {
     q.drop(k)
     s.areas.record.meta.quote = if q.picks.len() == 0 { .None } else { .Some(move q) }
     s.areas.record.meta.picked = ""
-    s.touch(.Meta)
-    s.touch(.Chat)
 }
 
 /// None is shaded any more: what they were for was sent, or let go of.
-fn unshade(mut s: views.Model) { for i in 0..s.seats.len() { s.seats[i].chat.page.keep_none() }; s.touch(.Chat) }
+fn unshade(mut s: views.Model) { for i in 0..s.seats.len() { s.seats[i].chat.page.keep_none() } }
 
 /// All of it, each with its number where there are several.
 fn Quote.words(q: Quote) -> str {
@@ -148,16 +144,14 @@ pub fn asked_with(mut s: views.Model, question: str) -> str {
 
 pub fn has_quote(s: views.Model) -> bool { s.areas.record.meta.quote is .Some(_) }
 
-fn drop_quote(mut s: views.Model) { s.areas.record.meta.quote = .None; s.areas.record.meta.picked = ""; unshade(mut s); s.touch(.Meta) }
+fn drop_quote(mut s: views.Model) { s.areas.record.meta.quote = .None; s.areas.record.meta.picked = ""; unshade(mut s) }
 
 /// It in lines, as many as are shown.
 fn quote_lines(s: views.Model, w: f32) -> Vec<str> {
     let .Some(q) = s.areas.record.meta.quote else { return [] }
     let label = q.label()
     let some = label[0..label.floor_char_boundary(std.num.min<u64>(label.len, 1200))].clone()
-    let all = kit.wrap(s.look, some, kit.TEXT, std.num.max<f32>(w - 72.0, 40.0))
-    if all.len() > QUOTE_LINES { all.truncate(QUOTE_LINES); all[QUOTE_LINES - 1] = "${all[QUOTE_LINES - 1].trim_end()}…" }
-    all
+    kit.clamp(s.look, some, kit.TEXT, std.num.max<f32>(w - 72.0, 40.0), QUOTE_LINES)
 }
 
 /// That only its beginning is sent, as wide as the box has room for.

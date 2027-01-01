@@ -128,7 +128,7 @@ pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon
         }
         "operator_invite" => {
             let level = daemon.text_at(c, "level")
-            if level != "none" && daemon.core.Level.of(level) == .None { return h.fail(who, words.operators.bad_code()) }
+            if level != "none" && client.Level.of(level) == .None { return h.fail(who, words.operators.bad_code()) }
             let (code, until, why) = h.mesh.m.invite(level, h.operator(who.conn))
             if why != "" { return h.fail(who, why) }
             h.reply_line(who, "{\"op\":\"operator_invite\",\"code\":${wire.quoted(code)},\"until\":$until}")
@@ -247,7 +247,7 @@ pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { da
     if got is .Ran(ran) {
         if tag != "bonjour" { return }
         let name = ran.text().trim().clone()
-        if ran.ok() && is_ssh_dest(name) && !name.contains(".") && !name.contains("@") { h.mesh.m.bonjour = .Some("$name.local"); h.mesh.m.publish() }
+        if ran.ok() && client.is_ssh_dest(name) && !name.contains(".") && !name.contains("@") { h.mesh.m.bonjour = .Some("$name.local"); h.mesh.m.publish() }
         return
     }
     let .Job(ours) = got else { return }
@@ -435,7 +435,7 @@ pub fn pinned(mut h: daemon.Host) needs { daemon.Starting } {
     let text = kept_text(h, "mesh-pins.json")
     if !daemon.is_json(text) { return }
     let it = std.json.Cursor.new(text)
-    while daemon.next_field(mut it) is .Some(f) { let id = daemon.key_of(f); if daemon.is_id(id) { h.mesh.pinned.push(id) } }
+    while daemon.next_field(mut it) is .Some(f) { let id = daemon.key_of(f); if client.is_an_id(id) { h.mesh.pinned.push(id) } }
 }
 
 /// This machine's own card, "taken" by it.

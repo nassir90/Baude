@@ -32,7 +32,7 @@ pub fn sent_by(h: daemon.Host, conn: u64, m: std.json.Cursor) -> str {
             for key in SENDER_FIELDS { if key != "host" && key != "host_name" { word(mut f, key, daemon.text_at(s, key)) } }
             word(mut f, "over", daemon.text_at(s, "over"))
         }
-        else if daemon.is_id(named) { f.text("kind", "chat"); f.text("session", named) }
+        else if client.is_an_id(named) { f.text("kind", "chat"); f.text("session", named) }
         else if h.operator(conn) != "" { f.text("kind", "operator"); f.text("name", operator_name(h, h.operator(conn))) }
         else { return "" }
         f.text("host", o.member)
@@ -62,15 +62,6 @@ pub fn sent_by(h: daemon.Host, conn: u64, m: std.json.Cursor) -> str {
     clean_sender(f.finish())
 }
 
-/// Whether a sender's a person's own words, by this operator's ("" for a chat with none: nobody's but its own user's).
-pub fn is_own(sender: str, operator: str) -> bool {
-    if sender == "" || sender == "null" { return true }
-    let c = daemon.cursor(sender)
-    daemon.text_at(c, "kind") == "operator" && daemon.text_at(c, "operator") == operator
-}
-
-priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
-
 /// A message's content (raw JSON) as its agent's given it: said first whom it's from.
 pub fn said_by(sender: str, content: str) -> str { said_to_agent(sender, "", content) }
 
@@ -90,10 +81,10 @@ fn said_to_agent(sender: str, owner: str, content: str) -> str {
     let it = c
     while daemon.next_field(mut it) is .Some(x) {
         let .Some(v) = daemon.as_text(x.value) else { continue }
-        head.push(" ${daemon.key_of(x)}=\"${escaped(v).replace("\"", "&quot;").replace("'", "&#x27;")}\"")
+        head.push(" ${daemon.key_of(x)}=\"${client.escaped_in(v)}\"")
     }
     let line = if owner != "" { words.operators.speaks(who, owner) } else { "A message from $who, not from your user" }
-    head.push(">${escaped(line)}</baude-sender>\n\n")
+    head.push(">${client.escaped(line)}</baude-sender>\n\n")
     let given = daemon.cursor(content)
     if daemon.as_text(given) is .Some(text) { return daemon.quoted("${head}${text}") }
     let blocks: Vec<str> = []
@@ -124,7 +115,7 @@ pub fn kept_senders(dir: str, id: str) -> Option<str> needs { std.sys.Fs } {
     let it = daemon.cursor(text)
     while daemon.next_field(mut it) is .Some(x) {
         let uuid = daemon.key_of(x)
-        if daemon.is_id(uuid) && KINDS.any(|k| k == daemon.text_at(x.value, "kind")) { f.raw(uuid, daemon.raw_of(x.value)) }
+        if client.is_an_id(uuid) && KINDS.any(|k| k == daemon.text_at(x.value, "kind")) { f.raw(uuid, daemon.raw_of(x.value)) }
     }
     .Some(f.finish())
 }
@@ -142,7 +133,7 @@ pub fn writer_of(h: daemon.Host, conn: u64) -> Writer {
 pub fn started_of(h: daemon.Host, o: daemon.Origin) -> StartedBy {
     StartedBy {
         id: o.member.clone(), verified: o.verified, operator: o.operator.clone(), acting: o.acting.clone(),
-        most: if o.most == .HostWrite { "" } else { o.most.name() },
+        most: if o.most == .HostWrite { "" } else { o.most.wire() },
         chat: o.chat != "", session: if o.chat == "?" { "" } else { o.chat.clone() },
         // (its own user's, through a chat of theirs here: from another machine it's what that machine says, and judged)
         ours: o.chat != "" && o.verified && o.member == h.id,
@@ -153,13 +144,13 @@ pub fn StartedBy.origin(s: StartedBy) -> daemon.Origin {
     daemon.Origin {
         member: s.id.clone(), verified: s.verified, operator: s.operator.clone(), acting: s.acting.clone(),
         chat: if !s.chat { "" } else if s.session == "" { "?" } else { s.session.clone() },
-        most: if s.most == "" { .HostWrite } else { daemon.core.Level.of(s.most) },
+        most: if s.most == "" { .HostWrite } else { client.Level.of(s.most) },
     }
 }
 
 /// The level a writer lacks to have something delivered to a chat, `.None` when it may be: to write to it, and Host Write
 /// too for what's more than a message (`more`).
-pub fn Writer.lacks(w: Writer, h: daemon.Host, chat: str, more: bool) -> daemon.core.Level {
+pub fn Writer.lacks(w: Writer, h: daemon.Host, chat: str, more: bool) -> client.Level {
     let o = match w { .Host => return .None, .Nobody => return .BaudeWrite, .Member { by } => by.origin() }
     if !h.core.access.reach(o, shared(h, chat)).has(.Write) { return .BaudeWrite }
     if more && !h.core.access.level(o).has(.HostWrite) { return .HostWrite }

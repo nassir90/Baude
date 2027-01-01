@@ -33,24 +33,6 @@ priv fn lines_kept(text: str) -> Vec<str> {
 
 priv fn put_together(xs: Vec<str>, from: u64, to: u64) -> str { let out = ""; for i in from..to { out.push(xs[i]) }; out }
 
-/// A run of whole lines two texts share, or a change: old put out, new put in, either of them "".
-pub enum TextPiece { Same(str), Changed(str, str) }
-
-/// One text made another, in order: an Inbox ask's earlier version and the one after it.
-pub fn text_pieces(old: str, new: str) -> Vec<TextPiece> {
-    let a = lines_kept(old)
-    let b = lines_kept(new)
-    let out: Vec<TextPiece> = []
-    let at: u64 = 0
-    for r in line_runs(a, b) {
-        if r.a0 > at { out.push(.Same(put_together(a, at, r.a0))) }
-        out.push(.Changed(put_together(a, r.a0, r.a1), put_together(b, r.b0, r.b1)))
-        at = r.a1
-    }
-    if at < a.len() { out.push(.Same(put_together(a, at, a.len()))) }
-    out
-}
-
 /// Two texts each changed from one, in one: both's changes made, one both made made once. .None where they change the same
 /// lines, or put lines in at one place, differently.
 pub fn merge_texts(base: str, ours: str, theirs: str) -> Option<str> { both_made(base, ours, theirs, false) }
@@ -228,9 +210,6 @@ fn Tracked.decide(mut t: Tracked, i: u64, accept: bool) {
 }
 
 fn Tracked.decide_all(mut t: Tracked, accept: bool) { while t.proposals.len() > 0 { t.decide(t.proposals.len() - 1, accept) } }
-
-/// Part of what's accepted written over by hand.
-fn Tracked.replace(mut t: Tracked, from: u64, to: u64, put: str) { let now = spliced(t.kept, from, to, put); t.set_kept(now) }
 
 /// What's accepted as a person has made it, told by its lines: each stretch of them that differs is an edit of its own. No
 /// change that waits is lost to one, and no line of the person's to a change that wasn't about it.
@@ -1203,3 +1182,6 @@ pub fn DocsState.restore(mut s: DocsState, text: str) {
         s.books.insert(at, move b)
     }
 }
+
+/// Part of what's accepted written over by hand.
+fn Tracked.replace(mut t: Tracked, from: u64, to: u64, put: str) { let now = spliced(t.kept, from, to, put); t.set_kept(now) }

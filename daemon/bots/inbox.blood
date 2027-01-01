@@ -46,7 +46,7 @@ pub struct Inbox {
 }
 
 /// What a request needs that its asker hasn't.
-pub struct Lacks { pub level: daemon.core.Level }
+pub struct Lacks { pub level: client.Level }
 
 pub fn Inbox.at(x: Inbox, id: str) -> Option<u64> { x.asks.find_index(|a| a.id == id) }
 
@@ -67,7 +67,7 @@ fn load_inbox(mut h: daemon.Host) needs { daemon.Starting } {
     while daemon.next_of(mut it) is .Some(c) {
         let .Some(got) = KeptAsk.read(c) else { continue }
         let a = got
-        if !daemon.is_id(a.id) || a.versions.len() == 0 { continue }
+        if !client.is_an_id(a.id) || a.versions.len() == 0 { continue }
         let chat: Option<u64> = if a.is_chats() { h.chats.at(a.session) } else { .None }
         let here = chat is .Some(_)
         let archived = if chat is .Some(i) { h.chats.all[i].meta.archived } else { false }
@@ -342,7 +342,7 @@ fn end_wait(mut h: daemon.Host, w: AskWait) needs { daemon.Here } {
 }
 
 /// The level somebody who's written in an answer lacks to have it delivered, `.None` when nobody does.
-fn KeptAsk.held_by(a: KeptAsk, h: daemon.Host) -> daemon.core.Level {
+fn KeptAsk.held_by(a: KeptAsk, h: daemon.Host) -> client.Level {
     for w in a.writers {
         let l = w.writer.lacks(h, a.session, false)
         if l != .None { return l }
@@ -351,11 +351,11 @@ fn KeptAsk.held_by(a: KeptAsk, h: daemon.Host) -> daemon.core.Level {
 }
 
 /// Refused: what's needed, in the words an answer that's held is said in.
-fn lacking(mut h: daemon.Host, who: daemon.Who, level: daemon.core.Level) {
+fn lacking(mut h: daemon.Host, who: daemon.Who, level: client.Level) {
     let f = daemon.Fields.op("error")
-    f.text("error", words.agent_access.required(level.title()))
+    f.text("error", words.agent_access.required(level.name()))
     f.text("code", "access_denied")
-    f.text("denied", level.name())
+    f.text("denied", level.wire())
     h.reply_line(who, f.finish())
 }
 

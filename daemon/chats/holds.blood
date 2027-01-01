@@ -1,7 +1,7 @@
 /// Why what's been sent to a chat waits: whoever wrote it may not write there any more, or not with what it asks.
 namespace daemon.chats
 
-fn needs_level(l: daemon.core.Level) -> str { words.agent_access.required(l.title()) }
+fn needs_level(l: client.Level) -> str { words.agent_access.required(l.name()) }
 
 /// A member as a person would know it: by its name, with its id where another has the same.
 fn member_said(h: daemon.Host, w: Writer) -> str {

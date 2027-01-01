@@ -114,3 +114,10 @@ test "a folder that changes is read again, what's there kept till then; another 
     let _ = v.took(5, "", "No answer")
     assert names(v) == "0sub 0c.txt " && v.why("/r") == ""
 }
+
+test "a path's made whole without looking at the disk" {
+    assert client.normpath("/a/./b/../c/") == "/a/c" && client.normpath("/../..") == "/" && client.normpath("/a//b") == "/a/b"
+    assert client.whole_path("../shots/é.png", "/w/app", "/home/me") == "/w/shots/é.png" && client.whole_path("./x", "/w/", "") == "/w/x"
+    assert client.whole_path("~", "/w", "/home/me") == "/home/me" && client.whole_path("~/a/", "/w", "/home/me") == "/home/me/a"
+    assert client.whole_path("~/a", "/w", "") == "" && client.whole_path("a", "", "/home/me") == "" && client.whole_path("/a/../b", "", "") == "/b"
+}

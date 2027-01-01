@@ -108,8 +108,6 @@ pub fn word_fine(mut s: views.Model, word: str, learn: bool) {
     if !s.areas.memory.fine.contains(word) { s.areas.memory.fine.push(word.clone()) }
     let fine = s.areas.memory.fine.clone()
     for i in 0..s.seats.len() { s.seats[i].memory.sheet.let_be(fine); s.seats[i].record.sheet.let_be(fine) }
-    s.touch(.Memory)
-    s.touch(.Record)
     if learn { s.app.call(.Record, "learnt", .Notes, "{\"do\":\"learn\",\"word\":${client.quoted(word)}}") }
 }
 

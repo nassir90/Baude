@@ -49,9 +49,6 @@ pub struct Myself {
     pub join: Option<Joining> = .None
 }
 
-/// The most a picture may be.
-pub const PICTURE_BYTES: u64 = 262144
-
 /// The colours to pick from, the same as every app of Baude's has.
 pub const OPERATOR_COLORS: [str; 8] = ["#257DE0", "#F47230", "#00B894", "#F2A600", "#EE7FAC", "#008A17", "#6A4CE2", "#EC4647"]
 

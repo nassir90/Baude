@@ -28,13 +28,14 @@ pub fn local_start(h: daemon.Host, s: LocalStart, apple: str) -> Vec<str> needs 
         if apple.len == 0 { fail Refused { why: "apple-claude isn't built" } }
         out.push(apple.clone())
     } else {
-        // (this same program, as pi-claude)
-        let own = h.env("BAUDE_PI_CLAUDE")
-        if own.len > 0 { out.push(own) } else { out.push(daemon.own_exe()); out.push("pi-claude") }
+        for x in pi_claude(h.env("BAUDE_PI_CLAUDE"), daemon.own_exe()) { out.push(x.clone()) }
     }
     for x in local_args(s) { out.push(x.clone()) }
     out
 }
+
+/// What runs pi for a chat or for another host: BAUDE_PI_CLAUDE where that's given, else the host's own program, as pi-claude.
+pub fn pi_claude(given: str, exe: str) -> Vec<str> { if given != "" { [given.clone()] } else { [exe.clone(), "pi-claude"] } }
 
 pub fn local_args(s: LocalStart) -> Vec<str> {
     let out: Vec<str> = [

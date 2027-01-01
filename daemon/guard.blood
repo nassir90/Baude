@@ -14,8 +14,7 @@ fn given_here() -> Given needs { std.sys.Env } {
 /// both places are given, and neither is one a host has by itself, in the home folder HOME says or the user's real one.
 pub fn misplaced(exe: str, state: str, socket: str, given: Given) -> str needs { std.sys.Fs, std.sys.Env, Native, OnDisk } {
     let own = own_home()
-    if own != "" && exe != "" && real(exe) == real(join(own, ".local/share/baude-blood/host-blood/current/bin/baude-daemon")) { return "" }
-    if own != "" && exe != "" && under(real(exe), real(join(own, ".local/share/baude/daemon"))) { return "" }
+    if is_installed(exe) { return "" }
     let how = "This build isn't installed: it serves and connects only with a data folder (--state or XDG_DATA_HOME) and a socket (--socket or BAUDE_RUNTIME_DIR) of its own"
     if !given.state || !given.socket { return "$how. ${if given.state { "No socket was" } else if given.socket { "No data folder was" } else { "Neither was" }} given." }
     let theirs: Vec<str> = ["/run/user/${Native.uid()}/baude", "/tmp/baude-${Native.uid()}"]

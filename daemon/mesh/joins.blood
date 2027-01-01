@@ -93,7 +93,7 @@ fn Mesh.meeting_said(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
     if m.meetings[i].member == "" {
         let member = daemon.text_at(c, "meet")
         let theirs = daemon.text_at(c, "nonce")
-        if theirs.len < 16 || theirs.len > 64 || !daemon.is_id(member) { return m.turn_away(i, NOT_A_MEMBER) }
+        if theirs.len < 16 || theirs.len > 64 || !client.is_an_id(member) { return m.turn_away(i, NOT_A_MEMBER) }
         let key: str = ""
         if daemon.node_at(c, "invite") is .Some(v) {
             let (guest, why) = m.invited(v, member, theirs)
@@ -117,7 +117,7 @@ fn Mesh.meeting_said(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
     }
     if !m.meetings[i].proved {
         let text = meeting_text("dialer", m.id, m.meetings[i].member, m.meetings[i].theirs, m.meetings[i].mine)
-        if !signed_by(m.meetings[i].key, text, daemon.text_at(c, "sig")) { return m.turn_away(i, NOT_WHO) }
+        if !client.verified(m.meetings[i].key, text, daemon.text_at(c, "sig")) { return m.turn_away(i, NOT_WHO) }
         m.meetings[i].proved = true
         m.meetings[i].by = m.now + MEET_STEP_S
         if m.meetings[i].invite != "" { let why = m.admit(i); if why != "" { return m.turn_away(i, why) } }
@@ -225,7 +225,7 @@ fn Mesh.load_invites(mut m: Mesh, text: str) {
         let x = f.value
         // (its time may be written with a fraction)
         let n = Invite { id: daemon.key_of(f), secret: daemon.text_at(x, "secret"), level: daemon.text_at(x, "level"), until: daemon.num_at(x, "until").to_i64(), by: daemon.text_at(x, "by") }
-        if daemon.is_id(n.id) && invite_secret(n.secret).is_some() && n.until.to_f64() > m.wall && m.invites.len() < INVITES_MAX { m.invites.push(move n) }
+        if client.is_an_id(n.id) && invite_secret(n.secret).is_some() && n.until.to_f64() > m.wall && m.invites.len() < INVITES_MAX { m.invites.push(move n) }
     }
 }
 
@@ -253,11 +253,11 @@ pub enum MeshChange { Unlink, Activate, Deactivate }
 
 /// Unlinks, activates or deactivates what's at a place, or a member. Was there any?
 pub fn Mesh.change(mut m: Mesh, what: MeshChange, place: wire.Where, id: str) -> bool needs { std.sys.Random } {
-    let member = if daemon.is_id(id) { id.clone() } else { "" }
+    let member = if client.is_an_id(id) { id.clone() } else { "" }
     let text = if dialable(place) { place.write() } else { "" }
     let matched = [o.token for o in m.outs if text != "" && o.place.write() == text || member != "" && o.id == member]
     let members: Vec<str> = []
-    for o in m.outs { if matched.contains(o.token) && daemon.is_id(o.id) { put_in_order(mut members, o.id) } }
+    for o in m.outs { if matched.contains(o.token) && client.is_an_id(o.id) { put_in_order(mut members, o.id) } }
     if member != "" { put_in_order(mut members, member) }
     let any = matched.len() > 0 || (if what == .Activate { members.any({ x => m.inactive.contains(x) }) } else { members.len() > 0 })
     if !any { return false }

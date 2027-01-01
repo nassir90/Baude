@@ -8,52 +8,11 @@ pub struct Limit {
     pub resets: Option<f64> = .None
 }
 
-/// Claude's limits that are the whole subscription's.
-pub fn whole_window(key: str) -> bool { key == "five_hour" || key == "seven_day" }
-
-/// Which quota family a model draws from on Antigravity: "gemini" or "claude_gpt".
-pub fn model_family(provider: str, model: str) -> Option<str> {
-    if provider != "antigravity" || model == "" { return .None }
-    let low = std.text.lower(model)
-    if low.contains("gemini") { return .Some("gemini") }
-    for maker in ["claude", "gpt", "opus", "sonnet", "haiku", "fable"] { if low.contains(maker) { return .Some("claude_gpt") } }
-    if has_o_series(low) { .Some("claude_gpt") } else { .None }
-}
-
-/// o1, o3 or o4 as a word of its own, or after a slash, colon, dash or underscore.
-priv fn has_o_series(low: str) -> bool {
-    for i in 0..low.len {
-        if low.byte(i) != 'o' || i + 1 >= low.len { continue }
-        if i > 0 { let b = low.byte(i - 1); if b != '/' && b != ':' && b != '_' && b != '-' { continue } }
-        let n = low.byte(i + 1)
-        if n != '1' && n != '3' && n != '4' { continue }
-        if i + 2 >= low.len { return true }
-        let after = low.byte(i + 2)
-        if !std.text.is_ascii_alnum(after) && after != '_' { return true }
-    }
-    false
-}
-
 priv fn full(l: Limit) -> bool { l.used >= 100.0 }
 
 /// The limits that stop a subscription's chats now, by where they are in `limits`.
 priv fn spent(limits: Vec<Limit>, provider: str, model: str) -> Vec<u64> {
-    let all: Vec<u64> = []
-    for i in 0..limits.len() { if !limits[i].key.contains("overage") && full(limits[i]) { all.push(i) } }
-    if provider == "claude" { all.retain { i => whole_window(limits[i].key) }; return all }
-    if provider != "antigravity" { return all }
-    if model_family(provider, model) is .Some(family) { all.retain { i => limits[i].key.starts_with("${family}_") }; return all }
-    // (no model to go by: only when every family that's listed is used up)
-    let listed = false
-    let out: Vec<u64> = []
-    for family in ["gemini", "claude_gpt"] {
-        if !limits.any({ l => !l.key.contains("overage") && l.key.starts_with("${family}_") }) { continue }
-        listed = true
-        let before = out.len()
-        for i in all { if limits[i].key.starts_with("${family}_") { out.push(i) } }
-        if out.len() == before { return [] }
-    }
-    if listed { out } else { all }
+    client.limits_stopping([client.LimitNow { key: l.key.clone(), full: full(l) } for l in limits], provider, model)
 }
 
 pub fn limits_exhausted(limits: Vec<Limit>, provider: str, model: str) -> bool { spent(limits, provider, model).len() > 0 }
@@ -71,7 +30,7 @@ pub fn limits_reset(limits: Vec<Limit>, provider: str, model: str) -> Option<f64
 /// chats on another family go on otherwise.
 pub fn all_families_exhausted(limits: Vec<Limit>, spent_model: str) -> bool {
     if limits.len() == 0 { return false }
-    let spent = model_family("antigravity", spent_model) ?? ""
+    let spent = client.model_family("antigravity", spent_model) ?? ""
     for family in ["gemini", "claude_gpt"] {
         if family == spent { continue }
         if !limits.any({ l => !l.key.contains("overage") && l.key.starts_with("${family}_") && full(l) }) { return false }

@@ -25,7 +25,7 @@ fn Words.number(mut r: Words) -> Option<i64> {
     if r.at == from { .None } else { .Some(n) }
 }
 fn Words.word(mut r: Words, w: str) -> bool {
-    if r.at + w.len > r.text.len || std.text.lower(r.text[r.at..r.at + w.len]) != w { return false }
+    if std.text.lower(r.text.get_view(r.at, r.at + w.len) ?? "") != w { return false }
     r.at += w.len
     true
 }
@@ -45,7 +45,7 @@ fn Words.zone(mut r: Words) -> str {
 }
 
 fn reset_worded(text: str) -> Option<Reset> {
-    let low = std.text.lower(text)
+    let low = std.text.ascii_lower_str(text)
     let from: u64 = 0
     while daemon.place_of(low[from..low.len], "resets") is .Some(i) {
         from += i + 6

@@ -131,9 +131,6 @@ pub fn name_order(a: str, b: str) -> Ordering {
     x.len().cmp(y.len())
 }
 
-/// Its headings, each its level and its words, those in code left out.
-pub struct Heading { pub level: u64, pub words: str }
-
 /// A page without its To learn list: what's on it isn't known yet.
 pub fn without_to_learn(text: str) -> str {
     let at: u64 = 0
@@ -146,24 +143,6 @@ pub fn without_to_learn(text: str) -> str {
     }
     if from is .Some(f) { text[0..f].clone() } else { text.clone() }
 }
-
-pub fn to_learn(text: str, term: str) -> str {
-    let lines = text.split("\n")
-    let at: u64 = 0
-    let found: Option<u64> = .None
-    for l in lines {
-        let n = heading_level(l)
-        if found is .Some(_) { if n > 0 { let head = trim_newlines(text[0..at]); return "${head}\n- ${term}\n\n${text[at..text.len]}" } }
-        else if n > 0 && fold(l[n..l.len].trim()) == "to learn" { found = .Some(at) }
-        at += l.len + 1
-    }
-    if found is .Some(_) { return "${trim_newlines(text)}\n- ${term}\n" }
-    let end = text.len
-    while end > 0 && text.byte(end - 1) <= 32 { end -= 1 }
-    "${text[0..end]}${if blank(text) { "" } else { "\n\n" }}## ${TO_LEARN}\n- ${term}\n"
-}
-
-priv fn trim_newlines(t: str) -> str { let n = t.len; while n > 0 && t.byte(n - 1) == 10 { n -= 1 }; t[0..n].clone() }
 
 pub fn heading_level(line: str) -> u64 {
     let n: u64 = 0

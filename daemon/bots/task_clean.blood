@@ -15,7 +15,7 @@ const STOP_ON_CHARS: u64 = 500
 
 /// A new task's or trigger's id: the one given if it can be one, and isn't the inline task's.
 fn short_id(given: str) -> str needs { std.sys.Random } {
-    if daemon.is_id(given) && given != INLINE { given.clone() } else { daemon.new_id().replace("-", "")[0..12].clone() }
+    if client.is_an_id(given) && given != INLINE { given.clone() } else { daemon.new_id().replace("-", "")[0..12].clone() }
 }
 
 pub fn version_of(script: str) -> str { daemon.hex(std.crypto.sha256(std.bytes.of_str(script).view_of()))[0..12].clone() }
@@ -135,7 +135,7 @@ pub fn clean_task(c: std.json.Cursor, was: Option<KeptTask>, now: f64) -> (KeptT
     let old = (was ?? KeptTask {}).clone()
     let new = was is .None
     let runtime = daemon.text_at(c, "runtime")
-    if runtime == "" { runtime = old.runtime.clone() } else if !one_of(runtime, ["python", "shell", "bot"]) { fail wrong("a task's runtime is python, shell or bot") }
+    if runtime == "" { runtime = old.runtime.clone() } else if !daemon.one_of(runtime, ["python", "shell", "bot"]) { fail wrong("a task's runtime is python, shell or bot") }
     let script = ""
     if daemon.node_at(c, "script") is .Some(s) {
         script = daemon.as_text(s) ?? ""
@@ -184,7 +184,7 @@ pub fn clean_task(c: std.json.Cursor, was: Option<KeptTask>, now: f64) -> (KeptT
 /// A task for a routine as an older host kept it: a Bot's prompt on a schedule. And its prompt.
 pub fn task_of_routine(c: std.json.Cursor, now: f64) -> (KeptTask, str) needs { std.sys.Clock } {
     let id = daemon.text_at(c, "id")
-    if !daemon.is_id(id) { id = version_of(daemon.raw_of(c)) }
+    if !client.is_an_id(id) { id = version_of(daemon.raw_of(c)) }
     let t = KeptTrigger { id: "${client.shorten(id, 10)}-s", kind: "schedule", next: daemon.opt_num(c, "next") }
     if daemon.truthy_at(c, "every") { t.every = daemon.opt_int(c, "every") }
     else { let at = daemon.text_at(c, "at"); t.at = .Some(if at == "" { "09:00" } else { at }); t.days = .Some(ints_at(c, "days") ?? [0, 1, 2, 3, 4, 5, 6]) }

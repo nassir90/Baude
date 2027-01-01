@@ -11,7 +11,6 @@ pub fn Model.strokes(mut s: Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<
             let other = p.peer.contains(x, y)
             if other != w.peer_keys && (other || p.main.contains(x, y) || p.left.contains(x, y) || p.right.contains(x, y)) {
                 s.windows[0].peer_keys = other
-                s.touch(.Frame)
                 scene.invalidate()
             }
         }

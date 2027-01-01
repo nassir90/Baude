@@ -69,7 +69,7 @@ fn picture_copied(folder: str, p: wire.InboxPictureData, path: str, by: Giver) -
     try { daemon.make_private_dir(folder)? } catch { e => fail wrong(daemon.os_text(e, "")) }
     if daemon.chats.free_at(folder) is .Some(free) {
         if free < there.len + daemon.chats.FILES_FLOOR {
-            fail wrong(words.attachments.no_room(by.host, daemon.chats.size_said(free), name, daemon.chats.size_said(there.len), daemon.chats.size_said(daemon.chats.FILES_FLOOR)))
+            fail wrong(words.attachments.no_room(by.host, client.file_size(free), name, client.file_size(there.len), client.file_size(daemon.chats.FILES_FLOOR)))
         }
     }
     let copy = "${folder}/.in-${daemon.new_id()}"

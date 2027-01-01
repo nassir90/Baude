@@ -11,7 +11,6 @@ pub fn open_agent(mut s: views.Model, at: views.At, host: str, chat: str, call: 
     let id = if std.text.find_sub_in(chat, 0, chat.len, " ") is .Some(n) { chat[0..n].clone() } else { chat.clone() }
     s.areas.work.wanted = .Some(Wanted { window: at.window, host: host.clone(), id, call: call.clone() })
     s.show_side(at, views.Page.of(.Work, "subagents"))
-    s.touch(.Work)
 }
 
 /// The name a subagent's transcript goes by among the chats'.
@@ -67,7 +66,6 @@ fn agents_now(mut s: views.Model, at: views.At) -> bool {
     changed = agent_read(mut s, at, k, c, talk, session) || changed
     let due = s.areas.work.chats[c].agents.due
     if due > now { s.later(at, due - now + 50, .Work(.Again), "work.again.${at.window}.${at.pane}") }
-    if changed { s.touch(.Work) }
     changed
 }
 
@@ -128,7 +126,6 @@ fn took_files(mut s: views.Model, at: views.At, r: client.Reply, id: str) {
     }
     s.areas.work.chats[c].files = move files
     if s.seated(at) { let _ = agents_now(mut s, at) }
-    s.touch(.Work)
 }
 
 /// The transcript that's open is laid and followed as a chat's; one that's shut is let go.
@@ -169,7 +166,6 @@ fn agent_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
     if views.chat.key(mut s, at, p) { return true }
     if !(p is .Escape | .Back) { return false }
     if s.areas.work.known(host, id) is .Some(c) { agent_open(mut s, at, k, c, "") }
-    s.touch(.Work)
     true
 }
 

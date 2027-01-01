@@ -18,3 +18,16 @@ test "a Bot's profile is made once, named after it, and numbered where the name 
     let new = browsers.named_after(two, "b2", " Grey  heron ") ?? []
     assert new.len() == 2 && new[1].name == "Grey heron"
 }
+
+test "a list of profiles that can't be read whole is left as it is, not written over with one Bot's" {
+    provide { std.sys.MemFs, std.sys.SystemEnv } {
+        let at = browsers.data_home()
+        std.sys.Fs.make_dir_all("$at/profiles")?
+        std.sys.write_text("$at/profiles.json", "{\"profiles\": [{\"name\": \"Otter\", \"id\": \"${browsers.bot_id("b1")}\", \"bot\": \"b1\"}, {\"na")?
+        assert browsers.bot_profile("b2", "Heron").id == browsers.bot_id("b2")
+        assert browsers.read_file("$at/profiles.json").ends_with("{\"na")
+        std.sys.Fs.remove("$at/profiles.json")?
+        assert browsers.bot_profile("b2", "Heron").name == "Heron"
+        assert browsers.read_profiles(browsers.read_file("$at/profiles.json")).len() == 1
+    }
+}

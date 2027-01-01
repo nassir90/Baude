@@ -40,7 +40,7 @@ fn Names.add(mut n: Names, name: str, kind: str, what: str, place: str, hint: st
     n.entries.insert(name.clone(), e)
 }
 
-fn counted_files(place: str) -> bool { place.ends_with(" files") && all_digits(place[0..place.len - 6]) is .Some(_) }
+fn counted_files(place: str) -> bool { place.ends_with(" files") && whole_number(place[0..place.len - 6]) is .Some(_) }
 
 /// The catalogue's item of it.
 fn NameFound.json(e: NameFound, name: str, root: str) -> str {
@@ -131,7 +131,7 @@ fn walked(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
         for name in listed(if rel == "" { root } else { daemon.join(root, rel) }) {
             let path = if rel == "" { name.clone() } else { "$rel/$name" }
             let kind = try { std.sys.Fs.stat(daemon.join(root, path))?.kind } catch { _ => continue }
-            if kind is .Dir && !name.starts_with(".") && !one_of(name, SKIPPED_FOLDERS) && !(at_home && rel == "" && one_of(name, SKIPPED_AT_HOME)) { folders.push(path.clone()) }
+            if kind is .Dir && !name.starts_with(".") && !daemon.one_of(name, SKIPPED_FOLDERS) && !(at_home && rel == "" && daemon.one_of(name, SKIPPED_AT_HOME)) { folders.push(path.clone()) }
             if kind is .File && (rel == "" || !name.starts_with(".")) { out.push(path) }
             if out.len() >= PLAIN_FILES_MOST { return out }
         }
@@ -161,7 +161,7 @@ fn looked_through(path: str) -> bool {
     if base.ends_with(".lock") || base.ends_with("-lock.json") || base.ends_with(".min.js") { return false }
     let dot = daemon.last_place_of(base, ".") ?? 0
     if dot == 0 { return true }
-    !one_of(base[dot..base.len], [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar", ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov",
+    !daemon.one_of(base[dot..base.len], [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar", ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov",
         ".webm", ".mp3", ".wav", ".flac", ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".pyc", ".pyo", ".class", ".jar", ".apk", ".woff", ".woff2", ".ttf", ".otf",
         ".rlib", ".rmeta", ".wasm", ".bin"])
 }
@@ -225,7 +225,7 @@ fn find_releases(mut g: GitKept, t: Contents, mut charts: Vec<Chart>) needs { Ru
 
 /// A path without its needless parts, one from a folder kept so ("." for the folder itself).
 fn short_path(path: str) -> str {
-    if path.starts_with("/") { return daemon.normpath(path) }
+    if path.starts_with("/") { return client.normpath(path) }
     let out: Vec<str> = []
     for part in std.text.split(path, "/") {
         if part == "" || part == "." { continue }
@@ -332,7 +332,7 @@ fn made_clusters() -> Vec<(i64, str, str)> needs { Runs, daemon.Native } {
         for i in 0..makers.len {
             if parts[i] == "" { continue }
             let bindings = daemon.list_at(daemon.cursor(parts[makers.len]), makers[i].2)
-            while daemon.next_of(mut bindings) is .Some(b) { if all_digits(daemon.text_at(b, "HostPort")) is .Some(port) { out.push((port, makers[i].0.clone(), parts[i].clone())) } }
+            while daemon.next_of(mut bindings) is .Some(b) { if whole_number(daemon.text_at(b, "HostPort")) is .Some(port) { out.push((port, makers[i].0.clone(), parts[i].clone())) } }
         }
     }
     out
@@ -408,7 +408,7 @@ fn add_branches(mut n: Names, mut g: GitKept, t: Contents) needs { Runs } {
         let space = daemon.last_place_of(line, " ") ?? 0
         let name = line[0..space].clone()
         if name == "" || name == "HEAD" || name.ends_with("/HEAD") { continue }
-        n.add(name, "branch", words.lookup.branch(), "", "", if all_digits(line[space + 1..line.len]) is .Some(at) { at.to_f64() } else { 0.0 })
+        n.add(name, "branch", words.lookup.branch(), "", "", if whole_number(line[space + 1..line.len]) is .Some(at) { at.to_f64() } else { 0.0 })
     }
 }
 

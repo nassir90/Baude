@@ -48,3 +48,8 @@ test "a transcript's line gives its texts' and its results'" {
         assert all == ["/t/four.txt", "/t/one.txt", "/t/two.txt"]
     }
 }
+
+test "an address with letters of several bytes" {
+    assert stripped("dossieé/été") == "dossieé/été"
+    assert stripped("file://hostés/né/x.txt") == "file://hostés/né/x.txt"
+}

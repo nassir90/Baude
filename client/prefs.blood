@@ -252,12 +252,6 @@ pub fn Prefs.code_fonts(p: Prefs, mac: bool, running: str) -> Vec<str> {
     out
 }
 
-/// Said under the code font while the app still runs with another; "" once it's the same.
-pub fn Prefs.code_font_note(p: Prefs, running: str, app: str) -> str {
-    let font = p.word(.CodeFont)
-    if font == running { "" } else { words.shared_settings.code_font_next_start(font, app) }
-}
-
 /// The themes to pick from, by name: "" is Baude's own.
 pub fn Prefs.themes(p: Prefs, installed: Vec<str>) -> Vec<str> {
     let out: Vec<str> = [""]
@@ -269,17 +263,6 @@ pub fn Prefs.themes(p: Prefs, installed: Vec<str>) -> Vec<str> {
 
 pub fn theme_label(name: str) -> str {
     if name.is_empty() { words.meta_settings.effort_default() } else { name.clone() }
-}
-
-/// "teal" as Settings shows it.
-pub fn capital(name: str) -> str {
-    let out = ""
-    let first = true
-    for c in name.chars() {
-        out.push_char(if first { std.text.upper_char(c) } else { c })
-        first = false
-    }
-    out
 }
 
 pub fn effort_label(level: str) -> str {
@@ -349,12 +332,7 @@ pub fn zoom_words(zoom: f64) -> str { words.chat_zoom.toast("${std.f64.round(zoo
 pub fn Prefs.code_zoom(p: Prefs) -> f64 { p.number("code_zoom") ?? 1.0 }
 pub fn Prefs.set_code_zoom(mut p: Prefs, to: f64) { p.put_number("code_zoom", Scale.Zoom.fit(to)) }
 
-/// What the side panel was last dragged to; `.None` opens it at its usual width.
-pub fn Prefs.panel_width(p: Prefs) -> Option<f64> { p.number("panel_width") }
-pub fn Prefs.set_panel_width(mut p: Prefs, to: f64) { p.put_number("panel_width", std.f64.round(to)) }
-
 pub fn Prefs.signal_budget(p: Prefs) -> f64 { p.number("signal_budget") ?? 5.0 }
-pub fn Prefs.set_signal_budget(mut p: Prefs, dollars: f64) { p.put_number("signal_budget", dollars) }
 
 /// How much of its room a part of the Git page has (0 to 1), once its divider's been dragged.
 pub fn Prefs.git_share(p: Prefs, part: str) -> Option<f64> { number_of(p.entry("git_shares", part)) }
@@ -549,7 +527,6 @@ pub fn Prefs.set_filter(mut p: Prefs, of: Resources, page: str, column: str, sho
 /// Settings Baude only passes on (`claude_models`: the models claude listed last, for when its
 /// host is away), as JSON; "" while unset.
 pub fn Prefs.raw(p: Prefs, key: str) -> str { p.keys.get_cloned_str(key) ?? "" }
-pub fn Prefs.set_raw(mut p: Prefs, key: str, json: str) { p.put(key, compact(json)) }
 
 // ---------------------------------------------------------------------------------- JSON --
 

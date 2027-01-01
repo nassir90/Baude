@@ -44,16 +44,7 @@ fn cut(l: look.Look, text: str, size: f32, face: u8, w: f32) -> str {
     if all <= w - 8.0 && end < text.len { return "${text[0..end].trim_end()}…" }
     let room = w - l.wide("…", size, face)
     if room <= 0.0 { return "" }
-    let pen = l.ruler.pen(size * l.text, face)
-    let bytes: [u8] = text
-    let (at, sum): (u64, f32) = (0, 0.0)
-    let before: u32 = 0
-    while at < end {
-        let g = l.ruler.next(pen, bytes, at, before)
-        if sum + g.w > room { break }
-        sum += g.w; before = g.cp; at = g.to
-    }
-    "${text[0..std.text.floor_char_boundary(text, at)].trim_end()}…"
+    "${text[0..kit.text.fits_to(text[0..end], room, l, size, face)].trim_end()}…"
 }
 
 /// Words on one line at `x`, in the middle of a line `h` tall; gives back how wide they are.

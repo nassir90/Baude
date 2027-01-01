@@ -65,12 +65,6 @@ test "where pages' files go" {
     assert record.file_part(" .. ") == "Untitled"
 }
 
-test "to learn" {
-    assert record.to_learn("", "bearing") == "## To learn\n- bearing\n"
-    assert record.to_learn("Hi\n", "bearing") == "Hi\n\n## To learn\n- bearing\n"
-    assert record.to_learn("## to learn\n- a\n\n# Next\nx", "b") == "## to learn\n- a\n- b\n\n# Next\nx"
-}
-
 test "a new notebook" {
     let s = store("")
     s.add("aaaaaaaaaaaa", s.free_name("Shop"), 5.0)

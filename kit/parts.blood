@@ -34,6 +34,18 @@ pub fn wrap(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -
     out
 }
 
+/// The same in `most` lines at most, the last one cut.
+pub fn clamp(l: look.Look, words: str, size: f32, w: f32, most: u64, face: u8 = look.SANS) -> Vec<str> {
+    let all = wrap(l, words, size, w, face)
+    if all.len() <= most { return all }
+    let out: Vec<str> = []
+    for i in 0..most - 1 { out.push(all[i].clone()) }
+    let rest = ""
+    for i in most - 1..all.len() { if rest != "" { rest.push(" ") }; rest.push(all[i]); if rest.len > 400 { break } }
+    out.push(kit.text.cut_end("${rest} …", w, l, size, face))
+    out
+}
+
 /// How high `para` comes out.
 pub fn para_h(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> f32 { wrap(l, words, size, w, face).len().to_f32() * lead(l, size) }
 

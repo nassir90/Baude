@@ -7,7 +7,6 @@ pub struct Spoken { pub id: u64, pub role: u32, pub flags: u32, pub at: ui.Rect,
 /// `depth`: how many sheets are over the window; only the last one's there then.
 pub struct Reading { pub depth: u32 = 0, pub all: Vec<Spoken> = [] }
 
-const LIST_ITEM: u32 = 4
 const BUTTON: u32 = 7
 /// It's pressed where it lies, being no button of Blood's.
 const PLACED: u32 = 64

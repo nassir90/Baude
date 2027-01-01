@@ -38,7 +38,6 @@ fn processes_now(mut s: views.Model, at: views.At) -> bool {
         changed = true
     }
     changed = outputs_now(mut s, at, c) || changed
-    if changed { s.touch(.Work) }
     changed
 }
 

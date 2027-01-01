@@ -53,7 +53,6 @@ pub fn open_paper(mut s: views.Model, at: views.At, host: str, path: str) {
     if chat != "" { ask.session = .Some(chat) }
     let _ = s.app.ask(host, .Files, at.tag("paper ${path}"), ask.write())
     s.open(at, views.Over { area: .Files, kind: .Dialog, what: "paper", id: path.clone(), w: PAPER_W })
-    s.touch(.Files)
 }
 
 fn paper_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
@@ -132,7 +131,6 @@ fn paper_after(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>, t_ns: u6
     if tall != s.areas.files.papers[i].tall { s.areas.files.papers[i].tall = tall; again = true }
     s.areas.files.papers[i].w = r.w
     s.areas.files.papers[i].h = r.h
-    if again { s.touch(.Files) }
     again
 }
 
@@ -177,12 +175,12 @@ fn draw_paper(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views
     let own = own_file(s, p.host)
     let h = std.num.min<f32>(top_h(l) + p.tall, room.h)
     v.col("paper", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-        kit.dialog_top(l, mut v, room.w, 76.0, name_of(p.path), "", |mut v| {}, |mut v| {
+        kit.dialog_top(l, mut v, room.w, 76.0, client.leaf_of(p.path), "", |mut v| {}, |mut v| {
             kit.button(l, s.kit, mut v, "edit", kit.Button { icon: if own { .DocumentEdit } else { .TextXGeneric }, kind: .Flat, small: true, tip: if own { words.code_view.open_in_editor() } else { words.file_view.show_source() } }, paper_msg(at, .Edit))
             kit.button(l, s.kit, mut v, "shut", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, paper_msg(at, .Shut))
         })
         v.stack("well", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAPER_SIDE, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
-            if p.why != "" { exact(l, mut v, "why", p.why, kit.TEXT, kit.dim(l)) }
+            if p.why != "" { kit.exact(l, mut v, "why", p.why, kit.TEXT, kit.dim(l)) }
             else if p.here && p.page.w > 0.0 { p.page.draw(mut v, "page", l, |a| paper_msg(at, .Page(a)), |mut v, n| paper_row(s, at, p, n, l, mut v)) }
         }
     }

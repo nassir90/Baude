@@ -38,14 +38,12 @@ fn full_folder(s: views.Model, at: views.At) -> str {
 
 fn folder_picked(mut s: views.Model, r: client.Reply) {
     let (at, what) = views.asked(r.tag[7..r.tag.len].clone())
-    let cut = std.text.find_byte_in(what, 0, what.len, 10)
-    let chat = what[std.num.min<u64>(cut + 1, what.len)..what.len].clone()
+    let (_, chat) = box_of(what)
     if !s.seated(at) { return }
     // (another chat's open there now: it isn't the one to move)
     if s.seats[s.seat(at)].composer.chat != chat { return }
-    let .Some(list) = client.node_at(std.json.Cursor.new(r.body), "files") else { return }
-    let items = list
-    if client.next_of(mut items) is .Some(f) { let path = client.text_at(f, "path"); if path != "" { let _ = move_to(mut s, at, path) } }
+    let path = views.folder_picked(r)
+    if path != "" { let _ = move_to(mut s, at, path) }
 }
 
 /// The chat goes on in that folder from its next message; a new one starts there. False when it can't, and why is said.
@@ -54,7 +52,9 @@ pub fn move_to(mut s: views.Model, at: views.At, path: str) -> bool {
     let (host, chat) = (if c.chat == "" { s.app.new_host.clone() } else { c.host.clone() }, c.chat.clone())
     if working(s, c) { say_failed(mut s, at, words.slash_commands.cd_busy()); return false }
     let .Some(h) = s.app.host_at(host) else { return false }
-    let to = joined(full_folder(s, at), path, s.app.hosts[h].home)
+    let to = client.whole_path(path.trim(), full_folder(s, at), s.app.hosts[h].home)
+    // (a host that hasn't said its home reads the ~ itself)
+    if to == "" { to = path.trim().clone() }
     // (kept as the one last used there)
     if chat == "" { s.areas.sidebar.folders.insert(host.clone(), to.clone()); s.app.new_cwd = move to; return true }
     let _ = s.app.ask(host, .Composer, "cwd:${chat}\n${to}", wire.SetCwd { session: chat, cwd: .Some(to.clone()) }.write())
@@ -78,21 +78,8 @@ pub fn moved_to(mut s: views.Model, at: views.At, host: str, chat: str, path: st
     let _ = move_to(mut s, at, path)
 }
 
-/// `path` from the folder `from`: ~ is home, .. the one above.
-fn joined(from: str, path: str, home: str) -> str {
-    let p = path.trim()
-    let whole = if p == "~" { home.clone() } else if p.starts_with("~/") { "${home}/${p[2..p.len]}" } else if p.starts_with("/") { p.clone() } else { "${from}/${p}" }
-    let parts: Vec<str> = []
-    for x in whole.split("/") { if x == "" || x == "." { continue }; if x == ".." { parts.truncate(std.num.max<u64>(parts.len(), 1) - 1); continue }; parts.push(x.clone()) }
-    let out = ""
-    for x in parts { out.push("/"); out.push(x) }
-    if out == "" { "/" } else { out }
-}
-
 fn folder_answered(mut s: views.Model, r: client.Reply) {
-    let rest = r.tag[4..r.tag.len]
-    let cut = std.text.find_byte_in(rest, 0, rest.len, 10)
-    let (chat, to) = (rest[0..cut].clone(), rest[std.num.min<u64>(cut + 1, rest.len)..rest.len].clone())
+    let (chat, to) = box_of(r.tag[4..r.tag.len])
     let home = if s.app.host_at(r.host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
     if r.error == "" { s.note(r.host, chat, words.chat_notes.folder_kept(client.pretty_path(to, home)), false); return }
     let k = held(mut s, r.host, chat)

@@ -206,7 +206,7 @@ pub fn printer_columns(namespaced: bool, printer: Vec<Printer>) -> Vec<KubeColum
 fn printer_column(p: Printer) -> KubeColumn {
     let path = tidied(p.path)
     let condition = condition_in(path)
-    let status = condition != "" || (p.kind == "string" && one_of(std.text.lower(p.name), ["status", "phase", "state", "health"]))
+    let status = condition != "" || (p.kind == "string" && daemon.one_of(std.text.lower(p.name), ["status", "phase", "state", "health"]))
     KubeColumn {
         title: column_title(if p.name == "" { path } else { p.name }), kind: if status { "status" } else if p.kind == "date" { "age" } else { "" },
         reads: .Printer { steps: jsonpath(path), kind: p.kind.clone() }, tone: if condition == "" { "" } else { condition_kind(condition) },

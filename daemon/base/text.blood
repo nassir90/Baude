@@ -56,6 +56,14 @@ pub fn place_of(text: str, what: str) -> Option<u64> { try { .Some(std.text.find
 /// Where it last has it.
 pub fn last_place_of(text: str, what: str) -> Option<u64> { try { .Some(std.text.rfind(text, what)?) } catch { _ => .None } }
 
+/// Whether two secrets are the same, in as long for any two of a length.
+pub fn same_secret(a: str, b: str) -> bool {
+    if a.len != b.len { return false }
+    let d: u8 = 0
+    for i in 0..a.len { d = d | (a.byte(i) ^ b.byte(i)) }
+    d == 0
+}
+
 /// Its first character a capital, the rest small.
 pub fn capitalize(text: str) -> str {
     if text.len == 0 { return "" }
@@ -78,13 +86,6 @@ pub fn loose_int(v: std.json.Value) -> Option<i64> {
         .Bool { value } => .Some(if value { 1 } else { 0 })
         .Null | .List { .. } | .Object { .. } => .None
     }
-}
-
-/// A file's bytes as text, its lines ended by \n; none if they aren't text.
-pub fn decode_text(bytes: [u8]) -> Option<str> {
-    let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => return .None }
-    if !text.contains("\r") { return .Some(text) }
-    .Some(text.replace("\r\n", "\n").replace("\r", "\n"))
 }
 
 /// UTF-8 that comes in pieces: a character cut between two is said once it's whole, and what's no character is U+FFFD.
@@ -131,3 +132,6 @@ pub fn uuid_in(space: [u8; 16], name: str) -> str {
 
 /// Why something wasn't done, in words for whoever asked.
 @derive(Eq, Show) pub struct Said { pub text: str }
+
+/// Whether a text is one of these.
+pub fn one_of(text: str, all: [str]) -> bool { for x in all { if x == text { return true } }; false }

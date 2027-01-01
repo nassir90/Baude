@@ -95,7 +95,7 @@ fn act(mut h: daemon.Host, move what: MeshDo) needs { daemon.Here } {
         .Resume { wire: w } => h.resume(stream_of(h, w))
         .Serve { here, origin } => {
             let sender = if origin.sender is .Some(s) { s.write() } else { "" }
-            let most: daemon.core.Level = if origin.most == "" { .HostWrite } else { daemon.core.Level.of(origin.most) }
+            let most: client.Level = if origin.most == "" { .HostWrite } else { client.Level.of(origin.most) }
             let conn = h.serve(.Mesh, "", daemon.Origin { member: origin.member.clone(), verified: origin.verified, operator: origin.operator.clone(), acting: origin.acting.clone(), most, sender })
             h.mesh.served.push(ServedOn { here, conn })
         }
@@ -113,11 +113,11 @@ fn act(mut h: daemon.Host, move what: MeshDo) needs { daemon.Here } {
             h.put(.Whole { path: "${h.dir}/$file", bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0o600 })
         }
         .Admit { operator, level, member, by } => {
-            if by != "" { return daemon.core.admit(mut h, operator, daemon.core.Level.of(level), member, by) }
+            if by != "" { return daemon.core.admit(mut h, operator, client.Level.of(level), member, by) }
             // (come by ssh: its user has a shell here. That's this machine alone, not all of its operator's; and one that has a
             // level by its own name keeps it, a lower one too)
             let owner = h.core.access.owner.clone()
-            if !h.core.access.grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:$member" }) { daemon.core.admit(mut h, "", daemon.core.Level.of(level), member, owner) }
+            if !h.core.access.grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:$member" }) { daemon.core.admit(mut h, "", client.Level.of(level), member, owner) }
         }
         .Unlinked { member, by } => daemon.core.unlinked(mut h, member, by)
         .Joined { token, why } => joined(mut h, token, why)

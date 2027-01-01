@@ -270,7 +270,7 @@ fn RepoList.get(mut r: RepoList, mut p: GhPause, recent: bool) -> GhRead needs {
         p.until = std.num.max<f64>(std.num.max<f64>(now + wait, reset), now + GH_LOOK_S)
         return .Failed
     }
-    if all_digits(left) is .Some(n) && n < GH_KEEP { p.until = std.num.max<f64>(p.until, reset) }
+    if whole_number(left) is .Some(n) && n < GH_KEEP { p.until = std.num.max<f64>(p.until, reset) }
     if a.status == 304 { return .Same }
     if a.status == 410 && !r.pulls { return .NoIssues }
     if a.status != 200 {

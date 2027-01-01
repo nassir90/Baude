@@ -1,6 +1,10 @@
 /// What's attached to a message: what kind a file is by its first bytes, how large a picture is, and what the shell has read.
 namespace client
 
+/// How a video's name ends: one sent is looked at before its agent has it.
+pub const FILM_ENDS: [str; 9] = [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".3gp", ".avi", ".mpg", ".mpeg"]
+pub fn names_a_film(name: str) -> bool { let low = name.lower(); FILM_ENDS.any(|e| low.ends_with(e)) }
+
 /// What the shell read of a file or the clipboard, ready to go with a message.
 pub struct Ready {
     pub file: Attachment

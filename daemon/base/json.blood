@@ -135,6 +135,11 @@ pub fn quoted(text: str) -> str { wire.quoted(text) }
 
 pub fn quoted_or_null(text: Option<str>) -> str { match text { .Some(s) => quoted(s), .None => "null" } }
 
+/// A text, null where it's empty.
+pub fn null_or(text: str) -> str { if text == "" { "null" } else { quoted(text) } }
+
+pub fn int_or_null(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "null" } }
+
 pub fn quoted_all(texts: Vec<str>) -> str {
     let o = "["
     for i in 0..texts.len() { if i > 0 { o.push(",") }; quote(mut o, texts[i]) }

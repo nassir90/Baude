@@ -60,7 +60,7 @@ pub fn prepare(host: str, data: [u8]) -> Prepared {
                 let each = rows
                 while next_of(mut each) is .Some(row) {
                     let x = wire.Session.read(row)
-                    if !is_host_id(x.id) { continue }
+                    if !is_an_id(x.id) { continue }
                     f.saved_rows.push(saved_row(x))
                     list.sessions.push(move x)
                     f.receipts.push(raw_of(row))

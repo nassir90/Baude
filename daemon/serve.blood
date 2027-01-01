@@ -52,7 +52,7 @@ fn identify(mut h: Host) needs { Starting } fails { Unservable } {
     if !v.is_object() { v = daemon.js.obj([]) }
     let dot = h.host.find(".") ?? h.host.len
     h.id = daemon.js.text_in(v, "id")
-    if !is_id(h.id) { h.id = new_id() }
+    if !client.is_an_id(h.id) { h.id = new_id() }
     h.name = first_of(h.options.name, daemon.js.text_in(v, "name"), if dot == 0 { h.host.clone() } else { h.host[0..dot].clone() })
     h.group = first_of(h.options.group, daemon.js.text_in(v, "group"), h.name)
     daemon.js.put(mut v, "id", daemon.js.s(h.id))

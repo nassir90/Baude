@@ -18,10 +18,8 @@ test "idle, stopping and waiting for an answer" {
     c.agent = .Some(daemon.chats.Agent { child: 1 })
     c.prepare_mode("auto")
     c.request_mode("one", "auto", true)
-    assert c.is_unsafe()
     assert mode(c) == "default"
     assert !c.finish_mode("one", false, "denied", mut say)
-    assert !c.is_unsafe()
     c.agent = .Some(daemon.chats.Agent { child: 1, stopping: true })
     c.prepare_mode("plan")
     assert mode(c) == "plan"
@@ -40,7 +38,6 @@ test "only Claude's launch refusal of Bypass is kept for its next start" {
     assert c.finish_mode("two", false, WHY, mut say)
     assert mode(c) == "default"
     assert next(c) == BYPASS
-    assert c.is_unsafe()
     assert say.len() == 0
     assert c.asked("waiting") is .Some(_)
     c.prepare_mode("plan")

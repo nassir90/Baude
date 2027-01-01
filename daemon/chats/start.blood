@@ -81,7 +81,7 @@ fn to_prepare(h: daemon.Host, b: Beginning) -> ToPrepare {
     let near: Vec<str> = [of.clone(), under.clone()]
     if asked.bot_of is .Some(bot) { near.push(bot.id.clone()) }
     to.see.texts = daemon.bots.told_files(h, near)
-    if (conn == 0 || h.level(conn) == .HostWrite) && daemon.is_id(under) { if h.chats.at(under) is .Some(p) { to.trusts = h.chats.all[p].meta.cwd.clone() } }
+    if (conn == 0 || h.level(conn) == .HostWrite) && client.is_an_id(under) { if h.chats.at(under) is .Some(p) { to.trusts = h.chats.all[p].meta.cwd.clone() } }
     to
 }
 
@@ -89,7 +89,7 @@ fn to_prepare(h: daemon.Host, b: Beginning) -> ToPrepare {
 fn look_ahead(t: ToPrepare) -> Prepared needs { daemon.Starting } {
     let p = Prepared { what: t.what.clone() }
     if t.adopt != "" {
-        if daemon.is_id(t.adopt) { p.adopt = find_transcript(t.adopt, t.config) }
+        if client.is_an_id(t.adopt) { p.adopt = find_transcript(t.adopt, t.config) }
         if p.adopt is .Some(path) { try { let st = daemon.stat_of(path)?; p.len = st.len; p.written = st.modified.ns } catch { e => { p.unread = daemon.os_text(e, path) } } }
     }
     let dir = daemon.real(daemon.expand(t.cwd))
@@ -176,7 +176,7 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
     if adopt != "" { take_in(mut h, conn, adopt, c, seen)?; return (adopt, .None) }
     // (sent again by whoever sent it, never told it was started: the chat it started. BaudeInternal#743)
     let key = daemon.text_at(c, "start_key")
-    if daemon.is_id(key) {
+    if client.is_an_id(key) {
         for i in h.chats.each() {
             let x = h.chats.all[i]
             let by = if x.meta.started_by is .Some(b) { b.id.clone() } else { "" }
@@ -212,8 +212,8 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
         if came is .None { fail No { text: words.host_errors.no_run() } }
     }
     let under = if came is .Some(r) { r.bot.clone() } else { daemon.text_at(c, "spawned_by") }
-    let spawned_by: Option<str> = if daemon.is_id(under) { .Some(under.clone()) } else { .None }
-    let spawner: Option<u64> = if daemon.is_id(under) { h.chats.at(under) } else { .None }
+    let spawned_by: Option<str> = if client.is_an_id(under) { .Some(under.clone()) } else { .None }
+    let spawner: Option<u64> = if client.is_an_id(under) { h.chats.at(under) } else { .None }
     // (under another chat, what it says goes into that one as its turns end: as writing to it)
     if came is .None && conn != 0 && spawner is .Some(_) { if !h.allowed(conn, .BaudeWrite, under) { fail No { level: .BaudeWrite } } }
     // (it works as the chat that started it would: not for somebody who couldn't run a shell here themselves)
@@ -225,7 +225,7 @@ priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<
         id: id.clone(), cwd, model, effort: filled(daemon.opt_text(c, "effort")), title: filled(daemon.opt_text(c, "title")),
         group: .Some(daemon.opt_text(c, "group") ?? h.group.clone()), prompt: .Some(prompt.clone()), created: h.now, options, app_tools, ephemeral, spawned_by,
         ask_default: .Some(if daemon.text_at(c, "ask_default") == "allow" { "allow" } else { "deny" }),
-        start_key: if daemon.is_id(key) { .Some(key) } else { .None },
+        start_key: if client.is_an_id(key) { .Some(key) } else { .None },
         draft: daemon.flag_at(c, "draft") && daemon.trimmed(prompt).len == 0,
         fast: daemon.flag_at(c, "fast") && (runs == "claude" || runs == "codex"),
         operator: if conn == 0 { h.core.access.owner.clone() } else { h.operator(conn) }, asks,
@@ -362,7 +362,7 @@ fn not_its(runs: str, model: Option<str>, o: Options, app_tools: Vec<str>, copy:
 /// A head's own tools, run by the agent as relays to it.
 fn app_tools_of(c: std.json.Cursor, runs: str, ephemeral: bool) -> Vec<str> fails { No } {
     let tools = daemon.texts_at(c, "app_tools")
-    if tools.len() > 4 || tools.any(|t| !daemon.is_id(t)) { fail No { text: "app_tools is a list of up to 4 names" } }
+    if tools.len() > 4 || tools.any(|t| !client.is_an_id(t)) { fail No { text: "app_tools is a list of up to 4 names" } }
     if tools.len() == 0 { return tools }
     if runs != "claude" && !relays_meta(runs, tools) { fail No { text: "app_tools are a head's own, Meta's (app), on every program but Antigravity" } }
     if ephemeral { fail No { text: "app_tools are for a chat that's kept, not an ephemeral one" } }
@@ -375,7 +375,7 @@ fn app_tools_of(c: std.json.Cursor, runs: str, ephemeral: bool) -> Vec<str> fail
 fn start_mode(h: daemon.Host, c: std.json.Cursor, runs: str, spawner: Option<u64>, lends: bool, has_parent: bool) -> str {
     let given = filled(daemon.opt_text(c, "mode"))
     let theirs: Option<str> = if spawner is .Some(p) { h.chats.all[p].meta.mode.clone() } else { .None }
-    let under = daemon.is_id(daemon.text_at(c, "spawned_by"))
+    let under = client.is_an_id(daemon.text_at(c, "spawned_by"))
     // (one whose parent's on another host: auto, as an agent's start_session gave it)
     let mode = given ?? (theirs.clone() ?? (if under && lends { "auto" } else { "default" }))
     if daemon.flag_at(c, "ephemeral") && runs == "codex" { return "default" }
@@ -392,7 +392,7 @@ fn passed_on(h: daemon.Host, m: Meta) -> Option<BotOf> {
 
 /// adopt: a conversation of Claude Code's own, begun in a terminal or in Claude Desktop, made one of the host's.
 fn take_in(mut h: daemon.Host, conn: u64, id: str, c: std.json.Cursor, seen: Prepared) needs { daemon.Here } fails { No } {
-    if !daemon.is_id(id) { fail No { text: "not a session's id: ${daemon.debug(id)}" } }
+    if !client.is_an_id(id) { fail No { text: "not a session's id: ${daemon.debug(id)}" } }
     if !h.chats.has(id) {
         let .Some(path) = seen.adopt else { fail No { text: "no conversation ${id} here to take up" } }
         let cwd = seen.folder()?

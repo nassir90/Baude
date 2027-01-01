@@ -116,14 +116,6 @@ fn hex_number(s: str) -> Option<u64> {
 /// name one).
 fn namespace_of(key: str, member: str) -> str { "m${std.enc.hex_str(std.crypto.sha256("$key/$member"))[0..24]}" }
 
-/// Whether two are the same, in as long for any two of a length.
-fn same_text(a: str, b: str) -> bool {
-    if a.len != b.len { return false }
-    let d: u8 = 0
-    for i in 0..a.len { d = d | (a.byte(i) ^ b.byte(i)) }
-    d == 0
-}
-
 /// A provider's id: a word, or two with a slash between (openai/<endpoint>).
 fn is_provider_id(s: str) -> bool {
     let words = std.text.split(s, "/")
@@ -137,20 +129,6 @@ fn is_provider_id(s: str) -> bool {
         }
     }
     true
-}
-
-/// %XX as the bytes they are.
-fn url_plain(s: str) -> str {
-    let o: Vec<u8> = []
-    let i: u64 = 0
-    while i < s.len {
-        if s.byte(i) == '%' && i + 3 <= s.len {
-            if hex_number(s[i + 1..i + 3]) is .Some(n) { o.push(n.to_u8()); i += 3; continue }
-        }
-        o.push(s.byte(i))
-        i += 1
-    }
-    std.text.from_utf8_lossy(o.view_of())
 }
 
 /// Where a request goes: to a member, as `op` with these fields (its body is `infer`'s last); or nowhere, and why.
@@ -170,7 +148,7 @@ fn ask_to(a: AskHead, key: str, members: Vec<str>) -> AskTo {
     if part[1] == "v2" && reads {
         // (this machine's Ollama pulling a member's model: no key, the namespace says whose)
         for m in members {
-            if !same_text(namespace_of(key, m), part[2]) { continue }
+            if !daemon.same_secret(namespace_of(key, m), part[2]) { continue }
             let path = "/v2/library/${part[3]}${if from[4] == "" { "" } else { "/${from[4]}" }}"
             return .Member { member: m.clone(), fields: "\"op\":\"files\",\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted(path)},\"headers\":${headers_kept(a, ["Range", "Accept"])}", space: part[2].clone(), body: false }
         }
@@ -179,12 +157,12 @@ fn ask_to(a: AskHead, key: str, members: Vec<str>) -> AskTo {
     let said = (a.header("Authorization") ?? "").clone()
     let given = if said.starts_with("Bearer ") { said[7..said.len].trim().clone() } else { said.trim().clone() }
     if given == "" { given = (a.header("x-api-key") ?? "").clone() }
-    if !same_text(given, key) { return .Nowhere { status: 401, why: "not this proxy's key" } }
-    if part[1] == "files" && parts.len() >= 4 && daemon.is_id(part[2]) && reads {
+    if !daemon.same_secret(given, key) { return .Nowhere { status: 401, why: "not this proxy's key" } }
+    if part[1] == "files" && parts.len() >= 4 && client.is_an_id(part[2]) && reads {
         return .Member { member: part[2].clone(), fields: "\"op\":\"files\",\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted("/${from[3]}")},\"headers\":${headers_kept(a, ["Range"])}", space: "", body: false }
     }
-    let provider = url_plain(part[3])
-    if parts.len() < 4 || part[1] != "mesh" || !daemon.is_id(part[2]) || !is_provider_id(provider) { return .Nowhere { status: 404, why: "not a member's provider: /mesh/<member>/<provider>/..." } }
+    let provider = client.unpercented(part[3])
+    if parts.len() < 4 || part[1] != "mesh" || !client.is_an_id(part[2]) || !is_provider_id(provider) { return .Nowhere { status: 404, why: "not a member's provider: /mesh/<member>/<provider>/..." } }
     .Member { member: part[2].clone(), fields: "\"op\":\"infer\",\"provider\":${wire.quoted(provider)},\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted("/${from[4]}")},\"headers\":${headers_kept(a, ["Content-Type", "Accept"])}", space: "", body: true }
 }
 

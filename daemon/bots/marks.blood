@@ -31,12 +31,6 @@ const TITLE_WORDS: u64 = 8
 priv fn one_line(text: str) -> str { std.text.join(daemon.words_of(text), " ") }
 priv fn blank(line: str) -> bool { daemon.trimmed(line).len == 0 }
 
-/// The chat's session, if it's a chat.
-pub fn Source.session(s: Source) -> Option<str> {
-    let link = s.link ?? ""
-    if link.starts_with("chat:") && link.len > 5 { .Some(link[5..link.len].clone()) } else { .None }
-}
-
 priv fn Source.written(s: Source) -> str {
     let label = one_line(s.label)
     let link = one_line(s.link ?? "")
@@ -225,19 +219,4 @@ pub fn with_bookmark(text: str, b: Bookmark) -> str {
     out.push(b.markdown())
     for e in entries { out.push("\n"); out.push(std.text.join(ended(e), "\n")); out.push("\n") }
     out
-}
-
-/// The page without its bookmark at a place (as `bookmarks_of` lists them); none if there's none there.
-pub fn without_bookmark(text: str, index: u64) -> Option<str> {
-    let (head, entries) = sections(text)
-    if index >= entries.len() { return .None }
-    let out = std.text.join(head, "\n")
-    for i in 0..entries.len() {
-        if i == index { continue }
-        if out != "" && !out.ends_with("\n\n") { out.push(if out.ends_with("\n") { "\n" } else { "\n\n" }) }
-        out.push(std.text.join(ended(entries[i]), "\n"))
-        out.push("\n")
-    }
-    if !out.ends_with("\n") { out.push("\n") }
-    .Some(out)
 }

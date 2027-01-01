@@ -128,7 +128,7 @@ fn lacks(mut s: views.Model, model: str, picked: bool) {
     }
     let whose = if only_heard(to) { "" } else { chooser(s, at, to) }
     let own = whose != "" && s.areas.voice.choices.all.any(|c| c.0 == whose)
-    let name = if to is .Meta { words.meta_settings.title() } else { let (host, chat) = views.composer.whose(s, at); if s.app.session(host, chat) is .Some(c) { client.chat_name(c) } else { "" } }
+    let name = if to is .Meta { words.meta_settings.title() } else { let (host, chat) = views.composer.whose(s, at); if s.app.session(host, chat) is .Some(c) { client.chat_title(c) } else { "" } }
     let said = if !picked { words.voice.model_missing(model) } else if own { words.voice.model_missing_chat(name, model) } else { words.voice.model_missing_default(model) }
     s.toast(at, said, words.deps.title(), .Some(.In(at, .Settings(.Open("dependencies voice")))), 10000, "voice")
 }

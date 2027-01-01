@@ -105,22 +105,21 @@ fn relay_servers(exe: str, socket: str, run: str, token: str, names: Vec<str>) -
 }
 
 /// The program that runs one of this machine's models for others, and whether it's pi's; why not, when it can't.
-fn agent_program(a: AgentAsked) -> (str, bool, str) needs { daemon.Away } {
+fn agent_program(a: AgentAsked) -> (Vec<str>, bool, str) needs { daemon.Away } {
     let w = a.on
     let model = a.model
-    if daemon.codex.proxied(model) is .Some(_) { return ("", false, "not a model run as an agent here: $model") }
+    if daemon.codex.proxied(model) is .Some(_) { return ([], false, "not a model run as an agent here: $model") }
     let served = model.starts_with("ollama/") || model.starts_with("openai/")
     let mlx: Vec<daemon.codex.Mlx> = if served { [] } else { w.mlx() }
     let program = daemon.codex.program_of(model, [m.value.clone() for m in mlx])
-    if program != "pi" && program != "apple" { return ("", false, "not a model run as an agent here: ${if model == "" { "None" } else { model }}") }
+    if program != "pi" && program != "apple" { return ([], false, "not a model run as an agent here: ${if model == "" { "None" } else { model }}") }
     let cant = words.host_errors.cant_run(a.host, model)
-    if program == "apple" { let exe = w.apple(); return (exe.clone(), false, if exe == "" { cant } else { "" }) }
+    if program == "apple" { let exe = w.apple(); return ([exe.clone()], false, if exe == "" { cant } else { "" }) }
     let runs = if served { daemon.chats.executable(w.pi(), "") is .Some(_) } else {
         w.mlx_missing().len() == 0 && mlx.any(|m: daemon.codex.Mlx| -> bool { m.value == model && w.has(m.repo) })
     }
-    if !runs { return ("", true, cant) }
-    let named = w.env("BAUDE_PI_CLAUDE")
-    (if named != "" { named } else { daemon.join(daemon.parent(a.exe), "pi-claude") }, true, "")
+    if !runs { return ([], true, cant) }
+    (daemon.codex.pi_claude(w.env("BAUDE_PI_CLAUDE"), a.exe), true, "")
 }
 
 /// An agent asked for, and what a job finds for it: its program (`pi`: pi's), or why it can't be; its folder's made then.
@@ -133,7 +132,7 @@ pub struct AgentAsked {
     pub exe: str
     pub on: daemon.codex.Where
     pub folder: str
-    pub program: str = ""
+    pub program: Vec<str> = []
     pub pi: bool = false
     pub why: str = ""
 }
@@ -162,7 +161,7 @@ fn agent_start(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { 
     if h.mesh.agents.by_conn(who.conn) is .Some(_) { return h.fail(who, "this connection runs an agent already") }
     let model = daemon.text_at(c, "model")
     let resume = daemon.text_at(c, "resume")
-    if !daemon.is_id(resume) { resume = "" }
+    if !client.is_an_id(resume) { resume = "" }
     let some = try { std.sys.Random.bytes(28)? } catch { _ => return h.fail(who, "no random bytes here") }
     let (id, token) = (daemon.hex(some.view_of()[0..8]), daemon.hex(some.view_of()[8..24]))
     let folder = daemon.join(daemon.accounts.tmp_dir(h), "baude-agent-${daemon.hex(some.view_of()[24..28])}")
@@ -184,8 +183,8 @@ fn agent_ready(mut h: daemon.Host, move a: AgentAsked) needs { daemon.Here } {
     }
     let c = daemon.cursor(a.line)
     let names: Vec<str> = []
-    for n in daemon.texts_at(c, "servers") { if daemon.is_id(n) && names.len() < AGENT_SERVERS { names.push(n.clone()) } }
-    let argv: Vec<str> = [a.program.clone()]
+    for n in daemon.texts_at(c, "servers") { if client.is_an_id(n) && names.len() < AGENT_SERVERS { names.push(n.clone()) } }
+    let argv = a.program.clone()
     for x in agent_args(c, a.pi, a.resume, relay_servers(h.exe, h.options.socket, a.id, h.mesh.agents.runs[i].token, names)) { argv.push(x.clone()) }
     let command = daemon.Command { argv, cwd: a.folder.clone(), clear: true, input: true }
     let its = daemon.accounts.claude_env(h.vars)
@@ -289,7 +288,7 @@ fn agent_relay(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
     let run = daemon.text_at(c, "run")
     let name = daemon.text_at(c, "name")
     let .Some(i) = h.mesh.agents.runs.find_index({ r => r.id == run && !r.over }) else { return false }
-    if !same_text(daemon.text_at(c, "token"), h.mesh.agents.runs[i].token) || !daemon.is_id(name) { return false }
+    if !daemon.same_secret(daemon.text_at(c, "token"), h.mesh.agents.runs[i].token) || !client.is_an_id(name) { return false }
     let n = h.mesh.agents.next
     h.mesh.agents.next += 1
     h.mesh.agents.runs[i].relays.push((n, conn))

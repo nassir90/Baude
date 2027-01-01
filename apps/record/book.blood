@@ -95,9 +95,6 @@ pub fn Notebook.sweep(mut n: Notebook, open: Vec<str>) -> bool {
 @derive(Eq)
 pub struct OpenChat { pub path: str = "", pub title: str = "", pub cwd: str = "" }
 
-/// Its formatting shown on the caret's line, nowhere, or everywhere but in links.
-pub const MARKUP: [str; 3] = ["line", "none", "all"]
-
 pub struct Store {
     pub notebooks: Vec<Notebook> = []
     /// The notebook open in the window, by id; "" for none.

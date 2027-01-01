@@ -257,9 +257,6 @@ pub fn Pictures.given(p: Pictures) -> (u64, u64) {
     (p.from.len(), bytes)
 }
 
-/// Goes up as images are made and gone: what's drawn of them is drawn again.
-pub fn Pictures.made_so_far(p: Pictures) -> u64 { p.held.len() + p.bad.len() * 1000 + p.from.len() * 1000000 }
-
 /// The bytes as they were given.
 pub fn Pictures.bytes(p: Pictures, key: str) -> Option<view Vec<u8>> { p.from.get_view_str(key) }
 

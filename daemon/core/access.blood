@@ -46,10 +46,10 @@ pub struct Giving { n: u64, who: str, was: Option<Given> }
 
 /// Somebody's level here set (No Access is one), or no longer said. If it can't be kept it's as it was (`unkept`), and
 /// `refusal` is what's answered ("": what's answered is about something else).
-fn put_grant(mut h: daemon.Host, who: str, level: Option<Level>, by: str, refusal: str) needs { daemon.Here } {
+fn put_grant(mut h: daemon.Host, who: str, level: Option<client.Level>, by: str, refusal: str) needs { daemon.Here } {
     let was: Option<Given> = if h.core.access.grants.find_index(|g| g.who == who) is .Some(i) { .Some(h.core.access.grants[i].twin()) } else { .None }
     h.core.access.grants.retain(|g| g.who != who)
-    if level is .Some(level) { h.core.access.grants.push(Given { who: who.clone(), level: level.name(), by: by.clone(), at: h.now }) }
+    if level is .Some(level) { h.core.access.grants.push(Given { who: who.clone(), level: level.wire(), by: by.clone(), at: h.now }) }
     let done = h.disk.done()
     h.core.giving.retain(|g| g.n > done)
     let text = access_text(h)
@@ -86,19 +86,17 @@ pub struct Change {
     pub undoes: str = ""
 }
 
-fn or_null(s: str) -> str { if s == "" { "null" } else { wire.quoted(s) } }
-
 fn Change.line(c: Change) -> str {
     let f = daemon.Fields.new()
     f.text("id", c.id)
     f.num("at", c.at)
-    f.raw("by", or_null(c.by))
-    f.raw("session", or_null(c.session))
-    f.raw("title", or_null(c.title))
-    f.raw("who", or_null(c.who))
-    f.raw("was", or_null(c.was))
-    f.raw("now", or_null(c.now))
-    f.raw("undoes", or_null(c.undoes))
+    f.raw("by", daemon.null_or(c.by))
+    f.raw("session", daemon.null_or(c.session))
+    f.raw("title", daemon.null_or(c.title))
+    f.raw("who", daemon.null_or(c.who))
+    f.raw("was", daemon.null_or(c.was))
+    f.raw("now", daemon.null_or(c.now))
+    f.raw("undoes", daemon.null_or(c.undoes))
     f.finish()
 }
 
@@ -113,13 +111,13 @@ fn log_change(mut h: daemon.Host, from: u64, after: str, c: Change) needs { daem
 
 /// Somebody who came by an invitation, or a machine that linked here over ssh (its user has a shell here anyway), given
 /// this level by name. One who has more keeps it.
-pub fn admit(mut h: daemon.Host, operator: str, level: Level, member: str, by: str) needs { daemon.Here } {
+pub fn admit(mut h: daemon.Host, operator: str, level: client.Level, member: str, by: str) needs { daemon.Here } {
     let who = if operator != "" { "operator:$operator" } else if member != "" { "machine:$member" } else { return }
     let was = if h.core.access.grants.find_index(|g| g.who == who) is .Some(i) { h.core.access.grants[i].level.clone() } else { "" }
-    if was != "" && Level.of(was).has(level) { return }
+    if was != "" && client.Level.of(was).has(level) { return }
     let from = h.disk.asked
     put_grant(mut h, who, .Some(level), by, "")
-    log_change(mut h, from, access_path(h), Change { id: daemon.new_id(), at: h.now, by: by.clone(), who, was, now: level.name() })
+    log_change(mut h, from, access_path(h), Change { id: daemon.new_id(), at: h.now, by: by.clone(), who, was, now: level.wire() })
 }
 
 /// A machine unlinked: what its own id was given goes too, as another could come by the id.

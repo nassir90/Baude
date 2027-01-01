@@ -248,8 +248,8 @@ fn printer_cell(values: Vec<str>, kind: str, now: f64) -> (str, str) {
 /// or "plain".
 fn condition_kind(kind: str) -> str {
     let k = std.text.lower(kind)
-    if one_of(k, ["ready", "available", "synced", "healthy", "established", "reconciled", "accepted", "programmed", "resolvedrefs", "valid"]) { "must" }
-    else if one_of(k, ["degraded", "failed", "stalled"]) { "fault" } else if one_of(k, ["paused", "suspended", "fallback"]) { "hold" } else { "plain" }
+    if daemon.one_of(k, ["ready", "available", "synced", "healthy", "established", "reconciled", "accepted", "programmed", "resolvedrefs", "valid"]) { "must" }
+    else if daemon.one_of(k, ["degraded", "failed", "stalled"]) { "fault" } else if daemon.one_of(k, ["paused", "suspended", "fallback"]) { "hold" } else { "plain" }
 }
 
 /// A status cell's tone, by the first of what it says.

@@ -87,7 +87,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Show => s.show_side(at, views.Page.of(.Signal))
         .Url(url) => s.app.call(.Signal, "url", .Url, url)
     }
-    s.touch(.Signal)
 }
 
 /// What this area asked for with `s.app.ask(…, .Signal, tag, …)` or `s.app.call(.Signal, tag, …)`.
@@ -97,13 +96,12 @@ pub fn replied(mut s: views.Model, move r: client.Reply) {
     if r.tag == "tools" { tools_came(mut s, r); return }
     let (at, what) = views.asked(r.tag)
     if what.starts_with("place ") { place_came(mut s, at, what, r); return }
-    if what != "paste" { return }
+    if what != "paste" || !s.seated(at) { return }
     let i = s.seat(at)
     let _ = s.seats[i].signal.want.put(s.look, views.pasted(r))
-    s.touch(.Signal)
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Signal)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
 
 /// Its page, in the room it has: fill it.
@@ -138,8 +136,6 @@ fn set(mut s: views.Model, at: views.At, to: client.SignalSwitches) {
         let said = client.signal.switched(to.on, to.links, stopped)
         if to.on { s.toast(at, said, words.common.show(), .Some(.In(views.At { window: at.window }, .Signal(.Show))), 4000) } else { s.toast(at, said, "", .None, 4000) }
     }
-    s.touch(.Signal)
-    s.touch(.Chat)
 }
 
 /// How the header's button looks: its colour, and what's said pointing at it.
@@ -217,7 +213,6 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
     if page.id.len > 0 || s.seats[i].signal.card == "" && !s.seats[i].signal.reading || !(p is .Escape | .Back) { return false }
     s.seats[i].signal.card = ""
     s.seats[i].signal.reading = false
-    s.touch(.Signal)
     true
 }
 

@@ -325,7 +325,7 @@ priv fn copied_on(hub: str, of: std.json.Value, at: CopyAt, bytes: [u8], mut on:
     on = main.clone()
     if !daemon.is_file(main) || (hub_snapshot(root) ?? snap) == snap {
         std.sys.Fs.make_dir_all("$root/refs")?
-        std.sys.write_text(main, revision)?
+        std.sys.Fs.write_atomic(main, std.bytes.of_str(revision).view_of())?
     }
     .CopyEnded { at: snap, why: "" }
 }

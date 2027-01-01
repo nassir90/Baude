@@ -23,12 +23,6 @@ pub struct GitRun {
     pub limit: u64 = 67_108_864
 }
 
-/// Set over whatever the repository says. (Tidying up after a fetch runs a command of the repository's too.)
-const GIT_SET: [str; 8] = [
-    "core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.ext.allow=never", "log.showSignature=false",
-    "diff.submodule=short", "gc.auto=0", "maintenance.auto=false", "submodule.recurse=false",
-]
-
 /// A listing of git's settings (--show-scope -z: each its scope, then its key and value) as what undoes the repository's
 /// own that name a program: each as this machine has it, or as it is where nobody set it.
 pub fn git_undone(listed: str) -> Vec<(str, str)> {
@@ -124,9 +118,9 @@ fn lines_of_git(exe: str, cwd: str, args: Vec<str>) -> Vec<str> needs { std.sys.
 fn git_command(g: GitRun, args: Vec<str>, more: Vec<(str, str)>, fetches: bool) -> Run needs { std.sys.Env } {
     let argv: Vec<str> = [g.exe.clone(), "-C", g.cwd.clone()]
     for a in args { argv.push(a.clone()) }
-    let env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_COUNT=${GIT_SET.len() + more.len()}"]
+    let env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_COUNT=${client.GIT_SET.len() + more.len()}"]
     let i: u64 = 0
-    for s in GIT_SET {
+    for s in client.GIT_SET {
         let at = place_of(s, "=") ?? s.len
         env.push("GIT_CONFIG_KEY_$i=${s[0..at]}")
         env.push("GIT_CONFIG_VALUE_$i=${s[at + 1..s.len]}")

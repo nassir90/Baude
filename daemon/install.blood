@@ -17,11 +17,9 @@ fn bins() -> str needs { std.sys.Env } {
 }
 fn installed_in() -> str needs { std.sys.Env } { daemon.core.installed_folder(xdg("XDG_DATA_HOME", ".local/share")) }
 
-fn shell_quoted(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
-
 /// The command `name`: the program with `first` before what's typed.
 fn launcher(exe: str, name: str, first: str = "") -> str {
-    "$OUR_MARK\nexe=${shell_quoted(exe)}\nif [ ! -x \"$$exe\" ]; then\n  echo \"$name: $$exe is missing: install the daemon again\" >&2\n  exit 127\nfi\nexec \"$$exe\" $first\"$$@\"\n"
+    "$OUR_MARK\nexe=${client.signal.shell_word(exe)}\nif [ ! -x \"$$exe\" ]; then\n  echo \"$name: $$exe is missing: install the daemon again\" >&2\n  exit 127\nfi\nexec \"$$exe\" $first\"$$@\"\n"
 }
 
 /// What's at a path, `.None` for nothing.
@@ -110,5 +108,5 @@ fn uninstall() -> str needs { std.sys.Host, Native, OnDisk } fails { CliError } 
         try { std.sys.Fs.remove(path)? } catch { e => fail CliError { why: os_text(e, path) } }
         "removed $path"
     }
-    "$said\na host process running now goes on till it's quit: `${shell_quoted(join(dir, "baude-daemon"))} quit`"
+    "$said\na host process running now goes on till it's quit: `${client.signal.shell_word(join(dir, "baude-daemon"))} quit`"
 }

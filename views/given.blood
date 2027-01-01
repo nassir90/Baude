@@ -1,0 +1,154 @@
+/// Files given to a box (a chat's, an ask's, Meta's): picked, pasted, dropped, shared or just taken. What the shell says of them is
+/// read here, and they go in in the order they were given, whichever's read first.
+namespace views
+
+/// One of them: with its bytes already, or where it is.
+pub enum Given { Whole(client.Ready), At(str) }
+
+/// {files: [path or {path, name, data?}]}.
+pub fn given(c: std.json.Cursor) -> Vec<Given> {
+    let out: Vec<Given> = []
+    let .Some(list) = client.node_at(c, "files") else { return out }  // (untyped: the shell's own)
+    let all = list
+    while client.next_of(mut all) is .Some(f) {
+        if client.kind_of(f) is .Str { out.push(.At(wire.str_of(f))); continue }
+        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { out.push(.Whole(move a)) }; continue }  // (untyped: the shell's own)
+        let path = client.text_at(f, "path")  // (untyped: the shell's own)
+        if path != "" { out.push(.At(move path)) }
+    }
+    out
+}
+
+/// The same from a shell's list as it stands.
+pub fn given_of(files: str) -> Vec<Given> { given(std.json.Cursor.new("{\"files\":${files}}")) }  // (untyped: the shell's own)
+
+/// What's on the clipboard, for a box that takes files: files, a picture where there are no words but its name or address, else the
+/// words, their lists and marks kept.
+pub enum Pasted { Files(Vec<Given>), Words(str) }
+
+pub fn Model.paste_in(mut s: Model, r: client.Reply) -> Pasted {
+    let c = std.json.Cursor.new(r.body)
+    let files = given(c)
+    if files.len() > 0 { return .Files(move files) }
+    let text = client.text_at(c, "text")  // (untyped: the shell's own)
+    if text.trim() == "" || is_address(text) { if s.copied_picture(c) is .Some(a) { return .Files([.Whole(move a)]) } }
+    .Words(client.pasted_words(r.body))
+}
+
+priv fn Model.copied_picture(mut s: Model, c: std.json.Cursor) -> Option<client.Ready> {
+    let data = client.text_at(c, "picture")  // (untyped: the shell's own, and all of these)
+    if data == "" { return .None }
+    let (media, small) = (client.text_at(c, "media"), client.text_at(c, "small"))  // (untyped: the same)
+    let a = client.ready_of("{\"data\":${client.quoted(data)},\"media\":${client.quoted(media)},\"small\":${client.quoted(small)},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}", words.attachments.pasted())?  // (untyped: the same)
+    let path = client.text_at(c, "original_path")  // (untyped: the same)
+    if path != "" { kept_at(mut s.app, mut a, path, client.size_at(c, "size")); a.file.name = client.leaf_of(path) }  // (untyped: the same)
+    .Some(move a)
+}
+
+/// One word that's a picture's name or a web address: what a browser copies beside a picture.
+priv fn is_address(text: str) -> bool {
+    let t = text.trim()
+    if t.contains("\n") { return false }
+    if (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(" ") { return true }
+    let low = t.lower()
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".gif") || low.ends_with(".webp")
+}
+
+/// Its file as it is goes with it, from `path`.
+priv fn kept_at(mut app: client.App, mut a: client.Ready, path: str, size: u64) {
+    a.file.id = app.token()
+    a.file.path = path.clone()
+    a.file.size = size
+}
+
+/// A file the shell's reading, for the box `to`. `ready`: a picture or a PDF, in the message itself; any other goes to its host as a file.
+pub struct Read {
+    pub n: u64
+    pub to: str
+    pub path: str
+    pub size: u64 = 0
+    pub folder: bool = false
+    /// Text a page was given: it's never told where a file is, so the words go in what's written.
+    pub words: str = ""
+    /// It can be sent piece by piece: all can but some a page was given.
+    pub pieces: bool = true
+    pub failed: str = ""
+    pub ready: Option<client.Ready> = .None
+    done: bool = false
+}
+
+pub struct Reads { n: u64 = 0, all: Vec<Read> = [] }
+
+/// Files are still being read for that box.
+pub fn Reads.any(r: Reads, to: str) -> bool { r.count(to) > 0 }
+pub fn Reads.count(r: Reads, to: str) -> u64 { r.all.filter(|x| x.to == to).len() }
+
+/// One more is to be read for that box; what its `Read` is asked with.
+pub fn Reads.add(mut r: Reads, to: str, path: str) -> str {
+    r.n += 1
+    r.all.push(Read { n: r.n, to: to.clone(), path: path.clone() })
+    "${r.n}"
+}
+
+/// A file's asked for, small enough to draw and with its bytes if it can be in the message.
+pub fn Model.read_file(mut s: Model, area: client.Area, tag: str, path: str) {
+    s.app.call(area, tag, .Read, "{\"path\":${client.quoted(path)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+}
+
+/// The `n`th was read, or couldn't be: where it is, if it was.
+pub fn Reads.came(mut r: Reads, n: str, a: client.Reply) -> Option<str> {
+    let .Some(i) = r.all.find_index(|x| "${x.n}" == n) else { return .None }
+    let c = std.json.Cursor.new(a.body)
+    let page = r.all[i].path.starts_with("dropped:")
+    r.all[i].done = true
+    r.all[i].failed = a.error.clone()
+    r.all[i].pieces = !page
+    if a.error != "" { return .None }
+    r.all[i].size = client.size_at(c, "size")  // (untyped: the shell's own, and all of these)
+    r.all[i].folder = client.flag_at(c, "folder")  // (untyped: the same)
+    r.all[i].words = client.text_at(c, "words")  // (untyped: the same)
+    if page { r.all[i].pieces = client.flag_at(c, "pieces") }  // (untyped: the same)
+    r.all[i].ready = client.ready_of(a.body, client.leaf_of(r.all[i].path))
+    .Some(r.all[i].path.clone())
+}
+
+/// Those that go in now: read, and none given to the same box before them still being read.
+pub fn Reads.take(mut r: Reads, mut app: client.App) -> Vec<Read> {
+    let (out, later): (Vec<Read>, Vec<Read>) = ([], [])
+    for x in move std.mem.replace(mut r.all, []) {
+        if !x.done || later.any(|y| y.to == x.to) { later.push(move x); continue }
+        if x.size > 0 { if x.ready is .Some(a) { let b = a.clone(); kept_at(mut app, mut b, x.path, x.size); x.ready = .Some(move b) } }
+        out.push(move x)
+    }
+    r.all = move later
+    out
+}
+
+/// What's said of a file a page or a phone was given and can't send.
+pub fn Model.cant_attach(s: Model, path: str) -> str { "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can" }
+
+/// A picture for a face is asked for, and answered with `photo`, then maybe `shrunk`.
+pub fn Model.pick_face(mut s: Model, at: At, area: client.Area) {
+    s.app.call(area, at.tag("photo"), .Pick, "{\"title\":${client.quoted(words.bot_settings.choose_a_picture())},\"many\":false,\"types\":[\"png\",\"jpg\",\"jpeg\",\"gif\",\"webp\"]}")  // (untyped: the shell's own)
+}
+
+/// The picture picked, as a small PNG; .None while it's still being made small, or where none was picked or it can't be read, which is said.
+pub fn Model.face_picked(mut s: Model, at: At, area: client.Area, what: str, r: client.Reply) -> Option<str> {
+    if r.error != "" { s.toast(at, words.bot_settings.unreadable(r.error)); return .None }
+    let ready: Option<client.Ready> = .None
+    if what == "photo" {
+        let all = given(std.json.Cursor.new(r.body))
+        if all.len() == 0 { return .None }
+        if all[0] is .At(path) { s.read_file(area, at.tag("shrunk"), path); return .None }
+        if all[0] is .Whole(a) { ready = .Some(a.clone()) }
+    } else { ready = client.ready_of(r.body, "") }
+    if ready is .Some(a) { if a.small != "" { return .Some(a.small.clone()) } }
+    s.toast(at, words.bot_settings.unreadable(words.fixes.image_unreadable()))
+    .None
+}
+
+/// The one folder picked; "" for none.
+pub fn folder_picked(r: client.Reply) -> str {
+    for x in given(std.json.Cursor.new(r.body)) { if x is .At(path) { return path.clone() } }
+    ""
+}

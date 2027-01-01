@@ -600,9 +600,7 @@ test "a send from elsewhere keeps only what was typed here since" {
     assert b.text == ""
 }
 
-test "a caret keeps its place as text changes round it, a character at a time" {
-    assert client.moved_caret("one three", "one two three", 9) == 13
-    assert client.moved_caret("one three", "one two three", 2) == 2
+test "what was typed after a send is told from it a character at a time" {
     assert client.after_send("caf\u{e9}", "caf\u{e8}", "") == "\u{e8}"
 }
 

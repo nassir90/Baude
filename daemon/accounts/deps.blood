@@ -125,12 +125,6 @@ pub fn program(w: Where, key: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// docker as it's run here: where it was found, else by its name.
-pub fn docker(w: Where) -> str needs { std.sys.Fs } {
-    let path = program(w, "docker")
-    if path == "" { "docker" } else { path }
-}
-
 /// Whether a command succeeds within 10 s.
 priv fn ran(mut asked: Asked, w: Where, argv: Vec<str>) -> bool needs { daemon.Away } {
     let key = std.text.join(argv, "\n")

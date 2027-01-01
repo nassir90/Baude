@@ -115,7 +115,7 @@ pub fn gate_path(path: str) -> (str, str) {
     if path.starts_with("/c/") {
         let rest = path[3..path.len]
         let at = rest.find("/") ?? 0
-        if at > 0 && digits(rest[0..at]) { return (rest[0..at].clone(), rest[at..rest.len].clone()) }
+        if at > 0 && client.all_digits(rest[0..at]) { return (rest[0..at].clone(), rest[at..rest.len].clone()) }
     }
     ("", path.clone())
 }

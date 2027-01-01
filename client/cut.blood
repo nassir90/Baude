@@ -30,3 +30,25 @@ pub fn cut_middle(text: str, n: u64) -> str {
     let head = (n - 1) / 2
     "${text[0..chars_end(text, head)]}…${text[chars_end(text, count - (n - 1 - head))..text.len]}"
 }
+
+/// Its first letter large, the rest as it was.
+pub fn capital(text: str) -> str {
+    if text == "" { return "" }
+    let n = text.decode_char(0).len
+    "${text[0..n].upper()}${text[n..text.len]}"
+}
+
+/// A text in small letters, each as long as it was, so that what's found in it is at the same place in both: a letter whose small one is
+/// longer or shorter stays as it is.
+pub fn small(text: str) -> str {
+    let all = std.text.lower(text)
+    if text.is_ascii() { return all }
+    let out = ""
+    for c in text.chars() {
+        let one = ""
+        one.push_char(c)
+        let low = std.text.lower(one)
+        out.push(if low.len == one.len { low } else { one })
+    }
+    out
+}

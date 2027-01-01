@@ -24,7 +24,6 @@ fn notes_came(mut s: views.Model, r: client.Reply) {
     if r.error != "" || !s.areas.feedback.follows { return }
     s.areas.feedback.notes = client.saved_notes(r.body, s.app.zone)
     keep_picked(mut s)
-    s.touch(.Feedback)
 }
 
 fn the_one(s: views.Model) -> Option<client.Fix> {
@@ -120,7 +119,6 @@ fn lay(mut s: views.Model, wide: f32) -> bool {
 fn reply(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let did = s.areas.feedback.reply.hear(s.look, ev.clone())
     if s.clip(.Feedback, "paste reply", move did) is .Send { act_on(mut s, at, .Reply) }
-    s.touch(.Feedback)
     reply_blink(mut s, at, mut cmds)
 }
 
@@ -458,7 +456,7 @@ fn large(mut s: views.Model, at: views.At, path: str) {
             for t in f.thread { for x in t.shots { for side in [x.before.clone(), x.after.clone()] {
                 if side == "" || !s.areas.feedback.pics.any(|p| p.key == side && p.w > 0 && !p.bad) { continue }
                 if side == path { nth = all.len() }
-                all.push(views.files.Shown { key: "fix ${side}", name: views.files.name_of(side) })
+                all.push(views.files.Shown { key: "fix ${side}", name: client.leaf_of(side) })
             } } }
         }
     }

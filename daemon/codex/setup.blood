@@ -167,7 +167,7 @@ priv fn asked_models(asked: std.json.Value) -> Vec<str> {
     let all = member(asked, "models")
     for i in 0..(if all.is_array() { all.len() } else { 0 }) {
         let m = daemon.trimmed(if all.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" }).to_owned()
-        if m != "" && !one_of(m, out) { out.push(m) }
+        if m != "" && !daemon.one_of(m, out) { out.push(m) }
     }
     out
 }
@@ -221,7 +221,7 @@ priv fn SetupPlace.remove(p: SetupPlace, asked: std.json.Value, mut then: SetupT
     let names = asked_models(asked)
     if names.len() == 0 { fail Refused { why: "Name the models to remove." } }
     let picked = as_ollama_names(names, p.ollama_models()?)?
-    let listed: Vec<str> = [if m.1 == 0 { m.0.clone() } else { "${m.0} (${size_said(m.1)})" } for m in picked]
+    let listed: Vec<str> = [if m.1 == 0 { m.0.clone() } else { "${m.0} (${client.file_size(m.1)})" } for m in picked]
     let question = daemon.copy.say_with("meta_asks.remove_models", [("n", daemon.copy.count(picked.len())), ("models", daemon.copy.text(std.text.join(listed, ", ")))])
     let all: Vec<str> = ["${m.1} ${m.0}" for m in picked]
     if unagreed(asked_text(asked, "agreed"), question, "common.remove", std.text.join(all, "\n")) is .Some(ask) { return ask }
@@ -400,7 +400,7 @@ fn SetupPlace.report(p: SetupPlace) -> str needs { daemon.Away } {
     let own: Vec<str> = ["${if m.name == "" { m.value.clone() } else { m.name.clone() }} (${if p.here.has(m.repo) { "downloaded" } else { "not downloaded" }})" for m in listed if m.found == ""]
     lines.push("MLX: ${if trouble == "" { "" } else { "can't run yet: $trouble; " }}${if own.len() == 0 { "no models named" } else { std.text.join(own, ", ") }}")
     let extra: Vec<str> = []
-    for d in p.here.downloaded() { if !listed.any({ m => m.found == "" && m.repo == d.repo }) { extra.push("${d.repo} (${d.place}, ${size_said(d.size)}${if d.vision { ", sees images" } else { "" }})") } }
+    for d in p.here.downloaded() { if !listed.any({ m => m.found == "" && m.repo == d.repo }) { extra.push("${d.repo} (${d.place}, ${client.file_size(d.size)}${if d.vision { ", sees images" } else { "" }})") } }
     if extra.len() > 0 { lines.push("  also downloaded, listed as found (add_mlx_model names one, or says it thinks): ${std.text.join(extra, ", ")}") }
     let dirs = ""
     for d in p.here.mlx_dirs(settings) { dirs.push(", $d") }

@@ -54,7 +54,6 @@ pub fn open_find(mut s: views.Model, at: views.At, typed: str = "", area: client
     }
     s.seats[i].palette.find.field.edit.select_all()
     keys_to_find(mut s, at, true)
-    s.touch(.Palette)
 }
 
 /// A chat read is looked through for these words, back to its start; `gone` is said if they aren't in it.
@@ -77,7 +76,6 @@ pub fn shut_find(mut s: views.Model, at: views.At) {
     s.seats[i].palette.find = Find {}
     views.chat.find(mut s, at, "")
     if !back.is_none() { s.focus(at.window, back) } else { s.keys_to_page(at.window) }
-    s.touch(.Palette)
 }
 
 fn wanted(s: views.Model, i: u64) -> str { s.seats[i].palette.find.field.text().trim().clone() }

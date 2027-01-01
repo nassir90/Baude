@@ -90,14 +90,14 @@ fn hosts_here(h: daemon.Host) -> Vec<Offered> {
     out
 }
 
-fn host_like(kind: str) -> bool { one_of(kind, ["host", "browser_host", "terminal_host"]) }
+fn host_like(kind: str) -> bool { daemon.one_of(kind, ["host", "browser_host", "terminal_host"]) }
 
 fn offered(h: daemon.Host, kind: str) -> Option<Vec<Offered>> {
     if kind == "model" { models_here(h) } else if host_like(kind) { .Some(hosts_here(h)) } else { .None }
 }
 
 /// Whether listing what a variable of a type is of needs more than Baude Read (the catalogue holds these back too).
-fn reads_host(kind: str) -> bool { one_of(kind, ["kube_context", "pod", "container", "database"]) }
+fn reads_host(kind: str) -> bool { daemon.one_of(kind, ["kube_context", "pod", "container", "database"]) }
 
 /// What a variable of a type could be bound to here, best first: the wire's TaskChoices, as JSON.
 pub fn choices_of(h: daemon.Host, kind: str) -> str {

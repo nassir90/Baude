@@ -7,7 +7,7 @@ pub struct Resolved {
     pub input: Vec<str> = ["text"]
     pub thinking: bool = false
     pub tools: bool = true
-    pub window: i64 = DEFAULT_WINDOW
+    pub window: i64 = daemon.constants.DEFAULT_WINDOW
     pub ollama: bool = false
     /// Its server, the address its API is at, and the key it's asked with.
     pub url: str = "", pub base_url: str = "", pub key: str = "none"

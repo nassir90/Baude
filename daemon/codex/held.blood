@@ -5,11 +5,6 @@ namespace daemon.codex
 @derive(Copy, Eq)
 pub enum Within { Free, Workspace, ReadOnly }
 
-/// A policy's sandbox. One this host doesn't know is the strictest, never none.
-pub fn within(sandbox: wire.AgentPolicySandbox) -> Within {
-    match sandbox { .None => .Free, .Workspace => .Workspace, .ReadOnly | .Unknown => .ReadOnly }
-}
-
 /// How contained Codex says a thread is: the type of the sandbox it answers with.
 pub fn sandbox_said(sandbox: std.json.Value) -> wire.SandboxState {
     match daemon.js.text_in(sandbox, "type") {

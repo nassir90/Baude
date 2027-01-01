@@ -27,7 +27,6 @@ test "a bookmark on a blank page makes the page" {
     let page = daemon.bots.with_bookmark("", b)
     assert page == "# Bookmarks\n\n## Reviews take half the time once the cards…\n\n> Reviews take half the time\n> once the cards are spaced again.\n\nCheck this.\n\n*From [A chat](chat:3bd7), 2026-12-16 10:17*\n"
     assert daemon.bots.bookmarks_of(page) == [b.clone()]
-    assert (if b.source is .Some(s) { s.session() ?? "" } else { "" }) == "3bd7"
 }
 
 test "the newest goes first and the rest is kept" {
@@ -64,9 +63,3 @@ test "a note that looks like the page reads back as it was" {
     }
 }
 
-test "one's taken off the page by its place" {
-    let page = daemon.bots.with_bookmark(daemon.bots.with_bookmark("", marked("first", "")), marked("second", ""))
-    let left = daemon.bots.without_bookmark(page, 0) ?? ""
-    assert daemon.bots.bookmarks_of(left).len() == 1 && left.starts_with("# Bookmarks\n\n## first\n")
-    assert daemon.bots.without_bookmark(page, 5) is .None
-}

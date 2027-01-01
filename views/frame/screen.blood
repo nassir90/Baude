@@ -208,7 +208,6 @@ pub fn screen_asked(mut s: views.Model, x: client.ScreenAsk) {
     // (Settings opens a moment later: what undo shuts is said now)
     let after = screen_said(s, w)
     if x.tool == "go_to" && screen_word(x.to) == "settings" { after.over = "settings" }
-    s.touch(.Frame)
     s.app.meta_screened(x, .Ok(client.Screened { before, after, label }))
 }
 
@@ -304,5 +303,4 @@ priv fn screen_put(mut s: views.Model, at: views.At, put: client.Screen) {
         s.windows[w].in_side = put.side
         s.seen_after(w, before)
     }
-    s.touch(.Frame)
 }

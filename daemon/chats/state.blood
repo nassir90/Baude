@@ -180,8 +180,6 @@ pub fn State.ids(s: State) -> Vec<str> { s.places.keys_cloned() }
 /// The chats' places, in the order of their ids.
 pub fn State.each(s: State) -> Vec<u64> { [e.1 for e in s.places.entries_cloned()] }
 
-pub fn State.len(s: State) -> u64 { s.places.len() }
-
 /// A chat put in, in place of one of its id.
 pub fn State.put(mut s: State, move c: Chat) -> u64 {
     let id = c.meta.id.clone()
@@ -279,3 +277,5 @@ pub fn looked_for(h: daemon.Host, id: str) -> Option<Finder> {
     let i = h.chats.at(id)?
     .Some(h.chats.all[i].finder(h.dir, claude_home(h)))
 }
+
+pub fn State.len(s: State) -> u64 { s.places.len() }

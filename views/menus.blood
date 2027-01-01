@@ -37,7 +37,6 @@ pub fn kit_on(mut s: Model, move e: kit.Ev, mut cmds: ui.Cmds<Msg>) {
     let m = kit.Menu<Msg> {}
     if s.kit.asks(e) is .Some(name) { fill_named(s, name, mut m) }
     let of_words: Option<u32> = if e is .Said { by, window, .. } { if by is .Up { .Some(window.to_u32()) } else { .None } } else { .None }
-    if e is .Said { .. } { s.touch(.Frame); s.touch(.Composer); s.touch(.Dialogs) }
     // (picked, the message box has the keys again: ⌘C there copies it)
     if of_words is .Some(w) { if s.windows[s.window(At { window: w })].over.is_empty() && !s.look.touch { s.keys_to_page(w) } }
     let l = s.look.clone()
@@ -53,7 +52,6 @@ pub fn kit_on(mut s: Model, move e: kit.Ev, mut cmds: ui.Cmds<Msg>) {
     if s.kit.just_chose() && now == "" && !s.look.touch { if s.kit.keeper() is .Some(k) { s.kit.await_pick(); cmds.focus(k) } }
     if now == was { if now != "" { views.frame.usage_settle(mut s) }; return }
     if menu_of(now) is .Some((a, at, what, id)) { menu_opened(mut s, at, a, what, id) }
-    s.touch(.Frame)
 }
 
 /// What Telemetry calls a menu: its name in schema/ui, "" for one whose rows are the person's own (chats, hosts, pages), which nobody's told of.
@@ -86,7 +84,6 @@ fn menu_pasted(mut s: Model, text: str) {
     fill_named(s, s.kit.open_now(), mut m)
     let l = s.look.clone()
     s.kit.pasted(l, m, text)
-    s.touch(.Frame)
 }
 
 /// A menu's just been opened: what it shows may want asking for.
@@ -120,5 +117,4 @@ pub fn Model.dismiss_selection(mut s: Model, was: str, w: ui.Scene<Msg>, x: f32,
         .Record => s.seats[i].record.sheet.e.dismiss(l, w.rect_of(views.record.text_id(at)), x, y)
         _ => return
     }
-    s.touch(a)
 }

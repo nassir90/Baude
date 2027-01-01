@@ -923,7 +923,7 @@ pub struct BoxDraft {
     /// An ask's box, else a chat's.
     pub ask: bool = true
     pub text: str = ""
-    /// Goes up as anything but typing changes the text: the box then takes it (`moved_caret` for its caret).
+    /// Goes up as anything but typing changes the text: the box then takes it.
     pub put: u64 = 0
     /// Typed here, its host yet to take it.
     pub dirty: bool = false
@@ -1179,12 +1179,6 @@ priv fn shared(a: str, b: str) -> (u64, u64) {
 }
 
 priv fn inside(s: str, at: u64) -> bool { at < s.len && s.byte(at) >= 128 && s.byte(at) < 192 }
-
-/// Where a caret at `at` (a byte) in `old` goes as `new` takes its place.
-pub fn moved_caret(old: str, new: str, at: u64) -> u64 {
-    let (start, end) = shared(old, new)
-    if at <= start { at } else if at >= old.len - end { new.len - (old.len - at) } else { new.len - end }
-}
 
 /// What a box typed in from `base` keeps once `base` was sent from elsewhere and its draft became `now`: that, and what
 /// was typed here.
@@ -2021,8 +2015,6 @@ pub fn InboxState.picture_missed(mut s: InboxState, path: str, now: f64) {
 
 /// In the cache: found there as the app looked, or just written.
 pub fn InboxState.picture_here(mut s: InboxState, path: str) { let _ = s.here.insert(path.clone()); let _ = s.fetching.remove(path) }
-
-pub fn InboxState.has_picture(s: InboxState, path: str) -> bool { s.here.contains(path) }
 
 pub fn InboxState.picture_failed(s: InboxState, path: str) -> bool { if s.failed.lookup(path) is .Some(t) { t.0 >= PICTURE_TRIES } else { false } }
 

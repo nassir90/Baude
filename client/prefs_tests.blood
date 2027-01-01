@@ -19,7 +19,6 @@ test "what's unset is what the app starts with" {
     assert p.word(.Accent) == "" && p.word(.Theme) == ""
     assert p.zoom() == 1.0 && p.code_zoom() == 1.0 && p.signal_budget() == 5.0
     assert p.grouping() is .Folder
-    assert p.panel_width() is .None
     assert p.signal("c") == client.SignalSwitches { on: false, links: true }
 }
 
@@ -113,8 +112,6 @@ test "fonts and themes list what's picked though it isn't installed" {
     let fonts = p.code_fonts(true, "Hack")
     assert fonts.contains("SF Mono") && fonts[fonts.len() - 1] == "Hack"
     assert !p.code_fonts(false, "Hack").contains("Menlo")
-    assert p.code_font_note("Hack", "Baude") == ""
-    assert p.code_font_note("Menlo", "Baude") == "Hack from Baude's next start"
     p.set_word(.Theme, "Gone")
     assert p.themes(["Dusk"]) == ["", "Dusk", "Gone"]
     assert client.theme_label("") == "Default" && client.capital("teal") == "Teal"
@@ -198,4 +195,9 @@ test "a full disk is said once, and with room again the settings are written as 
     let id = a.out[0].host.clone()
     a.called_back(id, "")
     assert a.out.len() == 1 && a.toasts.len() == 1
+}
+
+test "a first letter is made large whole, whatever it is" {
+    assert client.capital("über files") == "Über files" && client.capital("") == "" && client.capital("iOS") == "IOS" && client.capital("日本") == "日本"
+    assert client.all_digits("042") && !client.all_digits("") && !client.all_digits("4a") && !client.all_digits("٣")
 }

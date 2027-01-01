@@ -151,8 +151,6 @@ fn health_seen(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
     h.reply_line(who, "{\"op\":\"accepted\"}")
 }
 
-fn int_or_null(v: Option<i64>) -> str { if v is .Some(b) { "$b" } else { "null" } }
-
 fn health_json(x: Health) -> str {
-    "{\"items\":[${std.text.join(["{\"kind\":\"${i.0}\",${i.1}}" for i in x.items], ",")}],\"memory\":{\"total\":${int_or_null(x.total)},\"host\":${int_or_null(x.host)},\"agents\":${int_or_null(x.agents)}}}"
+    "{\"items\":[${std.text.join(["{\"kind\":\"${i.0}\",${i.1}}" for i in x.items], ",")}],\"memory\":{\"total\":${daemon.int_or_null(x.total)},\"host\":${daemon.int_or_null(x.host)},\"agents\":${daemon.int_or_null(x.agents)}}}"
 }

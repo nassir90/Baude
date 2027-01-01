@@ -109,7 +109,6 @@ fn go(mut s: views.Model, at: views.At, move did: client.Did) {
     // (whatever ends the app, no more than this of what's written is gone)
     if s.areas.memory.docs.wake() is .Some(_) { if !s.is_later("memory.keep") { s.later(at, 1000, .Memory(.Tick), "memory.keep") } }
     if s.areas.memory.docs.wake() is .Some(t) { s.later(at, (std.num.max<f64>(t - seconds(s), 0.0) * 1000.0).to_u64() + 1, .Memory(.Tick), "memory.tick") }
-    s.touch(.Memory)
 }
 
 const PAGES: str = "pages.json"
@@ -272,7 +271,6 @@ fn sheet_did(mut s: views.Model, at: views.At, b: client.Item, move did: SheetDi
             let .Some(n) = s.seats[i].memory.names.clone() else { return }
             if !n.key(key) { take_name(mut s, at, n.lit); return }
             s.seats[i].memory.names = .Some(move n)
-            s.touch(.Memory)
         }
         .Decide(yes) => { let d = s.areas.memory.docs.decide(s.app.hosts, b, yes, false, seconds(s)); go(mut s, at, move d) }
         _ => {}
@@ -369,14 +367,12 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         if r.error != "" || !s.seated(at) { return }
         let i = s.seat(at)
         s.seats[i].memory.sheet.guessed(what, client.text_at(std.json.Cursor.new(r.body), "text"))  // (untyped: the shell's own spelling call, as `spelt` beside it)
-        s.touch(.Memory)
         return
     }
     if what.starts_with("spelt ") {
         if r.error != "" || !s.seated(at) { return }
         let (i, l, fine) = (s.seat(at), page_look(s), fine_words(s))
         s.seats[i].memory.sheet.spelt(l, what, client.text_at(std.json.Cursor.new(r.body), "text"), fine)
-        s.touch(.Memory)
         let _ = now(mut s, at)
         return
     }
@@ -475,7 +471,6 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if w.rect_of(place.child("page").child("inside").child("main").child("room")) is .Some(r) { s.seats[i].memory.w = r.w; s.seats[i].memory.h = r.h }
     let changed = names_after(mut s, at, mut w, t_ns)
     if now(mut s, at) { changed = true }
-    if changed { s.touch(.Memory) }
     changed
 }
 
@@ -510,7 +505,6 @@ pub fn kept(mut s: views.Model, at: views.At, text: str) {
 pub fn want_page(mut s: views.Model, page: str) {
     s.areas.memory.want = page.clone()
     for x in s.areas.memory.seen.clone() { if x.0.id == client.SHARED_BOOK { let _ = now(mut s, x.1) } }
-    s.touch(.Memory)
 }
 
 /// Meta wrote in the scratch pad: the Shared notebook, where it's open, is read again.

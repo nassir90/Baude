@@ -66,7 +66,6 @@ fn leave(mut s: views.Model, at: views.At) {
     let _ = escape(mut s, at, .Meta)
     views.frame.shut_shell(mut s, at)
     if back { s.app.call(.Voice, "leave", .Speech, "{\"do\":\"leave\"}") }  // (untyped: our own shell's message, MainActivity/Phone.java)
-    s.touch(.Frame)
 }
 
 /// With the assistant's card over another app: Baude itself comes up, its call going on, as Meta's brought something up on its screen
@@ -78,5 +77,4 @@ pub fn surfaces(mut s: views.Model, shell: bool) {
     s.areas.voice.brought = true
     if shell { views.frame.open_shell(mut s, at, false) }
     s.app.call(.Voice, "up", .Speech, "{\"do\":\"up\"}")   // (untyped: our own shell's message, Assistant.java)
-    s.touch(.Frame)
 }

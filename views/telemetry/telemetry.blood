@@ -31,7 +31,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Fold(key) => if s.areas.telemetry.turned.find_index(|k| k == key) is .Some(i) { let _ = s.areas.telemetry.turned.try_remove(i) } else { s.areas.telemetry.turned.push(key.clone()) }
         .Sort(memory) => s.areas.telemetry.page.sort(memory)
     }
-    s.touch(.Telemetry)
 }
 
 /// The page is in sight, about that host; "" when it's gone. It's read again every few seconds meanwhile.
@@ -44,7 +43,6 @@ pub fn watch(mut s: views.Model, host: str) {
     send(mut s, move reads)
     s.areas.telemetry.next = s.now() + client.TELEMETRY_EVERY_MS
     s.wake_at(s.areas.telemetry.next)
-    s.touch(.Telemetry)
 }
 
 /// The clock: what's due is read.
@@ -72,10 +70,9 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     mine.tag = r.tag[host.len + 1..r.tag.len].clone()
     let names = client.Models.of(client.host_rows(s.app.hosts[i].info))
     s.areas.telemetry.page.took(mine, names, s.now().to_f64() / 1000.0, s.app.zone)
-    s.touch(.Telemetry)
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Telemetry)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { if h.host == client.SHELL && h.op == "holds" { s.app.call(.Telemetry, "holds", .Phone, held(s)) } }
 
 /// What the app's lists and caches hold now, for the phone's own telemetry: by today's app's names where it has the same.

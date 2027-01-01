@@ -5,13 +5,13 @@ fn json(text: str) -> std.json.Cursor from { text } { std.json.Cursor.new(text) 
 fn limit(key: str, used: f64, resets: f64) -> Limit { Limit { key: key.clone(), used, resets: if resets > 0.0 { .Some(resets) } else { .None } } }
 
 test "a model's quota family is told from its name" {
-    assert model_family("antigravity", "Gemini 3 Pro") == .Some("gemini")
-    assert model_family("antigravity", "openai/o3") == .Some("claude_gpt")
-    assert model_family("antigravity", "o4-mini") == .Some("claude_gpt")
-    assert model_family("antigravity", "foo") == .None
-    assert model_family("antigravity", "polo1") == .None
-    assert model_family("antigravity", "o1x") == .None
-    assert model_family("claude", "gemini") == .None
+    assert client.model_family("antigravity", "Gemini 3 Pro") == .Some("gemini")
+    assert client.model_family("antigravity", "openai/o3") == .Some("claude_gpt")
+    assert client.model_family("antigravity", "o4-mini") == .Some("claude_gpt")
+    assert client.model_family("antigravity", "foo") == .None
+    assert client.model_family("antigravity", "polo1") == .None
+    assert client.model_family("antigravity", "o1x") == .None
+    assert client.model_family("claude", "gemini") == .None
 }
 
 test "a Codex window is named by its length" {

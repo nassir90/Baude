@@ -73,9 +73,9 @@ pub struct FixItem {
 
 /// Whether a text names a fix: a number, or a repository's name, - and a number.
 pub fn is_fix_key(text: str) -> bool {
-    if all_digits(text) { return true }
+    if client.all_digits(text) { return true }
     let .Some(at) = daemon.last_place_of(text, "-") else { return false }
-    if at == 0 || !all_digits(text[at + 1..text.len]) || !std.text.is_ascii_alpha(text.byte(0)) { return false }
+    if at == 0 || !client.all_digits(text[at + 1..text.len]) || !std.text.is_ascii_alpha(text.byte(0)) { return false }
     for i in 0..at { let b = text.byte(i); if !(std.text.is_ascii_alnum(b) || b == '_' || b == '.') { return false } }
     true
 }
@@ -86,12 +86,12 @@ fn fix_key(repo: str, number: i64, code: str) -> str {
     "${if at is .Some(i) { repo[i + 1..repo.len].clone() } else { repo.clone() }}-${number}"
 }
 
-fn key_json(key: str) -> str { if all_digits(key) { key.clone() } else { daemon.quoted(key) } }
+fn key_json(key: str) -> str { if client.all_digits(key) { key.clone() } else { daemon.quoted(key) } }
 
 /// A picture's path on the shots branch, KEY/ROUND/NAME.png: nothing else is read or shown.
 pub fn shot_path_ok(path: str) -> bool {
     let parts = std.text.split(path, "/")
-    if parts.len() != 3 || !is_fix_key(parts[0]) || !all_digits(parts[1]) || !parts[2].ends_with(".png") || parts[2].len == 4 { return false }
+    if parts.len() != 3 || !is_fix_key(parts[0]) || !client.all_digits(parts[1]) || !parts[2].ends_with(".png") || parts[2].len == 4 { return false }
     for i in 0..parts[2].len - 4 { let b = parts[2].byte(i); if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-') { return false } }
     true
 }

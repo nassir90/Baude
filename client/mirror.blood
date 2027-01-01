@@ -27,7 +27,7 @@ pub struct Mirrored {
 fn mirror_name(a: App, host: str, chat: str) -> str {
     let .Some(i) = a.host_at(host) else { return "" }
     let id = a.hosts[i].id
-    if !is_host_id(id) || !is_host_id(chat) { "" } else { "chats/${id}/${chat}.jsonl" }
+    if !is_an_id(id) || !is_an_id(chat) { "" } else { "chats/${id}/${chat}.jsonl" }
 }
 
 /// Asks for what's kept of a chat: `mirror_came` has it. False: there's nothing to wait for.

@@ -202,29 +202,6 @@ pub fn Model.about(s: Model, at: At) -> Page {
     if chat == "" { Page.of(.Record) } else { Page.chat(client.HERE, chat) }
 }
 
-/// Whether that place is in sight.
-pub fn Model.in_sight(s: Model, at: At) -> bool {
-    at.pane == 0 || s.sight(s.window(at)).any(|x| x.0 == at.pane)
-}
-
-/// Something of this area's changed: what's drawn of it is drawn again (`stamp`).
-pub fn Model.touch(mut s: Model, a: client.Area) {
-    while s.turns.len() < AREAS.len() { s.turns.push(0) }
-    s.turns[place_of(a)] += 1
-}
-
-fn place_of(a: client.Area) -> u64 {
-    for i in 0..AREAS.len() { if AREAS[i] == a { return i } }
-    0
-}
-
-/// For `v.col_rev(key, s.stamp(.Git, more), …)`: a number that changes with the area's `touch`es, the look and `more`, which
-/// has to count everything else that's read while drawing.
-pub fn Model.stamp(s: Model, a: client.Area, more: u64 = 0) -> u64 {
-    let i = place_of(a)
-    ui.stamp_mix(ui.stamp_mix(s.looks, if i < s.turns.len() { s.turns[i] } else { 0 }), more)
-}
-
 // ---- pages
 
 fn Model.new_pane(mut s: Model, w: u64, page: Page, tab: bool) -> u32 {
@@ -265,7 +242,6 @@ fn Model.seen_after(mut s: Model, w: u64, before: Vec<(u32, Page)>) {
     if under.len() == 0 { s.app.covered([]) }
     if s.record { views.record.tabs_are(mut s, w) }
     views.frame.foresee_usage(mut s)
-    s.touch(.Frame)
 }
 
 /// One of its kind, and no tab: the Inbox, Meta and the Shared notebook.
@@ -487,7 +463,6 @@ pub fn Model.open(mut s: Model, at: At, move o: Over) {
     if o.kind is .Dialog | .Full { s.app.used(.Screen, views.screen_entity(o.area, o.what, if o.area is .Settings { s.areas.settings.page } else { "" })) }
     s.windows[w].over.push(move o)
     s.kit.bar_off()
-    s.touch(.Frame)
 }
 
 /// What a menu's own button does: opens it, or closes it if it's open.
@@ -512,13 +487,11 @@ pub fn Model.shut(mut s: Model, at: At) -> bool {
         let back = s.windows[w].over[last].back
         s.windows[w].over[last].going = true
         if !back.is_none() { s.focus(at.window, back) }
-        s.touch(.Frame)
         return true
     }
     let .Some(o) = s.windows[w].over.try_remove(last) else { return false }
     // (nothing had them, or it's gone: the page in front has)
     if !o.back.is_none() { s.focus(at.window, o.back) } else if s.windows[w].over.len() == 0 && !s.look.touch { s.keys_to_page(at.window) }
-    s.touch(.Frame)
     tell_closed(mut s, o)
     true
 }
@@ -555,7 +528,6 @@ pub fn Model.notice(mut s: Model, at: At, move said: views.frame.Toast, ms: u64)
     }
     s.windows[w].toasts.push(move t)
     if !s.windows[w].toasts.any(|x| x.n == n && x.stays) { s.wake_at(s.app.now + ms) }
-    s.touch(.Frame)
 }
 
 /// What the app says once goes over the window in use.
@@ -606,14 +578,12 @@ fn Model.end_toasts(mut s: Model) {
     for i in 0..s.windows.len() {
         if !s.windows[i].toasts.any(|t| !t.stays && t.until <= now) { continue }
         s.windows[i].toasts.retain(|t| t.stays || t.until > now)
-        s.touch(.Frame)
     }
 }
 
 /// A quiet line of the app's own in a chat: a setting that changed, or why one didn't.
 pub fn Model.note(mut s: Model, host: str, chat: str, text: str, wrong: bool) {
     s.app.note_in(host, chat, text, wrong)
-    s.touch(.Chat)
 }
 
 // ---- the keys

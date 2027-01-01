@@ -111,6 +111,5 @@ pub fn form_submit(mut s: views.Model, at: views.At, id: str) -> bool {
     }
     s.app.form_over(k, words.record_meta.made(made))
     changed(mut s)
-    s.touch(.Frame)
     true
 }

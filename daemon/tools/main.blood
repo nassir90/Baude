@@ -6,8 +6,10 @@ namespace daemon.tools
 pub fn run(args: Vec<str>) -> Option<i32> needs { Hands, std.sys.Env } {
     if args.len() == 0 { return .None }
     if args[0] == "follow" {
-        if args.len() == 4 && args[1] == "--socket" { return .Some(follow_main(args[2], args[3])) }
-        std.sys.Stdio.eprintln("Usage: baude-daemon follow --socket PATH CHAT")
+        let held = args.len() == 5 && args[1] == "--held"
+        let n: u64 = if held { 2 } else { 1 }
+        if args.len() == n + 3 && args[n] == "--socket" { return .Some(follow_main(args[n + 1], args[n + 2], held)) }
+        std.sys.Stdio.eprintln("Usage: baude-daemon follow [--held] --socket PATH CHAT")
         return .Some(2)
     }
     let what: view str = args[0]
@@ -47,7 +49,7 @@ pub fn run(args: Vec<str>) -> Option<i32> needs { Hands, std.sys.Env } {
             return .Some(2)
         }
         let full = daemon.expand(dir)
-        s.cwd = if daemon.is_dir(full) { daemon.real(full) } else { daemon.normpath(full) }
+        s.cwd = if daemon.is_dir(full) { daemon.real(full) } else { client.normpath(full) }
         serve(s, "host", "Host", listed(here_list(), .Some(wanted(names))))
         return .Some(0)
     }

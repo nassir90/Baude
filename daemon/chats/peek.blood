@@ -82,15 +82,13 @@ fn ToPeek.look(t: ToPeek) -> Peeped needs { daemon.Away } {
     }
     if t.terminal != "" {
         let pid = t.terminal[0..daemon.place_of(t.terminal, ".") ?? t.terminal.len].clone()
-        if digits_only(pid) {
+        if client.all_digits(pid) {
             let name = "${pid}.sock"
             out.lines = first_said("${sockets("multiplex-blood", "4194304.sock")}/${name}", "{\"op\":\"read\",\"terminal\":${daemon.quoted(t.terminal)}}", SCREEN_NS, lines_of)
         }
     }
     out
 }
-
-fn digits_only(t: str) -> bool { for i in 0..t.len { if t.byte(i) < '0' || t.byte(i) > '9' { return false } }; t != "" }
 
 /// Where the sockets of one of Baude's programs are: a path too long for a socket has them in /tmp.
 fn sockets(program: str, longest: str) -> str needs { daemon.Away } {

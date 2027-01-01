@@ -182,10 +182,6 @@ fn ClaudeId.of(id: str) -> Option<ClaudeId> {
 
 priv fn claude_family(word: str) -> bool { word is "opus" | "sonnet" | "haiku" | "fable" }
 priv fn parts_ids(b: u8) -> bool { b == 45 || b == 95 || b == 46 || b == 32 }
-priv fn all_digits(text: str) -> bool {
-    for i in 0..text.len { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
-    text.len > 0
-}
 
 /// Which Claude model an alias's row is ("opus-5-5", "opus-5-5[1m]"), by what it resolves to, else by a name its host
 /// gives it that's no more than one ("Opus 5.5 · Most capable"); "" for a row that's no alias.
@@ -372,15 +368,6 @@ pub fn Models.name(m: Models, value: str) -> str {
     if inner != "" { m.name(inner) } else { unlisted_name(value) }
 }
 
-/// The model shown picked: the one chosen, or for none ("" or "default") what Claude's default resolves to; `.None` while
-/// no host has said. One that isn't listed is by its name.
-pub fn Models.shown(m: Models, chosen: str) -> Option<Model> {
-    let want = if chosen == "" || chosen == "default" { m.usual.clone() } else { chosen.clone() }
-    if want == "" { return .None }
-    if m.find(want) is .Some(i) { return .Some(m.list[i].clone()) }
-    .Some(Model { label: m.name(want), key: want.clone(), value: want })
-}
-
 /// The key of a host's own model of this value (what's ticked for a chat on it), where several of its name are told apart.
 pub fn Models.key_on(m: Models, own: Vec<ModelRow>, value: str) -> str {
     let row = own.find_index(|r| std.text.eq_ignore_ascii_case(r.value, value))
@@ -396,11 +383,6 @@ pub fn Models.key_on(m: Models, own: Vec<ModelRow>, value: str) -> str {
 pub fn Models.of_build(m: Models, value: str, build: Build) -> Option<u64> {
     if build.unsaid() { return .None }
     m.list.find_index(|x| std.text.eq_ignore_ascii_case(x.value, value) && x.build.fits(build))
-}
-
-/// Whether a host offers the model, by its own rows: where a new chat on it can start. Another model of its name isn't it.
-pub fn Model.offered_by(m: Model, own: Vec<ModelRow>) -> bool {
-    own.any(|r| std.text.eq_ignore_ascii_case(r.value, m.value) && r.build.fits(m.build))
 }
 
 /// A family's models in the picker's list: its heading, and their places in the list.
@@ -436,6 +418,14 @@ pub fn runs_on(value: str) -> str {
     if value.starts_with("antigravity/") { return "antigravity" }
     if value == "apple" { return "apple" }
     if value.starts_with("ollama/") || value.starts_with("openai/") || value.starts_with("mlx-") { "pi" } else { "claude" }
+}
+
+/// That program's name.
+pub fn runner_title(model: str) -> str {
+    match runs_on(model) {
+        "codex" => words.programs.codex(), "antigravity" => words.programs.antigravity(), "apple" => words.programs.apple(), "pi" => words.programs.pi()
+        _ => words.report.claude_code()
+    }
 }
 
 /// The program whose settings (modes, efforts) a model has: codex, antigravity, else claude.
@@ -812,6 +802,7 @@ pub fn account_picker(program: str, chat: Option<wire.Session>, draft: str, acco
     let provider: wire.AccountProvider = match program { "claude" => .Claude, "codex" => .Codex, "antigravity" => .Antigravity, _ => .Unknown }
     if provider == .Unknown { return .None }
     let on = draft.clone()
+    let model = ""
     let gone = false
     let off = false
     if chat is .Some(c) {
@@ -819,6 +810,7 @@ pub fn account_picker(program: str, chat: Option<wire.Session>, draft: str, acco
         on = if c.account is .Some(a) { a.id.clone() } else { "" }
         gone = c.account_gone
         off = c.account_disabled
+        model = c.model.clone()
     }
     let choices: Vec<AccountChoice> = []
     // (the CLI's own is a subscription too; Antigravity's only once it's signed in)
@@ -827,7 +819,7 @@ pub fn account_picker(program: str, chat: Option<wire.Session>, draft: str, acco
     for i in 0..choices.len() {
         let key = account_key(program, choices[i].id)
         // (the chat's own may be disabled since its host listed them)
-        choices[i].dimmed = accounts.disabled.contains(key) || used_up(accounts, program, key) || off && !gone && choices[i].id == on
+        choices[i].dimmed = accounts.disabled.contains(key) || used_up(accounts, program, key, model) || off && !gone && choices[i].id == on
     }
     if gone { choices.push(AccountChoice { id: "", label: words.subscriptions.removed_account(), gone: true }) }
     if choices.len() < 2 { return .None }
@@ -838,35 +830,14 @@ pub fn account_picker(program: str, chat: Option<wire.Session>, draft: str, acco
 /// What a subscription's disabled and used by, in its host's answer.
 priv fn account_key(program: str, id: str) -> str { if id != "" { id.clone() } else if program == "claude" { "" } else { program.clone() } }
 
-priv fn used_up(accounts: wire.AccountsReply, program: str, key: str) -> bool {
+priv fn used_up(accounts: wire.AccountsReply, program: str, key: str, model: str) -> bool {
     let .Some(i) = accounts.last_usage.find_index(|u| u.0 == key) else { return false }
-    limits_used_up(accounts.last_usage[i].1.usage, program)
+    limits_used_up(accounts.last_usage[i].1.usage, program, model)
 }
 
-/// Whether a limit that stops the whole subscription is used up: Claude's five hours or week, and not one model's own;
-/// for Antigravity each kind of model's it has.
-pub fn limits_used_up(limits: Vec<wire.UsageLimit>, program: str) -> bool {
-    if program == "claude" { return limits.any(|l| l.percent >= 100.0 && (l.key == "five_hour" || l.key == "seven_day")) }
-    let kinds: u64 = 0
-    let out: u64 = 0
-    if program == "antigravity" {
-        for kind in ["gemini_", "claude_gpt_"] {
-            if !limits.any(|l| l.key.starts_with(kind) && !l.key.contains("overage")) { continue }
-            kinds += 1
-            if limits.any(|l| l.key.starts_with(kind) && l.percent >= 100.0 && !l.key.contains("overage")) { out += 1 }
-        }
-    }
-    if kinds > 0 { out == kinds } else { limits.any(|l| l.percent >= 100.0 && !l.key.contains("overage")) }
-}
-
-/// Whether what's sent to a chat waits for its subscription, disabled or used up: its host keeps it, and each such message
-/// shows zzz.
-pub fn asleep(chat: wire.Session, accounts: Option<wire.AccountsReply>) -> bool {
-    if chat.account_disabled { return true }
-    let of = program_of(chat.model)
-    if of == "" { return false }
-    let .Some(a) = accounts else { return false }
-    used_up(a, of, account_key(of, if chat.account is .Some(on) { on.id.clone() } else { "" }))
+/// Whether a limit that stops a subscription is used up: for a chat's model, or "" for the whole subscription.
+pub fn limits_used_up(limits: Vec<wire.UsageLimit>, program: str, model: str) -> bool {
+    limits_stopping([LimitNow { key: l.key.clone(), full: l.percent >= 100.0 } for l in limits], program, model).len() > 0
 }
 
 /// Moves the chat onto a subscription of its host's.
@@ -945,25 +916,6 @@ pub fn routed(info: wire.Info, value: str, wanted: Build) -> str {
         for m in r.provider(info).models { if m.r#value != "" && std.text.eq_ignore_ascii_case(m.r#value, value) && build_of(m).fits(wanted) { return r.value_of(m) } }
     }
     value.clone()
-}
-
-/// A new chat moved to another host keeps its model where that is: what it is there, then as the new host reaches it.
-pub fn moved(from_host: wire.Info, to_host: wire.Info, value: str) -> str {
-    for r in reaches(from_host) {
-        let key = r.key_in(value)
-        if r.member == 0 || key == "" { continue }
-        let .Some(i) = r.provider(from_host).models.find_index(|m| r.named(m) == key) else { continue }
-        let own = r.provider(from_host).models[i].r#value.clone()
-        let build = build_of(r.provider(from_host).models[i])
-        let id = from_host.mesh.members[r.member - 1].id.clone()
-        if id == to_host.id { return own }
-        for t in reaches(to_host) {
-            if t.member == 0 || to_host.mesh.members[t.member - 1].id != id { continue }
-            for m in t.provider(to_host).models { if m.r#value == own { return t.value_of(m) } }
-        }
-        return routed(to_host, own, build)
-    }
-    routed(to_host, value, Build {})
 }
 
 /// Whether a model has places to run to pick among: a served one, and Apple's own.

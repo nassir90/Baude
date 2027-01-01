@@ -40,13 +40,6 @@ pub struct SignalRef {
     pub locations: Vec<str> = []
 }
 
-/// A field of one of those objects as text: a text as it is, anything else its JSON; "null" for none.
-fn field_said(object: str, key: str) -> str {
-    let c = daemon.cursor(object)
-    if daemon.opt_text(c, key) is .Some(t) { return t }
-    let raw = daemon.raw_at(c, key)
-    if raw == "" { "null" } else { raw }
-}
 fn field_text(object: str, key: str) -> str { daemon.text_at(daemon.cursor(object), key) }
 fn field_true(object: str, key: str) -> bool { daemon.truthy_at(daemon.cursor(object), key) }
 

@@ -106,14 +106,12 @@ test "fast mode is each listed model's own" {
 test "the default shows the model it resolves to" {
     let m = client.Models.of(claude_rows())
     assert m.list.len() == 2 && m.usual == "claude-opus-5-5"
-    let .Some(shown) = m.shown("") else { assert false; return }
+    let shown = m.list[m.find(m.usual) ?? 9].clone()
     assert shown.value == "opus" && shown.efforts.len() == 3 && shown.fast
-    let .Some(haiku) = m.shown("claude-haiku-4-5") else { assert false; return }
+    let haiku = m.list[m.find("claude-haiku-4-5") ?? 9].clone()
     assert haiku.efforts.is_empty() && !haiku.fast
-    let .Some(other) = m.shown("claude-fable-5-2") else { assert false; return }
-    assert other.label == "Fable 5.2" && other.slug() == "claude-fable-5-2"
+    assert m.find("claude-fable-5-2") is .None && m.name("claude-fable-5-2") == "Fable 5.2"
     assert found(m, "claude-opus-5-5") == "opus"
-    assert client.Models.none().shown("").is_none()
 }
 
 test "aliases match dated ids without joining window sizes or providers" {
@@ -152,8 +150,6 @@ test "a listed model goes by its host's name wherever it runs" {
     assert m.name("claude-opus-5-5") == "Opus 5.5"
     assert m.name("agent/studio/ollama/qwen3:4b") == "Qwen 3 4B"
     assert m.name("claude-opus-4-1") == "Opus 4.1"
-    let .Some(there) = m.shown("agent/studio/ollama/qwen3:4b") else { assert false; return }
-    assert there.label == "Qwen 3 4B"
 }
 
 test "families, by the program, then the name, then the value" {
@@ -209,11 +205,9 @@ test "models the chat's host reaches are offered though the app isn't connected 
     let info = info_of(r#"{"id":"here","init":{"models":[{"value":"opus"}]},"providers":[{"id":"ollama","models":[{"value":"ollama/both","digest":"a"}]}],
         "mesh":{"members":[{"id":"studio","providers":[{"id":"ollama","http":true,"models":[{"id":"both","value":"ollama/both","digest":"a"},{"id":"big","value":"ollama/big"}]}]}]}}"#)
     let rows = client.host_rows(info)
-    let own = client.host_rows(info)
     for r in client.reached_rows(info) { rows.push(r.clone()) }
     let m = client.Models.of(rows)
     assert keys(m) == "opus;ollama/both;ollama/big;"
-    assert m.list[1].offered_by(own) && !m.list[2].offered_by(own)
 }
 
 test "a chat's model is ticked by its own host's one of that name" {
@@ -379,15 +373,29 @@ test "a used up subscription is dimmed as a disabled one is, and what's sent to 
         "":{"read":1,"usage":[{"key":"five_hour","name":"5 hours","percent":40}]},"a1":{"read":1,"usage":[{"key":"seven_day","name":"7 days","percent":100}]}}}"#)
     let .Some(p) = client.account_picker("claude", .None, "", r) else { assert false; return }
     assert !p.choices[0].dimmed && p.choices[1].dimmed
-    let chat = wire.Session { model: "opus" }
-    assert !client.asleep(chat, .Some(r.clone()))
-    chat.account = .Some(wire.Account { id: "a1" })
-    assert client.asleep(chat, .Some(r)) && !client.asleep(chat, .None)
-    let one: Vec<wire.UsageLimit> = [wire.UsageLimit { key: "gemini_week", percent: 100.0 }, wire.UsageLimit { key: "claude_gpt_week", percent: 10.0 }]
-    assert !client.limits_used_up(one, "antigravity")
-    assert !client.limits_used_up([wire.UsageLimit { key: "seven_day_opus", percent: 100.0 }], "claude")
-    assert !client.limits_used_up([wire.UsageLimit { key: "overage", percent: 100.0 }], "codex")
-    assert client.limits_used_up([wire.UsageLimit { key: "primary", percent: 100.0 }], "codex")
+    let out = client.limits_used_up([wire.UsageLimit { key: "gemini_7_day", percent: 100.0 }, wire.UsageLimit { key: "claude_gpt_7_day", percent: 10.0 }], "antigravity", "")
+    assert !out
+    assert !client.limits_used_up([wire.UsageLimit { key: "seven_day_opus", percent: 100.0 }], "claude", "")
+    assert !client.limits_used_up([wire.UsageLimit { key: "overage", percent: 100.0 }], "codex", "")
+    assert client.limits_used_up([wire.UsageLimit { key: "primary", percent: 100.0 }], "codex", "")
+}
+
+test "a chat waits for its subscription as its host says, and another kind of model's limit doesn't stop it" {
+    let chat = wire.Session { model: "antigravity/gemini-4-pro" }
+    assert !client.asleep(chat, 100.0)
+    chat.account_exhausted = true
+    assert client.asleep(chat, 100.0)
+    chat.account_resets = .Some(90.0)
+    assert !client.asleep(chat, 100.0)
+    chat.account_disabled = true
+    assert client.asleep(chat, 100.0)
+    // (a subscription with Gemini's week gone: dimmed for a chat on Gemini, not for one on Claude's)
+    let r = accounts_of(r#"{"accounts":[{"id":"a1","provider":"antigravity","name":"Fun"},{"id":"a2","provider":"antigravity","name":"Work"}],"last_usage":{
+        "a1":{"read":1,"usage":[{"key":"gemini_7_day","name":"w","percent":100},{"key":"claude_gpt_7_day","name":"w","percent":10}]}}}"#)
+    for (model, dim) in [("antigravity/gemini-4-pro", true), ("antigravity/claude-opus-5-6", false)] {
+        let .Some(p) = client.account_picker("antigravity", .Some(wire.Session { model: model.clone(), account: .Some(wire.Account { id: "a2" }) }), "", r) else { assert false; return }
+        assert p.choices[0].dimmed == dim && !p.choices[1].dimmed
+    }
 }
 
 // Where it runs
@@ -443,21 +451,7 @@ test "a model only another host has is run there" {
 }
 
 priv fn a_host(id: str, own: str, others: str) -> wire.Info { info_of("{\"id\":\"${id}\",\"providers\":${own},\"mesh\":{\"members\":[${others}]}}") }
-priv fn has_one(model: str, window: u64) -> str {
-    "[{\"id\":\"ollama\",\"http\":true,\"models\":[{\"id\":\"${model}\",\"value\":\"ollama/${model}\",\"window\":${window}}]}]"
-}
 priv fn a_member(id: str, providers: str) -> str { "{\"id\":\"${id}\",\"providers\":${providers}}" }
-
-test "a new chat moved to another host keeps its model where it is" {
-    let here = a_host("here", has_one("small", 4096), a_member("studio", has_one("big", 8192)))
-    let studio = a_host("studio", has_one("big", 8192), a_member("here", has_one("small", 4096)))
-    let desk = a_host("desk", "[]", "${a_member("here", has_one("small", 4096))},${a_member("studio", has_one("big", 8192))}")
-    assert client.moved(here, studio, "openai/mesh-studio-ollama/big") == "ollama/big"
-    assert client.moved(here, desk, "openai/mesh-studio-ollama/big") == "openai/mesh-studio-ollama/big"
-    assert client.moved(here, studio, "ollama/small") == "openai/mesh-here-ollama/small"
-    assert client.moved(here, studio, "opus") == "opus"
-    assert client.model_window(here, "ollama/small") == 4096 && client.model_window(here, "openai/mesh-studio-ollama/big") == 8192 && client.model_window(here, "opus") == 0
-}
 
 test "a chat stays on its host while its model runs on another" {
     let info = info_of(r#"{"id":"here","providers":[{"id":"ollama","name":"Ollama","models":[{"id":"sample","value":"ollama/sample","digest":"a"}]}],
@@ -489,6 +483,8 @@ test "Apple's model lists the hosts that have it" {
 test "a provider's endpoint is named as the hosts name it" {
     assert client.endpoint_id("Studio-1234-5678", "ollama") == "mesh-studio12-ollama"
     assert client.endpoint_id("ab", "My Server.1") == "mesh-ab-my-server-1"
+    assert client.endpoint_id("ab", "über x") == "mesh-ab--ber-x"
+    assert client.endpoint_id("6A781C5E-d48f", "openai/my-long-endpoint-name") == "mesh-6a781c5e-openai-my--${std.enc.hex_str(std.crypto.sha1("openai/my-long-endpoint-name"))[0..6]}"
     // (over 17 characters: its first ten, then its SHA-1's first six)
     assert client.endpoint_id("ab", "a-very-long-provider-name") == "mesh-ab-a-very-lon-3e8c1b"
 }
@@ -501,4 +497,14 @@ test "an alias no host lists is the first of Claude's models that has it in its 
     let .Some(o) = m.entry("opus") else { assert false; return }
     assert m.list[o].label == "Opus 5.5"
     assert m.entry("mystery") is .None
+}
+
+test "what runs a model has one name, whichever list or report says it" {
+    for (model, runs, name) in [
+        ("", "claude", "Claude Code"), ("claude-opus-5-6", "claude", "Claude Code"), ("codex/gpt-6", "codex", "Codex"), ("antigravity/gemini-3", "antigravity", "Antigravity")
+        ("apple", "apple", words.programs.apple()), ("agent/h/apple", "apple", words.programs.apple()), ("agent/h/ollama/llama3", "pi", words.programs.pi()), ("agent//apple", "claude", "Claude Code")
+        ("ollama/llama3", "pi", words.programs.pi()), ("openai/work/gpt-6", "pi", words.programs.pi()), ("mlx-community/x", "pi", words.programs.pi())
+    ] {
+        assert client.runs_on(model) == runs && client.runner_title(model) == name
+    }
 }

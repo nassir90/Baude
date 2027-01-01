@@ -1,7 +1,6 @@
 /// Regions drawn on a picture: outlines, each with its number on a tab, as Send Feedback files them.
 namespace kit
 
-const STROKE: i64 = 3
 const TAB_H: i64 = 19
 /// Each digit's rows, five dots wide, drawn two pixels a dot.
 const DIGITS: [[u8; 7]; 10] = [

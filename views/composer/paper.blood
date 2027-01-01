@@ -33,13 +33,13 @@ fn offer(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
     let h = offer_row(l)
     let button = std.f32.ceil(l.wide(words.attachments.paste_file(), kit.SMALL)) + 18.0
-    let said = cut_to(l, words.attachments.long_paste(client.in_threes(client.how_long(long).to_i64())), kit.SMALL, w - SIDE * 2.0 - button - h - 16.0)
+    let said = kit.text.cut_end(words.attachments.long_paste(client.in_threes(client.how_long(long).to_i64())), w - SIDE * 2.0 - button - h - 16.0, l, kit.SMALL)
     v.row("paste", ui.Box { h: .Fixed(h + 6.0), gap: 8.0, align: .Center, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 6.0 } }) { mut v =>
         words_of(l, mut v, "said", said, kit.SMALL, faded(l, l.quiet(0.55)), std.f32.ceil(l.wide(said, kit.SMALL)) + 1.0)
         kit.button(l, s.kit, mut v, "file", kit.Button { label: words.attachments.paste_file(), small: true, h, pad: 8.0, text: kit.SMALL }, .In(at, .Composer(.PasteFile)))
         v.row("keep", ui.Box { w: .Fixed(h), h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(faded(l, 0.1)), radius: h / 2.0 }) }) { mut v =>
             v.on_click(.In(at, .Composer(.PasteKept)))
-            glyph(l, mut v, .WindowClose, faded(l, l.quiet(0.55)))
+            kit.icon(l, mut v, "icon", .WindowClose, look.ICON, faded(l, l.quiet(0.55)))
         }
         kit.tip(l, s.kit, mut v, words.attachments.paste_keep())
         v.describe(0u8, words.attachments.paste_keep())
@@ -71,7 +71,6 @@ fn retext(mut s: views.Model, k: u64, text: str) {
         put_text(mut s, k)
     }
     due_in(mut s, 0)
-    s.touch(.Composer)
 }
 
 // ---- open
@@ -143,7 +142,6 @@ fn paper_pasted(mut s: views.Model, at: views.At, name: bool, r: client.Reply) {
     let text = views.pasted(r)
     let i = s.seat(at)
     if name { let _ = s.seats[i].composer.paper.name.put(s.look, text) } else { let _ = s.seats[i].composer.paper.text.paste(text); s.seats[i].composer.paper.text.fit(s.look) }
-    s.touch(.Composer)
 }
 
 /// The file is what's in the dialog now, and is called that among the words too. One emptied is as it was: ✕ takes it off.

@@ -47,7 +47,7 @@ priv fn head_line(line: str) -> (str, str) {
 /// The head as it goes on to the server: on a connection that ends with its answer.
 pub fn head_on(a: Onward, path: str, port: u64) -> str {
     let out = "${a.method} $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n"
-    for l in a.lines { let (name, _) = head_line(l); if !one_of(name, ["host", "connection", "keep-alive", "expect"]) { out.push(l); out.push("\r\n") } }
+    for l in a.lines { let (name, _) = head_line(l); if !daemon.one_of(name, ["host", "connection", "keep-alive", "expect"]) { out.push(l); out.push("\r\n") } }
     out.push("\r\n")
     out
 }

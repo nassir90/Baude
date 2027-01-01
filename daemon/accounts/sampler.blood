@@ -118,9 +118,9 @@ pub fn sampled(mut h: daemon.Host, turn: u64, procs: bool, first: bool, s: Looke
         f.raw("memory_stall", if s.stall is .Some(x) { "$x" } else { "null" })
         if procs { f.raw("procs", running) }
         two_of(mut f, "disk", s.disk)
-        f.raw("disk_read", int_or_null(read))
-        f.raw("disk_write", int_or_null(wrote))
-        f.raw("battery", int_or_null(s.battery))
+        f.raw("disk_read", daemon.int_or_null(read))
+        f.raw("disk_write", daemon.int_or_null(wrote))
+        f.raw("battery", daemon.int_or_null(s.battery))
         f.raw("battery_charging", if s.charging is .Some(on) { "$on" } else { "null" })
         versions(mut f, h)
         rows.push(("metrics", h.now, f.finish()))
@@ -156,8 +156,6 @@ fn held_now(mut h: daemon.Host) -> str {
     h.accounts.sampler.held = [x.1 for x in now]
     "[${std.text.join(out, ",")}]"
 }
-
-priv fn int_or_null(v: Option<i64>) -> str { if v is .Some(n) { "$n" } else { "null" } }
 
 priv fn rate_of(now: i64, was: i64, gap: f64) -> i64 { let r = ((now - was).to_f64() / gap).round_ties_even(); if r > 0.0 { r.to_i64() } else { 0 } }
 

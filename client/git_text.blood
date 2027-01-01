@@ -316,3 +316,19 @@ pub fn message_markdown(text: str) -> str {
     }
     out
 }
+
+/// Set over whatever the repository says. (Tidying up after a fetch runs a command of the repository's too.)
+pub const GIT_SET: [str; 8] = [
+    "core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.ext.allow=never", "log.showSignature=false",
+    "diff.submodule=short", "gc.auto=0", "maintenance.auto=false", "submodule.recurse=false",
+]
+
+/// Those as a shell's variables, for a script that asks git.
+pub fn git_exports() -> str {
+    let out = "export GIT_CONFIG_COUNT=${GIT_SET.len()}"
+    for i in 0..GIT_SET.len() {
+        let at = std.text.find_byte_in(GIT_SET[i], 0, GIT_SET[i].len, 61)
+        out.push(" GIT_CONFIG_KEY_$i=${GIT_SET[i][0..at]} GIT_CONFIG_VALUE_$i=${GIT_SET[i][at + 1..GIT_SET[i].len]}")
+    }
+    out
+}

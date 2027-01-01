@@ -89,7 +89,6 @@ fn list_key(mut s: views.Model, at: views.At, e: ui.InputEvent, mut cmds: ui.Cmd
     }
     s.seats[i].sidebar.under = kit.lit_by(s.seats[i].sidebar.under, all.len(), key)
     s.seats[i].sidebar.lit_moved = true
-    s.touch(.Sidebar)
     true
 }
 
@@ -149,7 +148,7 @@ fn find_set(mut s: views.Model, at: views.At, text: str) {
 }
 
 fn box_pasted(mut s: views.Model, at: views.At, f: Field, text: str) {
-    if text == "" { return }
+    if text == "" || !s.seated(at) { return }
     let i = s.seat(at)
     let l = s.look.clone()
     if f is .Find { let _ = s.seats[i].sidebar.find.paste(text); s.seats[i].sidebar.find.fit(l) } else { let _ = s.seats[i].sidebar.said.paste(text); s.seats[i].sidebar.said.fit(l) }

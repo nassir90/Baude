@@ -30,6 +30,11 @@ pub fn text<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: 
     if words.contains("\n") { v.text(key, words, ink) } else { v.text_box(key, words, .Fixed(std.f32.ceil(l.width(mut v, words, size, face))), .Fixed(size * l.text * LINE), ink) }
 }
 
+/// One line of text in the middle of a row's line, as wide as `wide` has it: what's laid beside or round it goes by the ruler, not by a guess.
+pub fn exact<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
+    v.row(key, ui.Box { w: .Fixed(std.f32.ceil(l.wide(words, size, face))), h: .Fixed(l.line(size)), align: .Center }) { mut v => text(l, mut v, "words", words, size, color, face, true) }
+}
+
 /// Words on one line in a look of their own (a colour under the pointer), as wide as they are: `text` for all else.
 pub fn styled<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, face: u8, style: ui.StyleId) {
     v.text_box(key, words, .Fixed(std.f32.ceil(l.width(mut v, words, size, face))), .Fixed(size * l.text * LINE), style)

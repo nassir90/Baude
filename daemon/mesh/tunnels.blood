@@ -77,7 +77,7 @@ fn Mesh.start_link(mut m: Mesh, wired: u64, peer: wire.HostHello, made: u64, str
     if straight {
         let names: Vec<str> = []
         for n in [dest.clone(), (peer.bonjour ?? "").clone(), (peer.host ?? "").clone()] {
-            if names.len() < 4 && n != "" && !n.contains("@") && is_ssh_dest(n) { names.push(n.clone()) }
+            if names.len() < 4 && n != "" && !n.contains("@") && client.is_ssh_dest(n) { names.push(n.clone()) }
         }
         m.found.retain({ f => f.id != peer.id })
         m.found.push(MeshFound { id: peer.id.clone(), name: (peer.name ?? "").clone(), seen: m.wall, names: move names, addresses: peer.addresses.clone() })
@@ -216,7 +216,7 @@ fn Mesh.leave_tunnel(mut m: Mesh, link: u64, tunnel: MeshTunnel) {
 
 fn Mesh.opened_there(mut m: Mesh, link: u64, tunnel: MeshTunnel, move open: MeshOpen) {
     let to = open.to ?? ""
-    if !daemon.is_id(to) { return m.tunnel_says(link, tunnel, frame_close(tunnel, "${m.name} has no way to None")) }
+    if !client.is_an_id(to) { return m.tunnel_says(link, tunnel, frame_close(tunnel, "${m.name} has no way to None")) }
     if to == m.id {
         if m.inactive.contains(open.r#from ?? "") { return m.tunnel_says(link, tunnel, frame_close(tunnel, "deactivated on ${m.name}")) }
         let .Some(origin) = m.opener(open) else { return m.tunnel_says(link, tunnel, frame_close(tunnel, "not signed by the member it says it's from")) }
@@ -246,7 +246,7 @@ fn Mesh.opened_there(mut m: Mesh, link: u64, tunnel: MeshTunnel, move open: Mesh
 /// nobody's; one whose key isn't known here is said to be unverified, and gets nothing.
 fn Mesh.opener(mut m: Mesh, open: MeshOpen) -> Option<MeshOrigin> {
     let member = open.r#from ?? ""
-    if !daemon.is_id(member) { return .None }
+    if !client.is_an_id(member) { return .None }
     let signed = open.signed ?? ""
     let body = SignedGiven.read(signed)?
     if body.r#from != member || body.to != m.id { return .None }
@@ -255,10 +255,10 @@ fn Mesh.opener(mut m: Mesh, open: MeshOpen) -> Option<MeshOrigin> {
     let at = body.time?
     if body.nonce.len < 16 || body.nonce.len > 64 { return .None }
     let away = m.wall - at.to_f64()
-    if away > MESH_SIGNED_S || away < 0.0 - MESH_SIGNED_S { return .None }
-    if m.nonces.any({ n => n.nonce == body.nonce }) || !signed_by(key, signed, open.sig ?? "") { return .None }
+    if away > daemon.constants.SIGNED_S.to_f64() || away < 0.0 - daemon.constants.SIGNED_S.to_f64() { return .None }
+    if m.nonces.any({ n => n.nonce == body.nonce }) || !client.verified(key, signed, open.sig ?? "") { return .None }
     let now = m.wall
-    m.nonces.retain({ n => now - n.at <= MESH_SIGNED_S * 2.0 })
+    m.nonces.retain({ n => now - n.at <= daemon.constants.SIGNED_S.to_f64() * 2.0 })
     m.nonces.push(MeshNonce { nonce: body.nonce.clone(), at: now })
     let _ = m.take_card(member, body.card)
     let operator = m.operator_of(member)

@@ -1,6 +1,7 @@
-/// `follow --socket PATH CHAT`: a wait of a chat's on another (its waits_on) followed to its end by a program of its own, as
+/// `follow [--held] --socket PATH CHAT`: a wait of a chat's on another (its waits_on) followed to its end by a program of its own, as
 /// the call that made it would have: till that chat's turn is over, or a permission or question it waits on its user for.
 /// The wait is one JSON line on its input (chats' `Wait.write`, with `resumed` and `replaced`), what came of it one line out.
+/// `--held`: its host holds that input open after the line for as long as it's there, and this ends as it does.
 namespace daemon.tools
 
 /// What came of a wait. `quiet`: it ran out, or the turn ended saying nothing.
@@ -19,7 +20,15 @@ fn Followed.line(f: Followed) -> str {
         ("superseded", daemon.js.b(f.superseded)), ("quiet", daemon.js.b(f.quiet))]).encode()
 }
 
-fn follow_main(socket: str, chat: str) -> i32 needs { Hands } {
+/// Its host has gone, however it went (stopped, started again as another version, killed): nobody hears what comes of the wait, and the
+/// host that starts next follows it anew.
+fn ends_with_host() needs { Hands } {
+    let more = std.bytes.Bytes.new()
+    loop { if (try { std.sys.Stdio.read_in(mut more)? } catch { _ => 0u64 }) == 0 { break } }
+    std.sys.Process.exit(0)
+}
+
+fn follow_main(socket: str, chat: str, held: bool) -> i32 needs { Hands } {
     let took = std.bytes.Bytes.new()
     loop {
         if std.bytes.find(took.view_of(), 0, took.len(), b"\n") < took.len() { break }
@@ -34,7 +43,14 @@ fn follow_main(socket: str, chat: str) -> i32 needs { Hands } {
         setup: Setup { kind: .Mesh, me: .Some(chat.clone()), socket: socket.clone() }, tool: "follow", input: w, id: "follow",
         kept: std.sync.Shared.new_mutex<Kept>(Kept {}),
     }
-    say("${followed(c).line()}\n")
+    if held {
+        scope {
+            let host = fork { ends_with_host() }
+            say("${followed(c).line()}\n")
+            std.sys.Process.exit(0)
+            let _ = std.tasks.Task.join(move host)
+        }
+    } else { say("${followed(c).line()}\n") }
     c.close()
     0
 }

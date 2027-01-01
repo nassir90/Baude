@@ -165,7 +165,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             let had = if s.areas.settings.slide.bar_on == on { s.areas.settings.slide.bar } else { from }
             s.areas.settings.slide.bar = std.num.clamp<f32>(had + by, 0.0, most)
             s.areas.settings.slide.bar_on = on
-            s.touch(.Settings)
         }
     }
 }
@@ -314,7 +313,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     s.looks += 1
 }
 pub fn heard(mut s: views.Model, h: client.Heard) {
-    if h.host == client.SHELL && h.op == "assistant" { let c = std.json.Cursor.new(h.body); s.areas.settings.assistant = .Some(client.text_at(c, "state")); s.areas.settings.over_apps = .Some(client.flag_at(c, "over")); s.touch(.Frame) }  // (untyped: our own shell's message, MainActivity/Phone.java)
+    if h.host == client.SHELL && h.op == "assistant" { let c = std.json.Cursor.new(h.body); s.areas.settings.assistant = .Some(client.text_at(c, "state")); s.areas.settings.over_apps = .Some(client.flag_at(c, "over")) }  // (untyped: our own shell's message, MainActivity/Phone.java)
 }
 pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
     let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())

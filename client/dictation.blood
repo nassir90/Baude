@@ -702,9 +702,6 @@ pub fn Ears.stop(mut e: Ears, current: str) -> str {
     if current == d.prefix || current == "${d.prefix} " { d.rendered.clone() } else { current.clone() }
 }
 
-/// Nothing's said to it, and nothing's still to come.
-pub fn Ears.over(e: Ears) -> bool { e.on.len() == 0 && e.leaving.len() == 0 && e.left.len() == 0 }
-
 /// Something the recogniser said, for whichever words it's of. `to` 0: of the microphone itself.
 pub fn Ears.heard(mut e: Ears, to: u64, move w: HeardWord) {
     if e.on.len() > 0 && (to == 0 || e.on[0].to == to) { e.on[0].words.push(move w); return }
@@ -770,14 +767,3 @@ pub fn Ears.wake(e: Ears, now: u64) -> u64 {
     if e.left.len() > 0 { let t = now + 32; if at == 0 || t < at { at = t } }
     at
 }
-
-/// A queued message is back in the box, over what's being said: before it, a paragraph of its own.
-pub fn Ears.restored(mut e: Ears, current: str, queued: str) -> str {
-    if e.on.len() > 0 && e.on[0].begun && e.on[0].rendered == current {
-        e.on[0].prefix = before(e.on[0].prefix, queued)
-        e.on[0].rendered = e.on[0].with(e.on[0].preview.shown)
-        return e.on[0].rendered.clone()
-    }
-    before(current, queued)
-}
-fn before(draft: str, queued: str) -> str { if draft.trim() == "" { queued.clone() } else { "${draft}\n\n${queued}" } }

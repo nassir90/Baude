@@ -54,7 +54,7 @@ test "a chat started from this machine's own user's other machine for somebody e
             h.dir = at.clone()
             daemon.start(mut h)
             h.core.access.owner = ada.clone()
-            assert daemon.chats.forced(h, "c1") == held && daemon.chats.contained(h, "c1") == held
+            assert daemon.chats.contained(h, "c1") == held
             assert (daemon.chats.policy(h, "c1").level == .BaudeWrite) == held
         }
     }

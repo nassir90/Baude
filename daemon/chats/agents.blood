@@ -9,7 +9,7 @@ const KILL_MS: u64 = 3_000
 const SETTLE_MS: u64 = 5
 
 /// Why something asked of a chat wasn't done: in words, as a whole answer without its request's number, or for a level.
-pub struct No { pub text: str = "", pub reply: str = "", pub level: daemon.core.Level = .None }
+pub struct No { pub text: str = "", pub reply: str = "", pub level: client.Level = .None }
 
 pub fn No.words(n: No) -> str {
     if n.reply != "" { return daemon.text_at(daemon.cursor(n.reply), "error") }

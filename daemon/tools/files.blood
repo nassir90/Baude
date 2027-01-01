@@ -113,7 +113,7 @@ fn files_under(top: str, glob: Option<str>) -> Vec<str> needs { std.sys.Fs } {
 fn path_in(c: Call, given: Option<str>) -> str fails { Fail } {
     let .Some(p) = given else { fail Fail { text: "no path given" } }
     let full = expanded(c, p)
-    daemon.normpath(if full.starts_with("/") { full } else { "${c.setup.cwd}/$full" })
+    client.normpath(if full.starts_with("/") { full } else { "${c.setup.cwd}/$full" })
 }
 
 fn io_fail(e: std.sys.IoError, path: str) -> Fail needs { daemon.Native } { Fail { text: daemon.os_text(e, path) } }
@@ -222,19 +222,8 @@ fn bash(c: Call, command: str, seconds: i64) -> str needs { Hands } fails { Fail
     "${cut_out(said)}${if ran.code != 0 { "\n(exit status ${ran.code})" } else { "" }}"
 }
 
-/// A program on this person's PATH.
-fn on_path(c: Call, name: str) -> Option<str> needs { std.sys.Fs } {
-    for dir in std.text.split(c.setup.var("PATH") ?? "", ":") {
-        if dir == "" { continue }
-        let path = daemon.join(dir, name)
-        let runs = try { let st = daemon.stat_of(path)?; st.kind is .File && st.mode & 0o111 != 0 } catch { _ => false }
-        if runs { return .Some(path) }
-    }
-    .None
-}
-
 fn grep(c: Call, at: str, pattern: str, glob: Option<str>) -> str needs { Hands } fails { Fail } {
-    if on_path(c, "rg") is .Some(rg) {
+    if daemon.chats.executable("rg", c.setup.var("PATH") ?? "") is .Some(rg) {
         let argv: Vec<str> = [rg.clone(), "-n", "--no-heading", "--color", "never"]
         if glob is .Some(g) { argv.push("-g"); argv.push(g.clone()) }
         argv.push("-e"); argv.push(pattern.clone()); argv.push(at.clone())

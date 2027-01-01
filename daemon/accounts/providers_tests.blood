@@ -11,7 +11,7 @@ test "a listing says whether a model takes tools and what it reads" {
     assert endpoint_model(daemon.cursor(r#"{"id":"some/base-model","supported_parameters":["max_tokens"]}"#), e, 0) is .None
     let .Some(plain) = endpoint_model(daemon.cursor(r#"{"id":"local-llama"}"#), e, 0) else { assert false; return }
     assert std.text.join(plain.input, ",") == "text"
-    assert plain.window == DEFAULT_WINDOW
+    assert plain.window == daemon.constants.DEFAULT_WINDOW
 }
 
 test "Ollama is where its settings or its own variable say, read as Ollama reads it" {

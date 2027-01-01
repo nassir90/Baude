@@ -479,21 +479,13 @@ fn run_waits(mut h: daemon.Host, run: str, on: bool) needs { daemon.Here } {
 
 // ---- a run, as its script names it
 
-/// The same text, compared without telling how far it was.
-fn same_token(a: str, b: str) -> bool {
-    if a.len != b.len { return false }
-    let differ: u8 = 0
-    for i in 0..a.len { differ = differ | (a.byte(i) ^ b.byte(i)) }
-    differ == 0
-}
-
 /// A run that's going, as its token's holder: its Bot's chat, its task, and the task's name.
 pub struct RunHeld { pub bot: str = "", pub task: str = "", pub name: str = "" }
 
 fn run_held(h: daemon.Host, run: str, token: str) -> Option<RunHeld> {
     let g = h.bots.tasks.held(run)?
     let x = h.bots.tasks.going[g]
-    if same_token(token, x.token) { .Some(RunHeld { bot: x.chat.clone(), task: x.task.id.clone(), name: x.task.name.clone() }) } else { .None }
+    if daemon.same_secret(token, x.token) { .Some(RunHeld { bot: x.chat.clone(), task: x.task.id.clone(), name: x.task.name.clone() }) } else { .None }
 }
 
 /// A line in a run's log; `values`: a form's, "" for none.

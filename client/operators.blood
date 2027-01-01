@@ -66,12 +66,6 @@ pub fn other_of(you: str, starter: str, said: str) -> str {
     if who == you { "" } else { who.clone() }
 }
 
-/// The host is somebody else's machine.
-pub fn App.is_others(a: App, host: str) -> bool {
-    let .Some(i) = a.host_at(host) else { return false }
-    a.is_other(a.hosts[i].info.operator)
-}
-
 // ---- what you may do
 
 /// Your level on a host: all of it till it's said.

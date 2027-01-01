@@ -137,7 +137,7 @@ fn run(mut s: views.Model, tag: str, script: str, stdin: str) {
 /// The next script of its, if one's wanted.
 fn pump(mut s: views.Model, k: u64) {
     if s.areas.signal.nets[k].g.to_keep() is .Some((script, stdin)) { run(mut s, "kept", script, stdin) }
-    if s.areas.signal.nets[k].g.next() is .Some(script) { run(mut s, "net ${k} looked", script, ""); s.touch(.Signal) }
+    if s.areas.signal.nets[k].g.next() is .Some(script) { run(mut s, "net ${k} looked", script, "") }
 }
 
 fn turned_on(mut s: views.Model, k: u64, chat: str) {
@@ -203,7 +203,7 @@ fn follow(mut s: views.Model, k: u64, c: u64) {
         let model = s.app.prefs.word(.SignalModel)
         let called = views.frame.models_of(s, host).name(model)
         let halt = "/tmp/baude-signal-${s.app.uuid()}"
-        s.areas.signal.nets[k].g.readers.push(client.signal.Reader { chat: chat.clone(), model, called: if called == "" { client.signal.first_up(s.app.prefs.word(.SignalModel)) } else { called }, budget: s.app.prefs.signal_budget(), halt })
+        s.areas.signal.nets[k].g.readers.push(client.signal.Reader { chat: chat.clone(), model, called: if called == "" { client.capital(s.app.prefs.word(.SignalModel)) } else { called }, budget: s.app.prefs.signal_budget(), halt })
     }
     s.areas.signal.nets[k].g.readers[r].follow(move events)
     read_on(mut s, k, r)
@@ -219,7 +219,6 @@ fn read_on(mut s: views.Model, k: u64, r: u64) {
     s.areas.signal.nets[k].g.readers[r] = move x
     s.areas.signal.nets[k].g.rev += 1
     run(mut s, "net ${k} part ${chat}", command, stdin)
-    s.touch(.Signal)
 }
 
 fn part_came(mut s: views.Model, k: u64, chat: str, out: str, checked: bool) {
@@ -240,8 +239,6 @@ fn net_came(mut s: views.Model, r: client.Reply, move list: Option<client.signal
     let k = try { std.num.parse_u64(part[1])? } catch { _ => return }
     if k >= s.areas.signal.nets.len() || part.len() < 3 { return }
     let c = std.json.Cursor.new(r.body)
-    s.touch(.Signal)
-    s.touch(.Chat)
     match part[2] {
         "looked" => { let out = if r.error == "" { client.text_at(c, "out") } else { "" }; s.areas.signal.nets[k].g.came(out); pump(mut s, k) }
         "part" => { let out = if r.error == "" { client.text_at(c, "out") } else { "" }; part_came(mut s, k, part[3], out, false) }
@@ -298,8 +295,6 @@ fn tools_came(mut s: views.Model, r: client.Reply) {
     if tools.empty() { return }
     for n in mut s.areas.signal.nets { n.g.tooled(tools) }
     s.areas.signal.tools = move tools
-    s.touch(.Signal)
-    s.touch(.Chat)
 }
 
 /// The databases asked for their tables at once, and how long each has before another takes its turn.
@@ -399,8 +394,6 @@ fn links_made(mut s: views.Model, k: u64, c: u64) {
     out.rev = s.areas.signal.revs
     s.areas.signal.nets[k].chats[c].seal = move seal
     s.areas.signal.nets[k].chats[c].names = move out
-    s.touch(.Chat)
-    s.touch(.Signal)
 }
 
 // ---- asked of it
@@ -430,5 +423,4 @@ fn again(mut s: views.Model, at: views.At, names: Vec<str>) {
     let .Some(k) = net_of(s, host, chat) else { return }
     s.areas.signal.nets[k].g.refresh(names)
     pump(mut s, k)
-    s.touch(.Chat)
 }

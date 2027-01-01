@@ -23,19 +23,13 @@ test "a reset says how long till it, and nothing once it's past" {
     assert client.resets_in(.Some(100.0 + 3.0 * 86400.0), 100.0) == "resets in 3d"
 }
 
-/// London's offset, by its rule for these years: an hour ahead between the last Sundays of March and October.
-priv fn london(at: i64) -> i64 {
-    // (2025: 30 March to 26 October; 2026: 29 March to 25 October, each at 01:00 UTC)
-    if at >= 1743296400 && at < 1761440400 || at >= 1774746000 && at < 1792890000 { 3600 } else { 0 }
+/// London's, 2025 and 2026: an hour ahead between the last Sundays of March and October.
+priv fn here(h24: bool) -> client.Zone {
+    client.Zone.read("{\"shifts\":[[1735689600,0],[1743296400,3600],[1761440400,0],[1774746000,3600],[1792890000,0]],\"h24\":$h24}")
 }
 
-priv fn here(h24: bool) -> client.Zone { client.Zone.found(1735689600, 1798761600, h24) { at => london(at) } }
-
-test "a zone is found by asking, and each time is said by the offset of its own day" {
+test "each time is said by the offset of its own day" {
     let z = here(true)
-    assert z.shifts.len() == 5
-    assert z.shifts[1].since == 1743296400
-    assert z.shifts[4].since == 1792890000
     // Read in December: July is an hour ahead, December isn't.
     assert client.clock_time(1783080000.0, z) == "13:00"
     assert client.clock_time(1796126400.0, z) == "12:00"
@@ -59,9 +53,6 @@ test "a clock of twelve hours has no hour nought" {
     assert client.clock_time(0.0, z) == "12:00 AM"
     assert client.clock_time(43200.0, z) == "12:00 PM"
     assert client.clock_time(54960.0, z) == "3:16 PM"
-    assert client.locale_h24("de_DE.UTF-8")
-    assert !client.locale_h24("en-US")
-    assert !client.locale_h24("C.UTF-8")
 }
 
 test "a time ahead says its day unless it's today" {

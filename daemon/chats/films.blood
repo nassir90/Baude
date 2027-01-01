@@ -7,7 +7,6 @@
 namespace daemon.chats
 
 /// What a video sent with a message is called by: its file's ending.
-const FILM_ENDS: [str; 9] = [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".3gp", ".avi", ".mpg", ".mpeg"]
 /// So many frames at most, so many of them evenly, and their longer side at most so many pixels.
 pub const FRAMES_MOST: u64 = 16
 pub const FRAMES_EVEN: u64 = 10
@@ -27,7 +26,7 @@ pub struct Probed { pub length: f64 = 0.0, pub w: u64 = 0, pub h: u64 = 0, pub s
 pub fn names_film(line: str) -> bool {
     if !line.contains("Attached file: [") { return false }
     let low = line.lower()
-    FILM_ENDS.any(|e| low.contains("${e}]"))
+    client.FILM_ENDS.any(|e| low.contains("${e}]"))
 }
 
 /// The videos a message's words say were sent with it, those of this chat's folder only.
@@ -40,8 +39,7 @@ pub fn films_in(text: str, root: str, chat: str) -> Vec<Film> {
         let .Some(mid) = std.text.find_sub_in(line, head.len, line.len, "](<") else { continue }
         let .Some(end) = std.text.find_sub_in(line, mid + 3, line.len, ">)") else { continue }
         let (name, path) = (line[head.len..mid].clone(), line[mid + 3..end].clone())
-        let low = name.lower()
-        if !FILM_ENDS.any(|e| low.ends_with(e)) { continue }
+        if !client.names_a_film(name) { continue }
         if !picture_here(root, chat, path) && !path.starts_with("$root/$chat/") { continue }
         if path.contains("/../") || out.any(|f| f.path == path) { continue }
         out.push(Film { name, path })
@@ -210,7 +208,7 @@ fn words_of_film(ffmpeg: Option<str>, film: str, folder: str, home: str, path: s
 /// The blocks its agent's given of one video: what it is and where, then each frame after its time. None of it is the
 /// person's to see: the app passes over it.
 fn film_blocks(f: Film, host: str, ffmpeg: Option<str>, probe: Option<str>, home: str, path: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, daemon.OnDisk } {
-    let size = size_said(file_len(f.path) ?? 0)
+    let size = client.file_size(file_len(f.path) ?? 0)
     let head = "<baude-film path=${daemon.quoted(f.path)}>"
     let tail = "The video itself is at ${f.path}: to see a moment more closely, take frames of it yourself.\n</baude-film>"
     // (no ffmpeg: a Mac's own AVFoundation reads it, and says where its scenes change)

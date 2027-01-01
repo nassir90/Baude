@@ -77,9 +77,6 @@ pub fn run_title(r: wire.TaskRun, task: str) -> str {
 
 pub fn run_going(r: wire.TaskRun) -> bool { r.status is .Running || r.status is .Asking }
 
-/// A run's icon's tip.
-pub fn run_status(r: wire.TaskRun) -> str { words.tasks.status(r.status.text()) }
-
 /// Its page's line: why it failed, what started it, how long it took.
 pub fn run_facts(r: wire.TaskRun) -> str {
     let out = r.error.clone()
@@ -896,14 +893,6 @@ pub fn SideQuestion.asks_model(q: SideQuestion) -> str { q.model.clone() }
 /// Whether its follow-ups have a ⟳: not Codex's, not while it answers.
 pub fn SideQuestion.takes_back(q: SideQuestion) -> bool { !q.busy && q.session != "" && program_of(q.model) != "codex" }
 
-/// The follow-up drawn at a block, which its ⟳ takes back; .None where there's no ⟳: the first question, Codex's models,
-/// while it answers.
-pub fn SideQuestion.can_revert(q: SideQuestion, block: u64) -> Option<u64> {
-    if q.busy || q.session == "" || program_of(q.model) == "codex" { return .None }
-    for i in q.first + 1..q.asks.len() { if q.asks[i].at == block { return .Some(i) } }
-    .None
-}
-
 /// What a message of its thread says: the words alone.
 fn side_words(line: str) -> str {
     let out = ""
@@ -1018,13 +1007,6 @@ pub fn SideQuestions.restore(mut s: SideQuestions, kept: std.json.Cursor) -> Vec
     back
 }
 
-/// How many are answering, for the tab's mark.
-pub fn SideQuestions.answering(s: SideQuestions, chat: Item) -> u64 {
-    let n: u64 = 0
-    if s.chats.get_view(chat) is .Some(c) { for q in c.list { if q.busy { n += 1 } } }
-    n
-}
-
 fn SideQuestions.chat(mut s: SideQuestions, chat: Item) -> SideChat { s.chats.remove(chat) ?? SideChat {} }
 
 /// What's typed over the list.
@@ -1076,9 +1058,7 @@ pub fn SideQuestions.ask(mut s: SideQuestions, hosts: Vec<Host>, chat: Item, lis
 
 /// Its chat started: forked from this one, able to change nothing, listed nowhere, gone once it's let go of.
 fn SideQuestions.start(s: SideQuestions, chat: Item, key: u64, model: str) -> Did {
-    // (Codex's models have no plan mode)
-    let codex = model.contains("codex") || model.starts_with("gpt")
-    let r = wire.Start { prompt: .Some(""), attach: .Some(true), ephemeral: .Some(true), fork_from: .Some(chat.id.clone()), mode: .Some(if codex { "default" } else { "plan" }) }
+    let r = wire.Start { prompt: .Some(""), attach: .Some(true), ephemeral: .Some(true), fork_from: .Some(chat.id.clone()), mode: .Some(if mode_label(model, "plan") == "" { "default" } else { "plan" }) }
     if model != "" { r.model = .Some(model.clone()) }
     Did.one(chat.host, "side:${chat.id}\n${key}", r.write())
 }
@@ -1160,7 +1140,7 @@ priv fn side_control(session: str, id: str, what: str) -> str {
     wire.Input { session: session.clone(), msg: .Some("{\"type\":\"control_request\",\"request_id\":${quoted(id)},\"request\":{\"subtype\":${quoted(what)}}}") }.write()
 }
 
-/// ⟳ on a follow-up (`can_revert`): it and all after it hidden, its words in the box.
+/// ⟳ on a follow-up: it and all after it hidden, its words in the box.
 pub fn SideQuestions.revert(mut s: SideQuestions, chat: Item, key: u64, n: u64) {
     let c = s.chat(chat)
     if c.list.find_index(|q| q.key == key) is .Some(i) {
@@ -1192,19 +1172,6 @@ pub fn SideQuestions.revert_off(mut s: SideQuestions, chat: Item, key: u64) -> b
     }
     s.chats.insert(chat.clone(), move c)
     was
-}
-
-/// A row closed: its chat let go of, and gone.
-pub fn SideQuestions.close(mut s: SideQuestions, chat: Item, key: u64) -> Did {
-    let c = s.chat(chat)
-    let did = Did.none()
-    if c.list.find_index(|q| q.key == key) is .Some(i) {
-        if c.list[i].session != "" { did = Did.one(chat.host, "side-shut:", wire.Detach { session: c.list[i].session.clone() }.write()) }
-        let _ = c.list.try_remove(i)
-        if c.full == .Some(key) { c.full = .None }
-    }
-    s.chats.insert(chat.clone(), move c)
-    did
 }
 
 /// The chat an answer to one of these is about.

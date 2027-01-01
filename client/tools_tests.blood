@@ -22,7 +22,6 @@ test "tools are named as people read them" {
     assert client.tool_label("Bash") == "Bash"
     assert client.tool_label("mcp__foo__") == "mcp__foo__"
     assert client.tool_label("mcp__日本__日本_é") == "日本 / É"
-    assert client.tools_said(["Bash", "mcp__chat__ask_user", "mcp__mesh__start_session"]) == "Bash, Chat / Ask user, Mesh / Start session"
 }
 
 test "a call named by a whole script is cut to a line" {
@@ -143,9 +142,6 @@ test "a read's numbers are a gutter apart from its code" {
     assert r.code == "def f():\nplain\n  é = 1"
     assert r.gutters.len() == 2
     assert r.shown[r.gutters[1].0..r.gutters[1].1] == "    12→"
-    // ("plain" and "é", by where they are in the code)
-    assert r.shown[r.at(9)..r.at(14)] == "plain"
-    assert r.shown[r.at(17)..r.at(19)] == "é"
 }
 
 test "each kind of input reads as its kind" {
@@ -307,8 +303,6 @@ test "a permission is the call's whose whole command it says, unless its preview
     assert fits("echo …", "echo …")
     assert !fits("echo hello", "echo …")
     assert !fits("cargo test --release", "…")
-    let left = client.asks_unplaced(asks, [client.asked_of("Bash", command("cargo test"), going(), asks)])
-    assert left.len() == 1 && left[0] == 1
     // (400 characters, then …)
     let head = "echo "
     for _ in 0..395u64 { head.push("é") }
@@ -320,12 +314,7 @@ test "a permission is the call's whose whole command it says, unless its preview
 
 test "an ask no running call fits has a card of its own" {
     let asks: Vec<wire.Ask> = [asking("mcp__cua_repl__js", r#"{"app": "A browser"}"#), asking("Bash", command("ls"))]
-    let placed: Vec<client.WaitsFor> = [
-        client.asked_of("mcp__cua_repl__js", r#"{"code": "let ch=1", "title": "Locating the window"}"#, going(), asks)
-        client.asked_of("Bash", command("ls"), going(), asks)
-    ]
-    let left = client.asks_unplaced(asks, placed)
-    assert left.len() == 1 && left[0] == 0
+    assert client.asked_of("mcp__cua_repl__js", r#"{"code": "let ch=1", "title": "Locating the window"}"#, going(), asks) == .None
     assert client.ask_label("") == words.asks.a_tool()
     assert client.ask_about(r#"{"app": "A browser"}"#) == r#"{"app":"A browser"}"#
     assert client.ask_about(r#"{"app": "A browser", "title": "Open it"}"#) == "Open it"
@@ -340,27 +329,6 @@ test "an edit's permission, beside another's, is by its whole input in any order
     assert client.asked_of("mcp__mesh__call_op", r#"{"args":{"a":[1,"c"]},"op":"list"}"#, going(), asks) == .None
     // (a question's comes cut short, options and all)
     assert client.asked_of("AskUserQuestion", r#"{"questions":[]}"#, going(), [asking("AskUserQuestion", r#"{"questions":"cut"}"#)]) == .Question(0)
-}
-
-test "an ask opens what it would run, and folds it again once it's answered" {
-    let opener = client.AskOpener.new()
-    let open = Set.new<str>()
-    let waiting: Vec<client.ShownCall> = [client.ShownCall { id: "a", run: client.run_open_key("a"), asked: .Permission(0) }, client.ShownCall { id: "b" }]
-    let answered: Vec<client.ShownCall> = [client.ShownCall { id: "a", run: client.run_open_key("a") }, client.ShownCall { id: "b" }]
-    assert opener.idle(0) && !opener.idle(1)
-    assert opener.look(waiting, mut open).len() == 1
-    assert open.contains_str("a") && open.contains_str("run:a") && !open.contains_str("b")
-    // (closed by the person, it stays closed)
-    let _ = open.remove("a")
-    assert opener.look(waiting, mut open).len() == 0 && !open.contains_str("a")
-    let _ = open.insert("a")
-    assert opener.look(answered, mut open).len() == 1
-    assert !open.contains_str("a") && open.contains_str("run:a") && opener.idle(0)
-    // (theirs already: left as it is)
-    let _ = open.insert("a")
-    let _ = opener.look(waiting, mut open)
-    let _ = opener.look(answered, mut open)
-    assert open.contains_str("a")
 }
 
 test "a question's form gives its call's input back with the answers in it" {

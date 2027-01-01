@@ -574,10 +574,7 @@ fn open_folder(mut s: views.Model, at: views.At) {
 /// The folder picked on this computer: the open chat goes on in it, if it's this computer's, has had a message and may be
 /// written in; else a new session starts there.
 fn folder_came(mut s: views.Model, at: views.At, r: client.Reply) {
-    let .Some(list) = client.node_at(std.json.Cursor.new(r.body), "files") else { return }
-    let files = list
-    let .Some(f) = client.next_of(mut files) else { return }
-    let path = client.text_at(f, "path")
+    let path = views.folder_picked(r)
     if path == "" { return }
     let open = s.here(at)
     if open.area is .Chat && open.id != "" && open.host == client.HERE && !views.composer.read_only(s, open.host, open.id) {
@@ -664,7 +661,6 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let back = client.found_again(s.app.hosts, s.app.prefs)
     if back.len() > 0 { for c in back { s.app.prefs.unhide(c) }; s.app.keep_prefs() }
     starts_where_said(mut s)
-    s.touch(.Sidebar)
 }
 
 /// The blank chat a window opens with starts on the host New session's button names, not on whichever answered first: it goes on

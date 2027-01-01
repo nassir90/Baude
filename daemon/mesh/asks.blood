@@ -52,7 +52,7 @@ fn acts_of(h: daemon.Host, chat: str) -> (str, str) {
     let .Some(o) = daemon.chats.started_by(h, chat) else { return ("", "") }
     // (one that isn't here, or whose start nobody's proven)
     if !o.verified { return ("", "none") }
-    let most = if o.most == .HostWrite { "" } else { o.most.name() }
+    let most = if o.most == .HostWrite { "" } else { o.most.wire() }
     let who = daemon.chats.shared(h, chat).operator.clone()
     let here = h.core.access.level(o)
     if who == "" {
@@ -64,7 +64,7 @@ fn acts_of(h: daemon.Host, chat: str) -> (str, str) {
     // than either)
     if o.acting != "" && o.acting != who { return ("", "none") }
     if who != h.core.access.owner { return (move who, most) }
-    ("", if here == .HostWrite { "" } else { here.name() })
+    ("", if here == .HostWrite { "" } else { here.wire() })
 }
 
 /// Who a relay's from (its `as`, `as_meta` or `as_agent`), as the host at its other end is told.
@@ -75,7 +75,7 @@ fn relay_sender(h: daemon.Host, chat: str, meta: bool, agent: str) -> Option<wir
         s.name = .Some(if meta { "Meta" } else { daemon.tidy(agent, 200) })
         return .Some(move s)
     }
-    if !daemon.is_id(chat) { return .None }
+    if !client.is_an_id(chat) { return .None }
     let i = h.chats.at(chat)?
     let bot = h.chats.all[i].meta.bot_name() ?? ""
     s.kind = if bot != "" { .Bot } else { .Chat }
@@ -114,7 +114,7 @@ fn part_told(mut h: daemon.Host, here: u64, move ev: daemon.Ev) needs { daemon.H
         leave_member(mut h, id)
         return daemon.child(mut h, part, id, tag, .Closed)
     }
-    let next = if a.at == 0 { "{\"op\":\"hello\",\"client\":\"tool\",\"version\":$MESH_VERSION}" } else { daemon.with_req(a.lines[a.at - 1], "${a.at}") }
+    let next = if a.at == 0 { "{\"op\":\"hello\",\"client\":\"tool\",\"version\":${daemon.constants.VERSION}}" } else { daemon.with_req(a.lines[a.at - 1], "${a.at}") }
     a.by = h.mono + a.wait
     h.mesh.parts[i].ask = .Some(move a)
     h.mesh.m.says(here, next)

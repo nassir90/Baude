@@ -161,7 +161,6 @@ fn follow_names(mut s: views.Model, at: views.At, was: u64) {
     let n = named(client.chat_names(s.app.hosts, now), from, query, now)
     s.seats[k].memory.sheet.e.rules.list = if n is .Some(x) { x.rows.len() > 0 } else { false }
     s.seats[k].memory.names = move n
-    s.touch(.Memory)
 }
 
 /// Puts that row in.

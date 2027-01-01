@@ -231,11 +231,9 @@ fn byte_marks(text: str, marks: Vec<str>) -> Vec<(u64, u64)> {
 /// Where a text has what's looked for, any case: the bytes of each.
 pub fn find_in(text: str, query: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    let needle = query.trim()
+    let needle = small(query.trim())
     if needle == "" { return out }
-    // (lower case can be longer or shorter: only looked in where it isn't, else the text as it is)
-    let hay = std.text.lower(text)
-    if hay.len == text.len { needle = std.text.lower(needle) } else { hay = text.clone() }
+    let hay = small(text)
     let from: u64 = 0
     while std.text.find_sub_in(hay, from, hay.len, needle) is .Some(at) { out.push((at, at + needle.len)); from = at + needle.len }
     out

@@ -9,12 +9,6 @@ const VALUE_FLAGS: [str; 40] = [
     "--set-json", "--set-literal", "--version", "--repo", "--description", "--post-renderer", "--revision", "--port", "--address",
 ]
 
-/// Whether a text is one of these.
-fn one_of(t: str, all: [str]) -> bool {
-    for x in all { if x == t { return true } }
-    false
-}
-
 /// Helm's words after the program, up to a "--", without its flags and what those take.
 pub fn command_words(words: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
@@ -23,7 +17,7 @@ pub fn command_words(words: Vec<str>) -> Vec<str> {
         let w = words[i].clone()
         i += 1
         if !w.starts_with("-") || w.len < 2 { out.push(w); continue }
-        if !w.contains("=") && one_of(w, VALUE_FLAGS) { i += 1 }
+        if !w.contains("=") && daemon.one_of(w, VALUE_FLAGS) { i += 1 }
     }
     out
 }

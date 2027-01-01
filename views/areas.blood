@@ -61,30 +61,30 @@ pub enum AreaMsg {
 fn area_on(mut s: Model, at: At, move m: AreaMsg, mut cmds: ui.Cmds<Msg>) {
     if !s.seated(at) { return }
     match move m {
-        .Frame(x) => { s.touch(.Frame); views.frame.on(mut s, at, move x, mut cmds) }
-        .Sidebar(x) => { s.touch(.Sidebar); views.sidebar.on(mut s, at, move x, mut cmds) }
-        .Chat(x) => { s.touch(.Chat); views.chat.on(mut s, at, move x, mut cmds) }
-        .Composer(x) => { s.touch(.Composer); views.composer.on(mut s, at, move x, mut cmds) }
-        .Inbox(x) => { s.touch(.Inbox); views.inbox.on(mut s, at, move x, mut cmds) }
-        .Git(x) => { s.touch(.Git); views.git.on(mut s, at, move x, mut cmds) }
-        .Files(x) => { s.touch(.Files); views.files.on(mut s, at, move x, mut cmds) }
-        .Work(x) => { s.touch(.Work); views.work.on(mut s, at, move x, mut cmds) }
-        .Memory(x) => { s.touch(.Memory); views.memory.on(mut s, at, move x, mut cmds) }
-        .Record(x) => { s.touch(.Record); views.record.on(mut s, at, move x, mut cmds) }
-        .Browser(x) => { s.touch(.Browser); views.browser.on(mut s, at, move x, mut cmds) }
-        .Signal(x) => { s.touch(.Signal); views.signal.on(mut s, at, move x, mut cmds) }
-        .Tasks(x) => { s.touch(.Tasks); views.tasks.on(mut s, at, move x, mut cmds) }
-        .Meta(x) => { s.touch(.Meta); views.meta.on(mut s, at, move x, mut cmds) }
-        .Resources(x) => { s.touch(.Resources); views.resources.on(mut s, at, move x, mut cmds) }
-        .Terminal(x) => { s.touch(.Terminal); views.terminal.on(mut s, at, move x, mut cmds) }
-        .Settings(x) => { s.touch(.Settings); views.settings.on(mut s, at, move x, mut cmds) }
-        .Accounts(x) => { s.touch(.Accounts); views.accounts.on(mut s, at, move x, mut cmds) }
-        .Access(x) => { s.touch(.Access); views.access.on(mut s, at, move x, mut cmds) }
-        .Palette(x) => { s.touch(.Palette); views.palette.on(mut s, at, move x, mut cmds) }
-        .Feedback(x) => { s.touch(.Feedback); views.feedback.on(mut s, at, move x, mut cmds) }
-        .Telemetry(x) => { s.touch(.Telemetry); views.telemetry.on(mut s, at, move x, mut cmds) }
-        .Voice(x) => { s.touch(.Voice); views.voice.on(mut s, at, move x, mut cmds) }
-        .Dialogs(x) => { s.touch(.Dialogs); views.dialogs.on(mut s, at, move x, mut cmds) }
+        .Frame(x) => { views.frame.on(mut s, at, move x, mut cmds) }
+        .Sidebar(x) => { views.sidebar.on(mut s, at, move x, mut cmds) }
+        .Chat(x) => { views.chat.on(mut s, at, move x, mut cmds) }
+        .Composer(x) => { views.composer.on(mut s, at, move x, mut cmds) }
+        .Inbox(x) => { views.inbox.on(mut s, at, move x, mut cmds) }
+        .Git(x) => { views.git.on(mut s, at, move x, mut cmds) }
+        .Files(x) => { views.files.on(mut s, at, move x, mut cmds) }
+        .Work(x) => { views.work.on(mut s, at, move x, mut cmds) }
+        .Memory(x) => { views.memory.on(mut s, at, move x, mut cmds) }
+        .Record(x) => { views.record.on(mut s, at, move x, mut cmds) }
+        .Browser(x) => { views.browser.on(mut s, at, move x, mut cmds) }
+        .Signal(x) => { views.signal.on(mut s, at, move x, mut cmds) }
+        .Tasks(x) => { views.tasks.on(mut s, at, move x, mut cmds) }
+        .Meta(x) => { views.meta.on(mut s, at, move x, mut cmds) }
+        .Resources(x) => { views.resources.on(mut s, at, move x, mut cmds) }
+        .Terminal(x) => { views.terminal.on(mut s, at, move x, mut cmds) }
+        .Settings(x) => { views.settings.on(mut s, at, move x, mut cmds) }
+        .Accounts(x) => { views.accounts.on(mut s, at, move x, mut cmds) }
+        .Access(x) => { views.access.on(mut s, at, move x, mut cmds) }
+        .Palette(x) => { views.palette.on(mut s, at, move x, mut cmds) }
+        .Feedback(x) => { views.feedback.on(mut s, at, move x, mut cmds) }
+        .Telemetry(x) => { views.telemetry.on(mut s, at, move x, mut cmds) }
+        .Voice(x) => { views.voice.on(mut s, at, move x, mut cmds) }
+        .Dialogs(x) => { views.dialogs.on(mut s, at, move x, mut cmds) }
     }
 }
 
@@ -92,7 +92,6 @@ fn area_on(mut s: Model, at: At, move m: AreaMsg, mut cmds: ui.Cmds<Msg>) {
 pub fn settle(mut s: Model) {
     while s.app.replies.len() > 0 {
         for r in move std.mem.replace(mut s.app.replies, []) {
-            s.touch(r.area)
             match r.area {
                 .Frame => views.frame.replied(mut s, r)
                 .Sidebar => views.sidebar.replied(mut s, r)

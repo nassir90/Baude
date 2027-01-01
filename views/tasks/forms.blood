@@ -205,7 +205,6 @@ fn pasted(mut s: views.Model, at: views.At, key: str, r: client.Reply) {
     let _ = s.seats[i].tasks.boxes[k].e.paste(views.pasted(r))
     put_down(mut s, i, k)
     form_now(mut s, at)
-    s.touch(.Tasks)
 }
 
 // ---- drawing

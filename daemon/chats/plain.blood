@@ -237,7 +237,7 @@ pub fn plain_look(mut seen: PlainSeen, config: str, taken: std.BTreeMap<str, boo
             // (its own transcript is named by its id; an older Claude Code's agent-….jsonl beside it is a subagent's)
             if !name.ends_with(".jsonl") || name.len != 42 { continue }
             let id = name[0..36].clone()
-            if !daemon.is_id(id) || taken.contains(id) || ids.contains(id) { continue }
+            if !client.is_an_id(id) || taken.contains(id) || ids.contains(id) { continue }
             let path = "${config}/projects/${project}/${name}"
             let st = try { daemon.stat_of(path)? } catch { _ => continue }
             if !(st.kind is .File) || st.len == 0 { continue }

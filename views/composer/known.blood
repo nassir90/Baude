@@ -20,5 +20,5 @@ fn retrying(s: views.Model, host: str, chat: str) -> str { if s.app.busy(host, c
 /// The chat's subscription is off or used up: what's sent to it is queued till that's back.
 pub fn asleep(s: views.Model, host: str, chat: str) -> bool {
     let .Some(c) = s.app.session(host, chat) else { return false }
-    client.asleep(c, s.areas.frame.accounts.get_cloned_str(host))
+    client.asleep(c, s.now().to_f64() / 1000.0)
 }

@@ -21,3 +21,16 @@ test "of a waiter's waits on one chat only the latest is taken up" {
     // (its own calls' waits as they were, but for one that ran out)
     assert kept([Wait { chat: "a", offset: 3, until: now + 60.0 }, Wait { chat: "a", offset: 2 }, Wait { chat: "a", offset: 1, until: now }], now) == ["a 3", "a 2"]
 }
+
+test "what an earlier host left following is told from this one's, from others' and from what only names it" {
+    let id = "0f0e0d0c-0b0a-4908-8706-050403020100"
+    let listed = std.text.join([
+        "  501 /opt/a b/1.0.91/bin/baude-daemon follow --socket /run/me/host.sock $id",
+        "  502 /opt/1.0.94/bin/baude-daemon follow --held --socket /run/me/host.sock $id",
+        "  503 /opt/1.0.91/bin/baude-daemon follow --socket /run/other/host.sock $id",
+        "  504 /opt/1.0.91/bin/baude-daemon mesh-tools --socket /run/me/host.sock",
+        "  505 grep follow --socket /run/me/host.sock here",
+        "",
+    ], "\n")
+    assert left_following(listed, "/run/me/host.sock") == [501i32]
+}

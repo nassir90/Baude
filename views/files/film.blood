@@ -78,7 +78,7 @@ pub fn movers(mut s: views.Model) {
 fn moved(mut s: views.Model, said: str, r: client.Reply) {
     let slot = try { std.num.parse_i64(said)?.to_u32() } catch { _ => return }
     let key = s.kit.pictures.moving_key(slot)
-    if r.error != "" { if s.kit.pictures.beyond(key) > 0 { views.inbox.film_missed(mut s, key) } else { s.kit.pictures.stuck(slot) }; s.touch(.Files); return }
+    if r.error != "" { if s.kit.pictures.beyond(key) > 0 { views.inbox.film_missed(mut s, key) } else { s.kit.pictures.stuck(slot) }; return }
     let c = std.json.Cursor.new(r.body)
     s.kit.pictures.sized(slot, client.num_at(c, "w").to_f32(), client.num_at(c, "h").to_f32())
 }
@@ -89,7 +89,6 @@ fn film_ends(mut s: views.Model, i: u64) {
     s.areas.files.large[i].film = .None
     s.kit.pictures.still(f.slot)
     if !f.failed { film_call(mut s, s.areas.files.large[i].window, f, ",\"stop\":true") }
-    s.touch(.Files)
 }
 
 /// After a frame: the film in sight is begun once it's `there`, and one that was stepped away from stopped.
@@ -113,7 +112,6 @@ fn film_goes(mut s: views.Model, i: u64, there: bool) -> bool {
     if far { want_piece(mut s, i, f, 0, A_PIECE) }
     else { film_call(mut s, window, f, ",${if item.path != "" { "\"file\":${client.quoted(item.path)}" } else { "\"data\":${client.quoted(base64_of(s, item.key))}" }},\"wide\":${wide}") }
     s.areas.files.large[i].film = .Some(f)
-    s.touch(.Files)
     true
 }
 
@@ -155,15 +153,14 @@ fn piece_said(mut s: views.Model, said: str, r: client.Reply) {
     if r.op == "lost" { f.lost.push((at, A_PIECE)); s.areas.files.large[i].film = .Some(f); return }
     let bad = r.error != "" || got.error != "" || got.data == ""
     if f.size > 0 {
-        if !bad { s.areas.files.large[i].film = .Some(Film { here: with_stretch(f.here, at, at + bytes_in(got.data)), ..f.clone() }); s.touch(.Files) }
+        if !bad { s.areas.files.large[i].film = .Some(Film { here: with_stretch(f.here, at, at + bytes_in(got.data)), ..f.clone() }) }
         film_call(mut s, window, f, ",\"piece\":${at},${if bad { "\"failed\":true" } else { "\"data\":\"${got.data}\"" }}")
         return
     }
-    if bad { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); s.touch(.Files); return }
+    if bad { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); return }
     s.areas.files.large[i].items[f.item].weighs = got.size.to_u64()
     film_call(mut s, window, f, ",\"far\":${client.quoted(f.name)},\"size\":${got.size},\"first\":\"${got.data}\",\"wide\":${FRAMES.to_u64()}")
     s.areas.files.large[i].film = .Some(Film { size: got.size, here: with_stretch([], 0, bytes_in(got.data)), ..f })
-    s.touch(.Files)
 }
 
 /// How many bytes there are in some base64.
@@ -191,7 +188,6 @@ fn film_turned(mut s: views.Model, i: u64) {
     if !f.on { let _ = views.chat.paused(mut s, views.At { window: s.areas.files.large[i].window }) }
     film_call(mut s, s.areas.files.large[i].window, f, ",\"pause\":${f.on}")
     s.areas.files.large[i].film = .Some(Film { on: !f.on, ..f })
-    s.touch(.Files)
 }
 
 /// As fast as it's to be now, `next`: the player's told where that's another speed than `f` has.
@@ -199,7 +195,6 @@ priv fn paced(mut s: views.Model, i: u64, f: Film, move next: Film) {
     let to = next.speed()
     if to != f.speed() { film_call(mut s, s.areas.files.large[i].window, f, ",\"speed\":${to / 10}.${to % 10}") }  // (untyped: the shell's own request)
     s.areas.files.large[i].film = .Some(next)
-    s.touch(.Files)
 }
 
 /// The press on it is still down: on its left half it goes half as fast till that's let go of, on its right twice.
@@ -238,7 +233,6 @@ fn film_did(mut s: views.Model, i: u64, move what: Do) {
         .Unpull => s.areas.files.large[i].film = .Some(Film { pulled: .None, ..f })
         _ => {}
     }
-    s.touch(.Files)
 }
 
 fn film_at(s: views.Model, id: str) -> Option<u64> { s.areas.files.large.find_index(|l| l.film is .Some(f) && f.id == id) }
@@ -247,11 +241,10 @@ fn film_at(s: views.Model, id: str) -> Option<u64> { s.areas.files.large.find_in
 fn film_said(mut s: views.Model, id: str, r: client.Reply) {
     let .Some(i) = film_at(s, id) else { return }
     let .Some(f) = s.areas.files.large[i].film.clone() else { return }
-    if r.error != "" { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); s.touch(.Files); return }
+    if r.error != "" { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); return }
     let c = std.json.Cursor.new(r.body)
     let (w, h) = (client.num_at(c, "w").to_f32(), client.num_at(c, "h").to_f32())
     if w > 0.0 && h > 0.0 { s.areas.files.large[i].film = .Some(Film { w, h, length: client.num_at(c, "length"), ..f }) }
-    s.touch(.Files)
 }
 
 /// What the shell says of it as it plays.
@@ -269,7 +262,6 @@ fn film_heard(mut s: views.Model, h: client.Heard) {
     if h.op == "wants" { want_piece(mut s, i, f, client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64()); return }
     if h.op == "played" { s.areas.files.large[i].film = .Some(Film { on: false, failed: true, ..f }) }
     else { s.areas.files.large[i].film = .Some(Film { on: client.flag_at(c, "on"), at: client.num_at(c, "at"), length: client.num_at(c, "length"), waits: client.flag_at(c, "waits"), ..f }) }
-    s.touch(.Files)
 }
 
 /// A round button of its bar.

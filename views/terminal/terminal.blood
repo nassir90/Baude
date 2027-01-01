@@ -120,7 +120,6 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if s.seats[i].terminal.ctrl {
                 if e.kind is .Text { text } {
                     s.seats[i].terminal.ctrl = false
-                    if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
                     if text.len == 1 { s.areas.terminal.tabs[k].t.press(.Char(text.byte(0).to_u32()), vt.KeyMods { ctrl: true }); sent(mut s, k); return }
                 }
             }
@@ -169,10 +168,9 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             let .Some(k) = tab(s, n) else { return }
             if termview.key_of(key) is .Some(x) { s.areas.terminal.tabs[k].t.press(x, vt.KeyMods { ctrl: s.seats[i].terminal.ctrl }) }
             s.seats[i].terminal.ctrl = false
-            if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
             sent(mut s, k)
         }
-        .Ctrl => { s.seats[i].terminal.ctrl = !s.seats[i].terminal.ctrl; s.touch(.Resources) }
+        .Ctrl => { s.seats[i].terminal.ctrl = !s.seats[i].terminal.ctrl }
         .Look => {}
         .Bots => bots_look(mut s)
     }
@@ -405,7 +403,6 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         s.areas.terminal.tabs[k].t.feed(b.view_of())
         s.areas.terminal.tabs[k].changed = s.now()
         sent(mut s, k)
-        if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
         if s.areas.terminal.tabs[k].seen && s.areas.terminal.tabs[k].t.stale { s.later(views.At {}, 160, .Terminal(.Look), "terminal look") }
     } else if r.op == "terminal_opened" {
         let o = wire.TerminalOpened.read(c)
@@ -415,16 +412,15 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         s.areas.terminal.tabs[k].cwd = o.cwd.clone()
         if s.areas.terminal.tabs[k].again { s.areas.terminal.tabs[k].found = s.now() }
         s.areas.terminal.tabs[k].again = false
-        s.touch(.Terminal)
     } else if r.op == "terminal_end" {
         // (what it said last is there to be read; a shell the person left goes)
         let e = wire.TerminalEnd.read(c)
         s.areas.terminal.tabs[k].ended = .Some(e.status ?? 0)
-        if s.areas.terminal.tabs[k].held { s.touch(.Resources); say_end(mut s, k, e.said); return }
+        if s.areas.terminal.tabs[k].held { say_end(mut s, k, e.said); return }
         if e.said != "" { say_end(mut s, k, e.said); return }
         if s.areas.terminal.tabs[k].found != 0 && s.now() < s.areas.terminal.tabs[k].found + JUST { s.areas.terminal.tabs[k].ended = .None; anew(mut s, k); return }
         // (a Bot's was the last hand at it: it's there to be read till it's closed)
-        if kept_to_read(s.areas.terminal.tabs[k]) { say_end(mut s, k, ""); s.touch(.Terminal); return }
+        if kept_to_read(s.areas.terminal.tabs[k]) { say_end(mut s, k, ""); return }
         for i in 0..s.seats.len() { if s.seats[i].terminal.tabs.contains(n) { let at = s.seats[i].at; end(mut s, at, n); return } }
         s.app.end_alone(r.tag)
         let _ = s.areas.terminal.tabs.try_remove(k)
@@ -441,7 +437,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     } else if r.error != "" || r.op == "err" { say_end(mut s, k, words.multiplex.not_started(r.error)) }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Terminal)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
 
 // ---- where they are
@@ -459,7 +455,6 @@ pub fn placed(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>, now_ns: u
             s.seats[i].terminal.over = o
             let host = s.windows[s.window(here)].over[k].id.clone()
             if s.seats[i].terminal.tabs.len() == 0 || host != "" { add(mut s, here, if host != "" { move host } else { s.app.new_host.clone() }) } else { keys(mut s, here) }
-            s.touch(.Terminal)
             news = true
         }
     }
@@ -497,7 +492,6 @@ pub fn placed(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>, now_ns: u
         }
     }
     news = homeless(mut s) || news
-    if news { s.touch(.Terminal) }
     news
 }
 
@@ -571,7 +565,6 @@ priv fn anew(mut s: views.Model, k: u64) {
     s.areas.terminal.tabs[k].id = ""
     s.areas.terminal.tabs[k].named = ""
     asks(mut s, k)
-    s.touch(.Terminal)
 }
 
 /// Asks its host for it: the one that ran before, if it does still, or a new one.

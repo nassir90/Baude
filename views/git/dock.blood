@@ -76,7 +76,7 @@ fn draw_top(s: views.Model, at: views.At, t: Top, url: str, pull: Option<wire.Pu
             if who.len() > 0 { faces(s, at, mut v, who, size, l.c.inside, "dock"); room -= faces_wide(std.num.min<u64>(who.len() - 1, client.PICTURED), size) + 7.0 }
             let end: f32 = if sha == "" { 0.0 } else { std.f32.ceil(l.wide(sha, kit.SMALL, look.MONO)) + 7.0 }
             kit.line(l, mut v, "about", about, kit.SMALL, kit.dim(l), std.num.max<f32>(room - end, 20.0))
-            if sha != "" { exact(l, mut v, "sha", sha, kit.SMALL, kit.dim(l), look.MONO) }
+            if sha != "" { kit.exact(l, mut v, "sha", sha, kit.SMALL, kit.dim(l), look.MONO) }
         }
     }
     edge(l, mut v, "rule")
@@ -131,8 +131,8 @@ fn diff_top(s: views.Model, at: views.At, card: client.GitCard, tab: client.GitT
         let room = w - 10.0 - (kit.SHORT + 8.0) * 2.0
         if file is .Some(n) {
             let f = card.files[n]
-            let said = cut_start(l, f.named(), kit.TEXT, room - counts_wide(l, f) - 8.0)
-            exact(l, mut v, "path", said, kit.TEXT, kit.ink(l))
+            let said = kit.text.cut_start(f.named(), room - counts_wide(l, f) - 8.0, l, kit.TEXT)
+            kit.exact(l, mut v, "path", said, kit.TEXT, kit.ink(l))
             kit.tip(l, s.kit, mut v, f.named())
             counts(l, mut v, f)
         } else { total(l, mut v, card, room) }
@@ -142,7 +142,7 @@ fn diff_top(s: views.Model, at: views.At, card: client.GitCard, tab: client.GitT
     edge(l, mut v, "rule")
 }
 
-fn counts(l: look.Look, mut v: ui.View<views.Msg>, f: client.GitFile) { if f.binary { exact(l, mut v, "binary", words.git.binary(), kit.TEXT, kit.dim(l)) } else { delta(l, mut v, "counts", f.added, f.removed, kit.TEXT) } }
+fn counts(l: look.Look, mut v: ui.View<views.Msg>, f: client.GitFile) { if f.binary { kit.exact(l, mut v, "binary", words.git.binary(), kit.TEXT, kit.dim(l)) } else { delta(l, mut v, "counts", f.added, f.removed, kit.TEXT) } }
 fn counts_wide(l: look.Look, f: client.GitFile) -> f32 { if f.binary { std.f32.ceil(l.wide(words.git.binary(), kit.TEXT)) } else { delta_wide(l, f.added, f.removed, kit.TEXT) } }
 
 /// How many files, the lines added and removed, and what a merge is beside.
@@ -150,9 +150,9 @@ fn total(l: look.Look, mut v: ui.View<views.Msg>, card: client.GitCard, w: f32) 
     let (files, added, removed, against) = card.total()
     let room = w - delta_wide(l, added, removed, kit.TEXT) - 14.0 - std.f32.ceil(l.wide(files, kit.TEXT, look.SANS_BOLD))
     v.row("total", ui.Box { w: .Hug, h: .Fixed(line_of(l)), gap: 7.0, align: .Center }) { mut v =>
-        exact(l, mut v, "files", files, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        kit.exact(l, mut v, "files", files, kit.TEXT, kit.ink(l), look.SANS_BOLD)
         delta(l, mut v, "lines", added, removed, kit.TEXT)
-        if against != "" && room > 20.0 { exact(l, mut v, "against", cut_end(l, against, kit.TEXT, room), kit.TEXT, kit.dim(l)) }
+        if against != "" && room > 20.0 { kit.exact(l, mut v, "against", kit.text.cut_end(against, room, l, kit.TEXT), kit.TEXT, kit.dim(l)) }
     }
 }
 fn total_wide(l: look.Look, card: client.GitCard) -> f32 {
@@ -247,12 +247,12 @@ fn file_line(s: views.Model, at: views.At, card: client.GitCard, x: FileLine, w:
             }
             if whole && under { v.row("second", ui.Box { h: .Fixed(link_h(l)), align: .Center, justify: .End }) { mut v => link(s, mut v, "whole", words.git.whole_diff(), msg(at, .Tab(.All))) } }
         }
-        .Folder(name) => v.col("folder", ui.Box { pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 2.0 } }) { mut v => exact(l, mut v, "name", cut_start(l, "${name}/", kit.SMALL, w), kit.SMALL, kit.dim(l)) }
+        .Folder(name) => v.col("folder", ui.Box { pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 2.0 } }) { mut v => kit.exact(l, mut v, "name", kit.text.cut_start("${name}/", w, l, kit.SMALL), kit.SMALL, kit.dim(l)) }
         .File(n) => {
             let f = card.files[n]
             let st = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.06)) })
             v.row("file", ui.Box { w: .Fixed(w), h: .Fixed(line_of(l)), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                exact(l, mut v, "name", cut_end(l, client.name_and_folder(f.path).0, kit.TEXT, w - 24.0 - counts_wide(l, f)), kit.TEXT, kit.ink(l))
+                kit.exact(l, mut v, "name", kit.text.cut_end(client.name_and_folder(f.path).0, w - 24.0 - counts_wide(l, f), l, kit.TEXT), kit.TEXT, kit.ink(l))
                 v.space()
                 counts(l, mut v, f)
             }
@@ -267,7 +267,7 @@ fn file_line(s: views.Model, at: views.At, card: client.GitCard, x: FileLine, w:
 fn link(s: views.Model, mut v: ui.View<views.Msg>, key: str, words: str, move m: views.Msg) {
     let l = s.look
     let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.link(l.dark), 0.1)) })
-    v.row(key, ui.Box { w: .Fixed(link_wide(l, words)), h: .Fixed(link_h(l)), align: .Center, justify: .Center, style: st }) { mut v => exact(l, mut v, "words", words, kit.SMALL, l.c.link(l.dark)) }
+    v.row(key, ui.Box { w: .Fixed(link_wide(l, words)), h: .Fixed(link_h(l)), align: .Center, justify: .Center, style: st }) { mut v => kit.exact(l, mut v, "words", words, kit.SMALL, l.c.link(l.dark)) }
     v.on_click(move m)
 }
 
@@ -283,7 +283,7 @@ fn notes_of(s: views.Model, at: views.At, card: client.GitCard, w: f32) -> Vec<N
     if by != "" { out.push(.Small(kit.wrap(l, by, kit.SMALL, w), true, false)) }
     if k.made_of(card.said.sha) is .Some(m) { out.push(.Made(m.subject.clone(), m.tool_use_id.clone())) }
     out.push(.Small(kit.wrap(l, card.on(), kit.SMALL, w), true, false))
-    for p in card.said.prs { out.push(.Pull(p.clone(), clamped(l, p.title, kit.TEXT, std.num.max<f32>(w - mark_wide(l, .Pull(p.clone()), true) - 8.0, 40.0), 3))) }
+    for p in card.said.prs { out.push(.Pull(p.clone(), kit.clamp(l, p.title, kit.TEXT, std.num.max<f32>(w - mark_wide(l, .Pull(p.clone()), true) - 8.0, 40.0), 3))) }
     out.push(.Small([], true, false))
     out
 }
@@ -326,7 +326,7 @@ fn note(s: views.Model, at: views.At, n: Note, w: f32, mut v: ui.View<views.Msg>
             let st = v.style(ui.Style { bg: .Some(look.mix(l.c.inside, ink, 0.18)), radius: l.control() })
             v.row("made", ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 10.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 kit.icon(l, mut v, "icon", .LinksSpark, kit.SMALL, ink)
-                exact(l, mut v, "words", cut_end(l, words.git.made_by_chat_show(), kit.TEXT, w - 40.0), kit.TEXT, ink)
+                kit.exact(l, mut v, "words", kit.text.cut_end(words.git.made_by_chat_show(), w - 40.0, l, kit.TEXT), kit.TEXT, ink)
             }
             v.on_click(msg(at, .Made(call.clone())))
             kit.tip(l, s.kit, mut v, subject)

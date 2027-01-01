@@ -142,7 +142,7 @@ fn said_line(s: views.Model, at: views.At, x: client.ChatLine, w: f32, mut v: ui
     }
     let button_w = if x.button == "" { 0.0 } else { std.f32.ceil(l.wide(x.button, 9.0)) + 11.0 }
     let dots_w = if x.waiting { 14.0 } else { 0.0 }
-    let said = cut_to(l, x.text, CAPTION, w - SIDE * 2.0 - button_w - dots_w - 16.0)
+    let said = kit.text.cut_end(x.text, w - SIDE * 2.0 - button_w - dots_w - 16.0, l, CAPTION)
     v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x, w)), align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
         v.row("said", ui.Box { w: .Hug, h: .Fixed(l.line(CAPTION)) }) { mut v =>
             kit.pickable(l, s.kit, mut v, "text", "line ${at.window}.${at.pane}", said, CAPTION, ink, std.f32.ceil(l.wide(said, CAPTION)) + 1.0, look.SANS, false, x.text)
@@ -193,12 +193,12 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
         for p in there { if p.typing { at_it.push(s.someone(p.id, p.name)) } }
         let faces = kit.people_wide(at_it.len(), TYPING_FACE, TYPING_FACES)
         let wide = w - SIDE * 2.0 - faces - 6.0
-        let said = cut_to(l, client.typing_line(there), OF_OTHERS, wide)
+        let said = kit.text.cut_end(client.typing_line(there), wide, l, OF_OTHERS)
         // (the ring round their pictures is out in the margin)
         v.row("typing", ui.Box { h: .Fixed(TYPING_H), gap: 4.5, align: .Center, pad: ui.Insets { left: SIDE * 2.0 - 1.5, top: 0.0, right: SIDE * 2.0, bottom: 0.0 } }) { mut v =>
             if at_it.len() > 0 {
-                kit.people(l, s.kit, mut v, "faces", at_it, TYPING_FACE, TYPING_FACES, on_view(l, l.c.view_bg_color))
-                words_of(l, mut v, "who", said, OF_OTHERS, on_view(l, l.c.window_fg_color.with_alpha(0.55)), wide)
+                kit.people(l, s.kit, mut v, "faces", at_it, TYPING_FACE, TYPING_FACES, kit.on_view(l, l.c.view_bg_color))
+                words_of(l, mut v, "who", said, OF_OTHERS, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55)), wide)
             }
         }
     }
@@ -207,7 +207,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
         let lent = notes[n].0 == words.operators.read_only() || notes[n].0 == words.operators.ask_instead()
         let size = if lent { OF_OTHERS } else { CAPTION }
         v.row("over${n}", ui.Box { h: .Fixed(note_h(l)), align: if lent { .End } else { .Start }, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: if lent { 2.0 } else { 0.0 } } }) { mut v =>
-            kit.pickable(l, s.kit, mut v, "note", "note${n} ${at.window}.${at.pane}", cut_to(l, notes[n].0, size, w - SIDE * 2.0), size, if notes[n].1 { l.c.error_color } else { faded(l, l.quiet(0.55)) }, w - SIDE * 2.0, look.SANS, false, notes[n].0)
+            kit.pickable(l, s.kit, mut v, "note", "note${n} ${at.window}.${at.pane}", kit.text.cut_end(notes[n].0, w - SIDE * 2.0, l, size), size, if notes[n].1 { l.c.error_color } else { faded(l, l.quiet(0.55)) }, w - SIDE * 2.0, look.SANS, false, notes[n].0)
         }
         v.describe(0u8, notes[n].0)
     }
@@ -233,13 +233,13 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
             named_pictures(s, if other is .Some(e) { e } else { c.edit }, files, mut v)
             if other is .Some(e) { e.veil(mut v, l, round) } else { c.edit.veil(mut v, l, round) }
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET + std.num.max<f32>(letters(l) - BUTTON, 0.0) / 2.0 } }) { mut v =>
-                let ink = on_view(l, l.c.window_fg_color)
+                let ink = kit.on_view(l, l.c.window_fg_color)
                 let x = corner(s, at)
                 if x.first { send_button(s, at, x.stops, !x.stops && (!can_send(s, at) || exhausted(s, at) || model_gone(s, at) || c.edit.empty() && files.len() == 0), mut v) }
                 else {
                 v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(on_card(l, l.c.window_fg_color, 0.1)), radius: l.control(8.0) }) }) { mut v =>
                     if !s.app.phone.here { v.on_click(.In(at, .Composer(.Attach))) }
-                    glyph(l, mut v, .ListAdd, ink)
+                    kit.icon(l, mut v, "icon", .ListAdd, look.ICON, ink)
                 }
                 // (on a phone it offers the gallery, the camera and files, as a menu in reach of the thumb)
                 if s.app.phone.here { v.on_click(views.Msg.Kit(.Wake)); kit.opens(s.kit, mut v, views.menu(at, .Composer, "attach"), .Button) }
@@ -276,25 +276,15 @@ fn words_of(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: 
     v.text_box(key, text, .Fixed(w), .Fixed(l.line(size)), v.style(ui.Style { color: .Some(color), font: l.font(size, face) }))
 }
 
-fn icon_px(l: look.Look) -> f32 { std.f32.round(look.ICON * l.icons) }
 
-fn glyph(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
-    let size = icon_px(l)
-    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
-    v.decorative()
-}
-
-/// A colour with some see-through in it, as a browser lays it on the page.
 /// The text's colour as faint as `a` on the chat's ground: in light it's see-through itself.
-fn faded(l: look.Look, a: f32) -> ui.Color { on_view(l, l.c.window_fg_color.with_alpha(l.c.window_fg_color.a * a)) }
-
-fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
+fn faded(l: look.Look, a: f32) -> ui.Color { kit.on_view(l, l.c.window_fg_color.with_alpha(l.c.window_fg_color.a * a)) }
 
 /// `over` at `a` on the card.
 fn on_card(l: look.Look, over: ui.Color, a: f32) -> ui.Color { look.mix(card_paper(l), ui.Color { a: 1.0, ..over }, a) }
 
 /// The message box's own ground.
-fn card_paper(l: look.Look) -> ui.Color { if l.worn(.Composer) is .Some(d) { d.rest.on(l.c.view_bg_color) } else { on_view(l, l.c.card_bg_color) } }
+fn card_paper(l: look.Look) -> ui.Color { if l.worn(.Composer) is .Some(d) { d.rest.on(l.c.view_bg_color) } else { kit.on_view(l, l.c.card_bg_color) } }
 
 fn send_button(s: views.Model, at: views.At, busy: bool, off: bool, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
@@ -306,7 +296,7 @@ fn send_button(s: views.Model, at: views.At, busy: bool, off: bool, mut v: ui.Vi
         else { ui.Style { bg: .Some(on_card(l, ink, 0.1)), hover_bg: .Some(on_card(l, ink, if off { 0.1 } else { 0.15 })), radius: l.control(8.0), opacity: if off { kit.faded(l, 0.4) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } } })
     v.row("send", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: box }) { mut v =>
         v.on_click(.In(at, .Composer(if busy { .Stop } else { .Send })))
-        glyph(l, mut v, if busy { .MediaPlaybackStop } else { .Return }, if busy { red } else { ink })
+        kit.icon(l, mut v, "icon", if busy { .MediaPlaybackStop } else { .Return }, look.ICON, if busy { red } else { ink })
     }
     kit.tip(l, s.kit, mut v, if busy { words.composer.stop() } else { words.composer.send(if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() }) })
     v.describe(0u8, if busy { "Stop" } else { "Send" })

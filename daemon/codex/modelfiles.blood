@@ -83,7 +83,7 @@ pub fn Where.ollama_dirs(w: Where) -> Vec<str> needs { std.sys.Fs } {
         "/var/lib/ollama/.ollama/models", "/var/lib/ollama/models",
     ] {
         let at = at_home(d, w.home)
-        if at.len > 0 && !one_of(at, out) { out.push(at) }
+        if at.len > 0 && !daemon.one_of(at, out) { out.push(at) }
     }
     out
 }
@@ -189,7 +189,7 @@ pub fn range_of(range: str, size: u64) -> Option<(u64, i64)> {
     let at = rest.find("-") ?? return .None
     let from = rest[0..at]
     let to = rest[(at + 1)..rest.len]
-    if !digits(from) || to.len > 0 && !digits(to) { return .None }
+    if !client.all_digits(from) || to.len > 0 && !client.all_digits(to) { return .None }
     let last = size.to_i64() - 1
     let end = if to.len == 0 { last } else { std.text.parse_i64(to) ?? last }
     .Some((std.text.parse_u64(from) ?? 9_000_000_000_000_000_000, if end < last { end } else { last }))

@@ -59,8 +59,8 @@ pub fn mlx_found(named: Vec<Mlx>, downloaded: Vec<Downloaded>) -> Vec<Mlx> {
         for d in downloaded {
             if (d.place == "Hugging Face") != first || named.any(|m: Mlx| -> bool { m.repo == d.repo }) { continue }
             let value = slug(d.name)
-            if one_of(value, taken) { value = slug("${d.name} ${d.place}") }
-            if one_of(value, taken) { continue }
+            if daemon.one_of(value, taken) { value = slug("${d.name} ${d.place}") }
+            if daemon.one_of(value, taken) { continue }
             taken.push(value.clone())
             out.push(Mlx { value, repo: d.repo.clone(), name: d.name.clone(), input: if d.vision { ["text", "image"] } else { ["text"] }, found: d.place.clone() })
         }
@@ -117,7 +117,7 @@ pub fn Where.mlx_dirs(w: Where, settings: std.json.Value) -> Vec<str> needs { st
     for d in all {
         if d.len == 0 || !daemon.is_dir(d) { continue }
         let real = daemon.real(d)
-        if one_of(real, seen) { continue }
+        if daemon.one_of(real, seen) { continue }
         seen.push(real)
         out.push(d.clone())
     }
@@ -156,7 +156,7 @@ priv fn mlx_folder(snap: str) -> Option<(u64, bool)> needs { std.sys.Fs } {
     if weights.len() == 0 { return .None }
     let index = daemon.js.message(std.sys.Fs.read_text(daemon.join(snap, "model.safetensors.index.json")) ?? "") ?? nothing()
     let shards = part(index, "weight_map")
-    for key in keys_of(shards) { let file = daemon.js.text_in(shards, key); if file.len > 0 && !one_of(file, weights) { return .None } }
+    for key in keys_of(shards) { let file = daemon.js.text_in(shards, key); if file.len > 0 && !daemon.one_of(file, weights) { return .None } }
     .Some((size, daemon.js.some(config, "vision_config").is_some()))
 }
 
@@ -186,7 +186,7 @@ struct Finding { out: Vec<Downloaded> = [], seen: Vec<str> = [] }
 priv fn Finding.one(mut f: Finding, repo: str, snap: str, place: str) needs { std.sys.Fs } {
     let .Some((size, vision)) = mlx_folder(snap) else { return }
     let real = daemon.real(snap)
-    if one_of(real, f.seen) { return }
+    if daemon.one_of(real, f.seen) { return }
     f.seen.push(real)
     f.out.push(Downloaded { repo: repo.clone(), name: daemon.base_name(repo), size, vision, place: place.clone() })
 }
@@ -207,7 +207,7 @@ pub fn Where.downloaded(w: Where) -> Vec<Downloaded> needs { std.sys.Fs } {
     f.hub(w.hub())
     let lm: Vec<str> = [daemon.real(daemon.join(w.home, ".lmstudio/models")), daemon.real(daemon.join(w.home, ".cache/lm-studio/models"))]
     for root in w.mlx_dirs(w.settings()) {
-        let place = if one_of(daemon.real(root), lm) || std.text.replace(std.text.lower(root), "-", "").contains("lmstudio") { "LM Studio" } else { "folder" }
+        let place = if daemon.one_of(daemon.real(root), lm) || std.text.replace(std.text.lower(root), "-", "").contains("lmstudio") { "LM Studio" } else { "folder" }
         let todo: Vec<(str, u64)> = [(root.clone(), 0)]
         let at: u64 = 0
         while at < todo.len() {
@@ -286,13 +286,5 @@ pub fn proxied(model: str) -> Option<(str, str)> {
 /// The program that runs a model, those of MLX's of this machine too (`mlx`: their values).
 pub fn program_of(model: str, mlx: Vec<str>) -> str {
     let p = daemon.chats.program(if model.len > 0 { .Some(model.clone()) } else { .None })
-    if p == "claude" && one_of(model, mlx) { "pi" } else { p }
-}
-
-/// Whether Claude's fast mode might be on for a model (an Opus, or the CLI's default, which is one): its claude is started
-/// with it. The CLI itself says for sure.
-pub fn fast_capable(model: str) -> bool {
-    if daemon.chats.program(if model.len > 0 { .Some(model.clone()) } else { .None }) != "claude" { return false }
-    let m = std.text.lower(model)
-    m == "" || m == "default" || m.contains("opus")
+    if p == "claude" && daemon.one_of(model, mlx) { "pi" } else { p }
 }

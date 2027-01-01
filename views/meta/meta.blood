@@ -51,7 +51,7 @@ pub struct State {
     dotting: bool = false
     /// What's attached on a phone, to go with what's said next (a computer's picks are named in the words); and those being read.
     pub files: Vec<client.Attachment> = []
-    reads: u64 = 0
+    reads: views.Reads = views.Reads {}
 }
 
 /// What one place it's drawn in keeps. (its transcript's place is the chat's to keep)
@@ -101,7 +101,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Blink(ns) => { s.areas.meta.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
         .Attach => s.app.call(.Meta, "pick", .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}")  // (untyped: the platform's own picker, not the host's wire)
         .From(from) => s.app.call(.Meta, "pick", .Pick, views.composer.asked_for(from, "", "", "meta"))
-        .Detach(n) => { if n < s.areas.meta.files.len() { let _ = s.areas.meta.files.try_remove(n) }; s.touch(.Meta) }
+        .Detach(n) => { if n < s.areas.meta.files.len() { let _ = s.areas.meta.files.try_remove(n) } }
         .Send => { send(mut s, at); s.focus(at.window, box_id(s, at)) }
         .Stop => { views.voice.stopped(mut s, at, .Meta); stop(mut s); s.areas.meta.shell.asked = false; s.focus(at.window, box_id(s, at)) }
         .Rotate => { s.app.meta_rotate(); if s.record { views.record.untold(mut s) }; s.focus(at.window, box_id(s, at)) }
@@ -113,13 +113,12 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Drawer(dy, kind) => {
             if !in_shell(s, at) { return }
             s.areas.meta.shell.pulled = if kind is .Move { std.num.max<f32>(0.0, -dy) } else { 0.0 }
-            s.touch(.Frame)
             if kind is .End && (dy < -96.0 || dy > 96.0) {
                 views.frame.shut_shell(mut s, at)
                 if dy < 0.0 { s.show(at, views.Page.of(.Meta)) }
             }
         }
-        .Whole => { s.areas.meta.shell.open = !s.areas.meta.shell.open; s.touch(.Frame) }
+        .Whole => { s.areas.meta.shell.open = !s.areas.meta.shell.open }
         .More => { s.areas.meta.all = true }
         .Trash(host, id) => views.sidebar.ask_trash(mut s, at, host, id)
         .Host(key) => { if s.app.host_at(key) is .Some(_) { s.app.new_cwd = s.app.first_folder(key); s.app.new_host = key.clone() } }
@@ -155,7 +154,6 @@ pub fn send(mut s: views.Model, at: views.At) {
 pub fn say_spoken(mut s: views.Model, at: views.At, text: str, now: bool, aloud: bool) -> bool {
     let went = tell(mut s, at, text, true, now, aloud)
     if !went { put_back(mut s, text) }
-    looks_other(mut s)
     went
 }
 
@@ -208,17 +206,12 @@ fn refill(mut s: views.Model, at: views.At, text: str, keyboard: bool = false) {
     s.areas.meta.edit.select(n, n)
     s.areas.meta.edit.fit(s.look)
     s.focus(at.window, box_id(s, at), keyboard)
-    looks_other(mut s)
 }
 
 /// What was spoken, all of it heard. It's back in the box if it can't go.
 pub fn say_heard(mut s: views.Model, at: views.At, text: str) {
     if !tell(mut s, at, text) { put_back(mut s, text) }
-    looks_other(mut s)
 }
-
-/// What's drawn of it may be another: its page, and the shell, whose height goes by it.
-pub fn looks_other(mut s: views.Model) { s.touch(.Meta); if s.windows.any(|w| w.asking) { s.touch(.Frame) } }
 
 /// What couldn't be said, before what's been written since.
 fn put_back(mut s: views.Model, was: str) {
@@ -249,8 +242,6 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("form ") {
         let to = s.app.form_replied(r)
         forms_now(mut s)
-        s.touch(.Meta)
-        s.touch(.Frame)
         if to is .Some((host, chat)) { s.show(views.At { window: r_window(s) }, views.Page.chat(host, chat)) }
         return
     }
@@ -261,7 +252,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         put_back(mut s, was)
     } else if r.tag.starts_with("read ") { file_read(mut s, r)
     } else if r.tag == "pick" && s.app.phone.here {
-        if r.error != "" { s.app.meta.note = r.error.clone(); s.touch(.Meta) }
+        if r.error != "" { s.app.meta.note = r.error.clone() }
         give_files(mut s, r.body)
         // (the camera's in front for a while: Meta's shown again, with what's on its box)
         if !in_sight(s) && client.node_at(std.json.Cursor.new(r.body), "files") is .Some(_) { s.show(views.At { window: r_window(s) }, views.Page.of(.Meta)) }
@@ -277,7 +268,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
                 if path == "" { path = client.text_at(f, "name") }  // (untyped: the platform's own picker, not the host's wire)
                 if path != "" { said.push(" ${client.quoted(path)} ") }
             }
-            if said != "" { let _ = s.areas.meta.edit.paste(said); s.areas.meta.edit.fit(s.look); s.touch(.Meta) }
+            if said != "" { let _ = s.areas.meta.edit.paste(said); s.areas.meta.edit.fit(s.look) }
         }
     } else if r.tag == "paste" {
         let text = client.pasted_words(r.body)
@@ -288,39 +279,26 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
 /// Files for its box on a phone ({files: [...]}, as the shell gives them): with bytes of their own they're in at once, else
 /// they're read.
 pub fn give_files(mut s: views.Model, body: str) {
-    let c = std.json.Cursor.new(body)
-    let .Some(list) = client.node_at(c, "files") else { return }
-    let e = list
-    while client.next_of(mut e) is .Some(f) {
-        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { take(mut s, move a) }; continue } // (untyped: the shell's own)
-        let path = if client.kind_of(f) is .Str { wire.str_of(f) } else { client.text_at(f, "path") }  // (untyped: the shell's own)
-        if path == "" { continue }
-        s.areas.meta.reads += 1
-        s.app.call(.Meta, "read ${s.areas.meta.reads} ${path}", .Read, "{\"path\":${client.quoted(path)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")  // (untyped: the shell's own)
+    for x in move views.given(std.json.Cursor.new(body)) {
+        match move x { .Whole(a) => take(mut s, move a), .At(path) => { let n = s.areas.meta.reads.add("", path); s.read_file(.Meta, "read ${n}", path) } }
     }
 }
 
 /// One read: a picture or PDF is in the message, anything else goes to its host as a file.
 fn file_read(mut s: views.Model, r: client.Reply) {
-    let rest = r.tag[5..r.tag.len]
-    let k = std.text.find_byte_in(rest, 0, rest.len, 32)
-    let path = rest[std.num.min<u64>(k + 1, rest.len)..rest.len].clone()
-    if r.error != "" { s.app.meta.note = "${client.leaf_of(path)}: ${r.error}"; s.touch(.Meta); return }
-    let about = std.json.Cursor.new(r.body)
-    let size = client.size_at(about, "size")  // (untyped: the shell's own)
-    views.composer.film_came(mut s, path, r.body)
-    if client.ready_of(r.body, client.leaf_of(path)) is .Some(a) {
-        if size > 0 { a.file.id = s.app.token(); a.file.path = path.clone(); a.file.size = size }
-        take(mut s, move a)
-    } else { s.areas.meta.files.push(client.Attachment { name: client.leaf_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size }) }
-    s.touch(.Meta)
+    if s.areas.meta.reads.came(r.tag[5..r.tag.len], r) is .Some(path) { views.composer.film_came(mut s, path, r.body) }
+    for x in move s.areas.meta.reads.take(mut s.app) {
+        let views.Read { path, ready, size, failed, .. } = move x
+        if failed != "" { s.app.meta.note = "${client.leaf_of(path)}: ${failed}"; continue }
+        if move ready is .Some(a) { take(mut s, move a) }
+        else { s.areas.meta.files.push(client.Attachment { name: client.leaf_of(path), media_type: "", data: "", id: s.app.token(), path: path.clone(), size }) }
+    }
 }
 
 fn take(mut s: views.Model, move a: client.Ready) {
     let client.Ready { file, small, w, h } = move a
     views.composer.show_picture(mut s, file, small, w, h)
     s.areas.meta.files.push(move file)
-    s.touch(.Meta)
 }
 
 /// Something a host said that nobody asked for.
@@ -328,8 +306,6 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let mine = s.app.meta_heard(h)
     // (a tool of its may have changed how the app looks)
     if mine { s.looks += 1; forms_now(mut s) }
-    if mine || h.op is "sessions" | "claude" | "exited" { s.touch(.Meta) }
-    if s.windows.any(|w| w.asking) { s.touch(.Frame) }
     // (listed by now: the last conversation can be taken up)
     if h.op == "sessions" && in_sight(s) { let _ = s.app.meta_resume() }
 }

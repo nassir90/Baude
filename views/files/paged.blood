@@ -72,7 +72,6 @@ fn pages_end(mut s: views.Model, i: u64) {
     let window = s.areas.files.large[i].window
     s.areas.files.large[i].pdf = .None
     for n in p.held.keys() { s.kit.pictures.still(page_slot(window, n)) }
-    s.touch(.Files)
 }
 
 /// After a frame: it's read once it's in its place, the pages near what's in sight are asked for, and the others let go of.
@@ -120,7 +119,6 @@ fn pages_said(mut s: views.Model, window: u32, said: str, r: client.Reply) {
     }
     p.failed = r.error != "" || p.sizes.len() == 0
     s.areas.files.large[i].pdf = .Some(p)
-    s.touch(.Files)
 }
 
 /// A page has come, or can't be drawn: it stays white.
@@ -129,7 +127,6 @@ fn page_came(mut s: views.Model, window: u32) {
     let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
     if p.waits > 0 { p.waits -= 1 }
     s.areas.files.large[i].pdf = .Some(p)
-    s.touch(.Files)
 }
 
 fn measure(t: str) -> f32 { try { std.num.parse_f64(t)?.to_f32() } catch { _ => 1.0 } }
@@ -167,7 +164,6 @@ fn pages_did(mut s: views.Model, i: u64, room: ui.Size, move what: Do, pan_x: f3
     }
     p.keep_in(place)
     s.areas.files.large[i].pdf = .Some(p)
-    s.touch(.Files)
 }
 
 /// Whether that point of the window is on one of its pages: a press beside them closes it.

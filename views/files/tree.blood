@@ -110,6 +110,7 @@ fn tree_asks(mut s: views.Model, at: views.At) {
 }
 
 fn tree_came(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
+    if !s.seated(at) { return }
     let i = s.seat(at)
     let n = try { std.num.parse_i64(n)?.to_u64() } catch { _ => 0 }
     if r.op == "lost" { return }
@@ -126,7 +127,6 @@ pub fn show_in_files(mut s: views.Model, at: views.At, path: str, folder: bool) 
     s.seats[i].files.tree.view.reveal(path, folder)
     s.seats[i].files.tree.to = .Some(0)
     tree_asks(mut s, side)
-    s.touch(.Files)
 }
 
 /// Opens a file a chat, a diff or the tree names, on that host: `line` 0 for none.
@@ -277,7 +277,6 @@ fn tree_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns
         if (was - s.seats[i].files.tree.drawn).abs() >= TREE_OVER / 2.0 { s.seats[i].files.tree.drawn = was; again = true }
     }
     if thumbs(mut s, at, w.scroll_of(list), t_ns) { again = true }
-    if again { s.touch(.Files) }
     again
 }
 
@@ -408,7 +407,7 @@ fn draw_tree(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
 fn tree_says(l: look.Look, w: f32, said: str, mut v: ui.View<views.Msg>) {
     v.col("said", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.xy(16.0, 24.0) }) { mut v =>
         let all = kit.wrap(l, said, kit.TEXT, std.num.max<f32>(w - 32.0, 40.0))
-        for n in 0..all.len() { exact(l, mut v, "line ${n}", all[n], kit.TEXT, kit.dim(l)) }
+        for n in 0..all.len() { kit.exact(l, mut v, "line ${n}", all[n], kit.TEXT, kit.dim(l)) }
     }
 }
 
@@ -423,7 +422,7 @@ fn tree_head(s: views.Model, at: views.At, w: f32, folder: str, mut v: ui.View<v
         let wide = std.num.max<f32>(w - used - 6.0, 20.0)
         if gallery { kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, small: true, w: 36.0, disabled: folder == t.view.root(), tip: words.code_view.up_folder() }, tree_msg(at, .Up)) }
         v.col("names", ui.Box { w: .Fill }) { mut v =>
-            kit.line(l, mut v, "name", if folder == "/" { "/" } else { name_of(folder) }, kit.TEXT, kit.ink(l), wide, look.SANS_BOLD)
+            kit.line(l, mut v, "name", if folder == "/" { "/" } else { client.leaf_of(folder) }, kit.TEXT, kit.ink(l), wide, look.SANS_BOLD)
             kit.line(l, mut v, "where", client.pretty_path(client.parent_path(folder), home_of(s, t.view.host)), kit.SMALL, kit.dim(l), wide)
         }
         kit.button(l, s.kit, mut v, "mode", kit.Button { icon: if gallery { .ViewList } else { .ViewGrid }, kind: .Flat, small: true, w: 36.0, on: gallery, tip: if gallery { words.code_view.show_tree() } else { words.code_view.show_gallery() } }, tree_msg(at, if gallery { .Tree } else { .Gallery("") }))
@@ -502,7 +501,7 @@ fn draw_gallery(s: views.Model, at: views.At, room: ui.Size, folder: str, mut v:
                 for k in from..n {
                     v.row("dir ${k}", ui.Box { w: .Fixed(dir_wide(l, dirs[k].name)), h: .Fixed(28.0), gap: 6.0, align: .Center, justify: .Center, style: edge }) { mut v =>
                         kit.icon(l, mut v, "icon", .Folder, 16.0, kit.ink(l))
-                        exact(l, mut v, "name", short_name(dirs[k].name), kit.TEXT, kit.ink(l))
+                        kit.exact(l, mut v, "name", short_name(dirs[k].name), kit.TEXT, kit.ink(l))
                     }
                     v.on_click(tree_msg(at, .Press(dirs[k].path.clone())))
                     kit.opens(s.kit, mut v, views.menu(at, .Files, "row", dirs[k].path), .Pointer)

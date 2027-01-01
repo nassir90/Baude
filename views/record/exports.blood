@@ -154,7 +154,6 @@ pub fn weigh(mut s: views.Model) {
 
 fn weighed(mut s: views.Model, why: str, whole: Option<u64>) {
     if why == "one" { s.areas.record.weights.0.whole = whole; s.areas.record.weights.0.busy = false } else { s.areas.record.weights.1.whole = whole; s.areas.record.weights.1.busy = false }
-    s.touch(.Settings)
 }
 
 fn weight_said(w: Weight) -> str {

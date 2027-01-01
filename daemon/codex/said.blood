@@ -137,7 +137,7 @@ priv fn plain_log(line: str) -> Option<(str, str, str)> {
     }
     let end = line.skip_bytes(at) { c => std.text.is_ascii_upper(c) }
     let level = line[at..end].clone()
-    if !one_of(level, LEVELS) { return .None }
+    if !daemon.one_of(level, LEVELS) { return .None }
     let from = line.skip_bytes(end) { c => std.text.is_ascii_space(c) }
     if from == end || from == line.len || !(std.text.is_ascii_alpha(line.byte(from)) || line.byte(from) == '_') { return .None }
     let to = line.skip_bytes(from) { c => word_byte(c) || c == ':' }
@@ -158,7 +158,7 @@ pub fn log_record(line: str) -> Option<LogLine> {
     }
     if !v.is_object() { return .None }
     let level = daemon.js.said_in(v, "level").upper()
-    if !one_of(level, LEVELS) { return .None }
+    if !daemon.one_of(level, LEVELS) { return .None }
     let fields = part(v, "fields")
     .Some(LogLine { level, target: daemon.js.said_in(v, "target"), fields })
 }
@@ -206,8 +206,6 @@ priv fn unsupported(message: str) -> Option<str> {
     if id.contains("'") { .None } else { .Some(id.clone()) }
 }
 
-pub fn one_of(x: str, of: [str]) -> bool { for o in of { if o == x { return true } }; false }
-
 priv fn without_colons(text: str) -> str { let end = text.rskip_bytes(text.len) { c => c == ':' }; text[0..end].clone() }
 
 /// What the user should see of one line of Codex's stderr, or `.None`. Its tracing log is for Codex's developers:
@@ -232,10 +230,6 @@ pub fn stderr_notice(given: str, model: Option<(str, str)>) -> Option<(Notice, s
     let ended = message.contains("write_stdin failed: Unknown process id")
     let said = if ended { words.model_providers.codex_process_ended() } else { plain(message, 300) }
     .Some((.Error, "Codex: $said"))
-}
-
-priv fn str.trim_bytes_end_colons(text: str) -> str {
-    text[0..text.rskip_bytes(text.len) { c => c == ':' }].clone()
 }
 
 priv fn fields_said(log: LogLine) -> str {

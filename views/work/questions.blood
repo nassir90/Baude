@@ -39,7 +39,6 @@ pub fn side_back(mut s: views.Model, host: str, id: str, key: u64, move e: kit.E
     let (a, b) = s.areas.work.box_of(host, id, key, s.look)
     s.areas.work.asking[a].boxes[b].1 = move e
     if wrote { side_typed(mut s, client.Item.of(host, id), key) }
-    s.touch(.Work)
 }
 
 /// The place a question's thread is drawn in, and the name it goes by among the chats'.
@@ -69,13 +68,11 @@ fn side_did(mut s: views.Model, at: views.At, me: client.Item, move did: client.
     for t in move did.tell { s.toast(at, t) }
     boxes_now(mut s, me)
     threads_now(mut s, me)
-    s.touch(.Work)
 }
 
 /// What a restart kept of them, there again before their chats are read.
 fn side_kept(mut s: views.Model, kept: std.json.Cursor) {
     for me in s.areas.work.side.restore(kept) { boxes_now(mut s, me); threads_now(mut s, me) }
-    s.touch(.Work)
 }
 
 /// Its boxes have the words it has for them.
@@ -140,7 +137,6 @@ fn side_on(mut s: views.Model, at: views.At, host: str, id: str, move act: SideA
         }
         .Full(key) => side_fill(mut s, at, me, key)
     }
-    s.touch(.Work)
 }
 
 fn side_fill(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
@@ -152,7 +148,6 @@ fn side_fill(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
     let k = s.seats[i].work.at(me.host, me.id)
     s.seats[i].work.spots[k].side_was = was
     if key != 0 { s.seats[i].work.box = key }
-    s.touch(.Work)
 }
 
 fn side_blink(mut s: views.Model, at: views.At, me: client.Item, key: u64, mut cmds: ui.Cmds<views.Msg>) {
@@ -185,7 +180,6 @@ fn side_pasted(mut s: views.Model, at: views.At, key: u64, r: client.Reply) {
     let _ = s.areas.work.asking[a].boxes[b].1.paste(text)
     s.areas.work.asking[a].boxes[b].1.fit(s.look)
     side_typed(mut s, client.Item.of(host, id), key)
-    s.touch(.Work)
 }
 
 /// A host's answer to one of these: their tags are the client's own.

@@ -96,7 +96,7 @@ fn feed(job: FeedJob, mut seen: GhSeen) -> str needs { daemon.Away } fails { dae
     let caps = captures_of(c)?
     let said = daemon.text_at(c, "text")
     let note = daemon.text_at(c, "note")
-    if !daemon.is_id(note) || daemon.opt_text(c, "text") is .None || (daemon.trimmed(said).len == 0 && caps.len() == 0) { fail wrong("feedback needs its text and its note's id") }
+    if !client.is_an_id(note) || daemon.opt_text(c, "text") is .None || (daemon.trimmed(said).len == 0 && caps.len() == 0) { fail wrong("feedback needs its text and its note's id") }
     if daemon.node_at(daemon.cursor(filed_before(job.dir)), note) is .Some(made) { return filed_line(daemon.raw_of(made), repo) }
     let folder = daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/feedback/android-${note}")
     let context: Vec<str> = []

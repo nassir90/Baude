@@ -114,7 +114,7 @@ fn menu_told(mut h: daemon.Host, move ev: daemon.Ev) needs { daemon.Here } {
 
 /// A chat picked: Baude here brought to the front with it (the one connected last), else one started on it.
 fn show(mut h: daemon.Host, chat: str) {
-    if !daemon.is_id(chat) { return }
+    if !client.is_an_id(chat) { return }
     let to: u64 = 0
     for c in h.conns { if c.shows_chats && c.origin is .None && (c.client == "baude-blood" || c.client == "baude") { to = c.id } }
     if to != 0 { h.send_line(to, "{\"op\":\"show_chat\",\"session\":${wire.quoted(chat)}}"); return }

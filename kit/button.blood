@@ -168,17 +168,6 @@ priv fn finish<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, b: Button) {
     if b.disabled || b.busy { unlit(mut v, if b.label != "" { b.label } else { b.tip }) }
 }
 
-/// Two buttons as one: the first says `msg`, the second, a caret, opens `what`.
-pub fn split_button<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, b: Button, what: str, move msg: Msg) {
-    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
-        button(l, k, mut v, "main", Button { side: .Left, ..b.clone() }, move msg)
-        let ink = dress(l, b).ink
-        let rule = v.style(ui.Style { bg: .Some(glaze_on(l, l.c.accent_bg_color, ink, 0.3)) })
-        if !(b.kind is .Plain | .Flat) { v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fixed(if b.small { SHORT } else { TALL }), style: rule }) }
-        menu_button(l, k, mut v, "more", Button { label: "", icon: .PanDown, kind: b.kind, small: b.small, disabled: b.disabled, side: .Right, tight: true, glyph: 14.0, tip: "" }, what)
-    }
-}
-
 fn button_style(l: look.Look, b: Button, d: Dress, tall: f32, dead: bool, ringed: bool, grounded: bool) -> ui.Style {
     let r = if b.pill { tall / 2.0 } else { l.control() }
     let radii = match b.side {

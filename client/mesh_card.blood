@@ -86,7 +86,7 @@ pub fn mesh_card(name: str, input: str, output: str, s: CallState, me: str, host
     if host != "" { bits.push(host.clone()) }
     let card = MeshCard { message, mark, title: "", sub: "", said: text_at(given, "text"), failure: move failure, place: host.clone(), read, waits: !(node_at(given, "wait") is .Some(w) && raw_of(w) == "false") }
     if message {
-        if at is .Some(x) { card.title = chat_name(hosts[x.0].sessions[x.1]) }
+        if at is .Some(x) { card.title = chat_title(hosts[x.0].sessions[x.1]) }
         else { let sid = text_at(given, "session"); card.title = words.mesh_card.chat(sid[0..chars_end(sid, 8)]).trim() }
     } else {
         if at is .Some(x) { card.title = hosts[x.0].sessions[x.1].title.clone(); card.slug = hosts[x.0].sessions[x.1].model.clone() }
@@ -113,10 +113,4 @@ pub fn mesh_card(name: str, input: str, output: str, s: CallState, me: str, host
     card.answer = text_at(reply, "answer")
     if card.answer == "" { card.answer = text_at(reply, "said_so_far"); card.whole = card.answer == "" }
     .Some(card)
-}
-
-/// A chat by its Bot's name or its title.
-pub fn chat_name(s: wire.Session) -> str {
-    let name = if s.bot is .Some(b) { b.name.clone() } else { s.title.clone() }
-    if name.trim() == "" { words.sidebar.new_session() } else { name }
 }

@@ -254,15 +254,13 @@ fn card_answer(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs, d
     f.text("message", d.message)
     f.raw("co", who_json(d.co))
     let files: Vec<str> = []
-    for x in d.files { if files.len() < FILES_MOST { files.push("[${daemon.quoted(x.path)},${int_or_null(x.added)},${int_or_null(x.removed)},${daemon.quoted_or_null(x.was)}]") } }
+    for x in d.files { if files.len() < FILES_MOST { files.push("[${daemon.quoted(x.path)},${daemon.int_or_null(x.added)},${daemon.int_or_null(x.removed)},${daemon.quoted_or_null(x.was)}]") } }
     f.raw("files", listed_json(files))
     f.flag("more_files", d.files.len() > FILES_MOST)
     f.opt_text("login", d.login)
     f.text("sha", d.sha)
     .Line { json: f.finish() }
 }
-
-fn int_or_null(n: Option<i64>) -> str { match n { .Some(x) => "$x", .None => "null" } }
 
 /// What GitHub knows of a commit: who made it, and the pull requests it's in.
 fn github_card(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs } {

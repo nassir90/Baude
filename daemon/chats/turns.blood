@@ -88,7 +88,7 @@ priv fn told(mut h: daemon.Host, id: str, s: Said, line: str) needs { daemon.Her
     let result = s.kind == "result"
     let out = line.clone()
     if s.kind == "system" && s.subtype == "init" { learn_servers(mut h, line) }
-    if s.kind == "system" && s.subtype == "init" && program(h.chats.all[i].meta.model) != "codex" && daemon.is_id(s.session)
+    if s.kind == "system" && s.subtype == "init" && program(h.chats.all[i].meta.model) != "codex" && client.is_an_id(s.session)
         && s.session != h.chats.all[i].meta.agent_id() {
         h.chats.all[i].meta.cli_id = .Some(s.session.clone())
         h.chats.all[i].meta.path = .None
@@ -152,7 +152,7 @@ priv fn turn_ended(mut h: daemon.Host, id: str, s: Said, line: str) -> str needs
     let end: Option<TurnEnd> = .None
     if size is .Some(n) {
         if h.chats.all[i].meta.spawned_by is .None && h.chats.all[i].meta.task_run == "" {
-            let uuid = if daemon.is_id(s.uuid) { s.uuid.clone() } else { daemon.new_id() }
+            let uuid = if client.is_an_id(s.uuid) { s.uuid.clone() } else { daemon.new_id() }
             let long = n.to_i64()
             out = daemon.set_field(line, "uuid", daemon.quoted(uuid))
             end = .Some(TurnEnd { uuid: uuid.clone(), size: long })

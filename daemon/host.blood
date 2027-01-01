@@ -38,7 +38,7 @@ pub struct Origin {
     /// The chat here whose own tools these are, "" for a connection through the mesh.
     pub chat: str = ""
     /// The most its agent's policy leaves it.
-    pub most: daemon.core.Level = .HostWrite
+    pub most: client.Level = .HostWrite
     /// Who its messages are from, as the wire has a sender (JSON), "" if it doesn't say.
     pub sender: str = ""
 }
@@ -190,7 +190,6 @@ pub struct Ran {
 
 pub fn Ran.ok(r: Ran) -> bool { r.code == 0 && !r.timed_out && r.failed == "" }
 pub fn Ran.text(r: Ran) -> str { std.text.from_utf8_lossy(r.out) }
-pub fn Ran.err_text(r: Ran) -> str { std.text.from_utf8_lossy(r.err) }
 
 pub struct Request {
     pub method: str = "GET"
@@ -452,28 +451,24 @@ pub fn Host.refuse(mut h: Host, who: Who, code: str, what: str, why: str) {
 }
 
 /// Its asker hasn't the level this needs here.
-pub fn Host.denied(mut h: Host, who: Who, level: daemon.core.Level) { h.denied_as(who, level, "access.needs") }
+pub fn Host.denied(mut h: Host, who: Who, level: client.Level) { h.denied_as(who, level, "access.needs") }
 
 /// The same for a request about a chat. Writing in one somebody else started takes Host Write, or a share of it, as Baude
 /// Write only asks of others': it's told that.
-pub fn Host.denied_chat(mut h: Host, who: Who, level: daemon.core.Level, chat: str) {
+pub fn Host.denied_chat(mut h: Host, who: Who, level: client.Level, chat: str) {
     if level == .BaudeWrite && !h.started(who.conn, chat) { h.denied_as(who, .HostWrite, "access.needs_share") } else { h.denied(who, level) }
 }
 
-fn Host.denied_as(mut h: Host, who: Who, level: daemon.core.Level, words: str) {
-    let why = daemon.copy.say_with(words, [("level", daemon.copy.text(level.title())), ("host", daemon.copy.text(h.name))])
-    h.reply_line(who, "{\"op\":\"error\",\"error\":\"access denied\",\"code\":\"access_denied\",\"detail\":${wire.quoted(why)},\"denied\":${wire.quoted(level.name())}}")
+fn Host.denied_as(mut h: Host, who: Who, level: client.Level, words: str) {
+    let why = daemon.copy.say_with(words, [("level", daemon.copy.text(level.name())), ("host", daemon.copy.text(h.name))])
+    h.reply_line(who, "{\"op\":\"error\",\"error\":\"access denied\",\"code\":\"access_denied\",\"detail\":${wire.quoted(why)},\"denied\":${wire.quoted(level.wire())}}")
 }
 
-/// A line to one connection; one that's gone hears nothing.
-pub fn Host.send(mut h: Host, conn: u64, v: std.json.Value) { h.send_line(conn, std.json.encode(v)) }
 pub fn Host.send_line(mut h: Host, conn: u64, move line: str) {
     let i = h.conn_at(conn)
     if i < h.conns.len() { h.conns[i].queue.push_back(.Text(move line)) }
 }
 
-/// Something a chat did, to those attached to it: with `live` only those watching it live, never `except` (0: nobody left out).
-pub fn Host.event(mut h: Host, chat: str, v: std.json.Value, live: bool, except: u64) { h.event_line(chat, std.json.encode(v), live, except) }
 pub fn Host.event_line(mut h: Host, chat: str, line: str, live: bool, except: u64) {
     let to = [v.0 for v in h.watching(chat) if v.0 != except && (!live || v.1)]
     for conn in to { h.send_line(conn, line.clone()) }
@@ -526,7 +521,7 @@ pub fn Host.detach(mut h: Host, chat: str, conn: u64) {
 }
 
 /// What a connection may do on this host. This machine's own user has all of it.
-pub fn Host.level(h: Host, conn: u64) -> daemon.core.Level {
+pub fn Host.level(h: Host, conn: u64) -> client.Level {
     let .Some(c) = h.conn(conn) else { return .None }
     if c.origin is .Some(o) { h.core.access.level(o) } else { .HostWrite }
 }
@@ -547,7 +542,7 @@ pub fn Host.reader(h: Host, conn: u64) -> str {
 }
 
 /// What it may do with a chat.
-pub fn Host.reach(h: Host, conn: u64, chat: str) -> daemon.core.Reach {
+pub fn Host.reach(h: Host, conn: u64, chat: str) -> client.Lent {
     let .Some(c) = h.conn(conn) else { return .None }
     if c.origin is .Some(o) { h.core.access.reach(o, daemon.chats.shared(h, chat)) } else { .Write }
 }
@@ -566,7 +561,7 @@ fn Host.started(h: Host, conn: u64, chat: str) -> bool {
 
 /// Whether it may do what needs this level, with a chat ("" for none): reading one needs Baude Read or a share of it,
 /// writing to one Baude Write there: its own, a share to write, or Host Write.
-pub fn Host.allowed(h: Host, conn: u64, level: daemon.core.Level, chat: str) -> bool {
+pub fn Host.allowed(h: Host, conn: u64, level: client.Level, chat: str) -> bool {
     if chat == "" || level == .HostRead || level == .HostWrite { return h.level(conn).has(level) }
     h.reach(conn, chat).has(if level == .BaudeWrite { .Write } else { .Read })
 }
@@ -644,8 +639,6 @@ pub fn Host.write(mut h: Host, id: u64, bytes: [u8]) {
 
 /// How much of what was written the system hasn't taken yet.
 pub fn Host.pending(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.out.len() - s.sent } else { 0 } }
-/// When bytes last came or were taken, in `h.mono`'s ms: it moves within a long line too.
-pub fn Host.heard(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.heard } else { 0 } }
 /// A program's process id, 0 before it's started and once it's gone.
 pub fn Host.pid_of(h: Host, id: u64) -> i64 { if h.stream_of(id) is .Some(s) { s.pid } else { 0 } }
 

@@ -168,7 +168,7 @@ fn put_in_order(mut all: Vec<str>, one: str) {
 pub fn Mesh.hello(m: Mesh) -> wire.HostHello {
     wire.HostHello {
         id: m.id.clone(), name: .Some(m.name.clone()), group: .Some(m.group.clone()), host: .Some(m.host.clone())
-        version: .Some(MESH_VERSION), bonjour: m.bonjour.clone(), key: .Some(m.key.public.clone())
+        version: .Some(daemon.constants.VERSION), bonjour: m.bonjour.clone(), key: .Some(m.key.public.clone())
         addresses: m.addresses.clone(), parts: .Some(true), acts: if m.acts { .Some(true) } else { .None }, operator: m.card_of(m.id)
     }
 }
@@ -530,7 +530,7 @@ fn Mesh.places(m: Mesh, member: str) -> Vec<MeshPlace> {
     let out: Vec<MeshPlace> = [MeshPlace.Direct { at: a.clone() } for a in m.straight_to(member)]
     let seen: Vec<str> = []
     for n in names {
-        if n == "" || n.contains("@") || !is_ssh_dest(n) || seen.contains(n) { continue }
+        if n == "" || n.contains("@") || !client.is_ssh_dest(n) || seen.contains(n) { continue }
         seen.push(n.clone())
         out.push(.At { place: wire.Where { via: .Ssh, dest: .Some(n.clone()), strict: .Some(true) } })
     }
@@ -547,7 +547,7 @@ fn Mesh.save(mut m: Mesh) {
         if out.direct { continue }
         if !first { o.push(",") }
         first = false
-        o.push("{\"where\":${out.place.write()},\"id\":${or_null(out.id)},\"name\":${or_null(out.name)}")
+        o.push("{\"where\":${out.place.write()},\"id\":${daemon.null_or(out.id)},\"name\":${daemon.null_or(out.name)}")
         if !out.active { o.push(",\"active\":false") }
         o.push("}")
     }
@@ -555,7 +555,7 @@ fn Mesh.save(mut m: Mesh) {
     for i in 0..m.found.len() {
         if i > 0 { o.push(",") }
         let f = m.found[i].clone()
-        o.push("{\"id\":${wire.quoted(f.id)},\"name\":${or_null(f.name)},\"seen\":${daemon.num(f.seen)},\"names\":${daemon.quoted_all(f.names)}")
+        o.push("{\"id\":${wire.quoted(f.id)},\"name\":${daemon.null_or(f.name)},\"seen\":${daemon.num(f.seen)},\"names\":${daemon.quoted_all(f.names)}")
         if f.addresses.len() > 0 { o.push(",\"addresses\":${daemon.quoted_all(f.addresses)}") }
         o.push("}")
     }
@@ -563,13 +563,11 @@ fn Mesh.save(mut m: Mesh) {
     m.to_do(.Keep { file: "links.json", text: move o })
 }
 
-fn or_null(s: str) -> str { if s == "" { "null" } else { wire.quoted(s) } }
-
 /// Whether where is a place a link can be made to from here: a socket's path, or an ssh destination.
 pub fn dialable(place: wire.Where) -> bool {
     match place.via {
         .Unix => place.path is .Some(_)
-        .Ssh => is_ssh_dest(place.dest ?? "")
+        .Ssh => client.is_ssh_dest(place.dest ?? "")
         _ => false
     }
 }
@@ -599,7 +597,7 @@ pub fn Mesh.load(mut m: Mesh, files: MeshFiles, gone: Vec<str>) {
             let member = daemon.key_of(f)
             let key = valid_key(daemon.as_text(f.value) ?? "") ?? ""
             // (a pin with no time yet counts as seen now)
-            if daemon.is_id(member) && key != "" { m.pins.push(MeshPin { member, key: move key, seen: m.wall }) }
+            if client.is_an_id(member) && key != "" { m.pins.push(MeshPin { member, key: move key, seen: m.wall }) }
         }
     }
     m.pins.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
@@ -611,8 +609,8 @@ pub fn Mesh.load(mut m: Mesh, files: MeshFiles, gone: Vec<str>) {
     m.keep_known()
     m.load_invites(files.invites)
     let .Some(c) = line_object(files.links) else { return }
-    for id in daemon.texts_at(c, "inactive") { if daemon.is_id(id) { put_in_order(mut m.inactive, id) } }
-    for id in daemon.texts_at(c, "unlinked") { if daemon.is_id(id) { put_in_order(mut m.unlinked, id) } }
+    for id in daemon.texts_at(c, "inactive") { if client.is_an_id(id) { put_in_order(mut m.inactive, id) } }
+    for id in daemon.texts_at(c, "unlinked") { if client.is_an_id(id) { put_in_order(mut m.unlinked, id) } }
     if m.isolated { return }
     for text in given_objects(c, "links", 100000) {
         let l = std.json.Cursor.new(text)
@@ -630,7 +628,7 @@ pub fn Mesh.load(mut m: Mesh, files: MeshFiles, gone: Vec<str>) {
     for text in given_objects(c, "found", 100000) {
         let f = std.json.Cursor.new(text)
         let id = daemon.opt_text(f, "id") ?? ""
-        if !daemon.is_id(id) { continue }
+        if !client.is_an_id(id) { continue }
         m.found.push(MeshFound { id: move id, name: daemon.opt_text(f, "name") ?? "", seen: daemon.num_at(f, "seen"), names: daemon.texts_at(f, "names"), addresses: daemon.texts_at(f, "addresses") })
     }
 }

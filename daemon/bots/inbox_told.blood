@@ -166,7 +166,7 @@ fn KeptAsk.authorized(mut a: KeptAsk, h: daemon.Host, specific: str) fails { Lac
         return
     }
     if !a.has_pending() { may_tell(a, h, "")?; return }
-    let held: daemon.core.Level = .None
+    let held: client.Level = .None
     for i in 0..a.comments.len() {
         if !a.comments[i].pending { continue }
         let lacks = a.writer(a.comments[i].id).lacks(h, a.session, false)
@@ -473,8 +473,8 @@ fn mask_asks(mut h: daemon.Host, run: str) needs { daemon.Here } {
 }
 
 /// Those whose answers to a chat's asks are held, and the level each lacks, for the chat's `delivery_hold`: one per writer.
-pub fn held_for(h: daemon.Host, chat: str) -> Vec<(daemon.chats.Writer, daemon.core.Level)> {
-    let out: Vec<(daemon.chats.Writer, daemon.core.Level)> = []
+pub fn held_for(h: daemon.Host, chat: str) -> Vec<(daemon.chats.Writer, client.Level)> {
+    let out: Vec<(daemon.chats.Writer, client.Level)> = []
     let known: Vec<str> = []
     for a in h.bots.inbox.asks {
         if !a.tell || a.session != chat { continue }

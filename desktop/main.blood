@@ -140,7 +140,6 @@ struct State {
     beaten: bool = false
 }
 
-const BROUGHT: u32 = 0xffffffff
 const WINDOWS: str = "windows.json"
 /// There while the last run was ended by a trap or a fault.
 const FELL: str = "fell.txt"

@@ -283,17 +283,6 @@ test "a chat follows the group it's moved to over the one it was started in" {
     assert drawn(rows(h, p, client.ListState {})) == "[/p] a"
 }
 
-test "an unsent New session follows the host picked beside it" {
-    let s = at_chat("new")
-    let blank = wire.Session { draft: true, ..chat("new", 0.0) }
-    let there = far("there", [])
-    assert client.draft_move([desk([]), there.clone()], s, "there") is .Wait
-    assert client.draft_move([desk([blank.clone()]), there.clone()], s, "there") is .Move
-    assert client.draft_move([desk([blank.clone()]), there.clone()], s, "here") is .Stay
-    assert client.draft_move([desk([blank.clone()]), client.Host { link: .Joining, ..there.clone() }], s, "there") is .Wait
-    assert client.draft_move([desk([chat("new", 0.0)]), there], s, "there") is .Stay
-}
-
 test "one host list: this machine first, then by name; one gone only while its chats are listed" {
     let gone = client.Host { link: .Away, ..far("ghost", []) }
     let old = client.Host { link: .Away, ..far("beta", [chat("a", 1.0)]) }
@@ -342,14 +331,6 @@ test "titles: the first words, without marks, cut between words" {
     let long = client.pending_title(std.text.repeat("wörds, ", 30))
     assert long.ends_with("wörds…") && long.len < 110
     assert client.pending_title(std.text.repeat("x", 200)).len == 90
-}
-
-test "a picture's colour and initials are the ones every Baude gives a name" {
-    assert client.initials("ada lovelace king") == "AK" && client.initials("juniper") == "J" && client.initials(" ") == ""
-    // (5381 * 33 + 97) % 14 + 1
-    assert client.avatar_colour("a") == 1 + (5381 * 33 + 97) % 14
-    assert client.avatar_colour("") == 1 + 5381 % 14
-    for n in ["é", "Juniper", "a much longer name than most have"] { let c = client.avatar_colour(n); assert c >= 1 && c <= 14 }
 }
 
 test "a host's health" {

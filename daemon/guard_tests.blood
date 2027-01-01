@@ -51,6 +51,9 @@ test "a build that isn't installed is kept off the places a host has by itself" 
         // (the installed one is as it was)
         assert daemon.misplaced("$own/.local/share/baude/daemon/baude-daemon", "$own/.local/share/baude/server", run, daemon.Given {}) == ""
         assert daemon.misplaced("$own/.local/share/baude/daemon-old/baude-daemon", state, socket, daemon.Given {}) != ""
+        // (a package's, one that runs on while a newer one's in place too)
+        for its in ["current", "1.0.1"] { assert daemon.misplaced("$own/.local/share/baude-blood/host-blood/$its/bin/baude-daemon", "$own/.local/share/baude/server", run, daemon.Given {}) == "" }
+        assert daemon.misplaced("$own/.local/share/baude-blood/emission-blood/current/bin/baude-daemon", state, socket, daemon.Given {}) != ""
     }
 }
 

@@ -35,5 +35,4 @@ fn stop_of(mut s: views.Model, host: str, chat: str, task: str) {
     if s.areas.work.stopping.len() > 200 { let _ = s.areas.work.stopping.try_remove(0) }
     let uuid = s.app.uuid()
     s.app.tell(host, client.stop_task(chat, task, uuid))
-    s.touch(.Sidebar)
 }

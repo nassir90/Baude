@@ -35,7 +35,7 @@ fn RefMap.refs(m: RefMap, namespace_of: str, mut out: Vec<KubeRef>) {
         }
         if kind == "" || kind == "User" || kind == "Group" || k.value == "" { continue }
         let space = m.said("namespace")
-        if space == "" && !one_of(kind, WHOLE_CLUSTER_KINDS) { space = namespace_of.clone() }
+        if space == "" && !daemon.one_of(kind, WHOLE_CLUSTER_KINDS) { space = namespace_of.clone() }
         out.push(KubeRef { line: k.line, column: k.column, length: k.value.char_count(), kind, name: k.value.clone(), space })
     }
 }

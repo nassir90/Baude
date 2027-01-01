@@ -136,16 +136,14 @@ pub fn keep_version(folder: str, was: str) -> str needs { Gits } fails { daemon.
     if !has { let _ = git_in(folder, ["init", "-q"], 0)?; stamp = stamp_of(docs) }
     let _ = git_in(folder, ["add", "-A", "--", "docs"], 0)?
     if git_in(folder, ["diff", "--cached", "--quiet", "--", "docs"], 1)? == 1 {
-        let _ = git_in(folder, ["-c", "user.name=Baude", "-c", "user.email=baude@localhost", "commit", "-q", "-m", "Update Bot docs", "--only", "--", "docs"], 0)?
+        let _ = git_in(folder, ["-c", "user.name=Baude", "-c", "user.email=baude@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Update Bot docs", "--only", "--", "docs"], 0)?
     }
     stamp
 }
 
 /// Git run in a folder: its exit code, `most` at most, else what it said.
 fn git_in(folder: str, args: Vec<str>, most: i64) -> i64 needs { Gits } fails { daemon.Said } {
-    let argv: Vec<str> = ["git", "-C", folder.clone()]
-    for a in args { argv.push(a.clone()) }
-    let ran = try { daemon.run(daemon.Run { argv, seconds: 60 })? } catch { e => fail wrong(daemon.os_text(e, "git")) }
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: folder.clone(), args: args.clone(), uses: .Compares, seconds: 60 })? } catch { e => fail wrong(daemon.os_text(e, "git")) }
     if ran.code < 0 || ran.code > most { fail wrong(ran.said()) }
     ran.code
 }
@@ -253,7 +251,7 @@ fn Changed.fields(c: Changed) -> daemon.Fields {
     f.text("text", c.text ?? "")
     if c.revision != "" {
         f.text("seen", c.seen ?? "")
-        f.raw("change", null_or(c.change))
+        f.raw("change", daemon.null_or(c.change))
         f.opt_text("from", c.source)
         f.text("revision", c.revision)
     }

@@ -87,7 +87,7 @@ fn every(h: daemon.Host, name: str, ms: u64) -> u64 { if daemon.parse_int(h.env(
 /// Whether this program is the installed one, and how the update that put it there goes. True when the one before was put back: it's to
 /// be started instead.
 fn updates_start(mut h: daemon.Host) -> bool needs { daemon.Starting } {
-    let suite = daemon.join(h.home, ".local/share/baude-blood/host-blood")
+    let suite = daemon.suite_host(h.home)
     let entry = daemon.join(suite, "current/bin/baude-daemon")
     if h.exe != "" && daemon.real(h.exe) == daemon.real(entry) {
         h.core.updates.dir = suite.clone()

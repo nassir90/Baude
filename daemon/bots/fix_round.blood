@@ -39,7 +39,7 @@ fn Round.git(mut r: Round, cwd: str, args: Vec<str>, uses: daemon.GitUse) -> str
     daemon.trimmed(ran.text()).to_owned()
 }
 
-fn private_fix(x: FixItem) -> bool { !all_digits(x.key) }
+fn private_fix(x: FixItem) -> bool { !client.all_digits(x.key) }
 
 /// What's been said on the feedback, for a claude starting on it, between two lines nobody writing it could guess.
 pub fn first_prompt(x: FixItem, reply: Option<str>, fence: str) -> str {

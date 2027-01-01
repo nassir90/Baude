@@ -60,3 +60,9 @@ test "a wheel over what a change puts in is the page's, all of it in sight" {
     let wheel = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 30.0, precise: true }, x: 10.0, y: 5.0, rect: ui.Rect.new(0.0, 0.0, 340.0, 20.0), mods: ui.Mods {}, time_ns: 0 }
     assert t.greens[0].e.wants(l, wheel)
 }
+
+test "a line's words start past its bullet, whatever letters come third" {
+    assert words_from("l'été arrive", 0, 14) == 0
+    assert words_from("  • l'été", 0, 13) == 6
+    assert words_from("- Doña", 0, 7) == 2
+}

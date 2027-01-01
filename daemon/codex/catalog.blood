@@ -79,8 +79,6 @@ priv fn fast_of(entry: std.json.Value) -> Option<bool> {
     if tiers.is_array() { .Some(texts_of(tiers).contains("fast")) } else { .None }
 }
 
-priv fn titled(word: str) -> str { if word.len == 0 { "" } else { "${word[0..1].upper()}${word[1..word.len].lower()}" } }
-
 const VARIANTS: [str; 4] = ["sol", "astra", "terra", "luna"]
 
 /// "GPT-5.5-terra" as people say it: "GPT 5.5 Terra".
@@ -89,7 +87,7 @@ priv fn shown_name(said: str) -> str {
     let name = "GPT ${said[4..said.len].clone().replace("-", " ")}"
     let cut: u64 = name.rfind(" ") ?? 3
     let variant = name[cut + 1..name.len].clone()
-    if one_of(variant.lower(), VARIANTS) { "${name[0..cut]} ${titled(variant)}" } else { name }
+    if daemon.one_of(variant.lower(), VARIANTS) { "${name[0..cut]} ${daemon.capitalize(variant)}" } else { name }
 }
 
 /// model/list's entries as the picker has them: the visible ones, and first the default by its alias.

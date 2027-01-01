@@ -113,13 +113,13 @@ test "on a phone a dictation goes on over the chat list, on a card there, whose 
     assert s.windows[0].at_home
     assert s.areas.voice.ears.on.len() == 1
     assert s.areas.voice.at.pane == views.composer.AWAY
-    assert views.voice.card_up(s)
+    assert views.voice.paged(s)
     views.voice.on(mut s, views.At {}, .CardDrag(0.0, 0.0, .Start), mut cmds)
     assert views.voice.card_held(s)
     views.voice.on(mut s, views.At {}, .CardDoes("open"), mut cmds)
     assert !s.windows[0].at_home
     views.voice.on(mut s, views.At {}, .Look, mut cmds)
-    assert !views.voice.card_up(s) && views.voice.listens(s, CHAT)
+    assert !views.voice.paged(s) && views.voice.listens(s, CHAT)
 }
 
 test "a lost draft reply wakes the composer again without another keystroke" {

@@ -8,14 +8,14 @@ const LOG_SHOWN: u64 = 200
 /// What a change asks for.
 enum Asks {
     /// None: nothing said of them any more.
-    Level { who: str, level: Option<Level> }
-    Share { who: str, reach: Reach }
+    Level { who: str, level: Option<client.Level> }
+    Share { who: str, reach: client.Lent }
     Only { on: bool }
 }
 
 /// Why it isn't done, in words; and with the level it needs, if that's why.
 struct No { why: str }
-enum Not { Needs { level: Level }, Because { why: str } }
+enum Not { Needs { level: client.Level }, Because { why: str } }
 
 /// One of those a change is explained for, and as a connection of theirs would come.
 struct Person { who: str, name: str, origin: daemon.Origin }
@@ -25,7 +25,7 @@ struct Does { rank: u64, name: str, can: Vec<str> }
 
 /// Whether it's written as those a rule can name are.
 fn is_who(who: str) -> bool {
-    who == "operators" || (who.starts_with("operator:") && daemon.is_id(who[9..who.len])) || (who.starts_with("machine:") && daemon.is_id(who[8..who.len]))
+    who == "operators" || (who.starts_with("operator:") && client.is_an_id(who[9..who.len])) || (who.starts_with("machine:") && client.is_an_id(who[8..who.len]))
 }
 
 pub fn access(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
@@ -45,13 +45,13 @@ pub fn access(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { da
             Not.Because { why } => return h.fail(who, why)
         }
         f.raw("state", state_json(h, who.conn))
-        f.raw_or_null("session", or_null(chat))
+        f.raw_or_null("session", daemon.null_or(chat))
         f.raw("chat", chat_json(h, chat))
         f.raw("change", made.shown())
         return h.reply_line(who, f.finish())
     }
     f.raw("state", state_json(h, who.conn))
-    f.raw_or_null("session", or_null(chat))
+    f.raw_or_null("session", daemon.null_or(chat))
     f.raw("chat", chat_json(h, chat))
     if daemon.flag_at(c, "log") {
         let all: Vec<str> = []
@@ -92,13 +92,13 @@ fn Change.shown(c: Change) -> str {
     let f = daemon.Fields.new()
     f.text("id", c.id)
     f.num("at", c.at)
-    f.raw("by", or_null(c.by))
-    f.raw("session", or_null(c.session))
-    f.raw("title", or_null(c.title))
+    f.raw("by", daemon.null_or(c.by))
+    f.raw("session", daemon.null_or(c.session))
+    f.raw("title", daemon.null_or(c.title))
     f.text("who", c.who)
-    f.raw("was", or_null(c.was))
-    f.raw("now", or_null(c.now))
-    f.raw("undoes", or_null(c.undoes))
+    f.raw("was", daemon.null_or(c.was))
+    f.raw("now", daemon.null_or(c.now))
+    f.raw("undoes", daemon.null_or(c.undoes))
     f.flag("only", c.who == "")
     f.finish()
 }
@@ -132,7 +132,7 @@ fn machines(h: daemon.Host) -> Vec<(str, str)> {
     for g in h.core.access.grants { if g.who.starts_with("machine:") { ids.push(g.who[8..g.who.len].clone()) } }
     let out: Vec<(str, str)> = []
     for id in ids {
-        if id == h.id || !daemon.is_id(id) || daemon.mesh.operator_of(h, id) != "" || out.any(|o| o.0 == id) { continue }
+        if id == h.id || !client.is_an_id(id) || daemon.mesh.operator_of(h, id) != "" || out.any(|o| o.0 == id) { continue }
         out.push((id.clone(), daemon.mesh.name_of(h, id)))
     }
     out
@@ -143,11 +143,11 @@ fn state_json(h: daemon.Host, conn: u64) -> str {
     let level = h.level(conn)
     let f = daemon.Fields.new()
     f.text("host", h.name)
-    f.raw("owner", or_null(h.core.access.owner))
+    f.raw("owner", daemon.null_or(h.core.access.owner))
     f.raw("grants", daemon.js.line_of(given_json(h.core.access.grants)))
     f.raw("operators", "[${std.text.join([daemon.mesh.operator_json(o) for o in roster(h)], ",")}]")
     f.raw("machines", "[${std.text.join(["{\"id\":${wire.quoted(m.0)},\"name\":${wire.quoted(m.1)}}" for m in machines(h)], ",")}]")
-    f.text("level", level.name())
+    f.text("level", level.wire())
     f.flag("editable", level == .HostWrite)
     f.finish()
 }
@@ -163,10 +163,10 @@ fn read_asks(chat: bool, c: std.json.Cursor) -> Asks fails { No } {
     let share = daemon.field(c, "share")
     let only = daemon.opt_flag(c, "only")
     if !chat && who != "" && level is .Some(l) && share is .None && only is .None {
-        return .Level { who, level: if daemon.as_text(l) is .Some(t) { .Some(Level.of(t)) } else { .None } }
+        return .Level { who, level: if daemon.as_text(l) is .Some(t) { .Some(client.Level.of(t)) } else { .None } }
     }
     if chat && who != "" && level is .None && share is .Some(s) && only is .None {
-        return .Share { who, reach: Reach.of(daemon.as_text(s) ?? "") }
+        return .Share { who, reach: client.Lent.of(daemon.as_text(s) ?? "") }
     }
     if chat && who == "" && level is .None && share is .None && only is .Some(on) { return .Only { on } }
     fail No { why: bad_change() }
@@ -191,8 +191,8 @@ fn applied(mut s: Shared, asks: Asks, by: str, now: f64) -> (str, str, str) {
             let was = if s.shares.find_index(|g| g.who == who) is .Some(i) { s.shares[i].level.clone() } else { "" }
             s.shares.retain(|g| g.who != who)
             if reach == .None { return (who.clone(), was, "") }
-            s.shares.push(Given { who: who.clone(), level: reach.name(), by: by.clone(), at: now })
-            (who.clone(), was, reach.name())
+            s.shares.push(Given { who: who.clone(), level: reach.wire(), by: by.clone(), at: now })
+            (who.clone(), was, reach.wire())
         }
         .Only(on) => { let was = if s.only { "only" } else { "" }; s.only = on; ("", was, if on { "only" } else { "" }) }
         .Level { .. } => ("", "", ""),
@@ -208,8 +208,8 @@ fn change(mut h: daemon.Host, conn: u64, asked_chat: str, c: std.json.Cursor) ->
         chat = past[i].session.clone()
         let who = past[i].who.clone()
         if who == "" { .Only { on: past[i].was != "" } }
-        else if chat == "" { .Level { who, level: if past[i].was == "" { .None } else { .Some(Level.of(past[i].was)) } } }
-        else { .Share { who, reach: Reach.of(past[i].was) } }
+        else if chat == "" { .Level { who, level: if past[i].was == "" { .None } else { .Some(client.Level.of(past[i].was)) } } }
+        else { .Share { who, reach: client.Lent.of(past[i].was) } }
     } else {
         let read: std.Result<Asks, No> = try { let a = read_asks(chat != "", c)?; check(h, a)?; .Ok(move a) } catch { e => .Err(e) }
         match move read { .Ok(a) => move a, .Err(e) => fail Not.Because { why: e.why } }
@@ -221,7 +221,7 @@ fn change(mut h: daemon.Host, conn: u64, asked_chat: str, c: std.json.Cursor) ->
         let .Level { who, level } = asks else { fail Not.Because { why: bad_change() } }
         made.who = who.clone()
         made.was = if h.core.access.grants.find_index(|g| g.who == who) is .Some(i) { h.core.access.grants[i].level.clone() } else { "" }
-        made.now = if level is .Some(l) { l.name() } else { "" }
+        made.now = if level is .Some(l) { l.wire() } else { "" }
         let from = h.disk.asked
         put_grant(mut h, who, level, by, daemon.refusal("access.json couldn't be written"))
         log_change(mut h, from, access_path(h), made)
@@ -256,24 +256,24 @@ fn people(h: daemon.Host) -> Vec<Person> {
 
 fn can(what: str) -> str { daemon.copy.say("access.can_$what") }
 
-fn Level.can(l: Level) -> Vec<str> {
+fn level_can(l: client.Level) -> Vec<str> {
     let out: Vec<str> = [can("see")]
-    let all: Vec<Level> = [.BaudeRead, .HostRead, .BaudeWrite, .HostWrite]
-    for o in all { if l.has(o) { out.push(can(o.name())) } }
+    let all: Vec<client.Level> = [.BaudeRead, .HostRead, .BaudeWrite, .HostWrite]
+    for o in all { if l.has(o) { out.push(can(o.wire())) } }
     out
 }
 
-fn Reach.can(r: Reach) -> Vec<str> {
+fn share_can(r: client.Lent) -> Vec<str> {
     let out: Vec<str> = []
-    let all: Vec<Reach> = [.Read, .Ask, .Write]
-    for o in all { if r.has(o) { out.push(can("share_${o.name()}")) } }
+    let all: Vec<client.Lent> = [.Read, .Ask, .Write]
+    for o in all { if r.has(o) { out.push(can("share_${o.wire()}")) } }
     out
 }
 
 fn does(a: Access, p: Person, chat: Option<Shared>) -> Does {
-    if chat is .Some(s) { let r = a.reach(p.origin, s); return Does { rank: r.rank(), name: r.name(), can: r.can() } }
+    if chat is .Some(s) { let r = a.reach(p.origin, s); return Does { rank: r.rank(), name: r.wire(), can: share_can(r) } }
     let l = a.level(p.origin)
-    Does { rank: l.rank(), name: l.name(), can: l.can() }
+    Does { rank: l.rank(), name: l.wire(), can: level_can(l) }
 }
 
 /// What gives it to them.
@@ -285,10 +285,10 @@ fn why(a: Access, p: Person, chat: Option<Shared>) -> str {
         let r = a.reach_of(party, s)
         if r == .None { return daemon.copy.say("access.why_none") }
         if level == .BaudeWrite && started(party, s) { return daemon.copy.say("access.why_started") }
-        if level != .HostWrite && s.shares.any(|g| Reach.of(g.level) == r && a.theirs(party, g.who)) { return daemon.copy.say("access.why_share") }
-        return daemon.copy.say_with("access.why_host", [("level", daemon.copy.text(level.title()))])
+        if level != .HostWrite && s.shares.any(|g| client.Lent.of(g.level) == r && a.theirs(party, g.who)) { return daemon.copy.say("access.why_share") }
+        return daemon.copy.say_with("access.why_host", [("level", daemon.copy.text(level.name()))])
     }
-    let from = [g.who.clone() for g in a.grants if Level.of(g.level) == level && a.theirs(party, g.who)]
+    let from = [g.who.clone() for g in a.grants if client.Level.of(g.level) == level && a.theirs(party, g.who)]
     daemon.copy.say(if from.len() == 0 { "access.why_none" } else if from.any(|w| w != "operators") { "access.why_grant" } else { "access.why_every" })
 }
 
@@ -299,7 +299,7 @@ fn explained(h: daemon.Host, chat: str, c: std.json.Cursor, tried: Option<std.js
     let title = if chat == "" { "" } else { daemon.chats.title_of(h, chat) }
     let only = daemon.text_at(c, "who")
     if only != "" && !is_who(only) { fail No { why: bad_change() } }
-    let everything = if chat == "" { Level.can(.HostWrite) } else { Reach.can(.Write) }
+    let everything = if chat == "" { level_can(.HostWrite) } else { share_can(.Write) }
     let all = people(h)
     let rows: Vec<(u64, str, str)> = []
     for p in all {
@@ -325,8 +325,8 @@ fn explained(h: daemon.Host, chat: str, c: std.json.Cursor, tried: Option<std.js
         if shared is .Some(_) { let s = daemon.chats.shared(h, chat); let _ = applied(mut s, asks, "", h.now); after = .Some(move s) }
         if asks is .Level { who, level } {
             then.grants.retain(|g| g.who != who)
-            let given: Level = level ?? .None
-            if level is .Some(l) { then.grants.push(Given { who: who.clone(), level: l.name(), at: h.now }) }
+            let given: client.Level = level ?? .None
+            if level is .Some(l) { then.grants.push(Given { who: who.clone(), level: l.wire(), at: h.now }) }
             if given.has(.BaudeWrite) {
                 let owner = h.core.access.owner
                 if owner != "" { warnings.push(daemon.copy.say_with("access.warn_payer", [("owner", daemon.copy.text(operator_name(h, owner)))])) }
@@ -341,8 +341,8 @@ fn explained(h: daemon.Host, chat: str, c: std.json.Cursor, tried: Option<std.js
             let f = daemon.Fields.new()
             f.text("who", p.who)
             f.text("name", p.name)
-            f.raw("session", or_null(chat))
-            f.raw("title", or_null(title))
+            f.raw("session", daemon.null_or(chat))
+            f.raw("title", daemon.null_or(title))
             f.text("was", was.name)
             f.text("now", now.name)
             f.raw("gains", left_out(now.can, was.can))

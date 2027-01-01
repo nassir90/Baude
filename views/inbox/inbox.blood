@@ -97,14 +97,11 @@ pub struct State {
     /// Chats told to go on, or allowed: their buttons are pressed once.
     told: Set<str> = Set.new<str>()
     pub asks: client.AskState = client.AskState {}
-    reading: Vec<Reading> = []
-    reads: u64 = 0
+    /// Files on their way into asks' replies, by the ask's name.
+    reads: views.Reads = views.Reads {}
     /// What was kept over the last restart has been read.
     restored: bool = false
 }
-
-/// A file on its way into an ask's reply, `name` the ask's.
-struct Reading { n: u64, name: str, path: str, size: u64 = 0, folder: bool = false, words: str = "", pieces: bool = true, done: bool = false, ready: Option<client.Ready> = .None }
 
 /// What one place it's drawn in keeps.
 pub struct Seat {
@@ -150,9 +147,6 @@ fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Inbox(move m)) }
 
 pub fn many(s: views.Model) -> bool { s.areas.inbox.i.open is .None && s.areas.inbox.i.dismissable(s.areas.inbox.list).len() > 1 }
 
-/// How many asks and chats wait on the person: the left bar's count, the dock's badge.
-pub fn waiting(s: views.Model) -> u64 { s.areas.inbox.waiting }
-
 fn now(s: views.Model) -> f64 { s.now().to_f64() / 1000.0 }
 fn zone(s: views.Model) -> client.Zone { s.app.zone.clone() }
 
@@ -194,7 +188,6 @@ pub fn ending(mut s: views.Model) { let did = with(mut s, |mut i, hosts| i.endin
 fn carry(mut s: views.Model, at: views.At, move d: client.Did) {
     // (Multiplex has nothing of chats: their limits aren't said there either)
     for t in move std.mem.take(mut d.tell) { if !s.multiplex { s.toast(at, t) } }
-    if d.back.len() > 0 { s.touch(.Composer) }
     for f in move s.app.carry(.Inbox, move d) {
         picture_come(mut s, move f)
     }
@@ -222,7 +215,6 @@ fn refresh(mut s: views.Model, at: views.At) {
     s.areas.inbox.bots = client.inbox_bots(s.app.hosts)
     s.areas.inbox.gallery = if pictures_on(s) { s.areas.inbox.list.gallery(now(s), s.app.zone) } else { [] }
     carry(mut s, at, move did)
-    s.touch(.Inbox)
     for i in 0..s.seats.len() { if s.seats[i].inbox.list.w > 0.0 || s.seats[i].inbox.page.w > 0.0 { lines(mut s, i); let _ = fit(mut s, i) } }
 }
 
@@ -231,7 +223,6 @@ pub fn to_ask(mut s: views.Model, at: views.At, item: client.Item) {
     if !(s.here(at).area is .Inbox) { s.show(at, views.Page.of(.Inbox)) }
     let did = with(mut s, { mut x, h => x.open_ask(h, item) })
     carry(mut s, at, move did)
-    s.touch(.Inbox)
 }
 
 pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
@@ -252,7 +243,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             if !pressed { return }
             did = with(mut s, { mut x, h => x.tab_pick(h, i) })
         }
-        .Along(by) => { let k = s.seat(at); let all = s.areas.inbox.i.tabs.len(); let room = s.seats[k].inbox.list.w; let most = std.num.max<f32>((tab_w(all, room) + TAB_GAP) * (all + 1).to_f32() - TAB_GAP - room + 16.0, 0.0); s.seats[k].inbox.along = std.num.clamp<f32>(s.seats[k].inbox.along + by, 0.0, most); s.touch(.Inbox); return }
+        .Along(by) => { let k = s.seat(at); let all = s.areas.inbox.i.tabs.len(); let room = s.seats[k].inbox.list.w; let most = std.num.max<f32>((tab_w(all, room) + TAB_GAP) * (all + 1).to_f32() - TAB_GAP - room + 16.0, 0.0); s.seats[k].inbox.along = std.num.clamp<f32>(s.seats[k].inbox.along + by, 0.0, most); return }
         .Ask(item) => {
             if !(s.here(at).area is .Inbox) { s.show(at, views.Page.of(.Inbox)) }
             did = with(mut s, { mut x, h => x.open_ask(h, item) })
@@ -331,16 +322,16 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             }
         }
         .Reply(item) => {
-            if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.reply_to(a); s.touch(.Composer); s.focus(at.window, views.entry_id()) }
+            if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.reply_to(a); s.focus(at.window, views.entry_id()) }
         }
-        .ReplyOff => { s.areas.inbox.i.reply_off(); s.touch(.Composer) }
+        .ReplyOff => { s.areas.inbox.i.reply_off() }
         .History => s.areas.inbox.i.history = !s.areas.inbox.i.history
         .Whole(yes) => s.areas.inbox.i.whole = yes
         .Pop(what, id, from, w) => { pop(mut s, at, what, id, from, w); return }
         .PickBot(name, more) => { s.areas.inbox.i.filters.bots = client.pick_filter(s.areas.inbox.i.filters.bots, name, more); if !more { let _ = s.shut(at) } }
         .PickHost(name, more) => { s.areas.inbox.i.filters.hosts = client.pick_filter(s.areas.inbox.i.filters.hosts, name, more); if !more { let _ = s.shut(at) } }
         .Dragged(x, y, up) => { held_over(mut s, at, x, y, up, mut cmds); return }
-        .Lit(key) => { let i = s.seat(at); s.seats[i].inbox.lit = move key; s.touch(.Inbox); return }
+        .Lit(key) => { let i = s.seat(at); s.seats[i].inbox.lit = move key; return }
         .Forward => did = forward(mut s, at)
         .PictureAgain(path) => s.areas.inbox.i.picture_again(path)
         .Large(item, name) => { large(mut s, at, item, name); return }
@@ -388,7 +379,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
 
 /// The shell's answers: files picked for a reply, or pasted in one.
 fn shell_said(mut s: views.Model, r: client.Reply) {
-    if r.tag == client.SENDING { s.touch(.Inbox); return }
+    if r.tag == client.SENDING { return }
     if r.tag == client.HANDED {
         let n = now(s)
         for h in move std.mem.replace(mut s.app.outbox.handed, []) {
@@ -442,7 +433,7 @@ pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
 
 /// Meta reads the ask that's open, or fills in its form.
 pub fn asked_by_meta(mut s: views.Model, x: client.AskCall) {
-    if x.read { s.app.meta_ask_read(x, s.areas.inbox.i) } else { s.app.meta_ask_filled(x, mut s.areas.inbox.i); s.touch(.Inbox) }
+    if x.read { s.app.meta_ask_read(x, s.areas.inbox.i) } else { s.app.meta_ask_filled(x, mut s.areas.inbox.i) }
 }
 
 pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
@@ -455,8 +446,8 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
     match p {
         .Escape => {
             let had = if s.areas.inbox.i.open is .Some(_) { s.seats[k].inbox.page.let_go() } else { s.seats[k].inbox.list.let_go() }
-            if had { s.touch(.Inbox); return true }
-            if s.areas.inbox.i.picked.len() > 0 { s.areas.inbox.i.picked.clear(); s.touch(.Inbox); return true }
+            if had { return true }
+            if s.areas.inbox.i.picked.len() > 0 { s.areas.inbox.i.picked.clear(); return true }
             false
         }
         // On a phone an ask is a screen of its own over the list's.
@@ -477,7 +468,6 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
         .Copy => copy_picked(mut s, at)
         .All => {
             if s.areas.inbox.i.open is .Some(_) { s.seats[k].inbox.page.select_all() } else { s.seats[k].inbox.list.select_all() }
-            s.touch(.Inbox)
             true
         }
         _ => false

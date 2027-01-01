@@ -263,17 +263,6 @@ test "with nobody to send to, Space and Enter only stop, and there's no call" {
     assert ear_look(mut f, " ", 900) == .None && chip(f) == "Configure"
 }
 
-test "a queued message back in the box goes before what's being said" {
-    let e = spoken_into("draft")
-    e.heard(1, .Partial("live"))
-    let t = shown_after(mut e, "draft", 0)
-    assert e.restored(t, "queued") == "draft\n\nqueued live"
-    e.heard(1, .Said("live words"))
-    assert shown_after(mut e, "draft\n\nqueued live", 0) == "draft\n\nqueued live words"
-    let f = client.Ears {}
-    assert f.restored("", "queued") == "queued"
-}
-
 test "it's looked at again only when there's something to see" {
     let e = spoken_into("")
     assert e.wake(100) == 0

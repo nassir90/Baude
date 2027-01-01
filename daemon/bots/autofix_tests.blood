@@ -31,3 +31,7 @@ test "what's new on a pull request is a check, a conflict and others' comments, 
     r.view = "{\"state\":\"MERGED\"}"
     assert again.looked(r, PULLED + 20.0, 300.0, .None) is .None
 }
+
+test "a check's log with marks of several bytes" {
+    assert daemon.bots.uncoloured("✓ built ^[[32mé^[[0m ♭") == "✓ built é ♭"
+}

@@ -149,7 +149,6 @@ fn kube_contexts_came(mut s: views.Model, r: client.Reply) {
         if s.areas.resources.frames[i].live { s.later(s.areas.resources.frames[i].at, FAILED_AGAIN_MS, .Resources(.F(s.areas.resources.frames[i].n, .Contexts)), "kube contexts ${s.areas.resources.frames[i].n}") }
         return
     }
-    s.touch(.Resources)
     let a = wire.KubeContexts.read(std.json.Cursor.new(r.body))
     let f = s.areas.resources.frames[i].context.clone()
     let server = s.areas.resources.frames[i].kube.server.clone()
@@ -424,7 +423,6 @@ fn kube_told(mut s: views.Model, r: client.Reply) {
     let .Some(i) = s.areas.resources.frames.find_index(|f| f.kube.watch == r.tag) else { s.app.end_alone(r.tag); return }
     let .Some(p) = s.areas.resources.frames[i].kube.at.clone() else { return }
     let c = std.json.Cursor.new(r.body)
-    s.touch(.Resources)
     if r.op == "kube_rows" {
         let a = wire.KubeRows.read(c)
         s.areas.resources.frames[i].kube.said = true

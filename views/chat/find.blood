@@ -21,7 +21,6 @@ pub fn find(mut s: views.Model, at: views.At, words: str) {
     } else { s.seats[i].chat.unfolded = folds_with(s, i, low) }
     s.seats[i].chat.turn += 1
     s.seats[i].chat.page.find(words)
-    s.touch(.Chat)
 }
 
 /// What's come since is unfolded too, with the words in it.
@@ -30,11 +29,11 @@ pub fn find_more(mut s: views.Model, at: views.At, words: str) {
     let now = folds_with(s, i, kit.text.small(words))
     let n = s.seats[i].chat.unfolded.len()
     now.for_each(|k| { let _ = s.seats[i].chat.unfolded.insert(k) })
-    if s.seats[i].chat.unfolded.len() != n { s.seats[i].chat.turn += 1; s.touch(.Chat) }
+    if s.seats[i].chat.unfolded.len() != n { s.seats[i].chat.turn += 1 }
 }
 
 /// To the next, or the one before.
-pub fn find_step(mut s: views.Model, at: views.At, back: bool) { let i = s.seat(at); s.seats[i].chat.page.step(back); s.touch(.Chat) }
+pub fn find_step(mut s: views.Model, at: views.At, back: bool) { let i = s.seat(at); s.seats[i].chat.page.step(back) }
 
 /// Which match it's at, from 1; how many; and whether there's more on the page still to look in.
 pub fn found(s: views.Model, at: views.At) -> (u64, u64, bool) { s.seats[s.seat(at)].chat.page.found_at() }
@@ -58,7 +57,7 @@ pub fn find_near(mut s: views.Model, at: views.At, about: str) {
         let k = c.cells[r].piece - s.app.talks[n].talk.first
         if k < s.app.talks[n].talk.len() && squeezed(s.app.talks[n].talk.piece(k).text).contains(want) { to = .Some(j); break }
     }
-    if to is .Some(j) { s.seats[i].chat.page.go_found(j); s.touch(.Chat) }
+    if to is .Some(j) { s.seats[i].chat.page.go_found(j) }
 }
 
 /// Only its letters: however its lines broke.

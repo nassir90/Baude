@@ -13,7 +13,7 @@ fn word(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32,
     let press = v.style(ui.Style { hover_bg: .Some(l.c.window_fg_color.with_alpha(0.08)), radius: l.control(), pad: ui.Insets.xy(10.0, 0.0) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(h + 8.0), align: .Center, style: press }) { mut v =>
         v.on_click(move m)
-        v.text_box("text", text, .Fixed(l.wide(text, size) + 1.0), .Fixed(h), v.style(ui.Style { color: .Some(on_view(l, l.c.window_fg_color)), font: l.font(size) }))
+        v.text_box("text", text, .Fixed(l.wide(text, size) + 1.0), .Fixed(h), v.style(ui.Style { color: .Some(kit.on_view(l, l.c.window_fg_color)), font: l.font(size) }))
     }
 }
 
@@ -96,13 +96,13 @@ fn chat(s: views.Model, at: views.At, host: str, id: str, n: u64, width: f32, mu
     let press = v.style(ui.Style { hover_bg: .Some(l.c.window_fg_color.with_alpha(0.06)), radius: l.control() })
     v.row_ix(n, ui.Box { h: .Fixed(row_h(l)), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: press }) { mut v =>
         v.on_click(.Open(host.clone(), id.clone()))
-        kit.icon(l, mut v, "claude", .Claude, look.ICON, on_view(l, l.c.window_fg_color.with_alpha(0.7)))
+        kit.icon(l, mut v, "claude", .Claude, look.ICON, kit.on_view(l, l.c.window_fg_color.with_alpha(0.7)))
         let room = std.num.max<f32>(width - 70.0, 40.0)
         v.col("words", ui.Box { w: .Fixed(room) }) { mut v =>
-            kit.line(l, mut v, "name", title, kit.TEXT, on_view(l, l.c.window_fg_color), room)
-            if about != "" { kit.line(l, mut v, "about", about, kit.SMALL, on_view(l, l.c.window_fg_color.with_alpha(0.55)), room) }
+            kit.line(l, mut v, "name", title, kit.TEXT, kit.on_view(l, l.c.window_fg_color), room)
+            if about != "" { kit.line(l, mut v, "about", about, kit.SMALL, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55)), room) }
         }
-        kit.icon(l, mut v, "go", .GoNext, look.ICON, on_view(l, l.c.window_fg_color.with_alpha(0.55)))
+        kit.icon(l, mut v, "go", .GoNext, look.ICON, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55)))
     }
 }
 
@@ -116,13 +116,13 @@ fn bar(s: views.Model, at: views.At, room: f32, mut v: ui.View<views.Msg>) {
     if all.len() == 0 { return }
     let ids = [x.id.clone() for x in all]
     let said = "${if all.all(|x| x.in_left_bar()) { words.meta.changes(all.len()) } else { words.meta_screen.changes(all.len()) }} · ${std.text.join([x.label.clone() for x in all], " · ")}"
-    let ground = v.style(ui.Style { bg: .Some(on_view(l, l.c.accent_bg_color.with_alpha(0.12))), radius: 8.0 })
+    let ground = v.style(ui.Style { bg: .Some(kit.on_view(l, l.c.accent_bg_color.with_alpha(0.12))), radius: 8.0 })
     let size = kit.SMALL
     v.row("changes", ui.Box { h: .Fixed(bar_h(s)), pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 4.0 } }) { mut v =>
         v.row("bar", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: ground }) { mut v =>
             let words_w = l.wide(words.meta.keep(), size) + l.wide(words.common.undo(), size) + 42.0
             let left = std.num.max<f32>(card_w(room) - 20.0 - 16.0 - words_w, 40.0)
-            kit.line(l, mut v, "said", said, size, on_view(l, l.c.window_fg_color), left)
+            kit.line(l, mut v, "said", said, size, kit.on_view(l, l.c.window_fg_color), left)
             v.space()
             word(l, mut v, "keep", words.meta.keep(), size, .In(at, .Meta(.Keep(ids.clone()))))
             word(l, mut v, "undo", words.common.undo(), size, .In(at, .Meta(.Undo(ids.clone(), true))))

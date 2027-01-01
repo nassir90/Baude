@@ -156,7 +156,6 @@ fn drag_tab(mut s: views.Model, at: views.At, n: u64, dx: f32, how: ui.DragKind)
             if to != from { s.areas.inbox.i.tab_moved(from, to); s.seats[k].inbox.held = to }
         }
     }
-    s.touch(.Inbox)
 }
 
 // ---- after a frame
@@ -227,7 +226,6 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
             carry(mut s, at, move did)
         }
     }
-    if moved { s.touch(.Inbox) }
     moved
 }
 
@@ -295,7 +293,6 @@ fn pointed(mut s: views.Model, at: views.At, a: kit.page.Act, mut cmds: ui.Cmds<
     let k = s.seat(at)
     let l = s.look.clone()
     let opened = open_ask(s)
-    s.touch(.Inbox)
     let on: Option<client.Item> = .None
     if a is .Down { x, y, clicks, right, .. } { s.seats[k].inbox.down = if clicks == 1 && !right { .Some((x, y)) } else { .None } }
     if !opened && a is .Wheel { .. } { s.areas.inbox.until = s.app.now + 160 }

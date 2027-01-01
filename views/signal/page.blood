@@ -59,7 +59,7 @@ fn panel(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>)
             v.row("switches", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 if looks {
                     let model = views.frame.models_of(s, host).name(s.app.prefs.word(.SignalModel))
-                    if model == "" { model = client.signal.first_up(s.app.prefs.word(.SignalModel)) }
+                    if model == "" { model = client.capital(s.app.prefs.word(.SignalModel)) }
                     let reads = s.app.prefs.flag(.SignalReader)
                     kit.segment(l, mut v, "reader", model, reads)
                     v.on_click(tag(at, .Reads(!reads)))

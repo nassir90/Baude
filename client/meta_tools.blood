@@ -137,8 +137,7 @@ pub fn meta_tool(name: str) -> Option<str> {
     if !(name.starts_with("mcp__app__") || name.starts_with("mcp__mesh__")) { return .None }
     let bare = base_tool(name).to_owned()
     let out = std.text.join(bare.split("_"), " ")
-    if out == "" { return .None }
-    .Some("${out[0..1].upper()}${out[1..out.len]}")
+    if out == "" { .None } else { .Some(capital(out)) }
 }
 
 /// What such a call is for, on its card's line: "setting → value", else what it's given, " · " between.

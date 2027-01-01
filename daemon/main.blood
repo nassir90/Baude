@@ -67,7 +67,7 @@ pub fn asked(args: Vec<str>, state: str, run: str, given: Given) -> Asked {
             _ => { let .Some(ms) = span(value, 3600000.0) else { return .Wrong { why: "invalid duration: $value" } }; o.exit_ms = ms }
         }
     }
-    o.isolated = !o.mesh && normpath(o.state) != normpath(state)
+    o.isolated = !o.mesh && client.normpath(o.state) != client.normpath(state)
     // (never on this user's own socket from another folder: it'd take it from the real host, whose apps would then talk to it)
     if !socket && o.isolated { o.socket = join(o.state, "host.sock") }
     .Serve { options: o, given: said }
@@ -138,7 +138,7 @@ fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks, Native, OnDisk, daemon.p
             let exe = own_exe()
             let wrong = misplaced(exe, options.state, options.socket, given)
             if wrong != "" { std.sys.Stdio.eprintln("baude-headless: $wrong"); return 1 }
-            let root = join(home(), ".local/share/baude-blood/host-blood")
+            let root = suite_host(home())
             let entry = join(root, "current/bin/baude-daemon")
             let packaged = !options.isolated && real(exe) == real(entry)
             if packaged { let _ = watch_package(root, args) }

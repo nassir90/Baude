@@ -450,13 +450,6 @@ priv fn under(all: Vec<TaskRow>, parent: str, depth: u64, mut out: Vec<TaskRow>)
     }
 }
 
-/// How many subagents and processes run.
-pub fn Work.running(w: Work, listing: Option<wire.Session>) -> (u64, u64) {
-    let (agents, procs): (u64, u64) = (0, 0)
-    for t in w.tasks { if t.now(listing) == "running" { if t.is_agent() { agents += 1 } else { procs += 1 } } }
-    (agents, procs)
-}
-
 // ---- finished ones fold away
 
 /// How long a finished row stays in the list, greyed, before it's under Finished.

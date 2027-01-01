@@ -82,7 +82,7 @@ fn app_relay(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
     let run = daemon.text_at(c, "run")
     let name = daemon.text_at(c, "name")
     let .Some(i) = h.mesh.apps.all.find_index({ t => t.id == run }) else { return false }
-    if !same_text(daemon.text_at(c, "token"), h.mesh.apps.all[i].token) || !h.mesh.apps.all[i].names.any({ n => n == name }) { return false }
+    if !daemon.same_secret(daemon.text_at(c, "token"), h.mesh.apps.all[i].token) || !h.mesh.apps.all[i].names.any({ n => n == name }) { return false }
     let n = h.mesh.apps.next
     h.mesh.apps.next += 1
     h.mesh.apps.all[i].relays.push(AppRelay { n, conn, name: name.clone() })

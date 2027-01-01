@@ -87,7 +87,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .UpdatesTick => updates_tick(mut s)
         .UpdateProgress => update_progress(mut s)
         .Downloads(x) => downloads_did(mut s, at, x)
-        .ApartDue => { s.touch(.Composer); s.touch(.Chat) }
+        .ApartDue => {}
         .UpdatesCheck => updates_check(mut s)
         .UpdateAsk => update_ask(mut s, at)
         .UpdateGo => update_go(mut s, at)
@@ -98,7 +98,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
 /// What this area asked for with `s.app.ask(…, .Dialogs, tag, …)` or `s.app.call(.Dialogs, tag, …)`.
 pub fn replied(mut s: views.Model, r: client.Reply) { let (at, what) = views.asked(r.tag); if what.starts_with("log ") { log_read(mut s, r) } else if what.starts_with("folders ") { folders_came(mut s, at, what, r) } else if what == "paste" && s.seated(at) { pasted(mut s, at, r) } else if r.tag.starts_with("update ") { updates_told(mut s, r) } else if r.tag == "apart" { apart_told(mut s, r) } else if r.tag == "restart app" { app_restarts(mut s, r) } else if r.tag == "quit" || r.tag == "update" || r.tag.starts_with("restart ") { restart_said(mut s, r) } }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Dialogs)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 /// The phone's shell says Update was pressed outside the app's pages.
 pub fn heard(mut s: views.Model, h: client.Heard) { if h.host == client.SHELL && h.op == "update" { updates_tick(mut s) } }
 

@@ -38,11 +38,7 @@ fn file_meant(url: str, folder: str, home: str) -> str {
     if on_the_web(u) { return u.clone() }
     if u.starts_with("file:") { return client.file_named(u) }
     if u == "" || u.contains("://") || u.starts_with("data:") || u.starts_with("#") { return "" }
-    let path = client.unpercented(u)
-    if path.starts_with("/") { return path }
-    if path.starts_with("~/") { return if home == "" { "" } else { "${home}${path[1..path.len]}" } }
-    while path.starts_with("./") { path = path[2..path.len].clone() }
-    if folder == "" { "" } else { if folder.ends_with("/") { "${folder}${path}" } else { "${folder}/${path}" } }
+    client.whole_path(client.unpercented(u), folder, home)
 }
 
 /// Where a chat's files are: its folder, and its host's home.
@@ -125,7 +121,7 @@ pub fn draw_written(s: views.Model, at: views.At, host: str, folder: str, x: kit
 pub fn open_written(mut s: views.Model, at: views.At, host: str, folder: str, url: str, by: ui.Id, from: ui.Rect) {
     let path = file_meant(url, folder, "")
     if on_the_web(path) { views.files.view_large(mut s, at, [views.files.Shown { key: file_key(host, path), name: web_name(path), url: path.clone() }], 0, by, from); return }
-    if path != "" { views.files.view_large(mut s, at, [views.files.Shown { key: file_key(host, path), name: views.files.name_of(path), host: if host == client.HERE { "" } else { host.clone() } }], 0, by, from) }
+    if path != "" { views.files.view_large(mut s, at, [views.files.Shown { key: file_key(host, path), name: client.leaf_of(path), host: if host == client.HERE { "" } else { host.clone() } }], 0, by, from) }
 }
 
 /// How tall a picture's taken to be that hasn't been read.
@@ -215,7 +211,6 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
         s.app.call(.Chat, at.tag("picture ${key}"), .Read, "{\"path\":${client.quoted(path)},\"thumb\":${FACE}}")  // (untyped: the shell's own request)
     }
     let_go_far(mut s, t_ns)
-    if read > 0 { s.touch(.Chat) }
     more
 }
 
@@ -223,7 +218,7 @@ fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
 fn web_name(url: str) -> str {
     let end: u64 = 0
     while end < url.len && url.byte(end) != 63 && url.byte(end) != 35 { end += 1 }
-    let name = views.files.name_of(url[0..end].clone())
+    let name = client.leaf_of(url[0..end].clone())
     if name == "" { words.images.untitled() } else { name }
 }
 
@@ -331,7 +326,6 @@ fn picture_put(mut s: views.Model, key: str, data: str) {
         }
         s.seats[i].chat.turn += 1
     }
-    s.touch(.Chat)
 }
 
 /// Whether a row shows that file under what names it.
@@ -342,7 +336,7 @@ fn shows_file(c: Seat, row: u64, key: str) -> bool {
 
 /// A film or a PDF as the large view has it.
 fn file_shown(s: views.Model, host: str, chat: str, key: str, path: str, sort: Media) -> views.files.Shown {
-    views.files.Shown { key: key.clone(), name: views.files.name_of(path), path: path.clone(), host: if host == client.HERE { "" } else { host.clone() }, session: chat.clone(), film: sort is .Video, pdf: sort is .Pdf, weighs: weight(s, host, path) }
+    views.files.Shown { key: key.clone(), name: client.leaf_of(path), path: path.clone(), host: if host == client.HERE { "" } else { host.clone() }, session: chat.clone(), film: sort is .Video, pdf: sort is .Pdf, weighs: weight(s, host, path) }
 }
 
 /// All the chat's pictures, and the films and PDFs the large view shows, in its order.
@@ -358,7 +352,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
         match p.sort {
             .Pictures => for k in p.n..p.n + p.count {
                 let path = if client.in_chat(talk.pictures[k].original, chat) { talk.pictures[k].original.clone() } else { "" }
-                out.push(views.files.Shown { key: talk.pictures[k].key.clone(), session: chat.clone(), original: path != "", name: views.files.name_of(path), path: move path, host: away.clone() })
+                out.push(views.files.Shown { key: talk.pictures[k].key.clone(), session: chat.clone(), original: path != "", name: client.leaf_of(path), path: move path, host: away.clone() })
             }
             .Call => {
                 let .Some(c) = talk.call_at(i) else { continue }
@@ -367,7 +361,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
                     if media_of(path) is .Some(m) { if opens_large(s, host, m) && !talk.calls[c].state.failed && !out.any(|o| o.path == path) { out.push(file_shown(s, host, chat, file_key(host, path), path, m)) } }
                     continue
                 }
-                for x in talk.calls[c].pictures { out.push(views.files.Shown { key: x.key.clone(), name: views.files.name_of(path), path: path.clone(), host: away.clone() }) }
+                for x in talk.calls[c].pictures { out.push(views.files.Shown { key: x.key.clone(), name: client.leaf_of(path), path: path.clone(), host: away.clone() }) }
             }
             .Reply | .User | .Start => {
                 if at is .Some(n) {
@@ -386,7 +380,7 @@ fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> 
                         if s.areas.chat.files.lookup(key) is .Some(.Here) { out.push(views.files.Shown { key: move key, name: web_name(path), url: move path }) }
                         continue
                     }
-                    out.push(views.files.Shown { key: move key, name: views.files.name_of(path), path: move path, host: away.clone() })
+                    out.push(views.files.Shown { key: move key, name: client.leaf_of(path), path: move path, host: away.clone() })
                 }
             }
             _ => {}
@@ -439,13 +433,19 @@ fn picture(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At
     if !here { v.describe(0, name); return }
     v.describe(0, words.images.click_tip(name))
     let .Some((row, nth)) = press else { return }
+    if file != "" { presses(s, mut v, at, "", "${FILE}${file}", by, row, nth, true) } else { presses(s, mut v, at, key, if row_path(s, at, row) is .Some(p) { p } else { "" }, by, row, nth, true) }
+}
+
+/// The press and the right press of a picture or a file of a row: a press opens it `large` out of there, or is its link's. `key`: the picture's own
+/// ("" for a file's); `path`: where it is.
+fn presses(s: views.Model, mut v: ui.View<views.Msg>, at: views.At, key: str, path: str, by: ui.Id, row: u64, nth: u64, large: bool) {
     let menued = s.kit.shows(menu_name(at))
-    let (key, path) = if file != "" { ("", "${FILE}${file}") } else { (key.clone(), if row_path(s, at, row) is .Some(p) { p } else { "" }) }
+    let (key, path) = (key.clone(), path.clone())
     v.on_input { move ev: ui.InputEvent =>
         match ev.kind {
             .Down { button, .. } => if button is .Right || ev.mods.ctrl { .Send(.In(at, .Chat(.Right(key.clone(), path.clone(), by, ev.rect, ev.rect.x + ev.x, ev.rect.y + ev.y, ev.time_ns)))) } else if button is .Left { .Take } else { .Pass }
             .Move => if menued { .Send(.Kit(.MenuAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })) } else { .Pass }
-            .Up { button } => if menued { .Send(.Kit(.MenuUp { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, ns: ev.time_ns, held: true, also: false })) } else if button is .Left && ev.x >= 0.0 && ev.y >= 0.0 && ev.x <= ev.rect.w && ev.y <= ev.rect.h { .Send(.In(at, .Chat(.Large(row, nth, by, ev.rect)))) } else { .Pass }
+            .Up { button } => if menued { .Send(.Kit(.MenuUp { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, ns: ev.time_ns, held: true, also: false })) } else if button is .Left && ev.x >= 0.0 && ev.y >= 0.0 && ev.x <= ev.rect.w && ev.y <= ev.rect.h { .Send(.In(at, .Chat(if large { .Large(row, nth, by, ev.rect) } else { .Do(row, .File(nth)) }))) } else { .Pass }
             _ => kit.rolls<views.Msg>(ev, at.window.to_u64())
         }
     }
@@ -497,6 +497,6 @@ fn row_path(s: views.Model, at: views.At, key: u64) -> Option<str> {
     let c = call_of(s, at, key)?
     let c2 = s.seats[s.seat(at)].chat
     let (folder, home) = folder_of(s, c2.host, c2.chat)
-    let path = if c.file_read() == "" { "" } else { whole_path(c.file_read(), folder, home) }
+    let path = if c.file_read() == "" { "" } else { client.whole_path(c.file_read(), folder, home) }
     if path == "" { .None } else { .Some(move path) }
 }

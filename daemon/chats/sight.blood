@@ -133,7 +133,7 @@ fn films_queued(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) -> V
     let it = daemon.list_at(m.at(), "add") // (untyped: the queue op, read as on_queue reads it)
     while daemon.next_of(mut it) is .Some(x) {
         let t = Turn.read(x)
-        if daemon.is_id(t.id) && names_film(t.content) && !t.content.contains("<baude-film") { out.push((t.id.clone(), t.content.clone())) }
+        if client.is_an_id(t.id) && names_film(t.content) && !t.content.contains("<baude-film") { out.push((t.id.clone(), t.content.clone())) }
     }
     out
 }

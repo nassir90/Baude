@@ -163,7 +163,7 @@ pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Nati
             daemon.core.leave(h)
             if !again { std.sys.Process.exit(0) }
             handoff(h)
-            let root = join(h.home, ".local/share/baude-blood/host-blood")
+            let root = suite_host(h.home)
             let entry = join(root, "current/bin/baude-daemon")
             if h.core.updates.dir == root && is_file(entry) {
                 let _ = watch_package(root, h.args)

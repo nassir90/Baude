@@ -90,18 +90,6 @@ fn folder_of(s: views.Model, c: Seat) -> str {
     client.pretty_path(if s.app.new_cwd == "" { home } else { s.app.new_cwd }, home)
 }
 
-/// As much of `text` as fits, with … after it.
-pub fn cut_to(l: look.Look, text: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
-    if l.wide(text, size, face) <= w { return text.clone() }
-    let (low, high): (u64, u64) = (0, text.len)
-    while low < high {
-        let mid = text.floor_char_boundary((low + high + 1) / 2)
-        if mid <= low { break }
-        if l.wide(text[0..mid], size, face) + l.wide("…", size, face) <= w { low = mid } else { high = mid - 1 }
-    }
-    if low == 0 { "" } else { "${text[0..low].trim_end()}…" }
-}
-
 /// How wide each part of the line is; one with no width isn't there.
 @derive(Copy)
 struct Foot { gap: f32 = 12.0, dots: f32 = 22.0, host: f32 = 0.0, folder: f32 = 0.0, tasks: f32 = 0.0, notes: f32 = 0.0, price: f32 = 0.0, meter: f32 = 0.0 }
@@ -245,11 +233,11 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
                 if mine { v.on_click(.In(at, .Composer(.Folder))) }
                 let path = std.num.min<f32>(f.folder, path_w) - 12.0
                 let ink = v.style(ui.Style { color: .Some(dim), hover_color: if mine { .Some(l.c.window_fg_color) } else { .None }, inherit_hover: true, font: l.font(caption(l), look.SANS) })
-                v.text_box("path", cut_to(l, folder, caption(l), path), .Fixed(path), .Fixed(l.line(caption(l))), ink)
+                v.text_box("path", kit.text.cut_end(folder, path, l, caption(l)), .Fixed(path), .Fixed(l.line(caption(l))), ink)
                 let left = f.folder - path_w - apart
                 if last != "" && left >= PART_LEAST {
                     v.spacer("apart", .Fixed(apart), .Fixed(1.0))
-                    words_of(l, mut v, "last", cut_to(l, last, caption(l), left), caption(l), dim, left)
+                    words_of(l, mut v, "last", kit.text.cut_end(last, left, l, caption(l)), caption(l), dim, left)
                 }
             }
             kit.tip(l, s.kit, mut v, if mine { "${folder}\n${words.sidebar.open_folder_tip()}" } else { folder.clone() })
@@ -263,7 +251,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             before = true
             v.row("tasks", ui.Box { w: .Fixed(f.tasks), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(faded(l, 0.08)), radius: l.control() }) }) { mut v =>
                 v.on_click(.In(at, .Composer(.Tasks)))
-                words_of(l, mut v, "said", cut_to(l, tasks, caption(l) * 0.9, f.tasks - 12.0, look.SANS_BOLD), caption(l) * 0.9, dim, f.tasks - 12.0, look.SANS_BOLD)
+                words_of(l, mut v, "said", kit.text.cut_end(tasks, f.tasks - 12.0, l, caption(l) * 0.9, look.SANS_BOLD), caption(l) * 0.9, dim, f.tasks - 12.0, look.SANS_BOLD)
             }
             kit.tip(l, s.kit, mut v, tasks_tip(s, c, tasks))
             v.describe(0u8, tasks)
@@ -273,7 +261,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             before = true
             v.col("notes", ui.Box { w: .Fixed(f.notes), justify: .Center }) { mut v =>
                 for n in 0..notes.len() {
-                    words_of(l, mut v, "note${n}", cut_to(l, notes[n].0, caption(l), f.notes), caption(l), if notes[n].1 { l.c.error_color } else { dim }, f.notes)
+                    words_of(l, mut v, "note${n}", kit.text.cut_end(notes[n].0, f.notes, l, caption(l)), caption(l), if notes[n].1 { l.c.error_color } else { dim }, f.notes)
                     kit.tip(l, s.kit, mut v, notes[n].0)
                 }
             }
@@ -285,7 +273,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())
         }
         if before { v.spacer("g5", .Fixed(f.gap), .Fixed(1.0)) }
-        if meter.bar { bar(l, mut v, meter, dim, f.meter) } else { words_of(l, mut v, "meter", cut_to(l, meter.said, caption(l), f.meter), caption(l), dim, f.meter) }
+        if meter.bar { bar(l, mut v, meter, dim, f.meter) } else { words_of(l, mut v, "meter", kit.text.cut_end(meter.said, f.meter, l, caption(l)), caption(l), dim, f.meter) }
         kit.tip(l, s.kit, mut v, meter.tip)
         v.describe(0u8, meter.tip)
     }

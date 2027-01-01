@@ -1,0 +1,36 @@
+/// Files given to a box go in the same way whichever box it is.
+namespace views
+
+fn shell_said(tag: str, body: str, error: str = "") -> client.Reply { client.Reply { tag: tag.clone(), host: "", op: "native", area: .Composer, error: error.clone(), body: body.clone() } }
+fn copy(text: str, html: str) -> client.Reply { shell_said("paste", "{\"files\":[],\"text\":${client.quoted(text)},\"html\":${client.quoted(html)},\"picture\":\"iVBORw0KGgo=\",\"media\":\"image/png\",\"small\":\"iVBORw0KGgo=\",\"w\":4,\"h\":3}") }
+
+test "a picture copied with its address, or as a page's image, is pasted as a picture, and one copied with words as the words" {
+    let s = Model.new(7, false)
+    for r in [copy("https://a.b/lamp", ""), copy("lamp.PNG", ""), copy("", "<img src=\"https://a.b/lamp.png\" alt=\"lamp\">")] {
+        assert match s.paste_in(r) { .Files(all) => all.len() == 1 && all[0] is .Whole(_), .Words(_) => false }
+    }
+    assert match s.paste_in(copy("two wicks", "")) { .Files(_) => false, .Words(t) => t == "two wicks" }
+    assert match s.paste_in(shell_said("paste", "{\"files\":[\"/a/b.txt\",{\"path\":\"/a/c.txt\"}],\"text\":\"b.txt\"}")) { .Files(all) => all.len() == 2 && all[1] is .At(_), .Words(_) => false }
+}
+
+test "files go in in the order they were given, and one that can't be read holds none of them back" {
+    let s = Model.new(7, false)
+    let r = Reads {}
+    for path in ["/a/one.txt", "/a/two.txt", "/b/three.txt"] { let _ = r.add(if path.starts_with("/a") { "a" } else { "b" }, path) }
+    assert r.came("2", shell_said("", "{\"size\":5}")) == .Some("/a/two.txt") && r.take(mut s.app).len() == 0 && r.count("a") == 2
+    let _ = r.came("3", shell_said("", "{\"size\":5}"))
+    let b = r.take(mut s.app)
+    assert b.len() == 1 && b[0].path == "/b/three.txt" && !r.any("b") && r.any("a")
+    assert r.came("1", shell_said("", "", "gone")) is .None
+    let a = r.take(mut s.app)
+    assert a.len() == 2 && a[0].failed == "gone" && a[1].path == "/a/two.txt" && !r.any("a")
+}
+
+test "of two files dropped on a page for a chat, the one that's read goes in though the other can't" {
+    let s = Model.new(7, false)
+    views.composer.give(mut s, "h", "c", "", "[{\"path\":\"dropped:1/old.bin\"},{\"path\":\"dropped:2/lamp.png\"}]")
+    views.composer.replied(mut s, shell_said("read:2", "{\"data\":\"iVBORw0KGgo=\",\"media\":\"image/png\",\"w\":4,\"h\":3,\"size\":12,\"pieces\":true}"))
+    assert views.composer.takes_in(s, "h", "c")
+    views.composer.replied(mut s, shell_said("read:1", "", "gone"))
+    assert !views.composer.takes_in(s, "h", "c") && views.composer.pictures_in(s, "h", "c") == 1
+}

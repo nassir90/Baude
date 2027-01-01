@@ -101,9 +101,9 @@ pub enum Need {
     /// That, or a chat's tools here: a connection that came through the mesh would go on from here as this machine.
     Local,
     /// A level on this host.
-    Host { level: daemon.core.Level },
+    Host { level: client.Level },
     /// To do this with that chat, by the host's level or a share of it.
-    Chat { id: str, reach: daemon.core.Reach },
+    Chat { id: str, reach: client.Lent },
     /// That chat's its own: no share is enough.
     Owner { id: str },
 }
@@ -212,8 +212,8 @@ fn docs(m: Message, write: bool) -> Need {
     if said(m, "session") == "shared" { host(if write { .HostWrite } else { .BaudeRead }) } else { chat(m, if write { .Write } else { .Read }) }
 }
 
-fn host(l: daemon.core.Level) -> Need { .Host { level: l } }
-fn chat(m: Message, r: daemon.core.Reach) -> Need { .Chat { id: said(m, "session"), reach: r } }
+fn host(l: client.Level) -> Need { .Host { level: l } }
+fn chat(m: Message, r: client.Lent) -> Need { .Chat { id: said(m, "session"), reach: r } }
 
 fn has(m: Message, key: str) -> bool {
     let .Some(at) = try { m.at().opt_field(key)? } catch { _ => .None } else { return false }
@@ -233,7 +233,7 @@ fn let_in(mut h: Host, who: Who, op: Op, m: Message) -> bool needs { Here } {
     // (a chat there isn't is said to be gone whoever asks, as it's found before what they may do with it)
     let of = match op { .AlwaysAllow | .AgentPolicySet | .Bot | .Tasks => said(m, "session"), _ => "" }
     for need in all {
-        let short: Option<daemon.core.Level> = match need {
+        let short: Option<client.Level> = match need {
             .Here => .Some(.HostWrite)
             .Local => if tools { .None } else { .Some(.HostWrite) }
             .Host(level) => if h.level(who.conn).has(level) { .None } else { .Some(level) }

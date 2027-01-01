@@ -1,0 +1,54 @@
+/// A subscription's limits that stop it: which of its windows they are, for the model a chat's on. The host and the apps
+/// both go by this.
+namespace client
+
+/// A usage window by its key, and whether it's used up.
+pub struct LimitNow { pub key: str, pub full: bool }
+
+/// Claude's limits that are the whole subscription's, and not one model's.
+pub fn whole_window(key: str) -> bool { key == "five_hour" || key == "seven_day" }
+
+const QUOTAS: [str; 2] = ["gemini", "claude_gpt"]
+
+/// Which quota family a model draws from on Antigravity: "gemini" or "claude_gpt".
+pub fn model_family(provider: str, model: str) -> Option<str> {
+    if provider != "antigravity" || model == "" { return .None }
+    let low = std.text.lower(model)
+    if low.contains("gemini") { return .Some("gemini") }
+    for maker in ["claude", "gpt", "opus", "sonnet", "haiku", "fable"] { if low.contains(maker) { return .Some("claude_gpt") } }
+    if has_o_series(low) { .Some("claude_gpt") } else { .None }
+}
+
+/// o1, o3 or o4 as a word of its own, or after a slash, colon, dash or underscore.
+priv fn has_o_series(low: str) -> bool {
+    for i in 0..low.len {
+        if low.byte(i) != 'o' || i + 1 >= low.len { continue }
+        if i > 0 { let b = low.byte(i - 1); if b != '/' && b != ':' && b != '_' && b != '-' { continue } }
+        let n = low.byte(i + 1)
+        if n != '1' && n != '3' && n != '4' { continue }
+        if i + 2 >= low.len { return true }
+        let after = low.byte(i + 2)
+        if !std.text.is_ascii_alnum(after) && after != '_' { return true }
+    }
+    false
+}
+
+/// Those that stop a subscription's chats now, by where they are in `limits`. A chat's on a model; "" for the whole subscription.
+pub fn limits_stopping(limits: Vec<LimitNow>, provider: str, model: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..limits.len() { if !limits[i].key.contains("overage") && limits[i].full { all.push(i) } }
+    if provider == "claude" { all.retain { i => whole_window(limits[i].key) }; return all }
+    if provider != "antigravity" { return all }
+    if model_family(provider, model) is .Some(family) { all.retain { i => limits[i].key.starts_with("${family}_") }; return all }
+    // (no model to go by: only when every family that's listed is used up)
+    let listed = false
+    let out: Vec<u64> = []
+    for family in QUOTAS {
+        if !limits.any({ l => !l.key.contains("overage") && l.key.starts_with("${family}_") }) { continue }
+        listed = true
+        let before = out.len()
+        for i in all { if limits[i].key.starts_with("${family}_") { out.push(i) } }
+        if out.len() == before { return [] }
+    }
+    if listed { out } else { all }
+}

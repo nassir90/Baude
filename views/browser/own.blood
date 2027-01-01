@@ -224,8 +224,6 @@ fn after_own(mut s: views.Model, at: views.At) {
     if news.len() > 0 { for x in news { client.loads_news(mut s.areas.browser.own.loads, x, LISTED) }; if news.any(|x| x.part >= 1.0 || x.error != "") { keep_loads(mut s) } }
     own_boxes(mut s, at)
     own_row(mut s, 0)
-    s.touch(.Browser)
-    s.touch(.Frame)
 }
 
 /// The Default profile's window, the one used last if there are more, is what this computer's browser is to another's panel: the shell's told its tabs as they
@@ -641,7 +639,7 @@ fn own_replied(mut s: views.Model, r: client.Reply) -> bool {
     else if what.starts_with("own files ") {
         let ask = std.text.parse_u64(what[10..what.len]) ?? 0
         let paths: Vec<str> = []
-        if client.node_at(c, "files") is .Some(list) { let all = list; while client.next_of(mut all) is .Some(f) { paths.push(client.quoted(client.text_at(f, "path"))) } }
+        for x in views.given(c) { if x is .At(path) { paths.push(client.quoted(path)) } }
         s.seats[k].browser.own.asked = ""
         s.seats[k].browser.own.b.answer(ask, paths.len() > 0, ",\"files\":[${std.text.join(paths, ",")}]")
         after_own(mut s, at)
@@ -668,7 +666,7 @@ fn own_heard(mut s: views.Model, h: client.Heard) {
     let c = std.json.Cursor.new(h.body)
     if h.op == "exit" {
         let x = client.ShellSaid.read(h.body)
-        for at in windows(s) { let k = s.seat(at); if s.here(at).id == x.profile { s.seats[k].browser.own.offline = x.offline; s.touch(.Browser); s.touch(.Frame) } }
+        for at in windows(s) { let k = s.seat(at); if s.here(at).id == x.profile { s.seats[k].browser.own.offline = x.offline } }
         if x.exit_node != "" { own_exits(mut s, x.profile, x.exit_node) }
         return
     }
@@ -684,7 +682,6 @@ fn own_heard(mut s: views.Model, h: client.Heard) {
             // (come back to by a press, the address is all picked, as when it's come to from another box)
             if !s.seats[k].browser.own.inside && !s.seats[k].browser.own.typing { if field(s.seats[k].browser, "address") is .Some(i) { if s.seats[k].browser.fields[i].e.focused { s.seats[k].browser.came = true } } }
             if s.seats[k].browser.own.inside { s.seats[k].browser.own.typing = false; s.areas.browser.own.last = at.window; s.seats[k].browser.own.offers = [] }
-            s.touch(.Browser)
             return
         }
         if s.seats[k].browser.own.b.heard(n, c, s.now() / 1000) { own_shut(mut s, at) } else { after_own(mut s, at) }
@@ -692,7 +689,7 @@ fn own_heard(mut s: views.Model, h: client.Heard) {
     }
     // (the keys come back from a page whose tab was closed)
     if what == "focus" && !on {
-        for at in windows(s) { if at.window == window { let k = s.seat(at); s.seats[k].browser.own.inside = false; s.touch(.Browser) } }
+        for at in windows(s) { if at.window == window { let k = s.seat(at); s.seats[k].browser.own.inside = false } }
         return
     }
     // (a file whose tab was closed while it came)
@@ -760,7 +757,7 @@ fn own_on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
 
 priv fn own_typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
     let k = s.seat(at)
-    if e.kind is .Key { key: pressed, .. } { if key == "address" && (pressed is .Down | .Up) && e.mods == (ui.Mods {}) && own_lit(mut s, k, pressed is .Down) { s.touch(.Browser); return } }
+    if e.kind is .Key { key: pressed, .. } { if key == "address" && (pressed is .Down | .Up) && e.mods == (ui.Mods {}) && own_lit(mut s, k, pressed is .Down) { return } }
     let was = said_in(s.seats[k].browser, key)
     let letter = e.kind is .Text { .. }
     let .Some(did) = put_in(mut s, at, key, move e) else { return }

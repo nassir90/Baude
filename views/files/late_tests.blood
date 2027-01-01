@@ -1,0 +1,12 @@
+namespace views.files
+
+test "a folder that comes after its window is closed isn't put in another window's tree" {
+    let s = views.Model.new(7, false)
+    s.seats[0].files.tree.view.show("h", "c", "/parts", false)
+    tree_asks(mut s, s.seats[0].at)
+    let top = client.Reply { area: .Files, tag: "", host: "far", op: "git", body: "{\"op\":\"git\",\"top\":\"/parts\"}" }
+    tree_came(mut s, views.At { window: 99 }, "1", top)
+    assert s.seats[0].files.tree.view.root() == ""
+    tree_came(mut s, s.seats[0].at, "1", top)
+    assert s.seats[0].files.tree.view.root() == "/parts"
+}

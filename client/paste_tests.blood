@@ -33,3 +33,7 @@ test "paste: links come from a page that keeps its own line breaks, as chat page
     assert md("<ol start=\"3\"><li>c</li><li><s>d</s></li></ol><pre class=\"language-sh\"><code>ls</code></pre>") == "3. c\n4. ~~d~~\n\n```sh\nls\n```"
     assert client.pasted_words("{\"text\":\"a\",\"html\":\"<p>only words</p>\"}") == "a" && client.pasted_words("") == ""
 }
+
+test "paste: letters whose small ones are longer or shorter" {
+    assert md("<p>İİİ KKK</p><p><a HREF=\"https://e.com/é\">İé</a></p>") == "İİİ KKK\n\n[İé](https://e.com/é)"
+}

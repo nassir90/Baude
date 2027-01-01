@@ -170,7 +170,7 @@ fn copy_noted(mut out: Vec<(str, std.json.Value)>, got: std.json.Value) { // (un
 
 fn shared_docs(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
     let action = a.action ?? ""
-    if !one_of(action, ["list", "read", "write"]) { fail Fail { text: "action is list, read or write" } }
+    if !daemon.one_of(action, ["list", "read", "write"]) { fail Fail { text: "action is list, read or write" } }
     if action != "list" && a.path.is_none() { fail Fail { text: "which page? (path)" } }
     let msg = shared(action, if action == "list" { .None } else { a.path.clone() }, if action == "write" { .Some((a.text ?? "").clone()) } else { .None })
     let got = ask_for(c, keeper(c)?, msg, "BotDocsReply", 30.0)?

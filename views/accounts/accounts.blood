@@ -84,7 +84,6 @@ pub fn carry(mut s: views.Model, at: views.At, move did: client.Did) {
     for url in did.open { s.app.call(.Accounts, "url", .Url, url) }
     for page in s.areas.accounts.known.responses() { s.app.call(.Accounts, "page", .Relay, page) }
     if s.areas.accounts.known.listen() is .Some(data) { s.app.call(.Accounts, "relay", .Relay, data) }
-    s.touch(.Accounts)
 }
 
 /// The page came into sight: what's known is drawn, and read again.
@@ -189,7 +188,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
     match m {
         .View(v) => { let to = client.next_view(s.app.prefs.word(.SubscriptionView), v); s.app.prefs.set_word(.SubscriptionView, to); s.app.keep_prefs() }
         .Sort(v) => { let to = client.next_sort(s.app.prefs.word(.SubscriptionSort), v); s.app.prefs.set_word(.SubscriptionSort, to); s.app.keep_prefs() }
-        .Calendar(on) => { s.areas.accounts.calendar = on; s.touch(.Settings) }
+        .Calendar(on) => { s.areas.accounts.calendar = on }
         .Do(host, key, what) => {
             let .Some(c) = card_of(s, host, key) else { return }
             if what is .Remove { s.areas.accounts.leaving = .Some(move c); show(mut s, at, "remove", .None); return }
@@ -395,7 +394,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
             let n = what.byte(6).to_u64() - 48
             if n < BOXES && s.areas.accounts.boxes[n].put(s.look, views.pasted(r)) { fill(mut s) }
         }
-        if r.error == "" && what == "relay" && client.flag_at(std.json.Cursor.new(r.body), "taken") { s.areas.accounts.known.port_taken(); s.touch(.Accounts) } // (untyped: desktop relay event, local to the shell)
+        if r.error == "" && what == "relay" && client.flag_at(std.json.Cursor.new(r.body), "taken") { s.areas.accounts.known.port_taken() } // (untyped: desktop relay event, local to the shell)
         let _ = at
         return
     }
@@ -414,7 +413,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if had && s.areas.accounts.known.form is .None { for w in s.windows.clone() { if dialog(s, views.At { window: w.id }) == "form" { let _ = s.shut(views.At { window: w.id }) } } }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Accounts)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.op == "relay" && h.host == client.SHELL {
         let c = std.json.Cursor.new(h.body)

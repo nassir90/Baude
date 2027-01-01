@@ -203,7 +203,6 @@ fn changed(mut s: views.Model) {
         s.areas.record.home = .Some(move h)
     }
     s.areas.record.changed = true
-    s.touch(.Record)
     if s.areas.record.home is .Some(_) && !s.is_later("record.send") { s.later(views.At {}, SAVE_MS, .Record(.Send), "record.send") }
     if !s.is_later("record.save") && !s.areas.record.saving { s.later(views.At {}, SAVE_MS, .Record(.Save), "record.save") }
 }
@@ -242,17 +241,15 @@ fn saved(mut s: views.Model, error: str) {
         if s.areas.record.trouble != error { s.toast(views.At {}, "Couldn't save: ${error}", "", .None, 6000, "record.save") }
         s.areas.record.trouble = error.clone()
         s.later(views.At {}, 3000, .Record(.Save), "record.save")
-        s.touch(.Record)
         return
     }
-    if s.areas.record.trouble != "" { s.areas.record.trouble = ""; s.touch(.Record) }
+    if s.areas.record.trouble != "" { s.areas.record.trouble = "" }
     if s.areas.record.changed { s.later(views.At {}, SAVE_MS, .Record(.Save), "record.save") }
     if !s.is_later("record.zip") { s.later(views.At {}, ZIP_MS, .Record(.Zip), "record.zip") }
 }
 
 /// They're read: the notebook that was open is, with its tabs.
 fn came(mut s: views.Model, r: client.Reply) {
-    s.touch(.Record)
     if r.error != "" { s.areas.record.trouble = r.error.clone(); return }
     let c = std.json.Cursor.new(r.body)
     if client.node_at(c, "running") is .Some(_) { return }
@@ -583,7 +580,7 @@ fn rename(mut s: views.Model, at: views.At) {
     let k = s.seat(at)
     let typed = s.seats[k].record.title.value().trim().clone()
     let own = record.short(page)
-    if page == record.HOME || typed == "" || typed == own { s.seats[k].record.of = ""; s.touch(.Record); return }
+    if page == record.HOME || typed == "" || typed == own { s.seats[k].record.of = ""; return }
     let up = record.parent(page)
     match s.areas.record.store.notebooks[i].rename(page, if up == "" { typed } else { "${up}:${typed}" }) {
         .Err(why) => { s.toast(at, why, "", .None, 4000); s.seats[k].record.of = "" }
@@ -601,7 +598,6 @@ fn rename(mut s: views.Model, at: views.At) {
                 if p.area is .Record && p.what == "page" && p.host == book { s.windows[w].steps[n].page.id = record.now_named(s.windows[w].steps[n].page.id, moved) }
             } }
             s.areas.record.turn += 1
-            s.touch(.Frame)
             changed(mut s)
         }
     }
@@ -615,7 +611,6 @@ fn titling(mut s: views.Model, k: u64) {
     let typed = s.seats[k].record.title.value().trim().clone()
     let page = s.seats[k].record.of.clone()
     s.areas.record.live = if typed == "" || page == record.HOME { .None } else { .Some((page, typed)) }
-    s.touch(.Frame)
 }
 
 fn titled_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
@@ -628,7 +623,7 @@ fn titled_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
         .Send => { rename(mut s, at); s.focus(at.window, text_id(at)) }
         .Out { down, .. } => if down { s.focus(at.window, text_id(at)) }
         .Tab { .. } => s.focus(at.window, text_id(at))
-        .Escape => { s.areas.record.live = .None; s.seats[k].record.of = ""; s.touch(.Frame); s.focus(at.window, text_id(at)) }
+        .Escape => { s.areas.record.live = .None; s.seats[k].record.of = ""; s.focus(at.window, text_id(at)) }
         _ => {}
     }
     if blur { rename(mut s, at) }
@@ -704,7 +699,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .None => {}
         .On(ev) => {
             if ev is .In(e) { if answered(mut s, at, e) { return } }
-            if ev is .In(e) { if e.kind is .Blur { s.seats[k].record.pressed_off = true; s.touch(.Record); return }; if e.kind is .Focus { s.seats[k].record.pressed_off = false; let w = s.window(at); s.windows[w].side_keys = false } }
+            if ev is .In(e) { if e.kind is .Blur { s.seats[k].record.pressed_off = true; return }; if e.kind is .Focus { s.seats[k].record.pressed_off = false; let w = s.window(at); s.windows[w].side_keys = false } }
             if ev is .In(e) { hover_name(mut s, at, e) }
             if ev is .Table(i, e) { hover_name(mut s, at, e, .Some(i)) }
             if ev is .In(e) { if org_key(mut s, at, e, mut cmds) { return }; before_names(mut s, k, e) }
@@ -740,8 +735,8 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Book(id) => show_book(mut s, at, id)
         .OpenIn(id, page) => { show_book(mut s, at, id); open_page(mut s, at, page) }
         .Fold => { s.areas.record.store.books_folded = !s.areas.record.store.books_folded; changed(mut s) }
-        .Card(name, x, y) => { card_of(mut s, at, name, x, y); s.touch(.Chat) }
-        .Uncard => { s.seats[k].record.card = .None; s.touch(.Record); s.touch(.Chat) }
+        .Card(name, x, y) => { card_of(mut s, at, name, x, y) }
+        .Uncard => { s.seats[k].record.card = .None }
         .OnCard(on) => on_card(mut s, at, on)
         .Named(name) => { s.seats[k].record.card = .None; follow(mut s, at, .Name(name)) }
         .ToNotes(name) => to_notes(mut s, at, name)
@@ -761,7 +756,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Send => send_theirs(mut s)
         .Review(u) => review(mut s, at, u)
         .Discard(u) => { s.areas.record.reviewed = .Some(u.clone()); ask(mut s, at, "discard", "") }
-        .Active(on) => { let (key, name) = (whose(s), host_name(s)); s.app.activate_host(key, on); s.app.keep_prefs(); s.toast(at, if on { words.hosts.now_activated(name) } else { words.hosts.now_deactivated(name) }); s.touch(.Record); s.touch(.Frame) }
+        .Active(on) => { let (key, name) = (whose(s), host_name(s)); s.app.activate_host(key, on); s.app.keep_prefs(); s.toast(at, if on { words.hosts.now_activated(name) } else { words.hosts.now_deactivated(name) }) }
         .Ask(what, id) => {
             // (a Bot's docs and Shared docs have their own names)
             if (what == "rename_book" || what == "delete_book") && id.starts_with("bot:") { return }
@@ -800,11 +795,11 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             s.areas.record.with_extras = false
             ask(mut s, at, if all { "export_all" } else { "export_one" }, s.areas.record.store.open)
         }
-        .Extras => { s.areas.record.with_extras = !s.areas.record.with_extras; s.touch(.Record) }
+        .Extras => { s.areas.record.with_extras = !s.areas.record.with_extras }
         .BackupAll => { s.areas.record.store.backup_all = !s.areas.record.store.backup_all; changed(mut s) }
         .Gone(name) => { let p = gone_page(s.areas.record.store.open, name); s.show(at, p) }
-        .KeepTurn => { s.areas.record.meta.turn.clear(); shut_gone(mut s); s.touch(.Meta) }
-        .UndoTurn => { undo_turn(mut s); s.touch(.Meta) }
+        .KeepTurn => { s.areas.record.meta.turn.clear(); shut_gone(mut s) }
+        .UndoTurn => { undo_turn(mut s) }
         .StepEdit(next) => step_edit(mut s, at, next)
         .Decide(id, yes) => decide(mut s, at, id, yes)
         .Save => save(mut s, false)
@@ -853,7 +848,6 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         if r.error != "" || !s.seated(spot) { return }
         let k = s.seat(spot)
         s.seats[k].record.sheet.guessed(spelt, client.text_at(std.json.Cursor.new(r.body), "text"))  // (untyped: the shell's own spelling call, as `spelt` beside it)
-        s.touch(.Record)
         return
     }
     if spelt.starts_with("spelt ") {
@@ -861,7 +855,6 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         let (k, l, fine) = (s.seat(spot), views.memory.page_look(s), views.memory.fine_words(s))
         s.seats[k].record.sheet.spelt(l, spelt, client.text_at(std.json.Cursor.new(r.body), "text"), fine)
         s.areas.record.lacks = client.text_at(std.json.Cursor.new(r.body), "lacks")  // (untyped: one field more of a whole page's slips, read where it is)
-        s.touch(.Record)
         let _ = now(mut s, spot)
         return
     }
@@ -957,7 +950,6 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if w.rect_of(views.place(at, .Record).child("paper").child("page")) is .Some(r) { s.seats[k].record.w = r.w; s.seats[k].record.h = r.h; s.areas.record.w = r.w; s.areas.record.h = r.h }
     let off = let_go(mut s, at, w)
     let changed = now(mut s, at) || off
-    if changed { s.touch(.Record) }
     names_after(mut s, at, mut w, t_ns) || changed
 }
 

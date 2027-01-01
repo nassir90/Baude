@@ -98,26 +98,24 @@ pub fn title_of(v: KeptVersion) -> str {
 
 pub fn KeptAsk.title(a: KeptAsk) -> str { if a.last() is .Some(v) { title_of(v) } else { "" } }
 
-fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;") }
-
 /// An ask's answer as its asker's told it: one <baude-inbox> block, the ask itself in it if `whole`.
 pub fn answer_said(a: KeptAsk, whole: bool) -> str {
     let x = if a.answer is .Some(given) { given.clone() } else { AskAnswer {} }
-    let attrs = "ask=\"${xml(a.id)}\" title=\"${xml(a.title())}\" version=\"${a.version_n()}\""
-    if !a.is_chats() { attrs.push(" task=\"${xml(a.task_name)}\"") }
-    if x.by != "" { attrs.push(" by=\"${xml(x.by)}\"") }
+    let attrs = "ask=\"${client.escaped_in(a.id)}\" title=\"${client.escaped_in(a.title())}\" version=\"${a.version_n()}\""
+    if !a.is_chats() { attrs.push(" task=\"${client.escaped_in(a.task_name)}\"") }
+    if x.by != "" { attrs.push(" by=\"${client.escaped_in(x.by)}\"") }
     let lines: Vec<str> = ["<baude-inbox ${attrs}>"]
-    if x.button >= 0 && x.label != "" { lines.push("<pressed index=\"${x.button}\">${xml(x.label)}</pressed>") }
+    if x.button >= 0 && x.label != "" { lines.push("<pressed index=\"${x.button}\">${client.escaped_in(x.label)}</pressed>") }
     for v in x.values.all {
         let label = ""
         if a.last() is .Some(at) { if at.form.find_index(|f| f.name == v.0) is .Some(i) { label = (at.form[i].label ?? "").clone() } }
-        let named = if label == "" { "" } else { " label=\"${xml(label)}\"" }
-        lines.push("<field name=\"${xml(v.0)}\"${named}>${xml(said_value(v.1))}</field>")
+        let named = if label == "" { "" } else { " label=\"${client.escaped_in(label)}\"" }
+        lines.push("<field name=\"${client.escaped_in(v.0)}\"${named}>${client.escaped_in(said_value(v.1))}</field>")
     }
     let text = x.text ?? ""
-    if text != "" { lines.push("<wrote>${xml(text)}</wrote>") }
-    if x.dismissed { lines.push("<dismissed>${xml(words.inbox.dismissed_said())}</dismissed>") }
-    if whole { lines.push("<ask>\n${xml(a.said())}\n</ask>") }
+    if text != "" { lines.push("<wrote>${client.escaped_in(text)}</wrote>") }
+    if x.dismissed { lines.push("<dismissed>${client.escaped_in(words.inbox.dismissed_said())}</dismissed>") }
+    if whole { lines.push("<ask>\n${client.escaped_in(a.said())}\n</ask>") }
     lines.push("</baude-inbox>")
     std.text.join(lines, "\n")
 }

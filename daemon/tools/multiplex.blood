@@ -58,7 +58,7 @@ fn on_multiplex(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { 
     if !daemon.truthy_at(call, "terminal") { h.fail(who, "$op needs a terminal (list_terminals' id)"); return }
     let id = daemon.text_at(call, "terminal")
     let pid = std.text.split(id, ".").get(0) ?? ""
-    if pid == "" || !digits(pid) { h.fail(who, "no terminal ${daemon.raw_at(call, "terminal")}: an id is list_terminals'"); return }
+    if !client.all_digits(pid) { h.fail(who, "no terminal ${daemon.raw_at(call, "terminal")}: an id is list_terminals'"); return }
     t.terminal = id
     h.tools.terms.push(move t)
     find_terms(mut h, n)
@@ -100,8 +100,6 @@ fn terms_found(mut h: daemon.Host, n: u64, at: TermsAt) needs { daemon.Here } {
     let wait = if t.op == "wait" || t.op == "type" || t.op == "key" { term_wait(daemon.cursor(t.says)) } else { 0.0 }
     ask_terms(mut h, n, ["${t.folder}/${std.text.split(t.terminal, ".").get(0) ?? ""}.sock"], t.says, 15_000 + (std.num.max(wait, 0.0) * 1000.0).to_u64())
 }
-
-fn digits(text: str) -> bool { for i in 0..text.len { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }; true }
 
 fn term_wait(call: std.json.Cursor) -> f64 {
     let said = daemon.opt_num(call, "timeout") ?? (if daemon.opt_text(call, "timeout") is .Some(t) { try { std.num.parse_f64(t)? } catch { _ => 30.0 } } else { 30.0 })

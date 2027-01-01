@@ -90,6 +90,7 @@ fn read_code(mut s: views.Model, at: views.At) {
 
 /// The file's here, or can't be had.
 fn code_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
+    if !s.seated(at) { return }
     let i = s.seat(at)
     if s.seats[i].files.code.path != path || !s.seats[i].files.code.reading { return }
     s.seats[i].files.code.reading = false
@@ -110,7 +111,7 @@ fn take_text(mut s: views.Model, i: u64, raw: str) {
     let lines: Vec<kit.lines.Line> = []
     for n in 0..t.lines.len() { lines.push(kit.lines.Line { new: n + 1, from: t.lines[n].0, to: t.lines[n].1 }) }
     let path = s.seats[i].files.code.path.clone()
-    let name = name_of(path)
+    let name = client.leaf_of(path)
     let end = client.lang_of(path)
     let made = kit.lines.Lines.of(t.text.clone(), move lines, [if end != "" { end } else { name }], false, code_size(s))
     made.plain = true
@@ -281,7 +282,7 @@ fn code_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
     let i = s.seat(at)
     // Back also works during a slow read and on an error page.
     if p is .Back && s.windows[s.window(at)].narrow() {
-        if s.seats[i].files.code.finding { shut_find(mut s, at); s.touch(.Files); return true }
+        if s.seats[i].files.code.finding { shut_find(mut s, at); return true }
         let tree = s.seats[i].files.code.from_tree
         if !s.close(at) { return false }
         if tree { s.show_side(at, views.Page.of(.Files)) }
@@ -299,7 +300,6 @@ fn code_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
         _ => return false
     }
     code_fits(mut s, at)
-    s.touch(.Files)
     true
 }
 
@@ -402,7 +402,7 @@ fn code_after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scen
     if code_fits(mut s, at) { again = true }
     if w.eph.focus == lines_place(at) && !w.eph.pointer_focus { w.eph.pointer_focus = true; w.invalidate() }
     if s.seats[i].files.code.lines.busy() { w.invalidate() }
-    if again || rev != s.seats[i].files.code.lines.rev { s.touch(.Files); return true }
+    if again || rev != s.seats[i].files.code.lines.rev { return true }
     false
 }
 
@@ -418,7 +418,7 @@ fn draw_code(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.M
             else if c.reading { v.col("reading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "wheel", 24.0, code_faint(l, 0.55)) } }
             else if c.why != "" || c.path == "" { v.col("said", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
                 let said = kit.wrap(l, if c.path == "" { words.code_view.empty() } else { c.why.clone() }, kit.TEXT, std.num.max<f32>(room.w - 48.0, 40.0))
-                for n in 0..said.len() { exact(l, mut v, "line ${n}", said[n], kit.TEXT, code_faint(l, 0.55)) }
+                for n in 0..said.len() { kit.exact(l, mut v, "line ${n}", said[n], kit.TEXT, code_faint(l, 0.55)) }
             } }
             return
         }
@@ -435,7 +435,7 @@ fn unshown(s: views.Model, at: views.At, size: i64, room: ui.Size, mut v: ui.Vie
     let wide = std.num.max<f32>(room.w - 48.0, 40.0)
     v.col("unshown", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
         kit.icon(l, mut v, "icon", kind_icon(c.path), 48.0, code_faint(l, 0.55))
-        let name = kit.cut(l, mut v, name_of(c.path), kit.TEXT, wide)
+        let name = kit.cut(l, mut v, client.leaf_of(c.path), kit.TEXT, wide)
         kit.text_mid(l, mut v, "name", name, kit.TEXT, l.c.window_fg_color, wide, l.line(kit.TEXT))
         kit.text_mid(l, mut v, "said", "${client.file_size(std.num.max<i64>(size, 0).to_u64())} · $UNSHOWN", kit.SMALL, code_faint(l, 0.55), wide, l.line(kit.SMALL))
         v.rect("gap", ui.Box { w: .Fixed(1.0), h: .Fixed(6.0) })
@@ -452,7 +452,7 @@ fn code_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     v.row("bar", ui.Box { h: .Fixed(CODE_BAR - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         let used = 20.0 + 30.0 * 4.0
         let folder = client.pretty_path(client.parent_path(c.path), home_of(s, c.host))
-        v.row("folder", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if c.path != "" { exact(l, mut v, "words", start_cut(l, folder, kit.SMALL, std.num.max<f32>(w - used - 6.0, 20.0)), kit.SMALL, code_faint(l, 0.55)) } }
+        v.row("folder", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if c.path != "" { kit.exact(l, mut v, "words", kit.text.cut_start(folder, std.num.max<f32>(w - used - 6.0, 20.0), l, kit.SMALL), kit.SMALL, code_faint(l, 0.55)) } }
         // (nothing of it to look in, and what it can be done with is on the page)
         let shown = c.unshown is .None
         if shown { bar_button(s, at, mut v, "find", .SystemSearch, words.code_view.find_tip(), c.finding, .Find) }
@@ -468,14 +468,6 @@ fn bar_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str,
 
 fn home_of(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" } }
 
-/// Cut at its start, so its end stays.
-fn start_cut(l: look.Look, words: str, size: f32, w: f32) -> str {
-    if l.wide(words, size) <= w { return words.clone() }
-    let from: u64 = 0
-    while from < words.len && l.wide("…${words[from..words.len]}", size) > w { from = kit.text.after(words, from) }
-    "…${words[from..words.len]}"
-}
-
 /// Where the line is, and its class with what's in it.
 fn code_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
@@ -488,15 +480,15 @@ fn code_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let held = v.style(ui.Style { radius: 5.0, bg: .Some(code_faint(l, 0.12)) })
     let chip = v.style(ui.Style { radius: 5.0, hover_bg: .Some(code_faint(l, 0.08)) })
     v.col("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-        for n in 0..h.note.len() { v.row("note ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", h.note[n], small, l.c.warning_color) } }
+        for n in 0..h.note.len() { v.row("note ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => kit.exact(l, mut v, "words", h.note[n], small, l.c.warning_color) } }
         if h.crumbs > 0.0 {
             v.row("where", ui.Box { h: .Fixed(h.crumbs), align: .Center, gap: 4.0, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
-                let name = name_of(c.path)
+                let name = client.leaf_of(c.path)
                 let end = client.lang_of(name)
                 let stem = if end != "" { name[0..name.len - end.len - 1].clone() } else { name }
-                exact(l, mut v, "stem", stem, small, kit.ink(l))
+                kit.exact(l, mut v, "stem", stem, small, kit.ink(l))
                 for n in 0..c.crumbs.len() {
-                    exact(l, mut v, "sep ${n}", "›", small, dim)
+                    kit.exact(l, mut v, "sep ${n}", "›", small, dim)
                     kit.link_line(l, mut v, "crumb ${n}", "${c.crumbs[n].kind} ${c.crumbs[n].name}", small, l.c.link(l.dark), w - 20.0)
                     v.on_click(code_msg(at, .Go(c.crumbs[n].line)))
                 }
@@ -505,34 +497,29 @@ fn code_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         let .Some(k) = c.class else { return }
         v.row("class", ui.Box { h: .Fixed(h.class), gap: 6.0, align: .Center, style: hover, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
             kit.icon(l, mut v, "caret", if c.class_shut { .PanEnd } else { .PanDown }, 12.0, dim)
-            exact(l, mut v, "what", "${if k.related { words.code_view.related_class() } else { words.code_view.class_label() }}:", small, kit.ink(l))
-            for d in 0..k.decorators.len() { exact(l, mut v, "deco ${d}", "@${k.decorators[d]}", chip_size(l), kit.ink(l), look.MONO) }
+            kit.exact(l, mut v, "what", "${if k.related { words.code_view.related_class() } else { words.code_view.class_label() }}:", small, kit.ink(l))
+            for d in 0..k.decorators.len() { kit.exact(l, mut v, "deco ${d}", "@${k.decorators[d]}", chip_size(l), kit.ink(l), look.MONO) }
             v.row("name", ui.Box { w: .Hug, align: .Center }) { mut v =>
-                exact(l, mut v, "name", k.name, chip_size(l), kit.ink(l), look.MONO_BOLD)
-                if k.bases.len() > 0 { exact(l, mut v, "bases", "(${std.text.join(k.bases, ", ")})", chip_size(l), kit.ink(l), look.MONO) }
+                kit.exact(l, mut v, "name", k.name, chip_size(l), kit.ink(l), look.MONO_BOLD)
+                if k.bases.len() > 0 { kit.exact(l, mut v, "bases", "(${std.text.join(k.bases, ", ")})", chip_size(l), kit.ink(l), look.MONO) }
             }
-            exact(l, mut v, "lines", words.code_view.lines("${k.start}", "${k.end}"), small, dim)
+            kit.exact(l, mut v, "lines", words.code_view.lines("${k.start}", "${k.end}"), small, dim)
         }
         v.on_click(code_msg(at, .Class))
-        for n in 0..h.doc.len() { v.row("doc ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", h.doc[n], small, dim) } }
+        for n in 0..h.doc.len() { v.row("doc ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => kit.exact(l, mut v, "words", h.doc[n], small, dim) } }
         let all = members_of(k)
         for r in 0..h.rows.len() {
             v.row("chips ${r}", ui.Box { h: .Fixed(chip_line(l) + 2.0), gap: 2.0 }) { mut v =>
                 for n in h.rows[r].0..h.rows[r].1 {
                     let m = all[n]
                     let now = m.line == c.line || m.kind == "def" && c.crumbs.any(|b| b.line == m.line)
-                    v.row("chip ${n}", ui.Box { w: .Fixed(chip_wide(l, m.name)), h: .Fixed(chip_line(l)), align: .Center, justify: .Center, style: if now { held } else { chip } }) { mut v => exact(l, mut v, "words", m.name, chip_size(l), kit.ink(l), look.MONO) }
+                    v.row("chip ${n}", ui.Box { w: .Fixed(chip_wide(l, m.name)), h: .Fixed(chip_line(l)), align: .Center, justify: .Center, style: if now { held } else { chip } }) { mut v => kit.exact(l, mut v, "words", m.name, chip_size(l), kit.ink(l), look.MONO) }
                     v.on_click(code_msg(at, .Go(m.line)))
                     kit.tip(l, s.kit, mut v, words.code_view.member_tip(m.kind, m.name, "${m.line}"))
                 }
             }
         }
     }
-}
-
-/// Words in a box as wide as they are, their middle on its line's.
-fn exact(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
-    v.row(key, ui.Box { w: .Fixed(std.f32.ceil(l.wide(words, size, face))), h: .Fixed(l.line(size)), align: .Center }) { mut v => kit.text(l, mut v, "words", words, size, color, face) }
 }
 
 fn find_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
@@ -544,7 +531,7 @@ fn find_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     v.key(next, ui.Mods { shift: true, ..l.main() }, code_msg(at, .Step(false)))
     v.row("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_BAR), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.row("box", ui.Box { w: .Fixed(c.box.shape.width), h: .Fixed(28.0), style: ground }) { mut v => c.box.draw(mut v, l, "words", words.code_view.find(), { move ev => code_msg(at, .Box(move ev)) }) }
-        v.row("count", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => exact(l, mut v, "words", c.find.label(), kit.SMALL, code_faint(l, 0.55)) }
+        v.row("count", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => kit.exact(l, mut v, "words", c.find.label(), kit.SMALL, code_faint(l, 0.55)) }
         bar_button(s, at, mut v, "back", .GoUp, words.find.previous(), false, .Step(false))
         bar_button(s, at, mut v, "on", .GoDown, words.find.next(), false, .Step(true))
         bar_button(s, at, mut v, "shut", .WindowClose, words.common.close(), false, .Shut)

@@ -202,7 +202,6 @@ fn send(mut s: views.Model, at: views.At) {
     if rest != 0 && (due == 0 || now + rest < due) { due = now + rest }
     if s.seats[k].browser.p.shown && s.seats[k].browser.p.pointer.busy(now) { due = now + FRAME_MS }
     if due != 0 { s.later(at, if due > now { due - now } else { 1 }, .Browser(.Tick), at.tag("browser")) }
-    s.touch(.Browser)
 }
 
 priv fn saved_as(p: client.Pane) -> str { if p.front() is .Some(x) { client.pdf_name(x.title, x.url) } else { "page.pdf" } }
@@ -460,15 +459,13 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     send(mut s, at)
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Browser)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if s.emission { own_heard(mut s, h); return }
     if h.host != client.SHELL || h.op != "hosted" { return }
     let x = client.ShellSaid.read(h.body)
     s.areas.browser.hosted.retain(|y| y.bot != x.bot)
     if x.slot != 0 { s.areas.browser.hosted.push(Hosted { bot: x.bot.clone(), slot: x.slot }) }
-    s.touch(.Browser)
-    s.touch(.Frame)
 }
 
 /// The inside of a menu, popover or dialog this area opened.
@@ -561,7 +558,6 @@ fn beside(mut s: views.Model, at: views.At, url: str) {
     let k = s.seat(side)
     s.seats[k].browser.links.push(url.clone())
     s.show_side(side, views.Page.of(.Browser))
-    s.touch(.Browser)
 }
 
 /// How its page is named on a tab, a pane's bar and the window.

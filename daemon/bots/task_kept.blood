@@ -101,8 +101,6 @@ pub struct Store {
 
 // ---- read and written
 
-fn one_of(text: str, all: Vec<str>) -> bool { all.any(|a| a == text) }
-
 fn ints_at(c: std.json.Cursor, key: str) -> Option<Vec<i64>> {
     let .Some(v) = daemon.node_at(c, key) else { return .None }
     if !(daemon.kind_of(v) is .Array) { return .None }
@@ -166,7 +164,7 @@ pub fn KeptTask.read(c: std.json.Cursor) -> Option<KeptTask> {
         notify_exit: daemon.flag_at(c, "notify_exit"), timeout_s: daemon.opt_int(c, "timeout_s"), stop_on: daemon.texts_at(c, "stop_on"), paused: daemon.flag_at(c, "paused"),
         set_by: if daemon.node_at(c, "set_by") is .Some(_) { daemon.raw_at(c, "set_by") } else { "" },
     }
-    if t.id == "" || !one_of(t.runtime, ["python", "shell", "bot"]) { return .None }
+    if t.id == "" || !daemon.one_of(t.runtime, ["python", "shell", "bot"]) { return .None }
     let f = daemon.list_at(c, "form")
     while daemon.next_of(mut f) is .Some(x) { t.form.push(wire.TaskField.read(x)) }
     let g = daemon.list_at(c, "triggers")
@@ -215,14 +213,12 @@ pub fn KeptRun.read(c: std.json.Cursor) -> Option<KeptRun> {
         handed: daemon.flag_at(c, "handed"), stop_on: daemon.texts_at(c, "stop_on"), chats: daemon.texts_at(c, "chats"), command: daemon.opt_text(c, "command"), pid: daemon.opt_int(c, "pid"),
         pgid: daemon.opt_int(c, "pgid"), description: daemon.opt_text(c, "description"), from: daemon.opt_text(c, "from"),
     }
-    if r.id == "" || !one_of(r.status, ["running", "asking", "done", "failed", "stopped", "skipped"]) { return .None }
+    if r.id == "" || !daemon.one_of(r.status, ["running", "asking", "done", "failed", "stopped", "skipped"]) { return .None }
     if daemon.node_at(c, "payload") is .Some(p) { if daemon.is_object(p) { r.payload = texts_json(texts_in(p, true)) } }
     if daemon.node_at(c, "inputs") is .Some(p) { if daemon.is_object(p) { r.inputs = .Some(Values.read(p)) } }
     if daemon.node_at(c, "stopped_on") is .Some(p) { r.stopped_on = .Some(StoppedOn { pattern: daemon.text_at(p, "pattern"), kind: daemon.text_at(p, "kind"), line: daemon.text_at(p, "line") }) }
     .Some(r)
 }
-
-fn int_or_null(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "null" } }
 
 /// As the wire's TaskRun, and as it's kept.
 pub fn KeptRun.json(r: KeptRun) -> str {
@@ -237,13 +233,13 @@ pub fn KeptRun.json(r: KeptRun) -> str {
     f.raw("inputs", if r.inputs is .Some(v) { v.json() } else { "null" })
     f.text("status", r.status)
     f.num("started", r.started)
-    f.raw("offset", int_or_null(r.offset))
+    f.raw("offset", daemon.int_or_null(r.offset))
     f.opt_num("ended", r.ended)
     f.opt_num("seconds", r.seconds)
-    f.raw("exit", int_or_null(r.exit))
+    f.raw("exit", daemon.int_or_null(r.exit))
     if r.error is .Some(x) { f.text("error", x) }
     if r.skips is .Some(n) { f.int("skips", n) }
-    f.raw("asks", int_or_null(r.asks))
+    f.raw("asks", daemon.int_or_null(r.asks))
     if r.handed { f.flag("handed", true) }
     if r.stop_on.len() > 0 { f.raw("stop_on", daemon.quoted_all(r.stop_on)) }
     if r.stopped_on is .Some(on) { let s = daemon.Fields.new(); s.text("pattern", on.pattern); s.text("kind", on.kind); s.text("line", on.line); f.raw("stopped_on", s.finish()) }

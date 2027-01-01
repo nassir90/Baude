@@ -352,9 +352,6 @@ priv fn breaks(a: u32, b: u32) -> bool {
     }
 }
 
-/// How tall and wide what's laid out is, for boxes that hug it.
-pub fn Laid.size(d: Laid) -> ui.Size { ui.Size { w: d.w, h: d.h } }
-
 // ---- places in it
 
 /// The line at `y`: the first above them all, the last below.

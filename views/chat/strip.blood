@@ -48,7 +48,7 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
     // (one that's drawn where it's written isn't shown twice)
     for x in r.parts[0].prose.pictures(0.0, 1000000.0) {
         let path = file_meant(x.url, folder, home)
-        if path != "" { let _ = seen.insert(whole_path(path, folder, home)) }
+        if path != "" { let _ = seen.insert(path) }
     }
     let rooms: Vec<(u64, f32)> = []
     let bits: Vec<(u64, u64)> = []
@@ -65,7 +65,7 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
                 let .Some(f) = linked(s, host, chat, at) else { continue }
                 let .Some(sort) = media_of(f.path) else { continue }
                 if !seen.insert(f.path.clone()) { continue }
-                c.shows.push(Shot { key: file_key(host, f.path), name: views.files.name_of(f.path), path: f.path.clone(), sort })
+                c.shows.push(Shot { key: file_key(host, f.path), name: client.leaf_of(f.path), path: f.path.clone(), sort })
             }
         }
         if c.shows.len() > from {
@@ -87,7 +87,7 @@ fn strips(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row
 }
 
 /// A file a call read or a message brought, to be shown.
-fn file_shot(host: str, path: str, sort: Media) -> Shot { Shot { key: file_key(host, path), name: views.files.name_of(path), path: path.clone(), sort } }
+fn file_shot(host: str, path: str, sort: Media) -> Shot { Shot { key: file_key(host, path), name: client.leaf_of(path), path: path.clone(), sort } }
 
 /// Whether it's a picture an agent is reading, drawn from its file (`make.being_read`).
 fn Shot.being_read(x: Shot, kind: Kind) -> bool { x.path != "" && x.sort is .Picture && kind is .Card | .Run }
@@ -138,7 +138,7 @@ fn set_out(mut c: Cell, from: u64, left: f32, wide: f32, l: look.Look) -> f32 {
 
 /// What a file weighs, as its folder's list had it; 0 where that isn't known.
 fn weight(s: views.Model, host: str, path: str) -> u64 {
-    let (folder, name) = parted(path)
+    let (folder, name) = (client.parent_path(path), client.leaf_of(path))
     let .Some(k) = listing(s, host, folder) else { return 0 }
     s.areas.chat.folders[k].sizes.get(name) ?? 0
 }
@@ -171,7 +171,7 @@ fn tile(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, x
         let much = if small { 0 } else { weight(s, host, x.path) }
         if !small { named_on(mut v, l, w, h, b.radius, x.name, if s.areas.chat.lengths.get_view(x.key) is .Some(long) { clock_said(long) } else if much > 0 { views.files.bytes_said(much) } else { "" }) }
     }
-    pressed_file(s, mut v, at, x.path, by, key, nth, opens_large(s, host, x.sort))
+    presses(s, mut v, at, "", "${FILE}${x.path}", by, key, nth, opens_large(s, host, x.sort))
 }
 
 /// Any other file: its name, to press.
@@ -186,21 +186,7 @@ fn chip(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, x
         write(mut v, l, Bit { what: .Words, at: ui.Rect.zero(), text: cut(l, x.name, NOTE, look.SANS, room), size: NOTE }, ui.Rect.new(FILE_NAME, (h - line) / 2.0, room, line), look.mix(bg, l.c.view_fg_color, 0.9))
         place(mut v, 0, ui.Rect.new(10.0, (h - 16.0) / 2.0, 16.0, 16.0)) { mut v => kit.icon(l, mut v, "sort", .XOfficeDocument, 16.0, look.mix(bg, l.c.view_fg_color, 0.75)) }
     }
-    pressed_file(s, mut v, at, x.path, by, key, nth)
-}
-
-/// A file's press and its right press. `large`: it's opened out of there.
-fn pressed_file(s: views.Model, mut v: ui.View<views.Msg>, at: views.At, path: str, by: ui.Id, key: u64, nth: u64, large: bool = false) {
-    let menued = s.kit.shows(menu_name(at))
-    let path = "${FILE}${path}"
-    v.on_input { move ev: ui.InputEvent =>
-        match ev.kind {
-            .Down { button, .. } => if button is .Right || ev.mods.ctrl { .Send(.In(at, .Chat(.Right("", path.clone(), by, ev.rect, ev.rect.x + ev.x, ev.rect.y + ev.y, ev.time_ns)))) } else if button is .Left { .Take } else { .Pass }
-            .Move => if menued { .Send(.Kit(.MenuAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })) } else { .Pass }
-            .Up { button } => if menued { .Send(.Kit(.MenuUp { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, ns: ev.time_ns, held: true, also: false })) } else if button is .Left && ev.x >= 0.0 && ev.y >= 0.0 && ev.x <= ev.rect.w && ev.y <= ev.rect.h { .Send(.In(at, .Chat(if large { .Large(key, nth, by, ev.rect) } else { .Do(key, .File(nth)) }))) } else { .Pass }
-            _ => kit.rolls<views.Msg>(ev, at.window.to_u64())
-        }
-    }
+    presses(s, mut v, at, "", "${FILE}${x.path}", by, key, nth, false)
 }
 
 /// A file's name along the foot of its tile, and what else there is to say of it.
@@ -303,7 +289,6 @@ fn play_file(mut s: views.Model, at: views.At, host: str, x: Shot) {
     s.areas.chat.sound = .Some(Sound { id: id.clone(), key: x.key.clone(), name: x.name.clone() })
     if host == client.HERE { s.app.call(.Chat, at.tag("sound"), .Play, "{\"id\":${client.quoted(id)},\"file\":${client.quoted(x.path)}}") }
     else { s.app.ask_file(host, .Chat, at.tag("sound of ${id}"), x.path, s.seats[s.seat(at)].chat.chat.clone(), LARGEST) }
-    s.touch(.Chat)
 }
 
 /// Escape: a sound that plays is paused. Whether one did.
@@ -319,7 +304,6 @@ fn turned(mut s: views.Model, at: views.At, p: Sound) {
     if !p.on { views.files.hush_films(mut s) }
     s.areas.chat.sound = .Some(Sound { on: !p.on, ..p.clone() })
     s.app.call(.Chat, at.tag("sound"), .Play, "{\"id\":${client.quoted(p.id)},\"pause\":${p.on}}")
-    s.touch(.Chat)
 }
 
 /// Whatever plays stops.
@@ -336,7 +320,6 @@ fn seek(mut s: views.Model, at: views.At, far: f32) {
     said.push_f64(to, 2)
     s.app.call(.Chat, at.tag("sound"), .Play, "{\"id\":${client.quoted(p.id)},\"at\":${said},\"pause\":${!p.on}}")
     s.areas.chat.sound = .Some(Sound { at: to, ..p })
-    s.touch(.Chat)
 }
 
 /// Another host's sound has come, to be played.
@@ -345,7 +328,7 @@ fn sound_came(mut s: views.Model, at: views.At, id: str, r: client.Reply) {
     if p.id != id { return }
     let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File {} }
     let why = if r.error != "" { r.error.clone() } else if f.error != "" { f.error.clone() } else if f.truncated { words.images.too_large() } else { "" }
-    if why != "" { s.areas.chat.sound = .None; s.toast(at, words.linked_media.not_fetched(p.name, why)); s.touch(.Chat); return }
+    if why != "" { s.areas.chat.sound = .None; s.toast(at, words.linked_media.not_fetched(p.name, why)); return }
     s.app.call(.Chat, at.tag("sound"), .Play, "{\"id\":${client.quoted(id)},\"sound\":${client.quoted(f.data)}}")
 }
 
@@ -356,5 +339,4 @@ fn sound_heard(mut s: views.Model, h: client.Heard) {
     if client.text_at(c, "id") != p.id { return }
     if h.op == "played" { s.areas.chat.sound = .Some(Sound { on: false, at: p.length, ..p }) }
     else { s.areas.chat.sound = .Some(Sound { on: client.flag_at(c, "on"), at: client.num_at(c, "at"), length: client.num_at(c, "length"), ..p }) }
-    s.touch(.Chat)
 }

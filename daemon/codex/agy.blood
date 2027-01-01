@@ -241,7 +241,7 @@ priv fn agy_call(update: std.json.Value) -> Call {
     if update.get_view("rawInput") is .Some(raw) {
         if daemon.js.truthy(raw) { input = if raw.is_object() { raw.to_owned() } else { daemon.js.obj([("input", raw.to_owned())]) } }
     }
-    if one_of(title.trim().lower(), ["search_web", "web_search", "websearch", "search web", "search the web", "web search", "google_web_search"]) {
+    if daemon.one_of(title.trim().lower(), ["search_web", "web_search", "websearch", "search web", "search the web", "web search", "google_web_search"]) {
         return Call { name: "WebSearch", input }
     }
     named_call(title, input, daemon.js.text_in(update, "kind"))
@@ -602,7 +602,7 @@ priv fn Session.used(mut w: Session, mut io: Io, update: std.json.Value) {
 priv fn option_of(options: std.json.Value, kinds: [str]) -> str {
     for at in 0..options.len() {
         let .Some(o) = options.at_view(at) else { break }
-        if one_of(daemon.js.text_in(o, "kind"), kinds) { return daemon.js.text_in(o, "optionId") }
+        if daemon.one_of(daemon.js.text_in(o, "kind"), kinds) { return daemon.js.text_in(o, "optionId") }
     }
     ""
 }
@@ -673,7 +673,7 @@ priv fn Session.answered(mut w: Session, mut io: Io, id: u64, msg: std.json.Valu
         .Prompt { steer } => {
             if error.len == 0 {
                 let reason = daemon.js.text_in(result, "stopReason")
-                let why: Option<str> = if one_of(reason, ["", "end_turn", "cancelled"]) { .None } else { .Some(reason.clone()) }
+                let why: Option<str> = if daemon.one_of(reason, ["", "end_turn", "cancelled"]) { .None } else { .Some(reason.clone()) }
                 w.prompt_over(mut io, id, why, reason == "cancelled")
             } else if steer is .Some(message) { w.inputs.push(message.clone()); w.prompt_over(mut io, id, .None, false) }
             else { w.prompt_over(mut io, id, .Some(error.clone()), false) }

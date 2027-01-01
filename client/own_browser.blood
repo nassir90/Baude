@@ -346,8 +346,9 @@ pub fn whole_of(typed: str, offers: Vec<Been>) -> str {
     let url = offers[0].url
     let from = if std.text.find_sub_in(url, 0, url.len, "://") is .Some(i) { i + 3 } else { 0 }
     let bare = url[from..url.len].clone()
-    let low = std.text.lower(typed)
-    if !std.text.lower(bare).starts_with(low) { if bare.starts_with("www.") && std.text.lower(bare[4..bare.len]).starts_with(low) { bare = bare[4..bare.len].clone() } else { return "" } }
+    let low = std.text.ascii_lower_str(typed)
+    let small = std.text.ascii_lower_str(bare)
+    if !small.starts_with(low) { if small.starts_with("www.${low}") { bare = bare[4..bare.len].clone() } else { return "" } }
     let site = bare.find("/") ?? bare.len
     // (its site first; what's typed past that asks for the page)
     let end = if typed.len < site { site } else { bare.len }

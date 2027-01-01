@@ -1,6 +1,6 @@
 /// A chat's waits on other chats, followed by the host: one it asked to be told of (notify) till that chat's turn is over, its
 /// answer then sent to it as a message from that one; and, as the host starts, every wait its last stop cut short. Each is
-/// followed by a program of its own (daemon.tools), ended with it.
+/// followed by a program of its own (daemon.tools), which ends with the host: it holds that one's input open for as long as it's there.
 namespace daemon.chats
 
 /// The tag of those programs: no chat's id.
@@ -61,7 +61,7 @@ priv fn on_waits(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     let wrong = "waits_on needs on: {session, host (None: this one)}"
     let .Some(on) = daemon.node_at(c, "on") else { h.fail(who, wrong); return }
     let host = daemon.opt_text(on, "host")
-    if !daemon.is_id(daemon.text_at(on, "session")) || (if host is .Some(x) { !daemon.is_id(x) } else { false }) { h.fail(who, wrong); return }
+    if !client.is_an_id(daemon.text_at(on, "session")) || (if host is .Some(x) { !client.is_an_id(x) } else { false }) { h.fail(who, wrong); return }
     let done = daemon.flag_at(c, "done")
     let writer = writer_of(h, who.conn)
     if !done {
@@ -99,6 +99,27 @@ pub fn stop_notified(mut h: daemon.Host, parent: str, child: str) needs { daemon
     if waits.len() > 0 { save(mut h, parent) }
 }
 
+/// The programs that follow a wait of this host's, as `ps` lists them, which one before it left running: up to 1.0.93 they didn't
+/// end with it, and each start began them all again. Since then they're started `--held`, and aren't these.
+pub fn left_following(listed: str, socket: str) -> Vec<i32> {
+    let mark = " follow --socket $socket "
+    let out: Vec<i32> = []
+    for line in daemon.splitlines(listed) {
+        let .Some(at) = daemon.place_of(line, mark) else { continue }
+        // (the program itself, not something that looks for it)
+        if daemon.place_of(line[0..at], "/baude-daemon") is .None || !client.is_an_id(daemon.trimmed(line[at + mark.len..line.len])) { continue }
+        let pid = daemon.parse_int(daemon.words_of(line)[0]) ?? 0
+        if pid > 1 { out.push(pid.to_i32()) }
+    }
+    out
+}
+
+/// A job's, as the host starts.
+fn end_left_following(socket: str) needs { daemon.Away } {
+    let listed = try { daemon.run(daemon.Run { argv: ["ps", "-axww", "-o", "pid=,command="], seconds: 10 })?.text() } catch { _ => return }
+    for pid in left_following(listed, socket) { let _ = daemon.Native.signal_one(pid, 9) }
+}
+
 /// Not followed any more; whether it was.
 priv fn unfollow(mut h: daemon.Host, id: str, w: Wait) -> bool {
     let .Some(at) = h.chats.following.find_index(|f| f.chat == id && f.wait.same(w)) else { return false }
@@ -110,10 +131,10 @@ priv fn unfollow(mut h: daemon.Host, id: str, w: Wait) -> bool {
 
 priv fn follow(mut h: daemon.Host, id: str, w: Wait, resumed: bool, replaced: bool) {
     let _ = unfollow(mut h, id, w)
-    let child = h.child(.Chats, WAITING, daemon.Command { argv: [h.exe.clone(), "follow", "--socket", h.options.socket.clone(), id.clone()], cwd: h.home.clone(), input: true })
+    let child = h.child(.Chats, WAITING, daemon.Command { argv: [h.exe.clone(), "follow", "--held", "--socket", h.options.socket.clone(), id.clone()], cwd: h.home.clone(), input: true })
     let line = daemon.set_field(daemon.set_field(w.write(), "resumed", if resumed { "true" } else { "false" }), "replaced", if replaced { "true" } else { "false" })
+    // (its input stays open: its end is this host's)
     h.write(child, "$line\n")
-    h.close_input(child)
     h.chats.following.push(Following { child, chat: id.clone(), wait: w.clone(), resumed, replaced })
 }
 

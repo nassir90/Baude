@@ -164,7 +164,7 @@ pub fn Ref.places(r: Ref, root: str) -> Vec<Place> {
         out.push(Place {
             index: i, icon: if icon == "" { "code" } else { icon }
             name: "${last_name(path)}${if l.role == "folder" { "/" } else { "" }}${if l.line > 0 { ":${l.line}" } else { "" }}"
-            kind: if l.role == "file" || l.role == "folder" { "" } else { first_up(l.role) }
+            kind: if l.role == "file" || l.role == "folder" { "" } else { client.capital(l.role) }
             folder: "${folder_of(path)}${if l.note != "" { "  (${l.note})" } else { "" }}"
             full: if l.path.starts_with("/") { l.path.clone() } else { "${root}/${l.path}" }
         })

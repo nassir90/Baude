@@ -12,7 +12,7 @@ pub fn Sandbox.name(s: Sandbox) -> str { match s { .None => "none", .Workspace =
 pub struct Policy {
     pub sandbox: Sandbox = .None
     /// The most its mesh tools may do.
-    pub level: daemon.core.Level = .HostWrite
+    pub level: client.Level = .HostWrite
 }
 
 const WORKSPACE: Policy = Policy { sandbox: .Workspace, level: .BaudeWrite }
@@ -23,12 +23,12 @@ pub fn Policy.read(raw: str) -> Policy {
     let c = daemon.cursor(raw)
     let sandbox: Sandbox = match daemon.text_at(c, "sandbox") { "none" => .None, "workspace" => .Workspace, "read_only" => .ReadOnly, _ => return READ_ONLY }
     let said = daemon.text_at(c, "level")
-    let level = daemon.core.Level.of(said)
+    let level = client.Level.of(said)
     if level == .None && said != "none" { return READ_ONLY }
     Policy { sandbox, level }
 }
 
-pub fn Policy.write(p: Policy) -> str { "{\"sandbox\":\"${p.sandbox.name()}\",\"level\":\"${p.level.name()}\"}" }
+pub fn Policy.write(p: Policy) -> str { "{\"sandbox\":\"${p.sandbox.name()}\",\"level\":\"${p.level.wire()}\"}" }
 
 /// A profile of the host's, by its name: one every host has, or one made here (agent-profiles.json).
 pub fn profile(h: daemon.Host, name: str) -> Option<Policy> {
@@ -62,7 +62,7 @@ fn starter(h: daemon.Host, m: Meta) -> Option<daemon.Origin> {
         member: by.id.clone(), verified: by.verified, acting: by.acting.clone(), chat: if by.chat { if by.session == "" { "?" } else { by.session.clone() } } else { "" },
         // (a member's: a grant to that machine counts too, and the operator it's known to act for by now)
         operator: if by.operator != "" { by.operator.clone() } else { daemon.mesh.operator_of(h, by.id) },
-        most: if by.most == "" { .HostWrite } else { daemon.core.Level.of(by.most) },
+        most: if by.most == "" { .HostWrite } else { client.Level.of(by.most) },
     }
     // (this machine's own user's: from any machine of theirs that may do it all here, and no chat with less)
     let ours = by.ours || (own != "" && h.core.access.who(from) == own)
@@ -71,7 +71,7 @@ fn starter(h: daemon.Host, m: Meta) -> Option<daemon.Origin> {
 }
 
 /// How far whoever started it may go here now.
-fn starter_level(h: daemon.Host, m: Meta) -> daemon.core.Level {
+fn starter_level(h: daemon.Host, m: Meta) -> client.Level {
     let .Some(from) = starter(h, m) else { return .HostWrite }
     // (this machine's own user's, from a chat with less)
     if m.started_by is .Some(by) { if by.ours && by.verified { return from.most } }
@@ -90,13 +90,7 @@ pub fn policy_of(h: daemon.Host, m: Meta) -> Policy {
     let asked = if m.policy != "" { Policy.read(m.policy) } else if m.agent_profile is .Some(p) { profile(h, p) ?? WORKSPACE } else { Policy {} }
     let level = starter_level(h, m)
     if level == .HostWrite { return asked }
-    Policy { sandbox: if asked.sandbox == .None { .Workspace } else { asked.sandbox }, level: daemon.core.lower(asked.level, level) }
-}
-
-/// Whether it's held in because of who started it: nobody but this host's own user can loosen that.
-pub fn forced(h: daemon.Host, chat: str) -> bool {
-    let .Some(i) = h.chats.at(chat) else { return true }
-    starter_level(h, h.chats.all[i].meta) != .HostWrite
+    Policy { sandbox: if asked.sandbox == .None { .Workspace } else { asked.sandbox }, level: client.lower(asked.level, level) }
 }
 
 /// Whether its commands will be contained when its agent next runs. (A copy that only answers has none.)
@@ -110,7 +104,7 @@ pub fn contained(h: daemon.Host, chat: str) -> bool {
 pub fn started_by(h: daemon.Host, chat: str) -> Option<daemon.Origin> {
     let .Some(i) = h.chats.at(chat) else { return .Some(daemon.Origin { chat: chat.clone() }) }
     let m = h.chats.all[i].meta
-    let most: daemon.core.Level = if m.asks { .None } else { policy(h, chat).level }
+    let most: client.Level = if m.asks { .None } else { policy(h, chat).level }
     let own = h.core.access.owner.clone()
     let .Some(from) = starter(h, m) else {
         if most == .HostWrite { return .None }

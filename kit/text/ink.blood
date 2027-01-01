@@ -217,9 +217,7 @@ pub fn pull_of(url: str) -> Option<(str, str)> {
 /// What a pull request goes by in `Names.pills`.
 pub fn pull_key(repo: str, number: str) -> str { "${std.text.lower(repo)}#${number}" }
 
-fn joins(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c == 45 || c >= 128 }
-
-fn within_name(c: u8) -> bool { joins(c) || c is 38 | 59 | 35 | 47 | 46 }
+fn within_name(c: u8) -> bool { in_word(c) || c is 38 | 59 | 35 | 47 | 46 }
 
 /// Skip a PR prefix only when it starts a name. Inside a link the space is optional.
 fn said_pull(said: str, at: u64, label: bool = false) -> u64 {
@@ -242,9 +240,9 @@ fn tagged(said: str, number: str) -> str {
         let hash = std.text.find_sub_in(said, at, said.len, mark) ?? said.len
         if hash == said.len { break }
         let end = hash + mark.len
-        if end < said.len && joins(said.byte(end)) { out.push(said[at..end]); at = end; continue }
+        if end < said.len && in_word(said.byte(end)) { out.push(said[at..end]); at = end; continue }
         let from = hash
-        while from > at && (joins(said.byte(from - 1)) || said.byte(from - 1) is 46 | 47) { from -= 1 }
+        while from > at && (in_word(said.byte(from - 1)) || said.byte(from - 1) is 46 | 47) { from -= 1 }
         // (part of a longer word before it: its #12 alone)
         if from < hash && !(said[from..hash].contains("/")) { from = hash }
         from = std.num.max<u64>(said_pull(said, from, true), at)

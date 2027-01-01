@@ -20,9 +20,6 @@ pub fn App.theme_shown(a: App) -> str {
     picked
 }
 
-/// One was picked by the person: a look at another is over.
-pub fn App.theme_picked(mut a: App) { a.meta.preview = .None }
-
 fn App.themes_new(mut a: App) { a.themes_changed += 1; a.listings += 1 }
 
 fn App.preview_put(mut a: App, name: str) {

@@ -115,6 +115,36 @@ fn over_picture(mut b: Block, room: f32, l: look.Look, paper: Paper) {
     b.flows[0].rich = Rich.plain(move said, Style { face: look.SANS, color: b.accent, under: true, link: b.link, ..plain })
 }
 
+/// How many bytes of `s` fit on one line of `room`.
+pub fn fits_to(s: str, room: f32, l: look.Look, size: f32, face: u8 = look.SANS) -> u64 {
+    let pen = l.ruler.pen(size * l.text, face)
+    let bytes: [u8] = s
+    let (at, sum): (u64, f32) = (0, 0.0)
+    let before: u32 = 0
+    while at < s.len {
+        let g = l.ruler.next(pen, bytes, at, before)
+        if sum + g.w > room { break }
+        sum += g.w; before = g.cp; at = g.to
+    }
+    at
+}
+
+/// `s` with its end out where it's wider than `room`; "" where not even the … fits. In a view, for any face, `kit.cut`.
+pub fn cut_end(s: str, room: f32, l: look.Look, size: f32, face: u8 = look.SANS) -> str {
+    if l.wide(s, size, face) <= room + 0.01 { return s.clone() }
+    let left = room - l.wide("…", size, face)
+    if left < 0.0 { "" } else { "${s[0..fits_to(s, left, l, size, face)].trim_end()}…" }
+}
+
+/// `s` with its start out where it's wider than `room`: a file's name is at the end of its path.
+pub fn cut_start(s: str, room: f32, l: look.Look, size: f32, face: u8 = look.SANS) -> str {
+    if l.wide(s, size, face) <= room + 0.01 { return s.clone() }
+    let left = room - l.wide("…", size, face)
+    let from: u64 = 0
+    while from < s.len && l.wide(s[from..s.len], size, face) > left { from = after(s, from) }
+    "…${s[from..s.len]}"
+}
+
 /// `s` with its middle out where it's wider than `room`: its start and its end are what tell it.
 pub fn cut_middle(s: str, room: f32, l: look.Look, size: f32, face: u8 = look.SANS) -> str {
     if l.wide(s, size, face) <= room { return s.clone() }

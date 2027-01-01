@@ -61,7 +61,6 @@ pub struct Model {
     people: People = People {}
     /// How often the look and each area changed: what's drawn again (`stamp`).
     pub looks: u64 = 0
-    turns: Vec<u64> = []
     /// When something in sight changes by itself next.
     wake: u64 = 0
     /// The window whose keys are kept for a box that isn't drawn yet (held.blood), since when (0: from the next step), and what's been typed.
@@ -239,7 +238,6 @@ pub fn Model.next_wake(s: Model) -> u64 { s.wake }
 pub fn Model.woken(mut s: Model) -> bool {
     if s.wake == 0 || s.app.now < s.wake { return false }
     s.wake = 0
-    s.touch(.Sidebar)
     s.end_toasts()
     s.run_laters()
     views.feedback.passed(mut s)

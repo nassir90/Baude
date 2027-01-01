@@ -161,7 +161,7 @@ pub fn autofix_said(kept: str) -> str {
 }
 
 /// Why a chat's Auto-fix can't be sent it now: the level its writer lacks, `.None` when they may.
-pub fn autofix_lacks(h: daemon.Host, chat: str) -> daemon.core.Level {
+pub fn autofix_lacks(h: daemon.Host, chat: str) -> client.Level {
     let .Some(i) = h.chats.at(chat) else { return .None }
     let kept = h.chats.all[i].meta.autofix.clone()
     if kept == "" { return .None }
@@ -267,11 +267,9 @@ pub fn actions_job(url: str) -> Option<(str, str)> {
     let at = daemon.place_of(url, mark)?
     let rest = std.text.replace(std.text.replace(url[at + mark.len..url.len].clone(), "?", "/"), "#", "/")
     let parts = std.text.split(rest, "/")
-    if parts.len() < 3 || parts[1] != "job" || !all_digits(parts[0]) || !all_digits(parts[2]) { return .None }
+    if parts.len() < 3 || parts[1] != "job" || !client.all_digits(parts[0]) || !client.all_digits(parts[2]) { return .None }
     .Some((parts[0].clone(), parts[2].clone()))
 }
-
-fn all_digits(t: str) -> bool { for i in 0..t.len { if t.byte(i) < '0' || t.byte(i) > '9' { return false } }; t != "" }
 
 /// How a failed GitHub Actions job's log ends; none if it isn't one, or gh couldn't.
 fn failed_log(repo: str, url: str) -> Option<str> needs { daemon.Away } {
@@ -312,7 +310,7 @@ fn uncoloured(text: str) -> str {
     let from: u64 = 0
     let i: u64 = 0
     while i < text.len {
-        let mark: u64 = if text.byte(i) == 27 { 1 } else if at_place(text, i, "^[") { 2 } else { 0 }
+        let mark: u64 = if text.byte(i) == 27 { 1 } else if std.text.matches_at(text, i, "^[") { 2 } else { 0 }
         if mark == 0 || i + mark >= text.len || text.byte(i + mark) != '[' { i += 1; continue }
         let end = i + mark + 1
         while end < text.len && ((text.byte(end) >= '0' && text.byte(end) <= '9') || text.byte(end) == ';' || text.byte(end) == '?') { end += 1 }
@@ -562,7 +560,7 @@ fn send_fix(mut h: daemon.Host, chat: str) needs { daemon.Here } {
     if af.waiting.len() == 0 { return }
     if daemon.chats.look_first(mut h, chat, .Tick { part: .Bots, tag: "looked fix $chat" }) { return }
     let lacks = autofix_lacks(h, chat)
-    let why = if lacks != .None { words.agent_access.required(lacks.title()) }
+    let why = if lacks != .None { words.agent_access.required(lacks.name()) }
         else { daemon.chats.take(mut h, chat, daemon.new_id(), daemon.quoted(af.told()), own_sender(h, "host", words.autofix.title(), [])) }
     // (kept again as it is now: taking it may have begun its turn)
     let .Some(now) = followed(h, chat) else { return }

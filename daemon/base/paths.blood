@@ -23,19 +23,6 @@ pub fn expand(path: str) -> str needs { std.sys.Env } {
     if at == path.len { home() } else { join(home(), path[at..path.len].clone()) }
 }
 
-/// `.` and `..` folded and no slash at the end, without looking at the disk.
-pub fn normpath(path: str) -> str {
-    let out: Vec<str> = []
-    for part in std.text.split(path, "/") {
-        if part == "" || part == "." { continue }
-        if part == ".." { if out.len() > 0 { out.truncate(out.len() - 1) }; continue }
-        out.push(part.clone())
-    }
-    let said: str = ""
-    for part in out { said.push("/"); said.push(part) }
-    if said == "" { "/" } else { said }
-}
-
 pub fn base_name(path: str) -> str {
     let end = path.len
     while end > 1 && path.byte(end - 1) == '/' { end -= 1 }

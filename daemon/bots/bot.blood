@@ -46,13 +46,13 @@ pub fn BotRef.json(b: BotRef) -> str {
     let f = daemon.Fields.new()
     f.text("id", b.id)
     f.text("name", b.name)
-    f.raw("host", null_or(b.host))
+    f.raw("host", daemon.null_or(b.host))
     f.finish()
 }
 
 /// Its name in single spaces, 60 characters at most and "Bot" if it has none; its host `host` where it says none. None if its id isn't one.
 pub fn clean_ref(id: str, name: str, its_host: str, host: str) -> Option<BotRef> {
-    if !daemon.is_id(id) { return .None }
+    if !client.is_an_id(id) { return .None }
     let said = client.shorten(std.text.join(daemon.words_of(name), " "), 60)
     .Some(BotRef { id: id.clone(), name: if said == "" { "Bot" } else { said }, host: if its_host == "" { host.clone() } else { its_host.clone() } })
 }

@@ -109,7 +109,7 @@ fn note(mut h: daemon.Host, id: u64, text: str, warn: bool) needs { daemon.Here 
 pub fn start(mut h: daemon.Host, move s: Start) -> u64 needs { daemon.Here } {
     let id = h.token()
     let host_tools = daemon.tools.wanted(if s.reads { .Some(daemon.tools.READS.to_vec()) } else { .None })
-    s.servers.retain { v => v.name != HOST && v.argv.len() > 0 && daemon.is_id(v.name) }
+    s.servers.retain { v => v.name != HOST && v.argv.len() > 0 && client.is_an_id(v.name) }
     // (Apple's window is too small for them beside Meta's own: as here, it has the app's alone)
     if !(s.program == "apple" && s.reads) {
         s.servers.push(Server { name: HOST, argv: [h.exe.clone(), "tools", "--cwd", s.cwd.clone(), "--only", std.text.join(host_tools, ",")] })
@@ -388,11 +388,9 @@ fn check(mut h: daemon.Host, id: u64) needs { daemon.Here } {
     let missing: Vec<str> = [s.name.clone() for s in h.accounts.proxied[i].start.servers if !opened.contains(s.name)]
     if missing.len() == 0 { return }
     missing.sort()
-    let which: Vec<str> = [if n == HOST { words.agent_proxy.chat_tools(std.text.join(h.accounts.proxied[i].host_tools, ", ")) } else { words.agent_proxy.server_tools(capital(n)) } for n in missing]
-    note(mut h, id, words.agent_proxy.tools_missing(capital(std.text.join(which, " and ")), h.accounts.proxied[i].host), true)
+    let which: Vec<str> = [if n == HOST { words.agent_proxy.chat_tools(std.text.join(h.accounts.proxied[i].host_tools, ", ")) } else { words.agent_proxy.server_tools(client.capital(n)) } for n in missing]
+    note(mut h, id, words.agent_proxy.tools_missing(client.capital(std.text.join(which, " and ")), h.accounts.proxied[i].host), true)
 }
-
-fn capital(t: str) -> str { if t.len == 0 { "" } else { "${std.text.upper(t[0..1])}${t[1..t.len]}" } }
 
 // ---- its tool servers
 

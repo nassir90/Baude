@@ -259,7 +259,7 @@ test "one who may only read an ask's chat sees it and answers nothing; one who m
         let id = raised(mut h)
         assert told_on(mut h, 8).len() == 1 && told_on(mut h, 9).len() == 0
         let no = said_on(mut h, 8, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}")
-        assert at(no, "code") == "access_denied" && at(no, "denied") == "host_write" && at(no, "error") == words.agent_access.required(daemon.core.Level.title(.HostWrite))
+        assert at(no, "code") == "access_denied" && at(no, "denied") == "host_write" && at(no, "error") == words.agent_access.required(client.Level.name(.HostWrite))
         assert at(said_on(mut h, 9, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}"), "error") == words.inbox.no_ask(id)
         assert at(said_on(mut h, 8, "{\"op\":\"inbox_raise\",\"session\":\"s1\",\"body\":\"b\",\"buttons\":[{\"label\":\"y\"}]}"), "code") == "access_denied"
         assert said_on(mut h, 9, r#"{"op":"inbox"}"#).contains(r#""asks":[]"#)

@@ -41,7 +41,7 @@ pub fn Notebook.chats_named(n: Notebook) -> (Set<str>, Set<str>) {
             while std.text.find_sub_in(t, from, t.len, mark) is .Some(i) {
                 let (a, z) = (i + mark.len, i + mark.len)
                 while z < t.len && (in_name(t.byte(z)) || t.byte(z) == 45 || t.byte(z) == 37) { z += 1 }
-                if z > a { let _ = cited.insert(decoded(t[a..z])) }
+                if z > a { let _ = cited.insert(client.unpercented(t[a..z].clone())) }
                 from = z
             }
         }

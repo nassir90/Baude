@@ -19,17 +19,13 @@ test "a macOS too old for Apple's model is told apart" {
     for v in ["26.3.9", "26", "15.6", ""] { assert !runs_apples(v) }
 }
 
-test "sizes as they're said" {
-    assert size_said(999) == "999 B" && size_said(4_200) == "4 KB" && size_said(500_000_000) == "500 MB" && size_said(4_660_000_000) == "4.7 GB"
-}
-
 test "a job's begun once, and told of when it's over" {
     let doing: SetupDoing = .Copy { model: "tiny:1b", host: "Desk", member: "m1" }
     let jobs: Vec<SetupJob> = []
     assert begin_setup(mut jobs, "one", doing, 2_000_000_000) == "one"
     assert begin_setup(mut jobs, "two", doing, 2_000_000_000) == ""
     jobs[0].done = 500_000_000
-    assert jobs[0].line() == "Copying tiny:1b from Desk: 500 MB of 2.0 GB"
+    assert jobs[0].line() == "Copying tiny:1b from Desk: 500.0 MB of 2.0 GB"
     jobs[0].end = .Failed { why: "it went" }
     assert jobs[0].told() == "Copying tiny:1b from Desk failed: it went" && jobs[0].line() == "Copying tiny:1b from Desk: failed (it went)"
     assert begin_setup(mut jobs, "two", doing, 1) == "two" && jobs.len() == 1

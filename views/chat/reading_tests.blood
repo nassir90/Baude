@@ -1,5 +1,19 @@
 namespace views.chat
 
+test "only an agent that can move a running command to the background offers it: Claude Code's" {
+    for (model, can) in [("", true), ("opus", true), ("claude-opus-5-6", true), ("codex/gpt-6", false), ("ollama/llama3", false), ("antigravity/gemini-3", false), ("apple", false)] {
+        let s = views.Model.new(7, false)
+        let at = views.At { pane: 1 }
+        let _ = s.seat(at)
+        s.app.tick(1000)
+        s.app.opened("here")
+        s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h\"}}")
+        s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"one\",\"model\":\"${model}\"}]}")
+        enter(mut s, at, "here", "one")
+        assert gather(mut s, at, 600.0).claude == can
+    }
+}
+
 test "a long reply laid on the reader is ready at its final width and stays correct across a width change" {
     let s = views.Model.new(7, false)
     let at = views.At { pane: 1 }

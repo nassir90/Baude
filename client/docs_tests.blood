@@ -102,16 +102,8 @@ test "what's typed is one edit, of whole letters, and moves the changes after it
 
 const TEXTS: Vec<str> = ["", "a\n", "a\nb\nc\n", "a\nx\nc\n", "x\na\nb\nc\ny", "c\nb\na\n", "a\na\nb\nb\n", "b\nb", "a\n\nb\n\n"]
 
-test "pieces and changes put back together are both texts, whatever changed" {
+test "changes put back are the text before them, and taken the one after, whatever changed" {
     for old in TEXTS { for new in TEXTS {
-        let o = ""
-        let n = ""
-        let changed = false
-        for p in client.text_pieces(old, new) { match p {
-            .Same(x) => { o.push(x); n.push(x) }
-            .Changed(x, y) => { o.push(x); n.push(y); changed = true }
-        } }
-        assert o == old && n == new && changed == (old != new)
         let t = client.Tracked.of(old, new)
         t.decide_all(false)
         assert t.kept == old

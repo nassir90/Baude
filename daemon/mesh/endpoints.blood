@@ -3,37 +3,6 @@
 /// and this host. Written here, read by the host's tools, the lists of models and terminals.
 namespace daemon.mesh
 
-/// The id another member's provider has here as an endpoint: mesh-<the member's first 8>-<the provider's>, 31 characters at
-/// most, the same every run.
-pub fn endpoint_id(member: str, provider: str) -> str {
-    let slug: str = ""
-    let n: u64 = 0
-    let low = std.text.lower(provider)
-    for i in 0..low.len {
-        let b = low.byte(i)
-        // (a letter past ASCII is one dash, whatever its bytes)
-        if b & 0xc0 == 0x80 { continue }
-        n += 1
-        slug.push_byte(if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-' { b } else { '-' })
-    }
-    if n > 17 { slug = "${slug[0..10]}-${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(provider).view_of()))[0..6]}" }
-    let who: str = ""
-    let m = std.text.lower(member)
-    for i in 0..m.len { let b = m.byte(i); if who.len < 8 && (b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { who.push_byte(b) } }
-    "mesh-$who-$slug"
-}
-
-/// A provider's id as it's written in a proxy's address.
-fn url_quoted(s: str) -> str {
-    let o: str = ""
-    for i in 0..s.len {
-        let b = s.byte(i)
-        if b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '-' || b == '.' || b == '_' || b == '~' { o.push_byte(b) }
-        else { o.push("%"); o.push(std.text.upper(daemon.hex([b]))) }
-    }
-    o
-}
-
 /// A model as its member says it; `served`: as an endpoint lists it, by its API id.
 fn model_line(c: std.json.Cursor, served: bool) -> str {
     let f = daemon.Fields.new()
@@ -72,7 +41,7 @@ pub fn endpoints_json(m: Mesh, url: str, key: str) -> str {
             }
             if url == "" { continue }
             let title = "${daemon.opt_text(c, "name") ?? "None"} on ${info.hello.name ?? "None"}"
-            endpoints.push("{\"id\":${wire.quoted(endpoint_id(r.member, id))},\"name\":${wire.quoted(title)},\"provider\":${wire.quoted(id)},\"provider_name\":$called,\"host\":${wire.quoted(r.member)},\"host_name\":$name,\"url\":${wire.quoted("$url/${r.member}/${url_quoted(id)}")},\"key\":${wire.quoted(key)},\"models\":[$all]}")
+            endpoints.push("{\"id\":${wire.quoted(client.endpoint_id(r.member, id))},\"name\":${wire.quoted(title)},\"provider\":${wire.quoted(id)},\"provider_name\":$called,\"host\":${wire.quoted(r.member)},\"host_name\":$name,\"url\":${wire.quoted("$url/${r.member}/${client.percented(id)}")},\"key\":${wire.quoted(key)},\"models\":[$all]}")
         }
     }
     let proxy = if url == "" { "null" } else { "{\"url\":${wire.quoted(url)},\"key\":${wire.quoted(key)}}" }

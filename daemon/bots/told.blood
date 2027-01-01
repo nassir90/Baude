@@ -109,7 +109,7 @@ pub fn fetch_for_start(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) -
     if daemon.flag_at(c, "ephemeral") || daemon.trimmed(daemon.text_at(c, "prompt")).len == 0 { return false }
     let bot: Option<BotRef> = .None
     if daemon.node_at(c, "bot_of") is .Some(b) {
-        if daemon.is_id(daemon.text_at(b, "id")) { bot = .Some(BotRef { id: daemon.text_at(b, "id"), name: daemon.text_at(b, "name"), host: daemon.text_at(b, "host") }) }
+        if client.is_an_id(daemon.text_at(b, "id")) { bot = .Some(BotRef { id: daemon.text_at(b, "id"), name: daemon.text_at(b, "name"), host: daemon.text_at(b, "host") }) }
     }
     if bot is .None {
         for key in ["fork_from", "spawned_by"] {

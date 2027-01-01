@@ -22,7 +22,6 @@ test "what's ongoing comes first, the newest first, with the notes not filed yet
     assert all[3].place_said() == ""
     assert client.fixes_listed(all, false, "").len() == 4
     assert client.fixes_listed(all, false, "3").len() == 5
-    assert x.waiting() == 1
 }
 
 test "what the bar says, and which pull request a round can go on from" {
@@ -52,4 +51,9 @@ test "a GitHub address is an issue's by its repository and number" {
     assert client.issue_at("https://github.com/acme/notes/issues/14") is .Some((r, n)) && r == "acme/notes" && n == 14
     assert client.issue_at("https://github.com/acme/notes/issues/14#issuecomment-2") is .Some((_, n)) && n == 14
     for u in ["https://github.com/acme/notes/pull/14", "https://github.com/acme/notes/issues", "https://github.com/acme/notes/issues/new", "https://example.com/acme/notes/issues/14"] { assert client.issue_at(u).is_none() }
+}
+
+test "a note's heading with letters of several bytes has no time" {
+    assert client.saved_when("# Feedback ééééé-ééa bb", client.Zone {}) is .None
+    assert client.saved_when("# Feedback 2026-12-3é 1:00", client.Zone {}) is .None
 }

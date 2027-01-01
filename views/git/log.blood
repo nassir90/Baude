@@ -41,7 +41,7 @@ fn row_laid(l: look.Look, r: client.GitRow, g: Room, cols: u64, beside: u64) -> 
     // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
     let over = n > 0 && !(g.wide && inner - end - taken >= std.num.min<f32>(TITLE_LEAST, whole))
     let w = std.num.max<f32>(inner - end - number - if over { 0.0 } else { taken }, 30.0)
-    let title = clamped(l, r.title, kit.TEXT, w, 2, face)
+    let title = kit.clamp(l, r.title, kit.TEXT, w, 2, face)
     let chips: f32 = 0.0
     if over {
         let (x, lines): (f32, f32) = (0.0, 1.0)
@@ -223,7 +223,7 @@ fn mark(s: views.Model, at: views.At, m: client.GitMark, roomy: bool, mut v: ui.
             let st = v.style(ui.Style { bg, radius: chip_h(l) / 2.0, border: if edged { .Some(on_page(l, l.c.window_fg_color, 0.22)) } else { .None }, border_w: if edged { 1.0 } else { 0.0 } })
             v.row("chip", ui.Box { w: .Fixed(mark_wide(l, m, roomy)), h: .Fixed(chip_h(l)), gap: 3.0, align: .Center, justify: .Center, style: st }) { mut v =>
                 if roomy && kind is .Head { kit.icon(l, mut v, "icon", .LinksBranch, kit.SMALL, accent) }
-                exact(l, mut v, "name", mark_words(m, roomy), kit.SMALL, ink, if kind is .Head { look.SANS_BOLD } else { look.SANS_MEDIUM })
+                kit.exact(l, mut v, "name", mark_words(m, roomy), kit.SMALL, ink, if kind is .Head { look.SANS_BOLD } else { look.SANS_MEDIUM })
             }
         }
     }
@@ -240,7 +240,7 @@ fn pull_chip(s: views.Model, at: views.At, p: wire.PullInfo, tip: str, mut v: ui
     v.stack("pull", ui.Box { w: .Fixed(w), h: .Fixed(chip_h(l)), style: st }) { mut v =>
         v.row("in", ui.Box { h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
             kit.icon(l, mut v, "icon", .LinksMerge, kit.SMALL, ink)
-            exact(l, mut v, "number", "${p.number}", kit.SMALL, ink, look.SANS_MEDIUM)
+            kit.exact(l, mut v, "number", "${p.number}", kit.SMALL, ink, look.SANS_MEDIUM)
         }
         if shut { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.0 + kit.icon_size(l, kit.SMALL) + 3.0, std.f32.round(chip_h(l) / 2.0), w - 17.0 - kit.icon_size(l, kit.SMALL), 1.0), fill: ink }) }
     }

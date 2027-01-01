@@ -7,8 +7,6 @@ struct MeshCount { commit: str, newest: str, n: Option<i64> = .None, asked: bool
 
 const FETCH_MS: u64 = 600_000
 
-pub fn is_commit(s: str) -> bool { is_hex_commit(s) }
-
 /// How many commits `commit` lacks of the newest there is: None if it isn't counted (yet).
 pub fn behind(h: daemon.Host, commit: str) -> Option<i64> {
     let newest = h.mesh.newest
@@ -18,12 +16,10 @@ pub fn behind(h: daemon.Host, commit: str) -> Option<i64> {
     h.mesh.counts[i].n
 }
 
-fn num_or(n: Option<i64>) -> str { if n is .Some(n) { "$n" } else { "null" } }
-
 /// The newest commit of this host's and those of the members reached, their apps' too.
 fn newest_of(h: daemon.Host) -> str {
     let made = h.made
-    let newest = if made > 0 && is_commit(h.commit) { h.commit.clone() } else { "" }
+    let newest = if made > 0 && client.is_commit(h.commit) { h.commit.clone() } else { "" }
     if newest == "" { made = 0 }
     let m = h.mesh.m
     let near = m.nearest()
@@ -34,7 +30,7 @@ fn newest_of(h: daemon.Host) -> str {
         for head in r.info.heads {
             let c = std.json.Cursor.new(head)
             let (at, commit) = (daemon.opt_int(c, "made") ?? 0, daemon.opt_text(c, "commit") ?? "")
-            if at > made && is_commit(commit) { made = at; newest = commit }
+            if at > made && client.is_commit(commit) { made = at; newest = commit }
         }
     }
     newest
@@ -49,7 +45,7 @@ fn uncounted(h: daemon.Host) -> str {
     }
     let newest = h.mesh.newest
     for c in all {
-        if !is_commit(c) || c == newest { continue }
+        if !client.is_commit(c) || c == newest { continue }
         let had = h.mesh.counts.find_index({ x => x.commit == c && x.newest == newest })
         let .Some(i) = had else { return c.clone() }
         if h.mesh.counts[i].retry > 0 && h.mono >= h.mesh.counts[i].retry { return c.clone() }
@@ -83,10 +79,10 @@ pub fn mesh_view(h: daemon.Host) -> str {
         f.int("hops", r.hops.to_i64())
         f.raw("through", if r.hops > 1 { wire.quoted(m.links[l].peer.name ?? "") } else { "null" })
         f.raw("commit", if info.commit is .Some(c) { wire.quoted(c) } else { "null" })
-        f.raw("made", num_or(info.made))
-        let heads = [daemon.set_field(d, "behind", num_or(behind(h, daemon.opt_text(std.json.Cursor.new(d), "commit") ?? ""))) for d in info.heads]
+        f.raw("made", daemon.int_or_null(info.made))
+        let heads = [daemon.set_field(d, "behind", daemon.int_or_null(behind(h, daemon.opt_text(std.json.Cursor.new(d), "commit") ?? ""))) for d in info.heads]
         f.raw("heads", "[${std.text.join(heads, ",")}]")
-        f.raw("behind", num_or(behind(h, info.commit ?? "")))
+        f.raw("behind", daemon.int_or_null(behind(h, info.commit ?? "")))
         f.raw("deciders", "[${std.text.join(info.deciders, ",")}]")
         let operator = m.operator_of(r.member)
         if operator != "" { f.text("operator", operator) }
@@ -98,10 +94,10 @@ pub fn mesh_view(h: daemon.Host) -> str {
     for o in m.outs {
         let f = daemon.Fields.new()
         if !o.direct { f.raw("where", o.place.write()) }
-        f.raw("id", or_null(o.id))
-        f.raw("name", or_null(o.name))
+        f.raw("id", daemon.null_or(o.id))
+        f.raw("name", daemon.null_or(o.name))
         if o.direct && o.state != .Inactive || !o.direct && o.state != .Waiting { f.text("state", o.state.text()) }
-        f.raw("error", or_null(o.error))
+        f.raw("error", daemon.null_or(o.error))
         if o.direct { found.push(f.finish()) } else { f.flag("active", o.active); links.push(f.finish()) }
     }
     let gone = ["{\"id\":${wire.quoted(r.id)}${if r.info.hello.name is .Some(n) { ",\"name\":${wire.quoted(n)}" } else { "" }}}" for r in m.records if r.id != m.id && !m.inactive.contains(r.id) && route_to(routes, r.id).is_none()]
@@ -112,7 +108,7 @@ pub fn mesh_view(h: daemon.Host) -> str {
     o.raw("inactive", daemon.quoted_all(m.inactive))
     o.raw("found", "[${std.text.join(found, ",")}]")
     o.raw("gone", "[${std.text.join(gone, ",")}]")
-    o.raw("newest", or_null(h.mesh.newest))
+    o.raw("newest", daemon.null_or(h.mesh.newest))
     o.raw("operators", "[${std.text.join([operator_json(p) for p in m.people()], ",")}]")
     o.finish()
 }
@@ -127,5 +123,5 @@ pub fn Mesh.people(m: Mesh) -> Vec<wire.Operator> {
 
 /// An operator as the wire has one.
 pub fn operator_json(o: wire.Operator) -> str {
-    "{\"id\":${wire.quoted(o.id)},\"name\":${wire.quoted(o.name)},\"color\":${or_null(o.color)},\"picture\":${or_null(o.picture)},\"key\":${wire.quoted(o.key)},\"machines\":${daemon.quoted_all(o.machines)}}"
+    "{\"id\":${wire.quoted(o.id)},\"name\":${wire.quoted(o.name)},\"color\":${daemon.null_or(o.color)},\"picture\":${daemon.null_or(o.picture)},\"key\":${wire.quoted(o.key)},\"machines\":${daemon.quoted_all(o.machines)}}"
 }

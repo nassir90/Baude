@@ -43,9 +43,9 @@ pub fn is_web(uri: str) -> bool {
 /// Without its file:// (or file://localhost): the path it names, as it's written.
 pub fn stripped(uri: str) -> str {
     let u = tidied(uri)
-    if u.len < 8 || std.text.lower(u[0..7]) != "file://" { return u.clone() }
+    if u.len < 8 || std.text.lower(u.get_view(0, 7) ?? "") != "file://" { return u.clone() }
     if u.byte(7) == '/' { return u[7..u.len].clone() }
-    if u.len > 16 && u.byte(16) == '/' && std.text.lower(u[7..16]) == "localhost" { return u[16..u.len].clone() }
+    if u.len > 16 && u.byte(16) == '/' && std.text.lower(u.get_view(7, 16) ?? "") == "localhost" { return u[16..u.len].clone() }
     u.clone()
 }
 
@@ -91,7 +91,7 @@ fn candidates(mut found: Set<str>, raw: str, cwd: str) needs { std.sys.Env } {
             if cwd == "" { continue }
             p = daemon.join(cwd, p)
         }
-        let _ = found.insert(daemon.normpath(p))
+        let _ = found.insert(client.normpath(p))
     }
 }
 
@@ -232,7 +232,7 @@ fn file_addresses(mut found: Set<str>, t: str, cwd: str) needs { std.sys.Env } {
         let e = from
         while e < t.len && !space_at(t, e) && !"<>()[]`'\"*,;".contains(t[e..e + t.decode_char(e).len]) { e += t.decode_char(e).len }
         i = e
-        if e > from + 9 && t[from..from + 9] == "localhost" { from += 9 }
+        if e > from + 9 && std.text.matches_at(t, from, "localhost") { from += 9 }
         if e > from { candidates(mut found, t[from..e], cwd) }
     }
 }

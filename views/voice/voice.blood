@@ -77,7 +77,6 @@ pub struct State {
     /// What's asked of the person there, as it was said aloud.
     asked: str = ""
     calls: u64 = 0
-    drawn: str = ""
     /// The button's presses, whether this one was held, and where it is.
     presses: u64 = 0
     held: bool = false
@@ -104,11 +103,10 @@ pub struct State {
     /// A text on the screenshot being drawn on has the keys: what's said goes in it; and the phrase being said began while it had them.
     noting: bool = false
     note_phrase: bool = false
-    /// The card that's open over a picture: for which call or dictation, in which window, since when, and what it says.
+    /// The card that's open over a picture: for which call or dictation, in which window, and since when.
     panel: u64 = 0
     panel_in: u32 = 0
     panel_at: u64 = 0
-    panel_said: str = ""
     /// The chats under its name.
     chats: Vec<client.Row> = []
     /// Its host's end, when it's Codex's; and that account's voices for the picker, the one it has, or why there are none.
@@ -200,7 +198,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .Chats => open_chats(mut s, at, mut cmds)
         .Goes(host, chat) => moves(mut s, at, host, chat)
         .CardDrag(dx, dy, kind) => card_drag(mut s, at.window, dx, dy, kind)
-        .CardDoes(what) => { s.areas.voice.off_held = false; card_pressed(mut s, what); s.touch(.Frame) }
+        .CardDoes(what) => { s.areas.voice.off_held = false; card_pressed(mut s, what) }
     }
 }
 
@@ -590,7 +588,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     look(mut s)
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Voice)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) {
     if h.host != client.SHELL { return }
     if h.op == "front" {
@@ -607,12 +605,12 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
     if client.text_at(c, "what") == "note" { noting(mut s, client.flag_at(c, "on")); return }  // (untyped: the shell's speech news, one field wanted)
     let (what, to, text) = (client.text_at(c, "what"), client.size_at(c, "to"), client.text_at(c, "text"))
-    if what == "checked" { s.areas.voice.missing = if text == "" { "" } else if text.contains(" / ") || text == DETECTOR { words.speech.model_missing(text) } else { text }; s.touch(.Frame); return }
+    if what == "checked" { s.areas.voice.missing = if text == "" { "" } else if text.contains(" / ") || text == DETECTOR { words.speech.model_missing(text) } else { text }; return }
     if what == "missing" { lacks(mut s, text, client.flag_at(c, "picked")); return }  // (untyped: the helper's lines, desktop/speech, one field wanted of each)
     if what == "loading" { s.areas.voice.ears.loading = client.flag_at(c, "on"); return }  // (untyped: the helper's lines, desktop/speech, one field wanted of each)
     if what == "opus" { codex_hears(mut s, text); return }
     if s.areas.voice.call.len() > 0 {
-        if what == "receiving" { s.areas.voice.call[0].receiving = client.flag_at(c, "on"); s.touch(.Composer); return }
+        if what == "receiving" { s.areas.voice.call[0].receiving = client.flag_at(c, "on"); return }
         if what == "speaking" { let was = s.areas.voice.call[0].speaking; s.areas.voice.call[0].speaking = client.flag_at(c, "on"); s.areas.voice.call[0].spoke(was); talk(mut s); return }      // (untyped: the shell's speech news)
         if what == "gone" { call_heard(mut s, 0, .Failed(if text == "" { GONE } else { text })); return }
     }

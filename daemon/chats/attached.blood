@@ -65,7 +65,7 @@ pub fn files_folders(dir: str, id: str) -> Vec<str> { ["${files_root(dir, false)
 priv fn attach_file(mut h: daemon.Host, who: daemon.Who, chat: str, m: daemon.Message) {
     let c = m.at()
     let id = daemon.text_at(c, "id")
-    if !daemon.is_id(id) { h.fail(who, "a file's id is a uuid"); return }
+    if !client.is_an_id(id) { h.fail(who, "a file's id is a uuid"); return }
     let size = daemon.int_at(c, "size")
     if size < 0 { h.fail(who, "a file's size is a number, and its data base64"); return }
     let offset = daemon.int_at(c, "offset")
@@ -203,7 +203,7 @@ pub fn Piece.take(p: Piece, move going: Option<Going>) -> Took needs { std.sys.F
     if room is .Some(free) {
         if free < p.size - g.have + p.floor {
             let_go(part)
-            return Took { why: words.attachments.no_room(p.host, size_said(free), p.name, size_said(p.size), size_said(p.floor)) }
+            return Took { why: words.attachments.no_room(p.host, client.file_size(free), p.name, client.file_size(p.size), client.file_size(p.floor)) }
         }
     }
     // (a piece from another place than where it's got to: its sender's told where that is)
@@ -367,12 +367,6 @@ pub fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native, daem
     if n < 0 { .None } else { .Some(n.to_u64()) }
 }
 
-/// A size as it's said ("1.2 GB").
-pub fn size_said(bytes: u64) -> str {
-    let n = bytes.to_f64()
-    if bytes >= 1_000_000_000 { words.telemetry.size_gb(std.text.fmt_f64_fixed_ties_even(n / 1.0e9, 1)) } else { words.images.size_mb(std.text.fmt_f64_fixed_ties_even(n / 1.0e6, 1)) }
-}
-
 /// Validate uploaded originals in the worker. Keep inline bytes for older senders. A PDF-only path
 /// replaces a document when the program cannot take it inline.
 fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = true) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, daemon.OnDisk } fails { No } {
@@ -403,7 +397,7 @@ fn documents_as_files(root: str, host: str, chat: str, msg: str, pdf: bool = tru
             continue
         }
         if took.why != "" { fail No { text: took.why.clone() } }
-        let text = "Attached file: [${daemon.base_name(took.path)}](<${took.path}>) (${size_said(p.size)})"
+        let text = "Attached file: [${daemon.base_name(took.path)}](<${took.path}>) (${client.file_size(p.size)})"
         out.push("{\"type\":\"text\",\"text\":${daemon.quoted(text)}}")
     }
     daemon.set_path(msg, ["message", "content"], "[${std.text.join(out, ",")}]")

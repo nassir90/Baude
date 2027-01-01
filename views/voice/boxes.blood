@@ -58,18 +58,12 @@ fn landed(mut s: views.Model, x: client.Landed) {
     if s.areas.meta.edit.value() != x.was { return }
     let (l, run) = (s.look.clone(), s.areas.voice.run)
     let _ = s.areas.meta.edit.say(l, x.text, run)
-    views.meta.looks_other(mut s)
 }
 
-/// What's drawn of it may be another.
+/// An ask's reply makes room for what its corner shows.
 fn seen(mut s: views.Model) {
     let at = s.areas.voice.at
-    match s.areas.voice.into.clone() {
-        .Chat => s.touch(.Composer)
-        .Meta => views.meta.looks_other(mut s)
-        .Note => s.touch(.Feedback)
-        .Reply(key) => { views.inbox.corner_moved(mut s, at, key); s.touch(.Inbox) }
-    }
+    if s.areas.voice.into is .Reply(key) { views.inbox.corner_moved(mut s, at, key.clone()) }
 }
 
 /// Something for a box that's not a chat's, offered here before the box has it. True: it's been taken. `corner` is where its button is.
@@ -100,7 +94,7 @@ pub fn corner(s: views.Model, at: views.At, to: Into, text: ui.Id, ground: ui.Co
         let box = v.style(ui.Style { bg: .Some(over_on(ground, ink, 0.14)), hover_bg: .Some(over_on(ground, ink, 0.22)), radius: 8.0 })
         v.row("send", ui.Box { w: .Fixed(SIZE), h: .Fixed(SIZE), align: .Center, justify: .Center, style: box }) { mut v =>
             v.on_click(send.clone())
-            sign(l, mut v, .Return, over_on(ground, ink, 1.0))
+            kit.icon(l, mut v, "icon", .Return, look.ICON, over_on(ground, ink, 1.0))
         }
         v.describe(0u8, tip)
         kit.tip(l, s.kit, mut v, tip)
@@ -119,7 +113,7 @@ pub fn mic(s: views.Model, at: views.At, to: Into, text: ui.Id, ground: ui.Color
     let big = swollen(s, at, to)
     let calm: Option<ui.Color> = if big is .Some(_) { .None } else if plated { .Some(look.mix(ground, ink, 0.14 * part)) } else { .None }
     v.row("mic", ui.Box { w: .Fixed(if big is .Some(b) { SIZE + CHIP * b.2 } else { SIZE }), h: .Fixed(SIZE), align: .Center, justify: .Center, style: v.style(ui.Style { bg: calm, hover_bg: .Some(look.mix(ground, ink, 0.22 * part)), radius: 8.0 }) }) { mut v =>
-        if big is .Some((said, fill, grown)) { held_chip(l, mut v, ground, .AudioInputMicrophone, said, fill, grown) } else { sign(l, mut v, .AudioInputMicrophone, look.mix(ground, ink, part)) }
+        if big is .Some((said, fill, grown)) { held_chip(l, mut v, ground, .AudioInputMicrophone, said, fill, grown) } else { kit.icon(l, mut v, "icon", .AudioInputMicrophone, look.ICON, look.mix(ground, ink, part)) }
     }
     v.describe(0u8, tip)
     if to is .Chat { kit.tip(l, s.kit, mut v, tip) }
@@ -147,7 +141,7 @@ pub fn held_chip(l: look.Look, mut v: ui.View<views.Msg>, ground: ui.Color, icon
     let sweep = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.32)), radius: l.control() })
     v.stack("hold", ui.Box { w: .Fixed(w), h: .Fixed(SIZE), style: plate }) { mut v =>
         v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(SIZE), gap: 5.0 * grown, align: .Center, justify: .Center }) { mut v =>
-            sign(l, mut v, icon, color)
+            kit.icon(l, mut v, "icon", icon, look.ICON, color)
             if grown > 0.3 { v.text_box("now", said, .Fixed(std.num.min<f32>(l.wide(said, kit.TEXT) + 1.0, w - SIZE)), .Fixed(l.line(kit.TEXT)), v.style(ui.Style { color: .Some(color), font: l.font(kit.TEXT) })) }
         }
         v.col("sweep", ui.Box { w: .Fixed(w * fill), h: .Fixed(SIZE), style: sweep }) { mut v => v.spacer("fill", .Fill, .Fill) }
@@ -155,12 +149,6 @@ pub fn held_chip(l: look.Look, mut v: ui.View<views.Msg>, ground: ui.Color, icon
 }
 
 fn over_on(ground: ui.Color, c: ui.Color, a: f32) -> ui.Color { look.mix(ground, ui.Color { a: 1.0, ..c }, a) }
-
-fn sign(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
-    let size = std.f32.round(look.ICON * l.icons)
-    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
-    v.decorative()
-}
 
 // ---- which model hears
 

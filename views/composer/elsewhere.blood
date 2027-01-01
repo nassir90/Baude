@@ -23,7 +23,7 @@ fn edit_in(s: views.Model, at: views.At, to: Box) -> Option<kit.Edit> {
 /// Back in its place; `wrote`: with other words in it.
 fn edit_back(mut s: views.Model, at: views.At, to: Box, move e: kit.Edit, wrote: bool) {
     match to {
-        .Meta => { s.areas.meta.edit = move e; s.touch(.Meta) }
+        .Meta => { s.areas.meta.edit = move e }
         .Reply(key) => views.inbox.box_back(mut s, at, key, move e, wrote)
         .Side { host, id, key } => views.work.side_back(mut s, host, id, key, move e, wrote)
     }

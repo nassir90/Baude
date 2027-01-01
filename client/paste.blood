@@ -91,7 +91,8 @@ fn Writer.leads(mut w: Writer) {
 
 /// Markdown for the copy's HTML, or `.None` to paste its plain text: an editor's or a terminal's, or one with nothing to lose.
 pub fn html_to_markdown(html: str) -> Option<str> {
-    let low = html.lower()
+    // (small letters of the same length, as places in it are used in the other)
+    let low = std.text.ascii_lower_str(html)
     let tight = low.replace(" ", "")
     // (an editor's lines, but a chat page's too, which has links)
     let lined = tight.contains("white-space:pre") || tight.contains("white-space-collapse:preserve")
@@ -255,7 +256,7 @@ priv fn language_of(class: str) -> str {
 
 /// An attribute of a tag, its entities read; "" for none.
 priv fn attr(inside: str, key: str) -> str {
-    let low = inside.lower()
+    let low = std.text.ascii_lower_str(inside)
     let from: u64 = 0
     while std.text.find_sub_in(low, from, low.len, key) is .Some(i) {
         from = i + key.len

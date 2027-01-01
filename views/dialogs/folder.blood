@@ -70,7 +70,6 @@ fn folders_came(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
     let got = wire.Dir.read(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }))
     let rows = if r.error != "" || got.error != "" { [] } else { client.folders_shown(dir, part, got.entries, hidden) }
     s.seats[i].dialogs.folders = Folders { dir: move dir, part: move part, rows: move rows, hidden, asked: s.seats[i].dialogs.folders.asked, reveal: true }
-    s.touch(.Dialogs)
 }
 
 fn folder_does(mut s: views.Model, at: views.At, act: FolderDo) {

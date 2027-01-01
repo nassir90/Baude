@@ -41,9 +41,6 @@ fn cut(text: str, a: u64, b: u64) -> str {
     text[std.num.min(a, to)..to].clone()
 }
 
-fn at_place(text: str, at: u64, what: str) -> bool { at + what.len <= text.len && text[at..at + what.len] == what }
-
-/// The first `most` characters.
 /// Who an edit's said to be by, "" for nobody.
 fn editor(by: str) -> str { client.shorten(one_line(by), EDITOR_MOST) }
 
@@ -205,7 +202,7 @@ fn EditDesk.spans(d: EditDesk, b: RecordBook, page: str) -> (str, Vec<Span>) {
         let near = place(text, e.start)
         let at: u64 = 0
         if e.old == "" { at = text.len }
-        else if at_place(text, near ?? 0, e.old) { at = near ?? 0 }
+        else if std.text.matches_at(text, near ?? 0, e.old) { at = near ?? 0 }
         else { at = try { place_change(text, e.old, near)?.0 } catch { _ => continue } }
         out.push(Span { at, old: e.old, r#new: e.r#new, edit: i, t: e.t ?? 0.0 })
     }

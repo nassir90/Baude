@@ -63,8 +63,8 @@ pub struct State {
     knows: bool = false
     /// What was last written to disk, and of which outbox.
     written: str = ""
-    serial: u64 = 0
-    reading: Vec<Reading> = []
+    /// Files on their way into the boxes, by `box_key`.
+    reads: views.Reads = views.Reads {}
     /// How large attached pictures are, by their key.
     sizes: Vec<(str, f32, f32)> = []
     /// When each chat that's working last had something said in it, and the dots' step.
@@ -473,7 +473,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
         .PasteKept => { let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone()); let k = held(mut s, host, chat); s.areas.composer.held[k].long = ""; s.focus(at.window, box_id(at)) }
         .Paper(x) => paper_on(mut s, at, x.clone(), mut cmds)
         .Look(n) if n < files_of(s, at).len() && files_of(s, at)[n].edits() => open_paper(mut s, at, files_of(s, at)[n])
-        .Look(n) => { s.seats[i].composer.look = .Some(n); s.focus(at.window, box_id(at)); s.touch(.Composer) }
+        .Look(n) => { s.seats[i].composer.look = .Some(n); s.focus(at.window, box_id(at)) }
         .Over(x, y) => list_over(mut s, i, x, y)
         .Take(key) => { if s.seats[i].composer.list is .Some(l) { if l.rows.find_index(|r| r.key() == key) is .Some(n) { pick(mut s, i, n) } }; s.focus(at.window, box_id(at)) }
         .Keys => s.focus(at.window, box_id(at))
@@ -508,7 +508,7 @@ fn done(mut s: views.Model, at: views.At, move did: kit.Did, mut cmds: ui.Cmds<v
         .Escape => if s.seats[i].composer.list is .Some(l) && l.rows.len() > 0 { shut_list(mut s, i) } else { shut_list(mut s, i); cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) }
         .List { key } => list_key(mut s, i, key)
         .Link { to, .. } => s.app.call(.Composer, "url", .Url, to)
-        .Atom { n } => { let e = s.seats[i].composer.edit; if n < e.atoms.len() { if nth_picture(files_of(s, at), e.atoms[n].shot) is .Some(k) { s.seats[i].composer.look = .Some(k); s.touch(.Composer) } } }
+        .Atom { n } => { let e = s.seats[i].composer.edit; if n < e.atoms.len() { if nth_picture(files_of(s, at), e.atoms[n].shot) is .Some(k) { s.seats[i].composer.look = .Some(k) } } }
         _ => {}
     }
 }
@@ -695,7 +695,6 @@ pub fn take_file(mut s: views.Model, host: str, chat: str, path: str) -> Option<
     let n = s.areas.composer.held[k].files.find_index(|f| f.path == path)?
     let f = taken_out(mut s, k, n)?
     due_in(mut s, 0)
-    s.touch(.Composer)
     .Some(move f)
 }
 
@@ -735,7 +734,7 @@ pub fn give(mut s: views.Model, host: str, chat: str, text: str, files: str) {
         put_text(mut s, k)
         due_in(mut s, 0)
     }
-    if files != "" { let all = "{\"files\":${files}}"; take_files(mut s, host, chat, std.json.Cursor.new(std.bytes.of_str(all).view_of())) }  // (untyped: from before the rule)
+    if files != "" { attach(mut s, host, chat, views.given_of(files)) }  // (untyped: from before the rule)
 }
 
 /// The model its chat runs on, or a new session would; "" for its host's own.
@@ -998,7 +997,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let was = s.areas.composer.held[k].draft.put
     s.areas.composer.held[k].draft.came(d.draft, s.now().to_f64() / 1000.0)
     if s.areas.composer.held[k].draft.wake() is .Some(_) { due_in(mut s, 0) }
-    if s.areas.composer.held[k].draft.put != was { put_text(mut s, k); s.touch(.Composer) }
+    if s.areas.composer.held[k].draft.put != was { put_text(mut s, k) }
 }
 
 /// What the models of the chats on screen hold, for the next chat on one before it's said (Rust's `context_shown`).
@@ -1012,7 +1011,7 @@ fn learn_windows(mut s: views.Model) {
         let model = views.frame.runs(s, at).model
         if s.areas.composer.windows.remember(model, usage) { news = true }
     }
-    if news { keep_all(mut s); s.touch(.Composer) }
+    if news { keep_all(mut s) }
 }
 
 // ---- the window's side

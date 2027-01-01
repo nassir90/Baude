@@ -428,10 +428,8 @@ pub fn mention_text(surface: str) -> str {
 
 /// Where what was typed is in `text`, bytes from and to, merged. `letters`: a word that's nowhere whole is found letter by letter.
 pub fn lit_spans(text: str, typed: Vec<str>, letters: bool) -> Vec<(u64, u64)> {
-    let low = text.lower()
+    let low = small(text)
     let on = Vec.filled<bool>(text.len, false)
-    // (small letters of another length: nothing's lit rather than the wrong ones)
-    if low.len != text.len { return [] }
     for w in typed {
         if w == "" { continue }
         let from: u64 = 0

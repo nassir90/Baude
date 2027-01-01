@@ -34,7 +34,7 @@ priv fn on_input(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message
     let msg = daemon.raw_at(m.at(), "msg")
     if configures(daemon.cursor(msg)) is .Some(more) {
         let lacks = writer_of(h, who.conn).lacks(h, id, more)
-        if lacks != .None { h.reply_line(who, "{\"op\":\"error\",\"error\":${daemon.quoted(words.agent_access.required(lacks.title()))},\"code\":\"access_denied\",\"denied\":\"${lacks.name()}\"}"); return }
+        if lacks != .None { h.reply_line(who, "{\"op\":\"error\",\"error\":${daemon.quoted(words.agent_access.required(lacks.name()))},\"code\":\"access_denied\",\"denied\":\"${lacks.wire()}\"}"); return }
     }
     let kind = daemon.text_at(daemon.cursor(msg), "type")
     if kind == "user" {
@@ -85,7 +85,7 @@ priv fn voiced(mut h: daemon.Host, id: str, conn: u64, msg: str) needs { daemon.
 priv fn message(mut h: daemon.Host, id: str, conn: u64, m: daemon.Message, msg: str, start: bool, task: str) needs { daemon.Here } fails { No } {
     let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
     let given = daemon.text_at(daemon.cursor(msg), "uuid")
-    let uuid = if daemon.is_id(given) { given } else { daemon.new_id() }
+    let uuid = if client.is_an_id(given) { given } else { daemon.new_id() }
     if h.chats.all[i].meta.knows(uuid) { return }
     let msg = as_files(h, i, msg)?
     let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
@@ -105,7 +105,7 @@ priv fn message(mut h: daemon.Host, id: str, conn: u64, m: daemon.Message, msg: 
         return
     }
     let turn = Turn { id: uuid.clone(), text: text_of(content, "\n"), content, at: .Some(h.now), sender }
-    hand(mut h, id, conn, Given { turn, writer, sent: uuid, later: h.chats.all[i].busy }, msg, daemon.is_id(given))?
+    hand(mut h, id, conn, Given { turn, writer, sent: uuid, later: h.chats.all[i].busy }, msg, client.is_an_id(given))?
 }
 
 /// A message as its look left it, its documents files now.

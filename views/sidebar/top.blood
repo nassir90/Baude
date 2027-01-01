@@ -233,18 +233,6 @@ pub fn away_h(l: look.Look, said: str, w: f32, side: f32, top: f32, size: f32) -
     top + 14.0 + std.num.max<f32>(kit.para_h(l, said, size, note_w(l, w, side)), kit.icon_size(l, 16.0))
 }
 
-/// Lines no wider than `w`, broken between words.
-fn wrapped(l: look.Look, mut v: ui.View<views.Msg>, text: str, size: f32, w: f32) -> Vec<str> {
-    let out: Vec<str> = []
-    let line = ""
-    for word in text.split_whitespace() {
-        let next = if line == "" { word.clone() } else { "${line} ${word}" }
-        if line != "" && l.width(mut v, next, size) > w { out.push(line); line = word.clone() } else { line = move next }
-    }
-    if line != "" { out.push(line) }
-    out
-}
-
 /// While a row's held: the groups it can be let go on. And what goes with the pointer.
 fn foot(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     let d = s.seats[s.seat(at)].sidebar.drag

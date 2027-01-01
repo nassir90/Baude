@@ -65,3 +65,8 @@ test "times with a fraction count, as the Rust host writes them" {
     let .Some(got) = card_checked(card, "mac", m.public) else { assert false; return }
     assert got.at == 1766643000.123 && got.since == 1766643001.5
 }
+
+test "a card's colour is #RRGGBB, and what isn't is none" {
+    assert valid_color("#aa3355") == "#AA3355"
+    assert valid_color("#\u{212A}\u{212A}") == "" && valid_color("#a\u{212A}é") == ""
+}

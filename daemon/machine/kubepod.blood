@@ -6,9 +6,9 @@ const RESTARTED_LATELY_S: f64 = 3600.0
 /// How a status reads: "ok", "warn", "bad", or "" for none of them.
 pub fn status_tone(text: str) -> str {
     let t = std.text.lower(text)
-    if one_of(t, ["running", "succeeded", "active", "bound", "available", "complete", "ready", "deployed", "true", "normal", "superseded"]) { return "ok" }
-    if t.starts_with("pending") || one_of(t, ["terminating", "finalizing", "waiting", "containercreating", "released", "suspended", "uninstalling"]) { return "warn" }
-    if one_of(t, ["failed", "evicted", "notready", "lost", "warning", "unknown"]) || t.contains("backoff") || t.contains("err") || t.contains("oom") { return "bad" }
+    if daemon.one_of(t, ["running", "succeeded", "active", "bound", "available", "complete", "ready", "deployed", "true", "normal", "superseded"]) { return "ok" }
+    if t.starts_with("pending") || daemon.one_of(t, ["terminating", "finalizing", "waiting", "containercreating", "released", "suspended", "uninstalling"]) { return "warn" }
+    if daemon.one_of(t, ["failed", "evicted", "notready", "lost", "warning", "unknown"]) || t.contains("backoff") || t.contains("err") || t.contains("oom") { return "bad" }
     ""
 }
 

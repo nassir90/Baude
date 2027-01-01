@@ -274,7 +274,7 @@ fn Mesh.next_place(mut m: Mesh, i: u64) needs { std.sys.Random } {
                 .Unix => m.to_do(.Socket { wire: wired, path: w.path ?? "" })
                 _ => {
                     let dest = w.dest ?? ""
-                    if !is_ssh_dest(dest) { return m.try_failed(i, "nowhere ssh can go", false) }
+                    if !client.is_ssh_dest(dest) { return m.try_failed(i, "nowhere ssh can go", false) }
                     m.to_do(.Ssh { wire: wired, dest: move dest, strict: w.strict == .Some(true) })
                 }
             }
@@ -297,7 +297,7 @@ fn Mesh.try_opened(mut m: Mesh, i: u64) needs { std.sys.Random } {
         return m.to_do(.Write { wire: wired, text: move line })
     }
     m.outs[i].stage = .Hello
-    m.to_do(.Write { wire: wired, text: "{\"op\":\"hello\",\"client\":\"host\",\"version\":$MESH_VERSION}\n" })
+    m.to_do(.Write { wire: wired, text: "{\"op\":\"hello\",\"client\":\"host\",\"version\":${daemon.constants.VERSION}}\n" })
 }
 
 fn Mesh.try_line(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
@@ -322,7 +322,7 @@ fn Mesh.try_line(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
             let peer: Option<wire.HostHello> = if daemon.field(c, "host") is .Some(h) { peer_hello(h, m.given) } else { .None }
             let there = if peer is .Some(p) { p.id == member } else { false }
             let key = m.pinned(member)
-            if !there || key == "" || !signed_by(key, meeting_text("listener", member, m.id, nonce, theirs), daemon.opt_text(c, "sig") ?? "") {
+            if !there || key == "" || !client.verified(key, meeting_text("listener", member, m.id, nonce, theirs), daemon.opt_text(c, "sig") ?? "") {
                 return m.try_failed(i, "$at: another host is there", false)
             }
             let sig = m.key.sign(meeting_text("dialer", member, m.id, nonce, theirs))

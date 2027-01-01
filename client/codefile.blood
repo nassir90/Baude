@@ -1,8 +1,6 @@
 /// A file read as code: whether it's one to read here, its lines, what's found in it, and where a line of Python is.
 namespace client
 
-/// Bigger files aren't read here, and no more matches than these are gone through.
-pub const CODE_LIMIT: u64 = 4194304
 pub const MATCH_LIMIT: u64 = 5000
 
 /// Whether these are a file's bytes to read as text: none of the first 8 KB is a NUL.
@@ -48,14 +46,12 @@ pub struct CodeFind {
 pub fn CodeFind.search(t: CodeText, query: str, near: u64) -> CodeFind {
     let f = CodeFind { query: query.clone() }
     if query == "" { return f }
-    let want = std.text.lower(query)
+    let want = small(query)
     for n in 0..t.lines.len() {
         let (a, b) = t.lines[n]
         if b - a < query.len { continue }
         let line = t.text[a..b]
-        let low = std.text.lower(line)
-        // (a letter whose small one is longer or shorter would move what's after it)
-        if low.len != line.len { low = std.text.ascii_lower_str(line.clone()) }
+        let low = small(line)
         let at: u64 = 0
         while at + want.len <= low.len {
             let .Some(i) = std.text.find_sub_in(low, at, low.len, want) else { break }

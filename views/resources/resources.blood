@@ -38,7 +38,6 @@ fn visit(mut s: views.Model, at: views.At, host: str, v: Visit) {
     let at = views.At { window: at.window }
     if bring(mut s, at.window, v.which.word(), host) { return }
     s.open(at, views.Over { area: .Resources, kind: .Full, what: v.which.word(), id: host.clone() })
-    s.touch(.Resources)
 }
 
 /// Where that page goes now, if it was opened to go somewhere.
@@ -59,7 +58,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     else if std.text.starts_with(r.tag, "f") { docker_came(mut s, r) }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Resources)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { if h.op == "joined" { joined(mut s, h.host) } }
 
 /// Its page, in the room it has: fill it.

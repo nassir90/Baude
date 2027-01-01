@@ -26,7 +26,7 @@ pub struct CardSaid {
 /// #RRGGBB, else "".
 pub fn valid_color(s: str) -> str {
     if s.len != 7 || s.byte(0) != '#' { return "" }
-    let low = std.text.lower(s)
+    let low = std.text.ascii_lower_str(s)
     if std.enc.is_lower_hex(low[1..7]) { std.text.upper(low) } else { "" }
 }
 
@@ -79,7 +79,7 @@ pub fn profile_checked(text: str, sig: str) -> Option<CardSaid> {
     let p = line_object(text)?
     let operator = daemon.text_at(p, "operator")
     let key = valid_key(daemon.text_at(p, "key"))?
-    if operator != operator_id(key) || !signed_by(key, text, sig) { return .None }
+    if operator != operator_id(key) || !client.verified(key, text, sig) { return .None }
     let name = daemon.core.clean_name(daemon.text_at(p, "name"))
     .Some(CardSaid {
         name: if name == "" { client.shorten(operator, 8) } else { name }
@@ -94,7 +94,7 @@ pub fn card_checked(card: wire.OperatorCard, member: str, member_key: str) -> Op
     let said = profile_checked(card.profile, card.profile_sig)?
     let c = line_object(card.cert)?
     if daemon.text_at(c, "operator") != said.operator || daemon.text_at(c, "member") != member || daemon.text_at(c, "key") != member_key { return .None }
-    if !signed_by(said.key, card.cert, card.cert_sig) || !signed_by(member_key, card.cert, card.taken ?? "") { return .None }
+    if !client.verified(said.key, card.cert, card.cert_sig) || !client.verified(member_key, card.cert, card.taken ?? "") { return .None }
     said.since = daemon.num_at(c, "at")
     .Some(said)
 }

@@ -86,12 +86,6 @@ priv fn prepare(root: str) needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fa
     daemon.set_mode(file_in(root), 0o600)?
 }
 
-/// The writes done, all or none, and what the file holds after: what another program wrote meanwhile is in it.
-pub fn apply(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { std.sys.IoError, bsqlite.Error } {
-    prepare(root)?
-    put_in(root, writes)?
-}
-
 priv fn put_in(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(file_in(root))?
     defer bsqlite.Database.close(move db)
@@ -106,4 +100,10 @@ priv fn put_in(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon
 pub fn applied(root: str, writes: Vec<Write>) -> Result<Kept, str> needs { std.sys.Fs, daemon.Native, daemon.OnDisk } {
     try { prepare(root)? } catch { e => return .Err(daemon.os_text(e, file_in(root))) }
     try { .Ok(put_in(root, writes)?) } catch { e => .Err("${e}") }
+}
+
+/// The writes done, all or none, and what the file holds after: what another program wrote meanwhile is in it.
+pub fn apply(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon.Native, daemon.OnDisk } fails { std.sys.IoError, bsqlite.Error } {
+    prepare(root)?
+    put_in(root, writes)?
 }

@@ -21,7 +21,7 @@ fn without_klog(line: str) -> str {
     if !head { return line.clone() }
     let .Some(end) = daemon.place_of(line, "] ") else { return line.clone() }
     let w = daemon.words_of(line[0..end])
-    if w.len() == 4 && all_digits(w[2]) is .Some(_) && w[3].contains(":") { line[end + 2..line.len].clone() } else { line.clone() }
+    if w.len() == 4 && whole_number(w[2]) is .Some(_) && w[3].contains(":") { line[end + 2..line.len].clone() } else { line.clone() }
 }
 
 /// A line without the words it starts with, if it does.

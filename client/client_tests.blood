@@ -310,26 +310,6 @@ test "through a server: sign in, its hosts joined as they come online, and signe
     assert a.signed is .Out
 }
 
-test "a reply's markdown: headings, lists, code, tables and what's bold inside a line" {
-    let p = client.parts("## Plan\nTwo steps:\n1. Wind it\n   - gently\n\n```sh\ndate\n\nls\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n---\nDone")
-    assert p.len() == 9
-    assert p[0].kind is .Head
-    assert p[1].text == "Two steps:"
-    assert p[2].mark == "1."
-    assert p[3].level == 1
-    assert p[4].text == "date\n \nls"
-    assert p[5].head
-    assert p[6].cells[1] == "2"
-    assert p[7].kind is .Rule
-    let s = client.spans("Run **this now** with `a*b` or [docs](https://x.y), 2 ** 3")
-    assert s.len() == 7
-    assert s[1].bold
-    assert s[1].text == "this now"
-    assert s[3].code
-    assert s[5].link
-    assert s[6].text == ", 2 ** 3"
-}
-
 
 test "an older page sent on past where what's held begins brings none of that again" {
     let a = joined()

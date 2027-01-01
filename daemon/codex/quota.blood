@@ -72,7 +72,7 @@ pub fn agy_serving(ps: str) -> Vec<Serving> {
     for line in ps.split("\n") {
         let (pid, rest) = first_word(line)
         let (parent, command) = first_word(rest)
-        if !digits(pid) || !digits(parent) { continue }
+        if !client.all_digits(pid) || !client.all_digits(parent) { continue }
         all.push(Process { pid, parent, command })
     }
     let out: Vec<Serving> = []
@@ -99,17 +99,12 @@ priv fn agy_above(all: Vec<Process>, p: Process) -> str {
     let seen: Vec<str> = [p.pid.clone()]
     let up = p.parent.clone()
     loop {
-        if one_of(up, seen) { return "" }
+        if daemon.one_of(up, seen) { return "" }
         let .Some(at) = all.find_index(|x| x.pid == up) else { return "" }
         if is_agy(all[at].command) { return all[at].command.clone() }
         seen.push(up.clone())
         up = all[at].parent.clone()
     }
-}
-
-priv fn digits(s: str) -> bool {
-    for at in 0..s.len { if s.byte(at) < '0' || s.byte(at) > '9' { return false } }
-    s.len > 0
 }
 
 priv fn first_word(line: str) -> (str, str) {
@@ -134,7 +129,7 @@ priv fn has_word(words: Vec<str>, word: str) -> bool {
 priv fn word_in(text: str, word: str) -> bool {
     let at: u64 = 0
     while at + word.len <= text.len {
-        if text[at..(at + word.len)] == word && !(at > 0 && wordy(text.byte(at - 1))) && !(at + word.len < text.len && wordy(text.byte(at + word.len))) { return true }
+        if std.text.matches_at(text, at, word) && !(at > 0 && wordy(text.byte(at - 1))) && !(at + word.len < text.len && wordy(text.byte(at + word.len))) { return true }
         at += 1
     }
     false

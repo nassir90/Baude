@@ -70,7 +70,6 @@ fn go(mut s: views.Model, at: views.At, move did: client.Did) {
     if s.seats[i].tasks.here {
         if s.seats[i].tasks.t.wake(seconds(s)) is .Some(t) { s.later(at, (std.num.max<f64>(t - seconds(s), 0.0) * 1000.0).to_u64() + 1, .Tasks(.Tick), "tasks.${at.window}.${at.pane}") }
     }
-    s.touch(.Tasks)
 }
 
 /// The page's Bot taken up as the chat changes, and read again as a turn of its ends. True: something's another.
@@ -218,7 +217,6 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if w.rect_of(views.place(at, .Tasks).child("run").child("log")) is .Some(r) { s.seats[i].tasks.log.w = r.w; s.seats[i].tasks.log.h = r.h; s.seats[i].tasks.log.at = r }
     let changed = now(mut s, at)
     if log_fit(mut s, i) { changed = true }
-    if changed { s.touch(.Tasks) }
     changed
 }
 

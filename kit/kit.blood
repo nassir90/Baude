@@ -238,6 +238,8 @@ pub fn glaze(l: look.Look, over: ui.Color, a: f32) -> ui.Color { glaze_on(l, l.c
 
 /// What that comes to over the frame, opaque: ink, edges.
 pub fn solid(l: look.Look, over: ui.Color, a: f32 = 1.0) -> ui.Color { look.mix(l.c.frame, over, over.a * a) }
+/// A colour on a chat's ground, as a browser lays it there.
+pub fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
 /// The page's ink, and its quiet one.
 pub fn ink(l: look.Look) -> ui.Color { solid(l, l.c.window_fg_color) }
 /// (On a theme's paper there's less between ink and ground to dim: more of it, to be read.)

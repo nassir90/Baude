@@ -51,7 +51,7 @@ pub fn InviteCode.read(text: str, given: bool) -> Option<InviteCode> {
     let key = valid_key(daemon.opt_text(c, "key") ?? "")?
     let addresses: Vec<str> = []
     for a in daemon.texts_at(c, "addresses") { if addresses.len() < 4 && mesh_address(a, given).is_some() { addresses.push(a.clone()) } }
-    if !daemon.is_id(id) || !daemon.is_id(invite) || invite_secret(secret).is_none() || addresses.len() == 0 { return .None }
+    if !client.is_an_id(id) || !client.is_an_id(invite) || invite_secret(secret).is_none() || addresses.len() == 0 { return .None }
     let name = daemon.tidy(daemon.opt_text(c, "name") ?? "", 64)
     .Some(InviteCode { name: if name == "" { client.shorten(id, 8) } else { name }, id: move id, key: move key, addresses: move addresses, invite: move invite, secret: move secret, until: daemon.num_at(c, "until").to_i64() })
 }

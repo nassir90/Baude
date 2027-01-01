@@ -1327,17 +1327,6 @@ pub fn Talk.prepend(mut t: Talk, move old: Talk) {
 pub fn Talk.len(t: Talk) -> u64 { t.pieces.len() + t.stream.len() }
 pub fn Talk.piece(t: Talk, i: u64) -> view Piece from { t } { if i < t.pieces.len() { t.pieces[i] } else { t.stream[i - t.pieces.len()] } }
 
-/// The calls Claude Code could move to the background now, but for those waiting for an answer.
-pub fn Talk.movable(t: Talk, asks: Vec<wire.Ask>) -> Vec<str> {
-    let out: Vec<str> = []
-    for key in t.open {
-        let .Some(i) = t.at(key) else { continue }
-        let n = t.pieces[i].n
-        if movable(t.calls[n].name, t.calls[n].state) && asked_of(t.calls[n].name, t.calls[n].input, t.calls[n].state, asks) is .None { out.push(t.calls[n].id.clone()) }
-    }
-    out
-}
-
 /// Which of `calls` piece `i` is. None for any other piece, and for a call that's only streaming in: it's shown once it's whole.
 pub fn Talk.call_at(t: Talk, i: u64) -> Option<u64> { if i < t.pieces.len() && t.pieces[i].sort is .Call { .Some(t.pieces[i].n) } else { .None } }
 

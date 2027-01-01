@@ -149,6 +149,7 @@ fn name_blinked(mut s: views.Model, at: views.At, ns: u64, mut cmds: ui.Cmds<vie
 fn blink_name(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) { if s.seats[s.seat(at)].dialogs.field.edit.next() is .Some(b) { cmds.after(b.0, to(at, .Blink(b.1))) } }
 
 fn pasted(mut s: views.Model, at: views.At, r: client.Reply) {
+    if !s.seated(at) { return }
     let folder = folder_for(s, at) is .Some(_)
     if asked_name(s, at) == "" && !naming_phone(s, at) && !folder { return }
     if s.seats[s.seat(at)].dialogs.field.put(s.look, views.pasted(r)) && folder { list_folders(mut s, at) }

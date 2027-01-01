@@ -302,9 +302,6 @@ fn AccessPages.applied(mut p: AccessPages, r: Reply, c: std.json.Cursor, n: str)
     out
 }
 
-/// A host said something changed its access or its people: read again if it's on the page.
-pub fn AccessPages.again(p: AccessPages, host: str) -> Vec<Request> { if p.hosts.any(|h| h.host == host && !h.old) { access_read(host) } else { [] } }
-
 // ---- as it's listed
 
 fn operator_of(s: wire.AccessState, id: str) -> Option<wire.Operator> { for o in s.operators { if o.id == id { return .Some(o.clone()) } }; .None }
@@ -357,8 +354,6 @@ pub fn HostAccess.others(h: HostAccess, me: str) -> Vec<AccessPerson> {
     [who_named(s, operator_who(o.id), me) for o in s.operators if o.id != s.owner && !has_grant(s, operator_who(o.id))]
 }
 
-/// What the person at this app may do there.
-pub fn HostAccess.yours(h: HostAccess) -> Level { if h.state is .Some(s) { Level.of(s.level.text()) } else { .None } }
 pub fn HostAccess.editable(h: HostAccess) -> bool { if h.state is .Some(s) { s.editable } else { false } }
 
 fn AccessPages.is_now(p: AccessPages, t: Trying) -> bool {
@@ -403,13 +398,12 @@ pub fn policy_said(p: wire.AgentPolicy, host: str) -> str {
 /// How a chat's agent is really contained now, whatever its profile asks for.
 pub fn sandbox_said(c: wire.Session, host: str) -> str {
     match c.sandbox.on {
-        .Some(true) => words.access.sandbox_on(if c.sandbox.by != "" { c.sandbox.by } else { program_name(c.model) })
+        .Some(true) => words.access.sandbox_on(if c.sandbox.by != "" { c.sandbox.by } else { runner_title(c.model) })
         // (its profile changed as it ran: it's started again with the next message)
         .Some(false) => if c.policy.sandbox is .Workspace | .ReadOnly { words.access.sandbox_next() } else { words.access.sandbox_off(host) }
         .None => words.access.sandbox_unknown()
     }
 }
-fn program_name(model: str) -> str { if model.starts_with("codex/") { "Codex" } else { "Claude Code" } }
 
 /// Whoever may write to it has the machine: it's said by what's so where that's known, else by what was asked.
 pub fn lends_host(c: wire.Session) -> bool { match c.sandbox.on { .Some(on) => !on, .None => !(c.policy.sandbox is .Workspace | .ReadOnly) } }

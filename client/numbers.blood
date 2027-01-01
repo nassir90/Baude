@@ -25,3 +25,16 @@ fn tenths(x: f64) -> str {
     std.text.push_f64_ties_even(mut s, x, 1)
     if s.ends_with(".0") { s[0..s.len - 2].clone() } else { s }
 }
+
+/// An id anything of Baude's may have, a host, a chat, a note: 1 to 64 letters, digits, `_` or `-`, a letter or digit first.
+pub fn is_an_id(id: str) -> bool {
+    if id.len == 0 || id.len > 64 { return false }
+    for i in 0..id.len { let b = id.byte(i); if !std.text.is_ascii_alnum(b) && (i == 0 || (b != '_' && b != '-')) { return false } }
+    true
+}
+
+/// Digits, and at least one.
+pub fn all_digits(text: str) -> bool {
+    for i in 0..text.len { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    text.len > 0
+}

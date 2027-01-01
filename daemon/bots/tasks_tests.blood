@@ -208,3 +208,7 @@ test "a schedule goes on after the clock went back" {
         assert daily.due_by(tomorrow + 34560000.0, 1000000.0) == today
     }
 }
+
+test "a word with an accent, as a shell takes it" {
+    assert daemon.bots.shell_word("été") == "'été'"
+}

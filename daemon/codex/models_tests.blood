@@ -7,7 +7,6 @@ test "which program runs a model" {
     }
     assert slug("Qwen3 4B_MLX") == "mlx-qwen3-4b-mlx" && slug("--A  b.5!") == "mlx-a-b.5"
     assert proxied("agent/m/x/y") == .Some(("m", "x/y")) && proxied("agent/m/") is .None && proxied("m/x") is .None
-    assert fast_capable("") && fast_capable("claude-opus-9") && !fast_capable("sonnet") && !fast_capable("codex/opus")
 }
 
 test "the MLX models of settings.json, and those found" {

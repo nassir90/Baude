@@ -57,7 +57,7 @@ fn Old.in_group(a: Old, group: str, member: str) -> bool {
 fn Old.any_of(a: Old, member: str, names: Vec<str>) -> bool { names.any(|n: str| -> bool { a.lets(n, member) }) }
 
 /// The level a member's old rules really reached.
-fn Old.level(a: Old, member: str) -> Level {
+fn Old.level(a: Old, member: str) -> client.Level {
     if a.any_of(member, ["shell", "access_write"]) { .HostWrite }
     else if a.any_of(member, ["spawn", "manage_write", "providers"]) { .BaudeWrite }
     else if a.any_of(member, ["kube_read", "docker_read", "databases"]) { .HostRead }

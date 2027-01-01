@@ -153,12 +153,6 @@ pub fn Signal.came(mut g: Signal, text: str) {
     }
 }
 
-/// Its host's catalogue came, or its databases' tables: what was missing is looked at again, and names only they have.
-pub fn Signal.catalogued(mut g: Signal, body: str) {
-    read_catalogue(body, mut g.catalogue)
-    g.again_known()
-}
-
 pub fn Signal.listed(mut g: Signal, move list: FolderIndex) {
     // Keep table names and anything already received from an unfinished listing.
     if g.catalogue.len() > 0 {

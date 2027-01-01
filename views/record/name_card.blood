@@ -16,7 +16,7 @@ fn hover_name(mut s: views.Model, at: views.At, ev: ui.InputEvent, table: Option
     let k = s.seat(at)
     let same = "record.card${at.window}.${at.pane}"
     if !(ev.kind is .Move | .Leave) {
-        if ev.kind is .Down { .. } | .Key { .. } | .Text { .. } | .Wheel { .. } { s.not_later(same); if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None; s.touch(.Record) } }
+        if ev.kind is .Down { .. } | .Key { .. } | .Text { .. } | .Wheel { .. } { s.not_later(same); if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None } }
         return
     }
     // (a move is only heard as the pointer comes on to something to press, or off it)
@@ -36,7 +36,6 @@ fn card_of(mut s: views.Model, at: views.At, name: str, x: f32, y: f32) {
     let page = s.here(at)
     let notes = page.area is .Record && page.what == "page"
     s.seats[k].record.card = if what_is(s, at, name) is .Some(n) { .Some(NameCard { name: n.clone(), x, y, chat: !notes }) } else { .None }
-    s.touch(.Record)
 }
 
 /// What has that name: the chat's own that it's in, a notebook, a page, a chat, or one of the read chat's folder.
@@ -60,7 +59,7 @@ pub fn over_name(mut s: views.Model, at: views.At, moved: bool) {
     if !moved {
         s.not_later(same)
         s.seats[k].record.over = name.clone()
-        if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None; s.touch(.Record); s.touch(.Chat) }
+        if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None }
         return
     }
     if name == s.seats[k].record.over { return }
@@ -86,7 +85,6 @@ const TO_NOTES: str = "To notes"
 fn to_notes(mut s: views.Model, at: views.At, name: str) {
     let k = s.seat(at)
     s.seats[k].record.card = .None
-    s.touch(.Chat)
     let .Some(i) = here(s) else { return }
     let last = s.areas.record.store.notebooks[i].page.clone()
     let page = if last != "" && s.areas.record.store.notebooks[i].has(last) { last } else { record.HOME.clone() }

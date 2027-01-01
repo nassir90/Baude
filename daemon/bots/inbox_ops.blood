@@ -352,7 +352,7 @@ fn ask_say(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) ne
     let writer = writer_for(h, conn, a.session)?
     // (sent again, its app never told it was taken: it was, whatever's become of the ask since)
     let given = daemon.text_at(c, "id")
-    if !daemon.is_id(given) { given = "" }
+    if !client.is_an_id(given) { given = "" }
     if given != "" && a.taken.any(|t| t == given) { return }
     let text = daemon.text_at(c, "text")
     let empty = daemon.trimmed(text).len == 0

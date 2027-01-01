@@ -232,8 +232,6 @@ fn scene_at(mut s: Model, at: At, x: f32, y: f32, what: u8) {
         }
     }
 }
-/// Whether the pointer's on a present: it's a hand there.
-fn on_present(s: Model, window: u32) -> bool { if stage_of(s, window) is .Some(i) { s.scenery.stages[i].under != "" } else { false } }
 
 /// A window's presents, where they are, and how it's framed: for the tests.
 pub fn Model.scene_says(s: Model, window: u32) -> str {

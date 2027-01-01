@@ -17,7 +17,7 @@ test "a message is from whoever its connection is, whatever it says" {
     let sams = daemon.chats.sent_by(h, 6, daemon.cursor(lie))
     assert field(sams, "kind") == "operator" && field(sams, "operator") == SAM && field(sams, "host") == "m-sam"
     let own = daemon.chats.sent_by(h, 5, daemon.cursor(lie))
-    assert field(own, "operator") == ADA && daemon.chats.is_own(own, ADA) && !daemon.chats.is_own(sams, ADA)
+    assert field(own, "operator") == ADA
     let from = daemon.chats.sent_by(h, 5, daemon.cursor("{\"as\":\"c1\"}"))
     assert field(from, "kind") == "chat" && field(from, "name") == "Milk"
     // (a chat's own tools can't say they're another's)

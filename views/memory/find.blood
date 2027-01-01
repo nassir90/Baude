@@ -152,7 +152,6 @@ fn shut_find(mut s: views.Model, at: views.At) {
     let none = kit.Edit {}
     let back = s.seats[i].memory.finds.shuts(mut s.seats[i].memory.sheet, mut none)
     s.focus(at.window, if back.is_none() { box_id(at) } else { back })
-    s.touch(.Memory)
 }
 
 fn find_anew(mut s: views.Model, i: u64) {
@@ -171,7 +170,6 @@ fn come_to(mut s: views.Model, i: u64) {
     if s.seats[i].memory.book.clone() is .Some(b) { let _ = sheet_now(mut s, i, b) }
     let l = page_look(s)
     if s.seats[i].memory.finds.place() is .Some(x) { s.seats[i].memory.sheet.reveal(l, x.from) }
-    s.touch(.Memory)
 }
 
 fn step_find(mut s: views.Model, i: u64, on: bool) {
@@ -191,7 +189,6 @@ fn find_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
         .Tab { .. } => s.focus(at.window, box_id(at))
         _ => {}
     }
-    s.touch(.Memory)
 }
 
 fn find_pasted(mut s: views.Model, i: u64, text: str) { if s.seats[i].memory.finds.field.put(s.look, text) { find_anew(mut s, i) } }

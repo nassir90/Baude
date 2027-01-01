@@ -121,7 +121,6 @@ fn fields_ready(mut s: views.Model, k: u64, a: client.AskRef, w: f32, mode: Mode
     }
 }
 
-fn chips(s: views.Model, item: client.Item) -> u64 { if s.areas.inbox.i.attached(item) is .Some(f) { f.len() } else { 0 } }
 fn files_h(s: views.Model, item: client.Item, w: f32) -> f32 { if s.areas.inbox.i.attached(item) is .Some(f) { views.composer.strip_h(s, f, w - 12.0) } else { 0.0 } }
 
 /// How tall an ask's reply box is, what's attached over it and all.
@@ -227,20 +226,19 @@ fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut 
         // (one scrolled out of sight is told so too)
         if key.starts_with("reply ") && !open_ask(s) && typed_in(s, k) is .None { s.seats[k].inbox.away = true } else { s.seats[k].inbox.typing = "" }
     }
-    if key == "find" { if e.kind is .Key { key: pressed_, .. } { if pressed_ == .PageDown || pressed_ == .PageUp { step(mut s, at, pressed_); s.touch(.Inbox); return false } } }
+    if key == "find" { if e.kind is .Key { key: pressed_, .. } { if pressed_ == .PageDown || pressed_ == .PageUp { step(mut s, at, pressed_); return false } } }
     let (to, spot, typing) = (views.composer.Box.Reply(key.clone()), e.rect, !(e.kind is .Blur))
     let names = key.starts_with("reply ")
     let long = if names { views.composer.names_before(mut s, at, to, e) } else { 0 }
     let did = s.seats[k].inbox.boxes[i].e.apply(l, move e)
     if names {
-        if did is .List { key: pressed } { views.composer.names_key(mut s, pressed); s.touch(.Inbox); return false }
-        if did is .Escape { if views.composer.names_away(mut s, at, to) { s.touch(.Inbox); return false } }
+        if did is .List { key: pressed } { views.composer.names_key(mut s, pressed); return false }
+        if did is .Escape { if views.composer.names_away(mut s, at, to) { return false } }
     }
-    if move wheel is .Some(w) { if did is .Pass { cmds.send(.Kit(move w)) }; s.touch(.Inbox); return false }
+    if move wheel is .Some(w) { if did is .Pass { cmds.send(.Kit(move w)) }; return false }
     let out = done(mut s, at, k, key, move did, mut cmds)
     if names && typing { views.composer.names_after(mut s, at, to, long, spot) }
     blink(mut s, at, key, mut cmds)
-    s.touch(.Inbox)
     if box_at(s, k, key) is .Some(j) { if s.seats[k].inbox.boxes[j].e.height() != was { taller(mut s, k, key) } }
     out
 }
@@ -325,7 +323,6 @@ pub fn box_back(mut s: views.Model, at: views.At, key: str, move e: kit.Edit, pu
     s.seats[k].inbox.boxes[i].e = move e
     if put { let _ = wrote(mut s, k, key) }
     if s.seats[k].inbox.boxes[i].e.height() != was { taller(mut s, k, key) }
-    s.touch(.Inbox)
 }
 /// Whose ask a reply's box answers: its host and its chat.
 pub fn asker_of(s: views.Model, key: str) -> (str, str) {
@@ -381,102 +378,49 @@ fn done(mut s: views.Model, at: views.At, k: u64, key: str, move did: kit.Did, m
 /// Files picked with +, dropped or pasted: attached, those only named read first.
 fn took_files(mut s: views.Model, at: views.At, name: str, r: client.Reply, from_paste: bool) {
     if r.error != "" { s.toast(at, r.error); return }
-    let c = std.json.Cursor.new(r.body)
-    if client.node_at(c, "files") is .Some(f) { if take_all(mut s, at, name, f) { return } }
-    if !from_paste { return }
-    // (anything with words in it is pasted as words: a browser's or a sheet's copy has a picture too)
-    let text = client.pasted_words(r.body)
-    if text != "" { put_in(mut s, at, "reply ${name}", text); return }
-    if client.text_at(c, "picture") == "" { return }
-    let body = "{\"data\":${client.quoted(client.text_at(c, "picture"))},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}"
-    if client.ready_of(body, words.attachments.pasted()) is .Some(a) {
-            let path = client.text_at(c, "original_path")  // (untyped: shell clipboard reply)
-            if path != "" {
-                a.file.id = s.app.token()
-                a.file.path = path.clone()
-                a.file.size = client.size_at(c, "size")
-                a.file.name = client.leaf_of(path)
-            }
-            attach(mut s, at, named(name), move a)
+    if !from_paste { take_all(mut s, at, name, views.given(std.json.Cursor.new(r.body))); return }
+    match s.paste_in(r) {
+        .Files(all) => take_all(mut s, at, name, move all)
+        .Words(text) => if text != "" { put_in(mut s, at, "reply ${name}", text) }
     }
 }
 
-/// Each of a list of files: with bytes of its own it's in at once, else it's read. False for none.
-fn take_all(mut s: views.Model, at: views.At, name: str, list: std.json.Cursor) -> bool {
-    let e = list
-    let any = false
-    while client.next_of(mut e) is .Some(f) {
-        any = true
-        if client.kind_of(f) is .Str { read_it(mut s, at, name, wire.str_of(f)); continue }
-        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { attach(mut s, at, named(name), move a) }; continue }
-        let path = client.text_at(f, "path")
-        if path != "" { read_it(mut s, at, name, path) }
-    }
-    any
+/// Each of them: with bytes of its own it's in at once, else it's read.
+fn take_all(mut s: views.Model, at: views.At, name: str, move all: Vec<views.Given>) {
+    for x in move all { match move x { .Whole(a) => attach(mut s, at, named(name), move a), .At(path) => read_it(mut s, at, name, path) } }
 }
 
 /// Files for a reply's box, as the shell gives them (a photo taken for it as Android ended the app): `name` is its ask's.
-pub fn give_files(mut s: views.Model, at: views.At, name: str, files: str) {
-    let all = "{\"files\":${files}}" // (untyped: the shell's own)
-    if client.node_at(std.json.Cursor.new(std.bytes.of_str(all).view_of()), "files") is .Some(f) { let _ = take_all(mut s, at, name, f) }
-}
+pub fn give_files(mut s: views.Model, at: views.At, name: str, files: str) { take_all(mut s, at, name, views.given_of(files)) }
 
 /// A picture just taken, for a reply's box: `key` is that box.
 pub fn give_picture(mut s: views.Model, at: views.At, key: str, path: str) { read_it(mut s, at, key[6..key.len].clone(), path) }
 pub fn takes_pictures(s: views.Model, key: str) -> bool { if key.starts_with("reply ") { if client.live_ask(s.app.hosts, named(key[6..key.len])) is .Some(a) { return a.takes_files() } }; false }
-pub fn takes_in(s: views.Model, key: str) -> bool { s.areas.inbox.reading.any(|x| key == "reply ${x.name}") }
+pub fn takes_in(s: views.Model, key: str) -> bool { key.starts_with("reply ") && s.areas.inbox.reads.any(key[6..key.len]) }
 pub fn pictures_of(s: views.Model, key: str) -> Vec<client.Attachment> { if s.areas.inbox.i.attached(named(key[6..key.len])) is .Some(have) { have.filter(|f| f.media_type.starts_with("image/")) } else { [] } }
 pub fn pictures_in(s: views.Model, key: str) -> u64 {
-    let n = s.areas.inbox.reading.filter(|x| key == "reply ${x.name}").len()
+    let n = s.areas.inbox.reads.count(key[6..key.len])
     if s.areas.inbox.i.attached(named(key[6..key.len])) is .Some(have) { for i in 0..have.len() { if have[i].media_type.starts_with("image/") { n += 1 } } }
     n
 }
 
 fn read_it(mut s: views.Model, at: views.At, name: str, path: str) {
-    s.areas.inbox.reads += 1
-    let n = s.areas.inbox.reads
-    s.areas.inbox.reading.push(Reading { n, name: name.clone(), path: path.clone() })
-    s.app.call(.Inbox, at.tag("read ${n}"), .Read, "{\"path\":${client.quoted(path)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+    let n = s.areas.inbox.reads.add(name, path)
+    s.read_file(.Inbox, at.tag("read ${n}"), path)
 }
 
 /// A file read: those of one box go in as they were given, whichever's read first.
 fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
-    let .Some(i) = s.areas.inbox.reading.find_index(|x| "${x.n}" == n) else { return }
-    if r.error != "" { s.toast(at, r.error); let _ = s.areas.inbox.reading.try_remove(i) }
-    else {
-        let path = s.areas.inbox.reading[i].path.clone()
-        let from: u64 = 0
-        while std.text.find_sub_in(path, from, path.len, "/") is .Some(k) { from = k + 1 }
-        s.areas.inbox.reading[i].done = true
-        views.composer.film_came(mut s, path, r.body)
-        let about = std.json.Cursor.new(r.body)  // (untyped: the shell's own)
-        s.areas.inbox.reading[i].size = client.size_at(about, "size")
-        s.areas.inbox.reading[i].folder = client.flag_at(about, "folder")  // (untyped: the same)
-        s.areas.inbox.reading[i].words = client.text_at(about, "words")  // (untyped: the same)
-        s.areas.inbox.reading[i].pieces = !path.starts_with("dropped:") || client.flag_at(about, "pieces")  // (untyped: the same)
-        s.areas.inbox.reading[i].ready = client.ready_of(r.body, path[from..path.len].clone())
+    if s.areas.inbox.reads.came(n, r) is .Some(path) { views.composer.film_came(mut s, path, r.body) }
+    for x in move s.areas.inbox.reads.take(mut s.app) {
+        let views.Read { to: name, path, ready, size, folder, words: said, pieces, failed, .. } = move x
+        if failed != "" { s.toast(at, "${client.leaf_of(path)}: ${failed}"); continue }
+        if move ready is .Some(a) { attach(mut s, at, named(name), move a); continue }
+        // (a page is never told where a file is: what it says goes in what's written, or it can't go at all)
+        if said != "" { put_in(mut s, at, "reply ${name}", said); if s.app.takes_files(named(name).host) { given(mut s, at, name, path, size, folder) }; continue }
+        if !pieces { s.toast(at, s.cant_attach(path)); continue }
+        given(mut s, at, name, path, size, folder)
     }
-    let later: Vec<Reading> = []
-    for x in move std.mem.replace(mut s.areas.inbox.reading, []) {
-        if !x.done || later.any(|y| y.name == x.name) { later.push(move x); continue }
-        let Reading { name, path, ready, size, folder, words: said, pieces, .. } = move x
-        match move ready {
-            .Some(a) => {
-                if size > 0 {
-                    a.file.id = s.app.token()
-                    a.file.path = path.clone()
-                    a.file.size = size
-                }
-                attach(mut s, at, named(name), move a)
-            }
-            // (a page is never told where a file is: what it says goes in what's written, or it can't go at all)
-            .None => if said != "" {
-                put_in(mut s, at, "reply ${name}", said)
-                if s.app.takes_files(named(name).host) { given(mut s, at, name, path, size, folder) }
-            } else if !pieces { s.toast(at, "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can") } else { given(mut s, at, name, path, size, folder) }
-        }
-    }
-    s.areas.inbox.reading = move later
 }
 
 /// Neither a picture nor a PDF: the file goes to the host of the chat that asked, with the reply. A folder can't, and on
@@ -498,13 +442,13 @@ fn dragged(mut s: views.Model, h: client.Heard) {
     if window == 0 { window = views.FIRST }
     let (x, y) = (client.num_at(c, "x").to_f32(), client.num_at(c, "y").to_f32())
     for k in 0..s.seats.len() {
-        if s.seats[k].inbox.over != "" { s.seats[k].inbox.over = ""; s.touch(.Inbox) }
+        if s.seats[k].inbox.over != "" { s.seats[k].inbox.over = "" }
         let at = s.seats[k].at
         if at.window != window || !(s.here(at).area is .Inbox) { continue }
         let .Some(to) = ask_under(s, k, x, y) else { continue }
-        if what == "over" { s.seats[k].inbox.over = name_of(to); s.touch(.Inbox) }
+        if what == "over" { s.seats[k].inbox.over = name_of(to) }
         if what != "drop" { continue }
-        if client.node_at(c, "files") is .Some(list) { let _ = take_all(mut s, at, name_of(to), list) }
+        take_all(mut s, at, name_of(to), views.given(c))
         if open_ask(s) { s.focus(at.window, reply_id(at)) }
     }
 }
@@ -528,7 +472,6 @@ fn attach(mut s: views.Model, at: views.At, item: client.Item, move a: client.Re
     let k = s.seat(at)
     lines(mut s, k)
     let _ = fit(mut s, k)
-    s.touch(.Inbox)
 }
 
 /// One of the pictures attached, large, with the others.

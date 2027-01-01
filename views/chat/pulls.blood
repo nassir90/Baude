@@ -105,5 +105,4 @@ fn tag_pulls(mut s: views.Model, i: u64) {
     for n in 0..s.seats[i].chat.page.rows.len() {
         if s.seats[i].chat.page.rows[n].parts.any(|p| numbered(p.prose.src) || p.prose.src.contains("/pull/")) { s.seats[i].chat.page.changed(n) }
     }
-    s.touch(.Chat)
 }

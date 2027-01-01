@@ -21,18 +21,35 @@ Fixes belong in the lowest package where they hold for everyone. A second copy o
 ## Where the shared rules are
 
 What the host and the apps both work out is worked out once, in `client/`, in functions without state. Look here, and in the standard library
-(`toolchain/share/skill/std.sig`), before writing one; add a line when you make one.
+(`toolchain/share/skill/std.sig`), before writing one; add a line when you make one. `./sandboxed-blood lint --dead client` (or `daemon`) names what nothing calls: run it when a change
+is done, since a rule that's made, tested and never called is usually the second copy of one that is.
 
 | What | Where |
 |---|---|
 | Web and file addresses: `%20` written and read, a path's address and the way back | `client/address.blood`: `percented`, `percented_path`, `unpercented`, `file_url`, `file_named` |
+| A path: made whole from a folder or a home, its `.` and `..` taken out, its name, its folder | `client/files.blood`: `whole_path`, `normpath`, `parent_path`; `client/telemetry.blood`: `leaf_of` |
+| What runs a model (Claude Code, Codex, Antigravity, pi, Apple's), from its name, and that program's own name | `client/models.blood`: `runs_on`, `runner_title`; whose modes and efforts it has: `program`, `mode_label` |
 | Updates: what may be fetched and from where, a package's signature, which version is later | `client/update.blood`: `may_fetch`, `beside`, `verified`, `later_version` |
 | A message's own words, apart from what Claude Code, a client and the host put before or beside them, and whom it's from | `client/said.blood`: `put_beside`, `not_typed`, `unreminded`, `command_text`; `client/sender.blood`: `said_by` |
 | Git and GitHub: a commit's title and id, whose account an email is, a repository's owner/name | `client/git_text.blood`: `commit_title`, `is_commit`, `sha_like`, `github_login`, `github_of`, `repo_like` |
-| Numbers as they're said: counts in full and in short | `client/numbers.blood`: `in_threes`, `fmt_tokens` |
-| A text cut to so many characters: its first, its last, its middle put out | `client/cut.blood`: `shorten`, `last_chars`, `cut_middle` |
+| Numbers as they're said: counts in full and in short; whether a text is one | `client/numbers.blood`: `in_threes`, `fmt_tokens`, `all_digits`; a size ("1.2 MB") `client/filesend.blood`: `file_size` |
+| A text cut to so many characters: its first, its last, its middle put out; its first letter large | `client/cut.blood`: `shorten`, `last_chars`, `cut_middle`, `capital` |
+| A text in small letters with every letter where it was, to look for words in and mark them in the text itself | `client/cut.blood`: `small`; `client/search.blood`: `find_in` (`kit/text/find.blood` has its own `small`, as kit knows nothing of the client) |
+| The protocol's numbers: its version, how long and how much | `schema/variables`, as `daemon.constants` |
 | What a file is and how large its picture, by its first bytes | `client/picture_head.blood`: `media_of`, `picture_size` (`kit` has its own for what it has decoded) |
-| Two texts compared by lines, and two changes of one text put together (words by both kept, one side first, or none) | `client/merge.blood`: `line_runs`, `merge3`, `clean_merge`; `client/docs.blood`: `merge_texts`, `merge_over`, `text_pieces` |
+| Two texts compared by lines, and two changes of one text put together (words by both kept, one side first, or none) | `client/merge.blood`: `line_runs`, `merge3`, `clean_merge`; `client/docs.blood`: `merge_texts`, `merge_over` |
+| Which of a subscription's limits stop a chat, by its model; whether what's sent to it waits | `client/limits.blood`: `limits_stopping`, `model_family`; `client/accounts.blood`: `asleep` |
+| Who may do what: the levels on a host and the shares of a chat, as they're written, ranked and named | `client/levels.blood`: `Level`, `Lent`, `lower`, `higher` |
+| What may be an id, a place ssh can go, and what a member's provider is called on another host | `client/numbers.blood`: `is_an_id`; `client/hosts.blood`: `is_ssh_dest`; `client/models.blood`: `endpoint_id` |
+| What stands in a tag an agent reads (`&lt;`), written and read | `client/sender.blood`: `escaped`, `escaped_in`, `unescape`, `attr_of` |
+| Where the suite and its host are installed, and whether a program is an installed host | `daemon/base/files.blood`: `suite_home`, `suite_host`, `is_installed` |
+| The program that runs pi | `daemon/codex/local_start.blood`: `pi_claude` |
+| git, run so that nothing a repository names is | `daemon/base/git.blood`: `run_git`, never `run(["git", …])`; in a shell's script `client.git_exports` |
+| A program found by its name | `daemon/chats/claude.blood`: `executable` |
+| Text as one word of a shell's | `client/signal/finder.blood`: `client.signal.shell_word` |
+
+A slice that begins or ends within a letter ends the program, host or app. Compare with `std.text.matches_at(text, at, what)`, take with `text.get_view(a, b)`, and look for
+places in `std.text.ascii_lower_str(text)`, never in `text.lower()`, whose letters can be longer or shorter.
 
 ## An area
 
@@ -84,11 +101,6 @@ button, which closes its own menu. `.Menu` and `.Popover` hang from `from` with 
 frame draws those, the shade and the motion, the area only the inside. One menu at a time; dialogs stack. Escape, ⌘W and a
 press beside close the innermost, and what had the keys has them again. Close it yourself with `s.shut(at)`. `s.toast(at, text, …)` says something.
 
-**Drawn again only for what changed.** Wrap the page in `v.col_rev(key, s.stamp(.Git, more), …)`, `more` a number made with
-`ui.stamp_mix` of all else it reads (the page, the room, the client's counts). An area's own messages and replies count by themselves; in `heard`,
-and when a public function of yours is called by another area, say `s.touch(.Git)`. Only the innermost of such boxes is kept, so put them round
-rows and blocks, not round each other. Not round text fields, editors or a canvas: those are drawn each time.
-
 **A phone's width** (under 700 points) shows one page at a time, with back: draw from `room.w` and `look.touch`, not from which app it is.
 
 **Menus.** `kit.menu_button` and `kit.opens` take a name: `views.menu(at, .Git, "branch", id)`. The area's `menu(s, at, what, id, m)` puts
@@ -115,7 +127,9 @@ of `overlay: true` puts everything under it to sleep unless it says `blocks_inpu
 **What pages are made of.** Cards, rows, switches, drop-downs, chips, meters, words over several lines, dialogs and their answers are `kit`'s
 (`parts.blood`, `over.blood`), once each. What several pages share that knows the app (the Hosts filter, find's bar)
 is `views.parts`. A line to type in is a `kit.Field` and a larger box a `kit.Edit`, which has the clock its caret blinks by (`next`, `tick`); what's done in
-either goes through `s.clip(…)`, which sees to copying, cutting and pasting, and the clipboard's answer is read with `views.pasted`. A window's shade, its dialogs' places and its notices are the frame's.
+either goes through `s.clip(…)`, which sees to copying, cutting and pasting, and the clipboard's answer is read with `views.pasted`. Files
+picked, pasted, dropped or shared, for any box, are read by `views/given.blood`, which also keeps them in the order they were given. A list's
+lit row goes by `kit.lit_by`. Words too wide are cut by `kit.cut` in a view and by `kit.text.cut_end`, `cut_start`, `cut_middle` while laying out; `kit.wrap` and `kit.clamp` put them in lines. A window's shade, its dialogs' places and its notices are the frame's.
 
 One area asks another by calling its `on` or a public function, never by changing its state.
 `s.app.call(.Area, tag, .Pick, data)` asks the shell (`client/shell.blood` says what each takes).

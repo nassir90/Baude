@@ -145,7 +145,7 @@ fn held_over(mut s: views.Model, at: views.At, x: f32, y: f32, up: bool, mut cmd
     let key = all[n].key.clone()
     if up {
         cmds.send(msg(at, match what { "bots" => .PickBot(key, false), "hosts" => .PickHost(key, false), _ => .Lit(key) }))
-    } else if s.seats[k].inbox.lit != key { s.seats[k].inbox.lit = key; s.touch(.Inbox) }
+    } else if s.seats[k].inbox.lit != key { s.seats[k].inbox.lit = key }
 }
 
 /// The row a key has just lit, brought into sight.
@@ -299,7 +299,6 @@ fn save_film(mut s: views.Model, path: str, move data: Vec<u8>) {
 pub fn film_missed(mut s: views.Model, key: str) {
     s.kit.pictures.drop(key)
     s.areas.inbox.i.film_missed(path_of(key), now(s))
-    s.touch(.Inbox)
 }
 
 fn large(mut s: views.Model, at: views.At, item: client.Item, url: str) {

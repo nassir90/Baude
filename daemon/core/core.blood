@@ -128,7 +128,7 @@ fn hello(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.
         }
         // (a chat's own tools: judged as whoever's message started it)
         let chat = text(m, "as")
-        if h.conns[i].task is .None && daemon.is_id(chat) {
+        if h.conns[i].task is .None && client.is_an_id(chat) {
             h.conns[i].acting = chat.clone()
             h.conns[i].origin = daemon.chats.started_by(h, chat)
         }
@@ -296,7 +296,7 @@ fn own_part(h: daemon.Host, i: u64, l: daemon.Listed) -> Option<str> {
         seen = if who == l.shared.operator { "null" } else { l.ended.clone() }
         for s in l.seen_by { if s.0 == who { seen = s.1.clone() } }
     }
-    .Some(",\"seen\":$seen,\"can\":\"${can.name()}\"}")
+    .Some(",\"seen\":$seen,\"can\":\"${can.wire()}\"}")
 }
 
 /// How many chats a part of a listing has: about as much as goes on a mesh link at a time.
@@ -424,7 +424,7 @@ fn quit(mut h: daemon.Host, who: daemon.Who, if_idle: bool, restart: bool) needs
             let v = daemon.js.parse(b) ?? .Null
             let chat = daemon.js.text_in(v, "session")
             commands.push("{\"session\":${wire.quoted(chat)},\"what\":${wire.quoted(daemon.js.text_in(v, "what"))}}")
-            if daemon.is_id(chat) && !chats.any(|c: str| -> bool { c == chat }) { chats.push(chat) }
+            if client.is_an_id(chat) && !chats.any(|c: str| -> bool { c == chat }) { chats.push(chat) }
         }
         chats.sort()
         let ids = std.text.join([wire.quoted(c) for c in chats], ",")

@@ -42,14 +42,6 @@ pub fn unagreed(agreed: str, question: str, button: str, all: str) -> Option<Set
     if agreed == token { .None } else { .Some(SetupReply { ask: question.clone(), token, button: daemon.copy.say(button) }) }
 }
 
-/// A size as it's said: 4.7 GB.
-pub fn size_said(bytes: u64) -> str {
-    if bytes < 1_000 { return "$bytes B" }
-    if bytes < 1_000_000 { return "${(bytes + 500) / 1_000} KB" }
-    if bytes < 1_000_000_000 { return "${(bytes + 500_000) / 1_000_000} MB" }
-    "${gigabytes(bytes)} GB"
-}
-
 /// Its GB, to one place.
 pub fn gigabytes(bytes: u64) -> str { let tenths = (bytes + 50_000_000) / 100_000_000; "${tenths / 10}.${tenths % 10}" }
 
@@ -67,7 +59,7 @@ priv fn shown_id(m: daemon.accounts.Model) -> str { if m.id != "" { m.id.clone()
 /// One of Ollama's models in the report.
 pub fn ollama_line(m: daemon.accounts.Model) -> str {
     let notes: Vec<str> = []
-    if m.size > 0 { notes.push(size_said(m.size.to_u64())) }
+    if m.size > 0 { notes.push(client.file_size(m.size.to_u64())) }
     notes.push("window ${m.window}${if m.window < TOOLS_WINDOW { " (too small for an agent's tools: raise Ollama's context length)" } else { "" }}")
     notes.push(if m.tools ?? false { "tools" } else { "no tools" })
     if m.thinking { notes.push("thinks") }
@@ -129,7 +121,7 @@ priv fn each_in(v: std.json.Value, key: str) -> Vec<std.json.Value> {
 pub fn files_said(m: ModelFiles, host: str) -> str {
     let lines: Vec<str> = []
     if m.ollama {
-        lines.push("Ollama model ${m.name()} on $host, ${size_said(m.size())}: Ollama's models folder ${daemon.js.text_in(m.of, "dir")}")
+        lines.push("Ollama model ${m.name()} on $host, ${client.file_size(m.size())}: Ollama's models folder ${daemon.js.text_in(m.of, "dir")}")
         lines.push("  manifest: ${daemon.js.text_in(m.of, "manifest")}")
         for b in each_in(m.of, "blobs") {
             let size = if daemon.js.opt_int(b, "size") is .Some(n) { "$n bytes" } else { "missing" }
@@ -137,7 +129,7 @@ pub fn files_said(m: ModelFiles, host: str) -> str {
         }
         lines.push("  (copied to the same places under another Ollama's models folder, that Ollama lists it)")
     } else {
-        lines.push("MLX model ${m.name()} on $host, ${size_said(m.size())}: snapshot ${daemon.js.text_in(m.of, "dir")}")
+        lines.push("MLX model ${m.name()} on $host, ${client.file_size(m.size())}: snapshot ${daemon.js.text_in(m.of, "dir")}")
         for f in each_in(m.of, "files") { lines.push("  ${daemon.js.text_in(f, "name")} (${size_in(f)} bytes)") }
         lines.push("  (copied to models--<org>--<name>/snapshots/<revision>/ in another Hugging Face cache, with refs/main naming the revision, it's found there)")
     }
@@ -167,7 +159,7 @@ pub fn SetupJob.line(j: SetupJob) -> str {
     match j.doing {
         .Copy { model, host, .. } => {
             let how = match j.end {
-                .Going => "${size_said(j.done)} of ${size_said(j.total)}"
+                .Going => "${client.file_size(j.done)} of ${client.file_size(j.total)}"
                 .Done { .. } => "done"
                 .Failed { why } => "failed ($why)"
             }

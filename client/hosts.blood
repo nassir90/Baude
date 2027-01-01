@@ -53,24 +53,12 @@ const KEEP_MS: u64 = 30000
 const FIRST_KEEP_MS: u64 = 2000
 const HOSTS: str = "hosts.json"
 
-/// Whether ssh can be given this as where to go: a name, user@host or an address, never an option.
+/// Whether ssh can be given this as where to go: a name, user@host or an address, never an option. The one test of it, the host's too.
 pub fn is_ssh_dest(dest: str) -> bool {
     if dest == "" || dest.starts_with("-") { return false }
     for i in 0..dest.len {
-        let c = dest.byte(i)
-        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-        if !letter && !"_.@%:[]+-".contains(dest[i..i + 1]) { return false }
-    }
-    true
-}
-
-/// What a host may be named by.
-fn is_host_id(s: str) -> bool {
-    if s == "" || s.len > 64 { return false }
-    for i in 0..s.len {
-        let c = s.byte(i)
-        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-        if !letter && (i == 0 || (c != 95 && c != 45)) { return false }
+        let b = dest.byte(i)
+        if b >= 128 || (!std.text.is_ascii_alnum(b) && !"_.@%:[]+-".contains(std.text.from_scalar(b.to_u32()))) { return false }
     }
     true
 }
@@ -113,14 +101,6 @@ fn goes_to(p: wire.Where) -> str { if p.dest is .Some(d) { d.clone() } else if p
 /// What the lists say of it beside its sessions (list.blood).
 pub fn Host.note(h: Host, now: u64) -> HostNote {
     HostNote { off: h.off, phone: h.phone, seen: h.heard.to_f64() / 1000.0, address: h.address(), stopping: h.said_stopping(now) }
-}
-
-/// Reached now through the mesh's other members, by name; "" for one linked to this computer, or reached its own way.
-pub fn App.through(a: App, i: u64) -> str {
-    if a.hosts[i].on is .Some(w) { if !(a.hosts[i].ways[w].via is .Mesh) { return "" } }
-    let .Some(here) = a.carrier(i) else { return "" }
-    for m in a.hosts[here].info.mesh.members { if m.id == a.hosts[i].id { return m.through.clone() } }
-    ""
 }
 
 fn Host.way(h: Host, via: Via) -> Option<u64> { h.ways.find_index(|w| w.via == via) }
@@ -280,7 +260,7 @@ fn App.met(mut a: App, conn: str, move s: Option<ReadServer>) {
     let .Some(at) = a.way_at(conn) else { return }
     let (i, w) = at
     let id = if s is .Some(c) { c.info.id.clone() } else { "" }
-    if !is_host_id(id) { a.drop_way(i, w, words.host_status.no_id()); return }
+    if !is_an_id(id) { a.drop_way(i, w, words.host_status.no_id()); return }
     // (this phone keeps its own name for itself: PHONE)
     if a.hosts[i].ways[w].via is .Own && a.hosts[i].key != PHONE {
         let .Some(there) = a.known_as(i, id) else { return }
@@ -642,8 +622,8 @@ pub fn App.remove_host(mut a: App, key: str) {
     a.phone_forgets(i)
     let id = a.hosts[i].id.clone()
     let place = a.hosts[i].place.clone()
-    if a.here_joined() && (is_host_id(id) || place is .Some(_)) {
-        a.send(HERE, wire.Unlink { r#where: move place, id: if is_host_id(id) { .Some(id.clone()) } else { .None } }.write())
+    if a.here_joined() && (is_an_id(id) || place is .Some(_)) {
+        a.send(HERE, wire.Unlink { r#where: move place, id: if is_an_id(id) { .Some(id.clone()) } else { .None } }.write())
     }
     for k in [key.clone(), move id] { if k != "" && !a.removed.contains(k) { a.removed.push(k.clone()) } }
     a.forget_host(key)
@@ -701,7 +681,7 @@ fn App.tell_off(mut a: App, i: u64) {
     if !a.here_joined() || !a.hosts[i].untold { return }
     a.hosts[i].untold = false
     a.hosts[i].toggled = a.now
-    let id: Option<str> = if is_host_id(a.hosts[i].id) { .Some(a.hosts[i].id.clone()) } else { .None }
+    let id: Option<str> = if is_an_id(a.hosts[i].id) { .Some(a.hosts[i].id.clone()) } else { .None }
     let place = a.hosts[i].place.clone()
     let line = if a.hosts[i].off { wire.Deactivate { id: move id, r#where: move place }.write() } else { wire.Activate { id: move id, r#where: move place }.write() }
     a.send(HERE, move line)
@@ -760,7 +740,7 @@ fn App.meshed(mut a: App, here: u64) {
         if a.hosts[h].way(.Mesh) is .Some(_) { if a.hosts[h].online != listed { a.hosts[h].online = listed; a.listings += 1 } }
     }
     for m in mesh.members {
-        if !is_host_id(m.id) || m.id == me || a.removed.contains(m.id) { continue }
+        if !is_an_id(m.id) || m.id == me || a.removed.contains(m.id) { continue }
         let phone = m.dial == .Some(false)
         let at = a.host_at(m.id) ?? a.hosts.len()
         if at == a.hosts.len() {
@@ -801,7 +781,7 @@ fn App.carried(mut a: App) {
         if h.off || !h.by_ssh() { continue }
         any = true
         for m in h.info.mesh.members {
-            if !is_host_id(m.id) || m.id == me || m.id == h.id || a.removed.contains(m.id) { continue }
+            if !is_an_id(m.id) || m.id == me || m.id == h.id || a.removed.contains(m.id) { continue }
             if best.find_index(|b| b.0.id == m.id) is .Some(b) { if m.hops < best[b].0.hops { best[b] = (m.clone(), h.key.clone()) } } else { best.push((m.clone(), h.key.clone())) }
         }
     }
@@ -850,7 +830,7 @@ fn App.server_hosts(mut a: App, c: std.json.Cursor) {
     a.listings += 1
     let hosts = wire.ServerHosts.read(c).hosts
     for x in hosts {
-        if !is_host_id(x.id) { continue }
+        if !is_an_id(x.id) { continue }
         let i = a.host_at(x.id) ?? a.hosts.len()
         if i == a.hosts.len() {
             let h = Host.new(x.id, .Server)

@@ -31,18 +31,8 @@ fn shells(s: views.Model) -> bool { s.look.mac && !s.look.touch && carded(s, s.a
 pub fn uncard(mut s: views.Model, window: u32) -> bool {
     let was = carded(s, window)
     s.areas.voice.panel = 0
-    if was { s.touch(.Files); float(mut s) }
+    if was { float(mut s) }
     was
-}
-
-/// What the card says now, so that it's drawn again only for that.
-fn panel_says(s: views.Model) -> str {
-    let v = s.areas.voice
-    let n = going(s)
-    if n == 0 || v.behind { return "" }
-    if v.panel != n { return "${n}" }
-    let (caption, paused, _) = panel_now(s)
-    "${n} ${paused} ${v.host}/${v.chat} ${v.call_host}/${v.call_chat} ${caption}"
 }
 
 /// Its caption, whether it's paused, and whether it has ↵.
@@ -194,7 +184,6 @@ fn with_pictures(s: views.Model, words: str, line: f32, style: ui.StyleId, mut v
 fn panel_does(mut s: views.Model, window: u32, does: str) {
     if !carded(s, window) || (does == "send" && s.now() < s.areas.voice.panel_at + TWICE) { return }
     card_pressed(mut s, does)
-    s.touch(.Files)
 }
 
 // ---- the chats it can go on in
@@ -254,5 +243,4 @@ fn moves(mut s: views.Model, at: views.At, host: str, chat: str) {
         look(mut s)
     }
     s.areas.voice.panel = going(s)
-    s.touch(.Files)
 }

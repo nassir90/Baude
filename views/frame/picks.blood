@@ -202,7 +202,7 @@ fn heading(s: views.Model, at: views.At) -> Head {
     } else { h.effort_tip = words.chat_header.effort_tip() }
     h.fast = on.fast
     h.has_fast = h.has_fast || on.fast
-    h.fast_tip = if on.model.starts_with("codex/") { words.chat_header.codex_fast_tip() } else { words.chat_header.fast_tip() }
+    h.fast_tip = if client.runs_on(on.model) is "codex" { words.chat_header.codex_fast_tip() } else { words.chat_header.fast_tip() }
     if has_modes(on.model) {
         let mode = asked_mode(s, page.host, page.id) ?? on.mode_shown()
         h.modes = client.permission_modes(on.model).len()
@@ -319,7 +319,6 @@ fn set_answered(mut s: views.Model, r: client.Reply) {
     if r.error != "" {
         s.areas.frame.modes.retain(|m| !(kind == "mode" && m.host == r.host && m.chat == chat))
         s.app.op_refused(r.host, chat, r.error)
-        s.touch(.Composer)
         return
     }
     s.app.op_refused(r.host, chat, "")

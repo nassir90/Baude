@@ -190,7 +190,7 @@ fn script_asks(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { d
         if run_of(h, held.bot, run) is .Some(was) { let r = was; r.handed = true; keep_run(mut h, held.bot, r) }
     }
     let program = if h.chats.at(held.bot) is .Some(i) { daemon.chats.program(h.chats.all[i].meta.model) } else { "" }
-    let tool = one_of(program, ["claude", "pi", "codex"])
+    let tool = daemon.one_of(program, ["claude", "pi", "codex"])
     ask_bot(mut h, TaskAsk { run, chat: held.bot.clone(), task: held.task.clone(), name: t.name.clone(), text: daemon.text_at(c, "text"), form: form.clone(), error, live: true, tool, after: .Script { who: who.clone(), form, again: false } })
 }
 

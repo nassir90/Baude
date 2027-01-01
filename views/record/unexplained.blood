@@ -97,6 +97,6 @@ fn look_at(mut s: views.Model, k: u64) -> bool {
     let all = record.unexplained(said, known)
     s.areas.record.reds[k].texts = move have
     s.areas.record.reds[k].due = false
-    if all != s.areas.record.reds[k].all { s.areas.record.reds[k].all = move all; s.areas.record.reds[k].rev += 1; s.touch(.Chat) }
+    if all != s.areas.record.reds[k].all { s.areas.record.reds[k].all = move all; s.areas.record.reds[k].rev += 1 }
     true
 }

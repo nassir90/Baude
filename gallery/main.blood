@@ -160,7 +160,6 @@ priv fn buttons(s: Model, mut v: ui.View<Msg>) {
             kit.button(l, k, mut v, "icon", kit.Button { icon: .SidebarShow, kind: .Flat, small, tip: "Sidebar" }, .Did("icon"))
             kit.button(l, k, mut v, "on", kit.Button { icon: .SidebarShow, kind: .Flat, on: true, small, tip: "Sidebar on" }, .Did("on"))
             kit.menu_button(l, k, mut v, "drop", kit.Button { label: "Manual", kind: .Flat, caret: true, small }, "drop")
-            kit.split_button(l, k, mut v, "split", kit.Button { label: "Push", kind: .Suggested, small }, "drop2", .Did("push"))
             kit.menu_button(l, k, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, small, tip: "Menu" }, "main")
         }
     }

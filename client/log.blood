@@ -37,8 +37,6 @@ pub fn Log.add(mut g: Log, text: str) {
 /// The log ended: what was left unended is its last line.
 pub fn Log.end(mut g: Log) { if g.rest != "" { let t = std.mem.replace(mut g.rest, ""); g.lines.push(plain(t)); g.rev += 1 } }
 
-pub fn Log.clear(mut g: Log) { g.lines = []; g.rest = ""; g.cut = 0; g.found = .None; g.rev += 1 }
-
 pub fn Log.gone(mut g: Log) -> u64 { std.mem.replace(mut g.cut, 0) }
 
 /// The next line with `q` in it after the last found, round to the first.

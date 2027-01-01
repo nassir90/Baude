@@ -436,7 +436,7 @@ fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool, checked: bool = fa
     if whole {
         h.sessions = std.mem.take(mut f.sessions)
         // The reader validated these IDs while aligning receipts and saved rows.
-        if !checked { h.sessions.retain(|x| is_host_id(x.id)) }
+        if !checked { h.sessions.retain(|x| is_an_id(x.id)) }
         return true
     }
     let regroup = part || !f.gone.is_empty()
@@ -459,7 +459,7 @@ fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool, checked: bool = fa
             if i < h.receipts.len() { h.receipts[i] = "" }
             if i < h.saved_rows.len() { h.saved_rows[i] = saved_row(x) }
             h.sessions[i] = move x
-        } else if is_host_id(x.id) {
+        } else if is_an_id(x.id) {
             regroup = true
             h.receipts.clear()
             if !h.saved_rows.is_empty() { h.saved_rows.push(saved_row(x)) }

@@ -100,20 +100,6 @@ pub fn Chat.answer_overdue(mut c: Chat, now: f64, mut say: Vec<str>, mut closed:
     over.len() > 0
 }
 
-/// Bash and PowerShell, and rules for them: "Bash(ls:*)".
-pub fn shell_tool(tool: str) -> bool {
-    let end: u64 = 0
-    while end < tool.len && tool.byte(end) != 40 { end += 1 }
-    let name = tool[0..end].clone()
-    name == "Bash" || name == "PowerShell"
-}
-
-/// Whether its agent may do more than edit without asking, or keeps a memory others read: what takes more than a write.
-pub fn Chat.is_unsafe(c: Chat) -> bool {
-    !safe_mode(c.meta.mode) || !safe_mode(c.meta.next_mode) || c.pending_modes.any(|p| !safe_mode(.Some(p.mode.clone())))
-        || c.meta.bot is .Some(_) || c.allowed.any(|t| t == "Bash" || t == "PowerShell") || c.meta.options.allowed_tools.any(|t| shell_tool(t))
-}
-
 /// Keeps a message's id as taken, the last 64: one sent again is answered and not passed on.
 pub fn Meta.took(mut m: Meta, id: str) {
     m.taken.push(id.clone())

@@ -76,8 +76,8 @@ priv fn mcp_call(input: std.json.Value) -> Option<Call> {
 
 priv fn step_status(said: str) -> str {
     let s = said.trim().lower()
-    if one_of(s, ["completed", "complete", "done", "finished"]) { return "completed" }
-    if one_of(s, ["in_progress", "in-progress", "running", "active", "current"]) { return "in_progress" }
+    if daemon.one_of(s, ["completed", "complete", "done", "finished"]) { return "completed" }
+    if daemon.one_of(s, ["in_progress", "in-progress", "running", "active", "current"]) { return "in_progress" }
     "pending"
 }
 
@@ -176,11 +176,11 @@ pub fn named_call(title: str, input: std.json.Value, kind: str) -> Call {
     }
     if !input.is_object() { return Call { name: title.clone(), input: if input.is_null() { nothing() } else { input.clone() } } }
     if own_call(input, kind) is .Some(c) { return c.clone() }
-    if told_in(input, "query") && one_of(kind, ["", "search", "fetch"]) {
+    if told_in(input, "query") && daemon.one_of(kind, ["", "search", "fetch"]) {
         let elsewhere = false
         let only = true
         for key in keys_of(input) {
-            if one_of(key, ["path", "file_path", "pattern", "directory", "dir", "url", "SearchPath", "Directory", "TargetFile", "AbsolutePath"]) { elsewhere = true }
+            if daemon.one_of(key, ["path", "file_path", "pattern", "directory", "dir", "url", "SearchPath", "Directory", "TargetFile", "AbsolutePath"]) { elsewhere = true }
             if key != "query" && key != "domain" { only = false }
         }
         if !elsewhere && (kind.len > 0 || only) { return Call { name: "WebSearch", input: input.clone() } }

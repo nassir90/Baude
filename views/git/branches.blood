@@ -21,7 +21,7 @@ fn numbers_wide(l: look.Look, all: Vec<wire.PullInfo>) -> f32 {
 fn pulls_laid(l: look.Look, all: Vec<wire.PullInfo>, w: f32) -> Vec<PullLaid> {
     let room = std.num.max<f32>(w - 16.0 - 6.0 - numbers_wide(l, all), 40.0)
     let out: Vec<PullLaid> = []
-    for p in all { let lines = clamped(l, p.title, kit.TEXT, room, 3); let h = std.num.max<f32>(line_of(l), title_tall(l, lines.len())); out.push(PullLaid { lines, h }) }
+    for p in all { let lines = kit.clamp(l, p.title, kit.TEXT, room, 3); let h = std.num.max<f32>(line_of(l), title_tall(l, lines.len())); out.push(PullLaid { lines, h }) }
     out
 }
 
@@ -59,8 +59,8 @@ fn picker(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
         kit.icon(l, mut v, "icon", .LinksBranch, 16.0, kit.ink(l))
         let extra = if more > 0 { "+${more}" } else { "" }
         let room = w - 18.0 - kit.icon_size(l, 16.0) * 2.0 - 12.0 - if more > 0 { std.f32.ceil(l.wide(extra, kit.TEXT)) + 6.0 } else { 0.0 }
-        exact(l, mut v, "name", kit.text.cut_middle(name, room, l, kit.TEXT, look.SANS_MEDIUM), kit.TEXT, kit.ink(l), look.SANS_MEDIUM)
-        if more > 0 { exact(l, mut v, "more", extra, kit.TEXT, muted(l)) }
+        kit.exact(l, mut v, "name", kit.text.cut_middle(name, room, l, kit.TEXT, look.SANS_MEDIUM), kit.TEXT, kit.ink(l), look.SANS_MEDIUM)
+        if more > 0 { kit.exact(l, mut v, "more", extra, kit.TEXT, muted(l)) }
         v.space()
         kit.icon(l, mut v, "down", .PanDown, 16.0, kit.ink(l))
     }
@@ -105,11 +105,11 @@ fn branch_words(l: look.Look, mut v: ui.View<views.Msg>, b: client.GitBranchRow,
     if b.mine { ends += kit.icon_size(l, kit.SMALL) + 8.0 }
     for t in [ahead.clone(), behind.clone()] { if t != "" { ends += std.f32.ceil(l.wide(t, kit.SMALL)) + 8.0 } }
     v.row("words", ui.Box { w: .Fixed(w), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
-        exact(l, mut v, "name", cut_end(l, b.label, size, w - ends), size, kit.ink(l))
+        kit.exact(l, mut v, "name", kit.text.cut_end(b.label, w - ends, l, size), size, kit.ink(l))
         v.space()
         if b.mine { kit.icon(l, mut v, "mine", .LinksSpark, kit.SMALL, chat_ink(l)) }
-        if ahead != "" { exact(l, mut v, "ahead", ahead, kit.SMALL, l.c.diff_added) }
-        if behind != "" { exact(l, mut v, "behind", behind, kit.SMALL, muted(l)) }
+        if ahead != "" { kit.exact(l, mut v, "ahead", ahead, kit.SMALL, l.c.diff_added) }
+        if behind != "" { kit.exact(l, mut v, "behind", behind, kit.SMALL, muted(l)) }
     }
 }
 
@@ -187,7 +187,6 @@ fn branch_key(mut s: views.Model, at: views.At, e: ui.InputEvent) -> bool {
         s.seats[i].git.lit = found(s, at).0.find_index(|b| b.rev == rev)
     } else { s.seats[i].git.lit = kit.lit_by(s.seats[i].git.lit, all.len(), key) }
     s.seats[i].git.reveal = true
-    s.touch(.Git)
     true
 }
 

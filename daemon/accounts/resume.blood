@@ -12,7 +12,7 @@ const BACKOFF: f64 = 300.0
 pub fn resume_after(reset: f64, now: f64) -> f64 { ((if reset > now { reset } else { now }) + MARGIN).round_ties_even() }
 
 priv fn family_key(h: daemon.Host, key: str, model: str) -> str {
-    "${key}\n${model_family(h.accounts.store.key_provider(key), model) ?? ""}"
+    "${key}\n${client.model_family(h.accounts.store.key_provider(key), model) ?? ""}"
 }
 
 /// Till when a subscription that disabled itself is off: `.None` if it didn't.

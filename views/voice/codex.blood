@@ -161,7 +161,6 @@ fn ask_voices(mut s: views.Model, at: views.At, to: Into, pick: str) {
 const NO_VOICES: str = "Codex voice settings unavailable"
 
 fn voices_came(mut s: views.Model, r: client.Reply) {
-    s.touch(.Frame)
     if r.error != "" {
         s.areas.voice.voices_say = NO_VOICES
         if r.tag == "voice" { s.toast(resting(s), "Could not save the Codex account voice") }

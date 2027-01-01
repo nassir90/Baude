@@ -65,6 +65,18 @@ pub fn path_bare(path: str) -> str {
     while to > 1 && path.byte(to - 1) == 47 { to -= 1 }
     path[0..to].clone()
 }
+/// A whole path with its `.` and `..` taken out and no slash at its end, without looking at the disk. The one way to, the host's too.
+pub fn normpath(path: str) -> str {
+    let parts: Vec<str> = []
+    for x in path.split("/") { if x == ".." { let _ = parts.try_pop() } else if x != "" && x != "." { parts.push(x.clone()) } }
+    "/${std.text.join(parts, "/")}"
+}
+/// A path as it's said, from a folder or its host's home, whole; "" where it needs one that isn't known.
+pub fn whole_path(said: str, folder: str, home: str) -> str {
+    if said.starts_with("/") { normpath(said) }
+    else if said == "~" || said.starts_with("~/") { if home == "" { "" } else { normpath("${home}${said[1..said.len]}") } }
+    else if folder == "" { "" } else { normpath("${folder}/${said}") }
+}
 /// Whether a path is a folder's, or in it.
 pub fn path_under(path: str, folder: str) -> bool { let f = path_bare(folder); path == f || f == "/" && path.starts_with("/") || path.starts_with("${f}/") }
 
@@ -171,14 +183,6 @@ pub fn FilesView.took(mut v: FilesView, n: u64, body: str, error: str) -> bool {
     if had.late { v.want() }
     if !same { v.stamp += 1 }
     !same
-}
-
-/// Its host went, and is back: what was asked of it is asked again.
-pub fn FilesView.lost(mut v: FilesView) {
-    let start = v.waiting.any(|w| w.folder is .None && w.chat == v.chat) && v.now.root == ""
-    v.waiting.clear()
-    v.again()
-    if start { let cwd = v.cwd.clone(); v.cwd = ""; v.show(v.host.clone(), v.chat.clone(), cwd, v.now.gallery is .Some(_)) }
 }
 
 /// Every folder read again; what's there stays till it's come.

@@ -80,8 +80,6 @@ pub fn header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>
 }
 
 const FACE: f32 = 20.0
-/// A Bot's picture on a phone.
-const AVATAR: f32 = 32.0
 const FACES: u64 = 3
 /// What's between a page's name and them.
 const BESIDE: f32 = 8.0

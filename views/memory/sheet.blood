@@ -204,7 +204,7 @@ fn breaks(text: str) -> u64 { let n: u64 = 0; for i in 0..text.len { if text.byt
 fn words_from(text: str, from: u64, to: u64) -> u64 {
     let i = from
     while i < to && text.byte(i) == 32 { i += 1 }
-    for m in ["•", "◦", "-", "*", "+"] { if i + m.len < to && text[i..i + m.len] == m && text.byte(i + m.len) == 32 { return i + m.len + 1 } }
+    for m in ["•", "◦", "-", "*", "+"] { if i + m.len < to && std.text.matches_at(text, i, m) && text.byte(i + m.len) == 32 { return i + m.len + 1 } }
     i
 }
 

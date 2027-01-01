@@ -8,14 +8,12 @@ fn open_find(mut s: views.Model, at: views.At) {
     let (had, selected) = (s.windows[s.window(at)].focused, s.seats[k].record.sheet.e.selected())
     if s.seats[k].record.finds.opens(s.look, selected, had) { find_anew(mut s, at) }
     s.focus(at.window, kit.field_id(views.place(at, .Record).child("paper").child(BAR), "words"))
-    s.touch(.Record)
 }
 
 fn shut_find(mut s: views.Model, at: views.At) {
     let k = s.seat(at)
     let back = s.seats[k].record.finds.shuts(mut s.seats[k].record.sheet, mut s.seats[k].record.title)
     s.focus(at.window, if back.is_none() { text_id(at) } else { back })
-    s.touch(.Record)
 }
 
 fn find_anew(mut s: views.Model, at: views.At) {
@@ -33,7 +31,6 @@ fn come_to(mut s: views.Model, at: views.At) {
     if s.seats[k].record.finds.place() is .Some(x) { s.seats[k].record.sheet.reveal(l, x.from) }
     else if s.seats[k].record.finds.at is .Some(_) { s.seats[k].record.sheet.e.scroll = 0.0 }
     let _ = now(mut s, at)
-    s.touch(.Record)
 }
 
 fn step_find(mut s: views.Model, at: views.At, on: bool) {

@@ -180,29 +180,6 @@ pub fn chat_title(c: wire.Session) -> str {
 
 // -------------------------------------------------------------------- pictures' colours --
 
-/// Which of the 14 avatar colours (1 to 14) a name has: GLib's string hash, as every Baude has picked it.
-@overflow(wrap)
-pub fn avatar_colour(name: str) -> u64 {
-    let h: u32 = 5381
-    for i in 0..name.len {
-        let b = name.byte(i).to_u32()
-        // (each byte a signed char)
-        h = h * 33 + if b < 128 { b } else { b + 4294967040 }
-    }
-    (h % 14).to_u64() + 1
-}
-
-/// The first letters of a name's first and last words.
-pub fn initials(name: str) -> str {
-    let all = name.split_whitespace()
-    let out = ""
-    for i in 0..all.len() {
-        if i != 0 && i + 1 != all.len() { continue }
-        for c in all[i].chars() { out.push_char(std.text.upper_char(c)); break }
-    }
-    out
-}
-
 // --------------------------------------------------------------------------------- folders --
 
 const WORKTREES: str = "/.claude/worktrees/"
@@ -276,22 +253,6 @@ pub fn host_in_the_way(hosts: Vec<Host>, s: ListState, key: str, name: str) -> s
         }
     }
     words.hosts.looking(name)
-}
-
-/// What becomes of a New session that's open when another host is picked beside it.
-@derive(Copy, Eq)
-pub enum DraftMove { Stay, Wait, Move }
-
-pub fn draft_move(hosts: Vec<Host>, s: ListState, to: str) -> DraftMove {
-    if s.host == to { return .Stay }
-    let listed = false
-    let there = false
-    for h in hosts {
-        if h.key == to { there = h.there() }
-        if h.key != s.host { continue }
-        for c in h.sessions { if c.id == s.chat { if !c.draft { return .Stay }; listed = true } }
-    }
-    if listed && there { .Move } else { .Wait }
 }
 
 /// A host to pick, as every list of them shows it. `key` is what settings.json keeps ("local" for this machine),

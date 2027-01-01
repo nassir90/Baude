@@ -19,6 +19,12 @@ pub struct Sender {
     pub operator: str = ""
 }
 
+/// A text as it stands between tags.
+pub fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// A text as it stands in a tag's name="…".
+pub fn escaped_in(text: str) -> str { escaped(text).replace("\"", "&quot;").replace("'", "&#x27;") }
+
 /// "&lt;" and the like as they're read.
 pub fn unescape(text: str) -> str {
     if !text.contains("&") { return text.clone() }

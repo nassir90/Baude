@@ -105,7 +105,6 @@ fn owns(mut s: views.Model, host: str, chat: str, joins: bool) {
     s.areas.voice.read = 0
     s.areas.voice.cuts = 0
     s.app.keep_talk(host, chat, true)
-    s.touch(.Sidebar)
     let .Some(t) = s.app.talk_at(host, chat) else { return }
     s.areas.voice.cuts = s.app.talks[t].talk.cuts
     s.areas.voice.read = if joins { s.app.talks[t].talk.next_key() } else { s.app.talks[t].talk.first }
@@ -150,12 +149,7 @@ fn hang_up(mut s: views.Model) {
     s.app.call(.Voice, "call", .Speech, "{\"do\":\"stop\"}")
     s.not_later(TALK)
     float(mut s)
-    s.touch(.Sidebar)
-    call_seen(mut s)
 }
-
-/// What's drawn of it may be another.
-fn call_seen(mut s: views.Model) { if s.areas.voice.call_to is .Meta { views.meta.looks_other(mut s) } else { s.touch(.Composer) } }
 
 fn call_heard(mut s: views.Model, to: u64, move w: client.HeardWord) {
     if s.areas.voice.call.len() == 0 { return }
@@ -198,10 +192,6 @@ fn talk(mut s: views.Model) {
     s.areas.voice.call[0].update(working)
     read_on(mut s, host, chat)
     tell_call(mut s)
-    let drawn = "${s.areas.voice.call[0].caption()} ${s.areas.voice.call[0].stopping} ${s.areas.voice.call[0].receiving} ${s.areas.voice.call[0].hearing}"
-    let moves = s.areas.voice.call[0].chip(now) is .Some(_) || s.areas.voice.call[0].hearing
-    if moves || drawn != s.areas.voice.drawn { call_seen(mut s) }
-    s.areas.voice.drawn = drawn
     float(mut s)
     let next = s.areas.voice.call[0].wake(now)
     let at = resting(s)
@@ -334,7 +324,7 @@ pub fn away(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
     if away_h(s, at) == 0.0 { return }
     let l = s.look
     let meta = s.areas.voice.call_to is .Meta
-    let name = if meta { words.meta_settings.title() } else if s.app.session(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(c) { client.chat_name(c) } else { words.sidebar.new_session() }
+    let name = if meta { words.meta_settings.title() } else if s.app.session(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(c) { client.chat_title(c) } else { words.sidebar.new_session() }
     let c = s.areas.voice.call[0]
     let heard = if meta { c.caption() } else { "" }
     let accent = l.c.accent_bg_color
@@ -435,7 +425,7 @@ fn picker(s: views.Model, at: views.At, to: Into, mut m: kit.Menu<views.Msg>) {
     }
     m.head("Voice")
     for name in client.voice_names() {
-        let shown = "${std.text.upper(name[0..1])}${name[1..name.len]}"
+        let shown = client.capital(name)
         m.add(kit.Item<views.Msg> { label: shown.clone(), icon: .AudioInputMicrophone, words: "Voice ${shown}", checked: .Some(c.voice == name), msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Voice(name.clone()))))) })
     }
 }
@@ -451,7 +441,7 @@ fn pick(mut s: views.Model, at: views.At, to: Into, move p: Picked, mut cmds: ui
             return
         }
         .Dependencies => { cmds.send(.In(at, .Settings(.Open("dependencies voice")))); return }
-        .Account(id) => { ask_voices(mut s, at, to, id); s.touch(.Frame); return }
+        .Account(id) => { ask_voices(mut s, at, to, id); return }
         .Provider(key) => c.provider = key
         .Output(o) => c.output = o
         // (a model here hears for a voice here)
@@ -461,7 +451,6 @@ fn pick(mut s: views.Model, at: views.At, to: Into, move p: Picked, mut cmds: ui
     s.areas.voice.choices.put(whose, move c)
     keep_choices(mut s)
     look_up(mut s, at, to)
-    s.touch(.Frame)
 }
 
 fn keep_choices(mut s: views.Model) { s.app.call(.Voice, "keep", .Keep, "{\"name\":\"voice.json\",\"text\":${client.quoted(s.areas.voice.choices.text())}}") }

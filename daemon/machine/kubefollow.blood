@@ -68,7 +68,7 @@ pub fn kube_follow_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message)
     let bad = option_like(c, ["context", "namespace", "pod", "container", "page", "crd"])
     if bad != "" { h.reply_line(who, kube_end(1, bad, false)); return }
     let what = daemon.text_at(c, "what")
-    if !one_of(what, ["contexts", "logs", "watch"]) { h.fail(who, "kube_follow takes contexts, logs or watch"); return }
+    if !daemon.one_of(what, ["contexts", "logs", "watch"]) { h.fail(who, "kube_follow takes contexts, logs or watch"); return }
     h.machine.followed += 1
     let n = h.machine.followed
     let context = daemon.text_at(c, "context")
@@ -235,7 +235,7 @@ pub fn watched_rows(mut l: KubeWatch, text: str, meters: Option<KubeMeters>, mut
     l.rest = rest
     l.seen += events.len()
     for (kind, raw) in events {
-        if !one_of(kind, ["ADDED", "MODIFIED", "DELETED"]) || !raw.starts_with("{") { continue }
+        if !daemon.one_of(kind, ["ADDED", "MODIFIED", "DELETED"]) || !raw.starts_with("{") { continue }
         let o = kube_object(raw)
         let uid = o.uid()
         let version = said_raw(o.at("metadata.resourceVersion"))

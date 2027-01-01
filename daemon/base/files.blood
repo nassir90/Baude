@@ -86,17 +86,6 @@ pub fn hex(bytes: [u8]) -> str {
     o
 }
 
-/// An id anything here may have: 1 to 64 letters, digits, `_` or `-`, a letter or digit first.
-pub fn is_id(id: str) -> bool {
-    if id.len == 0 || id.len > 64 { return false }
-    for i in 0..id.len {
-        let b = id.byte(i)
-        let plain = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-        if !plain && (i == 0 || (b != '_' && b != '-')) { return false }
-    }
-    true
-}
-
 /// A random id (a version 4 UUID).
 pub fn new_id() -> str needs { std.sys.Random } {
     let b = try { std.sys.Random.bytes(16)? } catch { _ => Vec.new<u8>() }
@@ -119,6 +108,21 @@ pub fn still_ahead(at: f64, now: f64, most: f64) -> bool { at > now && at <= now
 
 /// The wall clock in seconds.
 pub fn now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000000.0 }
+
+/// Where the suite's parts are installed, and how it updates is kept.
+pub fn suite_home(home: str) -> str { join(home, ".local/share/baude-blood") }
+
+/// The suite's host: its versions, and `current`, a link to the one that's in place.
+pub fn suite_host(home: str) -> str { join(suite_home(home), "host-blood") }
+
+/// Whether a program is an installed host: the suite's, or one of the checkout's. Any version of it: one that runs on while
+/// a newer one's in place starts its programs from its own.
+pub fn is_installed(exe: str) -> bool needs { std.sys.Fs, std.sys.Env, Native, OnDisk } {
+    let own = own_home()
+    if own == "" || exe == "" { return false }
+    let at = real(exe)
+    under(at, real(suite_host(own))) || under(at, real(join(own, ".local/share/baude/daemon")))
+}
 
 /// The host's own folder, unless it's told another.
 pub fn state_home() -> str needs { std.sys.Env } { join(xdg("XDG_DATA_HOME", ".local/share"), "baude/server") }

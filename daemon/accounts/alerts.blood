@@ -65,7 +65,7 @@ pub fn look_at_alerts(mut h: daemon.Host) {
         let .Some(latest) = latest_limits(h, key) else { continue }
         for l in latest.0 {
             let resets: Option<i64> = if l.resets is .Some(r) { .Some(r.round_ties_even().to_i64()) } else { .None }
-            if !whole_window(l.key) || l.used < ALERT_AT { continue }
+            if !client.whole_window(l.key) || l.used < ALERT_AT { continue }
             if resets is .Some(r) { if r.to_f64() <= h.now { continue } }
             if h.accounts.dismissed.contains(Dismissed { key: key.clone(), window: l.key.clone(), resets }) { continue }
             let f = daemon.Fields.new()

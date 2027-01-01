@@ -202,7 +202,7 @@ fn network_row(o: str, now: f64) -> TableRow needs { std.sys.Clock } {
     let cells: Vec<TableCell> = [
         plain_cell(name), plain_cell(any_text(o, "Driver")), plain_cell(any_text(o, "Scope")), TableCell { text: client.shorten(id, 12), key: daemon.quoted(id) }, age_cell(created_at(o), now),
     ]
-    TableRow { id: if id == "" { name.clone() } else { id.clone() }, name: name.clone(), cells, actions: if one_of(name, PREDEFINED) { [] } else { ["remove"] } }
+    TableRow { id: if id == "" { name.clone() } else { id.clone() }, name: name.clone(), cells, actions: if daemon.one_of(name, PREDEFINED) { [] } else { ["remove"] } }
 }
 
 fn compose_row(o: str) -> TableRow needs { std.sys.Env } {
@@ -233,7 +233,7 @@ pub fn docker_rows(page: str, said: str, docker: Vec<str>, now: f64) -> Option<s
 
 /// Text in YAML: as it is where nothing would read it as something else, else quoted.
 fn yaml_text(t: str) -> str {
-    let plain = t != "" && !t.ends_with(" ") && !t.contains(": ") && !one_of(std.text.lower(t), ["true", "false", "null", "yes", "no", "on", "off", "~"])
+    let plain = t != "" && !t.ends_with(" ") && !t.contains(": ") && !daemon.one_of(std.text.lower(t), ["true", "false", "null", "yes", "no", "on", "off", "~"])
     for i in 0..t.len {
         let b = t.byte(i)
         let fine = std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '/' || b == '@' || (i > 0 && (b == ':' || b == '+' || b == ' ' || b == '-'))

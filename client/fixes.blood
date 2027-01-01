@@ -5,9 +5,7 @@ namespace client
 pub const FIX_OPEN: str = "open"
 pub const FIX_WORKING: str = "working"
 pub const FIX_READY: str = "ready"
-pub const FIX_MERGED: str = "merged"
 pub const FIX_REJECTED: str = "rejected"
-pub const FIX_CLOSED: str = "closed"
 /// A note here that no host has filed yet.
 pub const FIX_SAVED: str = "saved"
 /// A note Baude saved here: filed as an issue that can't be read just now, or closed with a word on how it was resolved.
@@ -174,7 +172,7 @@ pub fn saved_notes(body: str, z: Zone) -> Vec<SavedNote> {
 fn saved_when(head: str, z: Zone) -> Option<f64> {
     let said = if head.starts_with("# Feedback") { head[10..head.len].trim() } else { "" }
     if said.len != 16 { return .None }
-    let at = try { std.time.parse_rfc3339("${said[0..10]}T${said[11..16]}:00Z")?.ns / 1000000000 } catch { _ => return .None }
+    let at = try { std.time.parse_rfc3339("${said.get_view(0, 10) ?? ""}T${said.get_view(11, 16) ?? ""}:00Z")?.ns / 1000000000 } catch { _ => return .None }
     .Some((at - z.offset(at - z.offset(at))).to_f64())
 }
 
@@ -310,13 +308,6 @@ pub fn unpictured(text: str) -> str {
     }
     o.push_str(text[from..text.len])
     o.finish()
-}
-
-/// How many wait for the person, ready to be reviewed: what the page's tab says.
-pub fn Fixes.waiting(x: Fixes) -> u64 {
-    let n: u64 = 0
-    for f in x.issues { if f.status == FIX_READY { n += 1 } }
-    n
 }
 
 /// Takes the host's answer to `list`, or why there's none.

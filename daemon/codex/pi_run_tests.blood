@@ -130,5 +130,7 @@ test "a build that isn't installed keeps off this user's own pi folder and MLX's
         assert pi_misplaced(exe, given("$own/elsewhere", ""), true).contains("No port") && pi_misplaced(exe, given("$own/elsewhere", "48151"), true).contains("No port")
         assert pi_misplaced(exe, given("$own/elsewhere", "9"), true) == "" && pi_misplaced(exe, given("$own/elsewhere", ""), false) == ""
         assert pi_misplaced("$own/.local/share/baude/daemon/baude-daemon", given("", ""), true) == ""
+        // (a package's, one that runs on while a newer one's in place too)
+        for its in ["current", "1.0.1"] { assert pi_misplaced("$own/.local/share/baude-blood/host-blood/$its/bin/baude-daemon", given("", ""), true) == "" }
     }
 }

@@ -47,30 +47,17 @@ fn bot_settings(mut s: views.Model, at: views.At, f: client.RowFacts) {
 /// Choose Picture asks for a file; Remove Picture takes the one there is away.
 fn photo_asked(mut s: views.Model, at: views.At, choose: bool) {
     let i = s.seat(at)
-    if choose { s.app.call(.Sidebar, at.tag("photo"), .Pick, "{\"title\":${client.quoted(words.bot_settings.choose_a_picture())},\"many\":false,\"types\":[\"png\",\"jpg\",\"jpeg\",\"gif\",\"webp\"]}"); return }
+    if choose { s.pick_face(at, .Sidebar); return }
     s.seats[i].sidebar.ask.bot.photo = ""
     s.seats[i].sidebar.ask.bot.picked = if s.seats[i].sidebar.ask.bot.had { .Some("") } else { .None }
 }
 
 /// The file's name came, or the file made small.
 fn photo_came(mut s: views.Model, at: views.At, op: str, r: client.Reply) {
+    if !s.seated(at) { return }
     let i = s.seat(at)
     if !(s.seats[i].sidebar.ask.name is .Bot) { return }
-    if r.error != "" { s.toast(at, words.bot_settings.unreadable(r.error)); return }
-    let c = std.json.Cursor.new(r.body)
-    let ready: Option<client.Ready> = .None
-    if op == "photo" {
-        let .Some(list) = client.node_at(c, "files") else { return }
-        let files = list
-        let .Some(f) = client.next_of(mut files) else { return }
-        if client.text_at(f, "data") == "" {
-            s.app.call(.Sidebar, at.tag("shrunk"), .Read, "{\"path\":${client.quoted(client.text_at(f, "path"))},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
-            return
-        }
-        ready = client.ready_of(client.raw_of(f), "")
-    } else { ready = client.ready_of(r.body, "") }
-    let png = if ready is .Some(a) { a.small.clone() } else { "" }
-    if png == "" { s.toast(at, words.bot_settings.unreadable(words.fixes.image_unreadable())); return }
+    let .Some(png) = s.face_picked(at, .Sidebar, op, r) else { return }
     let key = "photo:${s.now()}"
     s.kit.pictures.put_base64(key, png)
     s.seats[i].sidebar.ask.bot.photo = move key
@@ -325,12 +312,10 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
     if op == "face" { s.face_came(chat, r); return }
     let x = client.Send { host: r.host.clone(), chat: chat.clone(), op: op.clone(), body: "" }
     if op == "start" && (r.op == "err" || r.op == "lost") {
-        let i = s.seat(at)
-        s.seats[i].sidebar.set.pending = .None
-        changed(mut s, i)
+        if s.seated(at) { let i = s.seat(at); s.seats[i].sidebar.set.pending = .None; changed(mut s, i) }
         s.app.chat_unmade(r.host, unmade(chat), r.error)
         views.frame.never(mut s, r.host, unmade(chat))
-        if s.here(at).id == unmade(chat) { open(mut s, at, r.host, chat) }
+        if s.seated(at) && s.here(at).id == unmade(chat) { open(mut s, at, r.host, chat) }
     }
     if r.op == "err" || r.op == "lost" {
         s.areas.sidebar.waits.retain(|w| w.0 != chat)

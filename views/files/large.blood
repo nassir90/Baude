@@ -129,8 +129,6 @@ pub fn view_large(mut s: views.Model, at: views.At, move items: Vec<Shown>, nth:
     let stage = views.place_over(s.windows[i].over[n - 1]).child("large").child("stage")
     s.focus(at.window, stage)
     if s.look.touch { views.settings.bars(mut s) }
-    s.touch(.Files)
-    s.touch(.Chat)
 }
 
 /// Whether anything's open large, or on its way out.
@@ -144,13 +142,6 @@ pub fn looked_at(s: views.Model, window: u32) -> Vec<str> {
     if n > 1 { out.push(s.areas.files.large[i].items[(at + 1) % n].key.clone()) }
     if n > 2 { out.push(s.areas.files.large[i].items[(at + n - 1) % n].key.clone()) }
     out
-}
-
-/// A path's last part.
-pub fn name_of(path: str) -> str {
-    let cut = path.len
-    while cut > 0 && path.byte(cut - 1) != 47 { cut -= 1 }
-    path[cut..path.len].clone()
 }
 
 /// Whether the picture drawn at that node is the one seen large: it's in one place at a time.
@@ -321,7 +312,6 @@ pub fn detail_in(mut s: views.Model, window: u32, data: [u8]) {
     if data.len() < 20 || std.bytes.load_u64_le(data, 0) != c.since { return }
     s.kit.pictures.live(DETAIL, window.to_u64())
     s.kit.pictures.frame(data[8..data.len()])
-    s.touch(.Files)
 }
 
 /// Its way out begins; the frame lets go of it when `after_large` says it's home.
@@ -336,8 +326,6 @@ pub fn leave(mut s: views.Model, window: u32) -> bool {
     s.areas.files.large[i].pan_x = 0.0
     s.areas.files.large[i].pan_y = 0.0
     s.areas.files.large[i].held = .None
-    s.touch(.Files)
-    s.touch(.Chat)
     true
 }
 
@@ -362,7 +350,6 @@ pub fn pinch(mut s: views.Model, window: u32, k: f32, x: f32, y: f32, dx: f32, d
         s.areas.files.large[i].pan_x += x
         s.areas.files.large[i].pan_y += y
         s.areas.files.large[i].keep_in(size, photo_stage(s, room), old_x, old_y)
-        s.touch(.Files)
         return
     }
     if g.items[g.at].pdf {
@@ -387,7 +374,6 @@ pub fn pinch(mut s: views.Model, window: u32, k: f32, x: f32, y: f32, dx: f32, d
         s.areas.files.large[i].pan_x = px
         s.areas.files.large[i].pan_y = py
     }
-    s.touch(.Files)
 }
 
 fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.Msg>) {
@@ -404,7 +390,7 @@ fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.
     if item.film && (what is .Zoom(_, _, _) | .Times(_) | .Fit | .Pan(_, _)) { return }
     if item.pdf && (what is .Zoom(_, _, _) | .Times(_) | .Fit | .Pan(_, _)) { pages_did(mut s, i, room, move what); return }
     match what {
-        .Step(by) => if s.areas.files.large[i].zoom <= 1.0 && s.areas.files.large[i].items.len() > 1 { s.areas.files.large[i].step(by); s.touch(.Chat) } else { s.areas.files.large[i].pan_x -= by.to_f32() * stage.w / 5.0; s.areas.files.large[i].keep_in(size, stage) }
+        .Step(by) => if s.areas.files.large[i].zoom <= 1.0 && s.areas.files.large[i].items.len() > 1 { s.areas.files.large[i].step(by) } else { s.areas.files.large[i].pan_x -= by.to_f32() * stage.w / 5.0; s.areas.files.large[i].keep_in(size, stage) }
         .Zoom(k, x, y) => { let z = s.areas.files.large[i].zoom * k; s.areas.files.large[i].zoom_to(size, stage, z, x, y) }
         .Times(k) => { let z = s.areas.files.large[i].zoom * k; s.areas.files.large[i].zoom_to(size, stage, z, stage.x + stage.w / 2.0, stage.y + stage.h / 2.0) }
         .Fit => { s.areas.files.large[i].zoom = 1.0; s.areas.files.large[i].pan_x = 0.0; s.areas.files.large[i].pan_y = 0.0 }
@@ -681,8 +667,6 @@ pub fn after_large(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, 
     if s.look.touch { views.settings.bars(mut s) }
     let n = s.window(views.At { window })
     s.windows[n].over.retain(|o| !(o.area is .Files && o.what == "large"))
-    s.touch(.Chat)
-    s.touch(.Frame)
     true
 }
 
@@ -695,12 +679,11 @@ priv fn sharpen(mut s: views.Model, window: u32, i: u64) -> bool {
     if own == "" { return false }
     let to = drawn(s.kit.pictures.size(own) ?? ui.Size { w: 400.0, h: 300.0 }, photo_stage(s, s.windows[k].room), 1.0, 0.0, 0.0)
     if !s.kit.pictures.ready(window.to_u64(), own, to.w, to.h) {
-        if s.areas.files.large[i].better != own { s.areas.files.large[i].better = own; s.touch(.Files) }
+        if s.areas.files.large[i].better != own { s.areas.files.large[i].better = own }
         return true
     }
     s.areas.files.large[i].better = ""
     s.areas.files.large[i].items[n].key = own
-    s.touch(.Files)
     true
 }
 

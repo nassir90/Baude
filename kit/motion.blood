@@ -36,14 +36,6 @@ pub fn reveal<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, 
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(std.f32.round(h * t * 2.0) / 2.0), style: box }) { mut v => v.stack("whole", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => fill(mut v) } }
 }
 
-/// Something that comes up to its place as it shows: `dy` points under it at 0, and clear.
-pub fn slide<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h: f32, dy: f32, fill: |mut ui.View<Msg>| -> ()) {
-    if t <= 0.0 { return }
-    let box = v.style(ui.Style { opacity: t })
-    let at = std.f32.round(dy * (1.0 - t) * 2.0) / 2.0
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h + at), pad: pads(0.0, at, 0.0, 0.0), style: box }) { mut v => v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => fill(mut v) } }
-}
-
 /// Turning, all of them together, 0.8 s a turn: eight spokes.
 pub fn spinner<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     let s = icon_size(l, size)

@@ -15,8 +15,7 @@ fn report_trimmed(text: str) -> str {
 
 /// The report's top: what the chat runs on, a line each, those with nothing to say left out.
 fn report_head(h: Host, c: wire.Session, t: Talk, context: str, copied: str, title: str) -> str {
-    let small = c.model.starts_with("agent/") || c.model.starts_with("ollama/") || c.model.starts_with("openai/") || c.model.starts_with("mlx-")
-    let runner = if c.model == "apple" || c.model.starts_with("agent/") && c.model.ends_with("/apple") { words.programs.apple() } else if small { words.programs.pi() } else if c.model.starts_with("codex/") { words.programs.codex() } else if c.model.starts_with("antigravity/") { words.programs.antigravity() } else { words.report.claude_code() }
+    let runner = runner_title(c.model)
     let model = if t.init_model != "" { t.init_model.clone() } else if c.model != "" { c.model.clone() } else { "default" }
     let rows: Vec<(str, str)> = [
         (words.report.app(), if title == "" { "Baude" } else { "Record" }), (words.chats.chat(), title.clone()), (words.report.session(), c.id.clone()), (words.common.model(), model.clone()), (words.report.runner(), move runner), (words.report.picked(), if c.model == model { "" } else { c.model.clone() })

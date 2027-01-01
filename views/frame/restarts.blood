@@ -40,20 +40,16 @@ pub fn restarts(mut s: views.Model) {
             if known is .Some(k) {
                 if s.areas.frame.waits[k].said == said { continue }
                 // (gone by itself or put away, it isn't said again: it goes on as it was)
-                for w in 0..s.windows.len() { for t in 0..s.windows[w].toasts.len() { if s.windows[w].toasts[t].same == "restart ${key}" { s.windows[w].toasts[t].text = said.clone(); s.touch(.Frame) } } }
+                for w in 0..s.windows.len() { for t in 0..s.windows[w].toasts.len() { if s.windows[w].toasts[t].same == "restart ${key}" { s.windows[w].toasts[t].text = said.clone() } } }
                 s.areas.frame.waits[k].said = move said
-                s.touch(.Sidebar)
                 continue
             }
             s.toast(at, said, words.hosts.restart_details(), .Some(msg(at, .Details(key.clone()))), WAITS_MS, "restart ${key}")
-            s.touch(.Sidebar)
             s.areas.frame.waits.push(Wait { host: move key, pid, said: move said })
         } else if known is .Some(k) {
             let again = s.areas.frame.waits[k].gone || s.areas.frame.waits[k].pid != pid
             s.areas.frame.waits.retain(|x| x.host != key)
             for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${key}") }
-            s.touch(.Frame)
-            s.touch(.Sidebar)
             if again { s.toast(at, if mine { words.hosts.daemon_restarted() } else { words.hosts.restart_on(label, words.hosts.daemon_restarted()) }, "", .None, WAITS_MS) }
         }
     }

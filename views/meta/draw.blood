@@ -11,8 +11,6 @@ const MARK: f32 = 26.0
 const BUTTON: f32 = look.COMPOSER_BUTTON
 const INSET: f32 = look.COMPOSER_INSET
 
-fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
-
 /// What's in the corner: a held key's chip, Send, the microphone, Stop.
 struct Corner { chip: bool, send: bool, mic: bool, stops: bool, adds: bool }
 
@@ -58,7 +56,7 @@ fn shape(l: look.Look, width: f32, corner: f32, limit: f32) -> kit.edit.Shape {
     let line = 15.0 * l.text
     let beside = beside_buttons(l, limit)
     kit.edit.Shape {
-        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(on_view(l, l.c.meta_composer)), pad_x: if beside { 6.0 } else { SIDE }, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
+        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(kit.on_view(l, l.c.meta_composer)), pad_x: if beside { 6.0 } else { SIDE }, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
         least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: if limit > 0.0 { std.num.min<f32>(MOST, limit) } else { MOST }, rows: if limit > 0.0 && limit < MOST * 2.0 { 0 } else { 10 }
         corner_w: if beside { 0.0 } else { corner }, corner_h: BUTTON + INSET, mark_w: if beside { 0.0 } else { MARK + 6.0 - SIDE }
     }
@@ -73,7 +71,7 @@ fn laid(s: views.Model, at: views.At, width: f32, limit: f32 = 0.0) -> kit.Edit 
     let room = if beside_buttons(s.look, limit) { std.num.max<f32>(width - corner - MARK, 40.0) } else { width }
     let want = shape(s.look, room, corner, limit)
     let said = if e.empty() { views.voice.caption_in(s, at, .Meta, width - MARK - 12.0) } else { "" }
-    if said != "" { e.set(said); want.color = .Some(on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
+    if said != "" { e.set(said); want.color = .Some(kit.on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
     if said != "" || e.shape != want { e.shape = want; e.fit(s.look) }
     e
 }
@@ -109,7 +107,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
         bar(s, at, room.w, mut v)
         if note != "" {
             v.row("over", ui.Box { h: .Fixed(small + 4.0), pad: ui.Insets.xy(SIDE * 2.0, 0.0) }) { mut v =>
-                v.text_box("note", note, .Fill, .Fixed(small), v.style(ui.Style { color: .Some(if wrong { l.c.error_color } else { on_view(l, l.c.window_fg_color.with_alpha(0.55)) }), font: l.font(CAPTION) }))
+                v.text_box("note", note, .Fill, .Fixed(small), v.style(ui.Style { color: .Some(if wrong { l.c.error_color } else { kit.on_view(l, l.c.window_fg_color.with_alpha(0.55)) }), font: l.font(CAPTION) }))
             }
         }
         if held > 0.0 { views.composer.strip(s, s.areas.meta.files, card_w(room.w), SIDE, { _n => views.Msg.In(at, .Meta(.None)) }, { n => views.Msg.In(at, .Meta(.Detach(n))) }, mut v) }
@@ -121,7 +119,7 @@ pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v
 /// Its box, `w` wide, `side` from the edges; `quote`: how much of it over the words a quoted passage has.
 fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32, quote: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
-    let card = v.style(ui.Style { bg: .Some(on_view(l, l.c.meta_composer)), radius: l.boxed(), border_w: 1.0, border: .Some(on_view(l, l.c.rule)) })
+    let card = v.style(ui.Style { bg: .Some(kit.on_view(l, l.c.meta_composer)), radius: l.boxed(), border_w: 1.0, border: .Some(kit.on_view(l, l.c.rule)) })
     let over = ui.Insets { left: 0.0, top: quote, right: 0.0, bottom: 0.0 }
     v.row("line", ui.Box { h: .Fixed(quote + tall + 2.0), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
         v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(quote + tall + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
@@ -133,13 +131,13 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
             }
             v.row("veiled", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: from }) { mut v => e.veil(mut v, l, l.boxed()) }
             // (level with the buttons)
-            v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(quote + tall), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: INSET + (BUTTON - std.f32.round(look.ICON * l.icons)) / 2.0 } }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
+            v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(quote + tall), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: INSET + (BUTTON - std.f32.round(look.ICON * l.icons)) / 2.0 } }) { mut v => kit.icon(l, mut v, "icon", .Meta, look.ICON, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
             v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
                 let c = corner(s, at)
                 if c.adds {
-                    v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
+                    v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(kit.on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
                         if !s.app.phone.here { v.on_click(.In(at, .Meta(.Attach))) }
-                        glyph(l, mut v, .ListAdd, on_view(l, l.c.window_fg_color))
+                        kit.icon(l, mut v, "icon", .ListAdd, look.ICON, kit.on_view(l, l.c.window_fg_color))
                     }
                     // (on a phone it offers the gallery, the camera and files, as a chat's box does)
                     if s.app.phone.here { v.on_click(views.Msg.Kit(.Wake)); kit.opens(s.kit, mut v, views.menu(at, .Meta, "attach"), .Button) }
@@ -147,7 +145,7 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
                     kit.tip(l, s.kit, mut v, tip)
                     v.describe(0u8, tip)
                 }
-                let paper = on_view(l, l.c.meta_composer)
+                let paper = kit.on_view(l, l.c.meta_composer)
                 if views.voice.chip(s, at, .Meta) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
                 if c.send { button(s, at, false, mut v) }
                 let early = s.look.touch && c.mic
@@ -160,12 +158,6 @@ fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32
 }
 
 fn first_line(text: str) -> str { text[0..std.text.find_sub_in(text, 0, text.len, "\n") ?? text.len].clone() }
-
-fn glyph(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
-    let size = std.f32.round(look.ICON * l.icons)
-    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
-    v.decorative()
-}
 
 /// A model's name as Meta's host lists it.
 fn name_on(s: views.Model, host: u64, model: str) -> str {
@@ -187,14 +179,14 @@ fn button(s: views.Model, at: views.At, stops: bool, mut v: ui.View<views.Msg>) 
     let l = s.look
     // (its model gone: it can't be sent to, and the line over the box says why)
     let off = !stops && s.app.meta_gone()
-    let ground = on_view(l, l.c.meta_composer)
+    let ground = kit.on_view(l, l.c.meta_composer)
     let ink = if stops { l.c.destructive_color } else { l.c.view_fg_color.with_alpha(l.c.view_fg_color.a * if off { 0.5 } else { 1.0 }) }
     let (calm, over): (f32, f32) = if stops { (0.22, 0.32) } else { (0.1, 0.15) }
     let full = ui.Color { a: 1.0, ..ink }
     let box = v.style(ui.Style { bg: .Some(look.mix(ground, full, calm)), hover_bg: .Some(look.mix(ground, full, if off { calm } else { over })), radius: 8.0 })
     v.row("send", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: box }) { mut v =>
         v.on_click(.In(at, .Meta(if stops { .Stop } else { .Send })))
-        glyph(l, mut v, if stops { .MediaPlaybackStop } else { .Return }, ink)
+        kit.icon(l, mut v, "icon", if stops { .MediaPlaybackStop } else { .Return }, look.ICON, ink)
     }
     // (a tip before the name: a node is called by the last thing said of it)
     if !stops && !off { kit.tip(l, s.kit, mut v, words.meta.send_tip(next_model(s), send_key(l))) }
@@ -205,7 +197,7 @@ fn button(s: views.Model, at: views.At, stops: bool, mut v: ui.View<views.Msg>) 
 /// Rotate at the left, then its model; what it's cost and its context at the right.
 fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
     let l = s.look
-    let dim = on_view(l, l.c.window_fg_color.with_alpha(0.55))
+    let dim = kit.on_view(l, l.c.window_fg_color.with_alpha(0.55))
     let size = CAPTION
     let h = l.line(size)
     let ink = v.style(ui.Style { color: .Some(dim), font: l.font(size) })
@@ -223,7 +215,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
     let meter = client.context_meter(usage, model, s.areas.composer.windows, window)
     v.row("status", ui.Box { h: .Fixed(STATUS), gap: 12.0, align: .Center, pad: ui.Insets.xy(SIDE + 2.0, 0.0) }) { mut v =>
         let turn = words.sidebar.rotate()
-        let press = v.style(ui.Style { hover_bg: .Some(on_view(l, l.c.window_fg_color.with_alpha(0.08))), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+        let press = v.style(ui.Style { hover_bg: .Some(kit.on_view(l, l.c.window_fg_color.with_alpha(0.08))), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
         v.row("rotate", ui.Box { w: .Hug, h: .Fixed(h + 2.0), align: .Center, style: press }) { mut v =>
             v.on_click(.In(at, .Meta(.Rotate)))
             v.text_box("text", turn, .Fixed(l.wide(turn, size) + 1.0), .Fixed(h), ink)
@@ -253,7 +245,7 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
         let bar = std.num.max<f32>(count, std.num.min<f32>(views.composer.METER, left - std.f32.ceil(l.wide(named, size)) - 1.0))
         v.row("model", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 4.0 }) { mut v =>
             if !(mark is .None) { kit.icon(l, mut v, "mark", mark, 14.0, dim) }
-            v.text_box("name", views.composer.cut_to(l, named, size, left - bar), .Fill, .Fixed(h), ink)
+            v.text_box("name", kit.text.cut_end(named, left - bar, l, size), .Fill, .Fixed(h), ink)
         }
         v.row("cost", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v => v.text_box("text", price, .Fixed(std.f32.ceil(l.wide(price, size)) + 1.0), .Fixed(h), ink) }
         kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())

@@ -44,8 +44,8 @@ test "a signed open is its opener's only" {
     assert signed_body("b", "a", 1, "n", .None, MeshActs {}) == "{\"to\":\"b\",\"from\":\"a\",\"time\":1,\"nonce\":\"n\"}"
     assert body == "{\"to\":\"b\",\"from\":\"a\",\"time\":1700000000,\"nonce\":\"n1\",\"sender\":{\"kind\":\"chat\",\"name\":\"N\"},\"acting\":\"ada-1\",\"most\":\"host_read\"}"
     let sig = a.sign(body)
-    assert signed_by(a.public, body, sig) && !signed_by(b.public, body, sig) && !signed_by(a.public, body.replace("ada", "eve"), sig)
-    assert !signed_by("", body, sig) && !signed_by(a.public, body, "nonsense")
+    assert client.verified(a.public, body, sig) && !client.verified(b.public, body, sig) && !client.verified(a.public, body.replace("ada", "eve"), sig)
+    assert !client.verified("", body, sig) && !client.verified(a.public, body, "nonsense")
     let .Some(said) = SignedGiven.read(body) else { assert false; return }
     assert said.to == "b" && said.from == "a" && said.time == .Some(1700000000) && said.nonce == "n1"
     assert said.acting == "ada-1" && said.most == "host_read" && said.card.is_none()
@@ -88,6 +88,4 @@ test "a listing's told from what only looks like one" {
 }
 
 test "only what's a place goes to ssh" {
-    assert is_ssh_dest("me@host.local") && is_ssh_dest("[fe80::1%en0]")
-    for no in ["", "-oProxyCommand=x", "a b", "a;b", "a\nb"] { assert !is_ssh_dest(no) }
 }

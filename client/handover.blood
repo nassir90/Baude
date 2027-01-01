@@ -6,7 +6,7 @@ pub struct HandedFrom { pub chat: str = "", pub title: str = "", pub model: str 
 
 priv fn said_attr(name: str, value: str) -> str {
     let one_line = std.text.join(value.split_whitespace(), " ")
-    " ${name}=\"${one_line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")}\""
+    " ${name}=\"${escaped_in(one_line)}\""
 }
 
 /// The message with that line. `model` is as it's called in the model menu.

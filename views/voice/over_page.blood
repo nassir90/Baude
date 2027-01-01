@@ -19,12 +19,6 @@ fn paged(s: views.Model) -> bool {
     !(s.seated(front) && views.composer.is_open(s, front))
 }
 
-fn page_says(s: views.Model) -> str {
-    let (caption, paused, _) = panel_now(s)
-    let (_, host, chat) = panel_whose(s)
-    "page ${going(s)} ${paused} ${host}/${chat} ${caption}"
-}
-
 fn still(dx: f32, dy: f32) -> bool { std.f32.abs(dx) + std.f32.abs(dy) <= 6.0 }
 
 fn card_drag(mut s: views.Model, window: u32, dx: f32, dy: f32, kind: ui.DragKind) {
@@ -40,10 +34,7 @@ fn card_drag(mut s: views.Model, window: u32, dx: f32, dy: f32, kind: ui.DragKin
         let (x0, y0) = card_home(s, room)
         s.areas.voice.off = ui.Size { w: x - x0, h: y - y0 }
     }
-    s.touch(.Frame)
 }
-
-pub fn card_up(s: views.Model) -> bool { paged(s) }
 
 /// It's under the finger: the stroke is its own, and scrolls nothing.
 pub fn card_held(s: views.Model) -> bool { s.areas.voice.off_held && paged(s) }

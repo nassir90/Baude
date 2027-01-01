@@ -206,14 +206,14 @@ fn at_it(s: views.Model, at: views.At, asked: str, w: f32, mut v: ui.View<views.
     let l = s.look
     let begun = s.app.meta.chat != ""
     v.row("asking", ui.Box { h: .Fixed(LINE), gap: 8.0, align: .Center }) { mut v =>
-        v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
-        kit.line(l, mut v, "asked", asked, kit.TEXT, on_view(l, l.c.window_fg_color.with_alpha(0.55)), std.num.max<f32>(w - MARK - STOP - 20.0, 40.0))
+        v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => kit.icon(l, mut v, "icon", .Meta, look.ICON, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
+        kit.line(l, mut v, "asked", asked, kit.TEXT, kit.on_view(l, l.c.window_fg_color.with_alpha(0.55)), std.num.max<f32>(w - MARK - STOP - 20.0, 40.0))
         v.space()
         let red = l.c.destructive_color
         let box = v.style(ui.Style { hover_bg: if begun { .Some(red.with_alpha(0.15)) } else { .None }, radius: 8.0, opacity: if begun { 1.0 } else { kit.faded(l, 0.4) } })
         v.row("stop", ui.Box { w: .Fixed(STOP), h: .Fixed(STOP), align: .Center, justify: .Center, style: box }) { mut v =>
             if begun { v.on_click(.In(at, .Meta(.Stop))) }
-            glyph(l, mut v, .MediaPlaybackStop, red)
+            kit.icon(l, mut v, "icon", .MediaPlaybackStop, look.ICON, red)
         }
         v.describe(0u8, words.composer.stop())
     }
@@ -245,5 +245,4 @@ fn shell_done(mut s: views.Model) {
         let at = views.At { window: s.windows[i].id, pane: 0 }
         if did { views.frame.shut_shell(mut s, at) } else { s.focus(at.window, box_id(s, at)) }
     }
-    s.touch(.Frame)
 }

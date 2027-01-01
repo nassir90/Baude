@@ -16,11 +16,11 @@ struct Named { written: str, path: str, line: str }
 /// A file on a host, at a line of it ("" for none).
 struct Linked { host: str, path: str, line: str = "" }
 
-fn Linked.is_picture(f: Linked) -> bool { ends_in(f.path, [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]) }
+fn Linked.is_picture(f: Linked) -> bool { media_of(f.path) is .Some(.Picture) || ends_in(f.path, [".svg"]) }
 fn Linked.is_html(f: Linked) -> bool { ends_in(f.path, [".html", ".htm", ".xhtml"]) }
-fn Linked.is_media(f: Linked) -> bool { ends_in(f.path, [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".mp3", ".m4a", ".wav", ".ogg", ".flac", ".pdf"]) }
+fn Linked.is_media(f: Linked) -> bool { media_of(f.path) is .Some(.Video | .Sound | .Pdf) }
 /// What the system would run, not show, or may.
-fn Linked.runs(f: Linked) -> bool { !views.files.name_of(f.path).contains(".") || ends_in(f.path, [".app", ".command", ".tool", ".terminal", ".sh", ".bash", ".zsh", ".fish", ".workflow", ".action", ".scpt", ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".jar", ".exe", ".bat", ".cmd", ".msi", ".ps1", ".vbs", ".desktop", ".appimage", ".run", ".webloc", ".url", ".inetloc", ".fileloc", ".prefpane", ".mobileconfig", ".shortcut", ".plugin", ".bundle", ".kext", ".osax", ".saver", ".service"]) }
+fn Linked.runs(f: Linked) -> bool { !client.leaf_of(f.path).contains(".") || ends_in(f.path, [".app", ".command", ".tool", ".terminal", ".sh", ".bash", ".zsh", ".fish", ".workflow", ".action", ".scpt", ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".jar", ".exe", ".bat", ".cmd", ".msi", ".ps1", ".vbs", ".desktop", ".appimage", ".run", ".webloc", ".url", ".inetloc", ".fileloc", ".prefpane", ".mobileconfig", ".shortcut", ".plugin", ".bundle", ".kext", ".osax", ".saver", ".service"]) }
 
 pub fn would_run(path: str) -> bool { Linked { host: "", path: path.clone(), line: "" }.runs() }
 
@@ -49,33 +49,6 @@ fn path_and_line(said: str) -> (str, str) {
     (move path, move line)
 }
 
-/// A path from the chat's folder or its host's home, whole, its `.` and `..` taken out; "" where it needs one that isn't known.
-fn whole_path(said: str, folder: str, home: str) -> str {
-    let from = if said.starts_with("/") { said.clone() }
-        else if said == "~" || said.starts_with("~/") { if home == "" { return "" }; "${home}${said[1..said.len]}" }
-        else { if folder == "" { return "" }; "${folder}/${said}" }
-    let parts: Vec<str> = []
-    let at: u64 = 0
-    while at <= from.len {
-        let end = at
-        while end < from.len && from.byte(end) != 47 { end += 1 }
-        let p = from[at..end]
-        if p == ".." { let _ = parts.try_pop() } else if p != "" && p != "." { parts.push(p.clone()) }
-        at = end + 1
-    }
-    if parts.len() == 0 { return "/" }
-    let out = ""
-    for p in parts { out.push("/"); out.push(p) }
-    out
-}
-
-/// Its folder, and its name there.
-fn parted(path: str) -> (str, str) {
-    let name = views.files.name_of(path)
-    let cut = path.len - name.len
-    (if cut <= 1 { "/" } else { path[0..cut - 1].clone() }, move name)
-}
-
 /// The file a link's address means, if it's one: a name linked here, or `[words](src/a.rs:12)`.
 fn linked(s: views.Model, host: str, chat: str, url: str) -> Option<Linked> {
     if url.starts_with(FILE) { let (path, line) = path_and_line(url[FILE.len..url.len]); return .Some(Linked { host: host.clone(), path: move path, line: move line }) }
@@ -89,7 +62,7 @@ fn linked(s: views.Model, host: str, chat: str, url: str) -> Option<Linked> {
         written = client.unpercented(written[0..end].clone())
     }
     let (folder, home) = folder_of(s, host, chat)
-    let path = whole_path(written, folder, home)
+    let path = client.whole_path(written, folder, home)
     if path == "" { .None } else { .Some(Linked { host: host.clone(), path: move path, line: move line }) }
 }
 
@@ -98,7 +71,7 @@ fn listing(s: views.Model, host: str, path: str) -> Option<u64> { s.areas.chat.f
 /// What its host last said of it: whether it's there, and a folder.
 fn known(s: views.Model, host: str, path: str) -> (bool, bool) {
     if path == "/" { return (true, true) }
-    let (folder, name) = parted(path)
+    let (folder, name) = (client.parent_path(path), client.leaf_of(path))
     let .Some(k) = listing(s, host, folder) else { return (false, false) }
     let f = s.areas.chat.folders[k]
     if f.folders.contains_str(name) { (true, true) } else { (f.files.contains_str(name), false) }
@@ -137,10 +110,9 @@ fn files_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) {
         if s.seats[i].chat.names.links.contains_str(w) || s.seats[i].chat.named.any(|n| n.written == w) { continue }
         let filed = client.file_and_line(w)
         let (written, line) = path_and_line(if filed != "" { filed } else { w })
-        let path = whole_path(if filed != "" { written.clone() } else { client.unpercented(written) }, folder, home)
+        let path = client.whole_path(if filed != "" { written.clone() } else { client.unpercented(written) }, folder, home)
         if path == "" || path == "/" { continue }
-        let (into, _) = parted(path)
-        ask_folder(mut s, at, host, into, t_ns)
+        ask_folder(mut s, at, host, client.parent_path(path), t_ns)
         s.seats[i].chat.named.push(Named { written: w.clone(), path: move path, line: move line })
     }
     link_named(mut s, i)
@@ -181,7 +153,7 @@ fn link_named(mut s: views.Model, i: u64) {
     let left: Vec<Named> = []
     let made: Vec<str> = []
     for n in move waiting {
-        let (folder, _) = parted(n.path)
+        let folder = client.parent_path(n.path)
         let heard = if listing(s, host, folder) is .Some(k) { s.areas.chat.folders[k].come } else { true }
         if !heard { left.push(move n); continue }
         if !known(s, host, n.path).0 { continue }
@@ -195,7 +167,6 @@ fn link_named(mut s: views.Model, i: u64) {
         if !s.seats[i].chat.read.contains(s.seats[i].chat.page.rows[n].key) { continue }
         if s.seats[i].chat.page.rows[n].parts.any(|p| made.any(|w| p.prose.src.contains(w))) { s.seats[i].chat.page.changed(n) }
     }
-    s.touch(.Chat)
 }
 
 /// What a link says when the pointer rests on it: a file's whole path, an artifact's address, a pull request's title and how it stands
@@ -216,7 +187,7 @@ fn tip_for(s: views.Model, i: u64, host: str, chat: str, url: str) -> str {
 /// Set the tip on the move itself, before the kit sees a resting pointer. Refresh when host answers arrive too.
 fn link_tip(mut s: views.Model, i: u64, on: str) {
     let tip = tip_for(s, i, s.seats[i].chat.host, s.seats[i].chat.chat, on)
-    if s.seats[i].chat.page.tip != tip { s.seats[i].chat.page.tip = move tip; s.touch(.Chat) }
+    if s.seats[i].chat.page.tip != tip { s.seats[i].chat.page.tip = move tip }
 }
 
 /// What `names_near` made anew has how pull requests stand.
@@ -325,7 +296,7 @@ struct AndroidPackage { apk: str }
 fn file_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
     let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File {} }
     let why = if r.error != "" { r.error.clone() } else if f.error != "" { f.error.clone() } else if f.truncated { words.images.too_large() } else { "" }
-    let name = views.files.name_of(path)
+    let name = client.leaf_of(path)
     if why != "" { s.toast(at, words.linked_media.not_fetched(name, why)); return }
     if s.look.native && ends_in(name, [".apk"]) {
         s.app.call(.Chat, at.tag("url"), .Url, std.json.encode<AndroidPackage>(AndroidPackage { apk: f.data.clone() }))

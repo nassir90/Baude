@@ -123,3 +123,12 @@ test "a host picked while it's away is waited for, and nobody else's hits stand 
     let e = s.tick(a.hosts, 2600)
     assert e.ask.len() == 2 && e.ask[0].host == key
 }
+
+test "what's looked for is found beside letters whose small ones are of another length, and lies on whole letters" {
+    let text = "İzmir to Édinburgh at 3 \u{212A}"
+    let found = client.find_in(text, "éDIN")
+    assert found.len() == 1 && text[found[0].0..found[0].1] == "Édin"
+    let lit = client.lit_spans(text, ["édin"], false)
+    assert lit.len() == 1 && text[lit[0].0..lit[0].1] == "Édin"
+    assert client.find_in(text, "TO")[0] == (7, 9) && client.find_in(text, " ").len() == 0 && client.find_in("\u{212A}İİ", "x").len() == 0
+}

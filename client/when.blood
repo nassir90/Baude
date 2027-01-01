@@ -14,34 +14,6 @@ pub struct Zone {
     pub h24: bool = false
 }
 
-/// Closer than any two changes of a clock that come and go (Ramadan's in Morocco are five weeks apart).
-priv const STRIDE: i64 = 1209600
-
-/// The zone of a shell that can say its offset at any one time: asked every two weeks from `first` to `last`, and more
-/// closely where it changed. Ten years take about 600 questions, once at the start.
-pub fn Zone.found(first: i64, last: i64, h24: bool, offset_at: |i64| -> i64 from { offset_at }) -> Zone {
-    let z = Zone { shifts: [Shift { since: first, offset: offset_at(first) }], h24 }
-    let at = first
-    let held = z.shifts[0].offset
-    while at < last {
-        let next = std.num.min<i64>(at + STRIDE, last)
-        let there = offset_at(next)
-        if there != held {
-            let before = at
-            let after = next
-            while after - before > 1 {
-                let mid = before + (after - before) / 2
-                if offset_at(mid) == held { before = mid } else { after = mid }
-            }
-            held = offset_at(after)
-            z.shifts.push(Shift { since: after, offset: held })
-            // (a second change within the stride is found from here)
-            at = after
-        } else { at = next }
-    }
-    z
-}
-
 /// The zone as a shell in another language says it: {"shifts": [[since, offset], …], "h24": true}.
 pub fn Zone.read(text: str) -> Zone {
     let c = std.json.Cursor.new(text)
@@ -55,11 +27,6 @@ pub fn Zone.read(text: str) -> Zone {
         z.shifts.push(Shift { since, offset })
     }
     z
-}
-
-/// Whether people of a locale (LC_TIME's, a browser's language) read a 24-hour clock, where nothing says it outright.
-pub fn locale_h24(locale: str) -> bool {
-    !(locale == "" || locale == "C" || locale.starts_with("C.") || locale.starts_with("en_US") || locale.starts_with("en-US"))
 }
 
 fn Zone.offset(z: Zone, at: i64) -> i64 {

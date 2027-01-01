@@ -29,7 +29,6 @@ test "events make tasks, and rows newest first with a subagent's own under it" {
     assert t.output_file == "/tmp/x" && w.command(t) == "sleep 2; make\nmake test"
     let out = w.tasks[w.task("out1") ?? 9]
     assert out.describe("running", out.usage) == "Explore · 1 tool use · 9.1k tokens · Running Grep"
-    assert w.running(.None).0 == 1 && w.running(.None).1 == 1
 }
 
 test "a command told of as it starts still learns where its output goes" {

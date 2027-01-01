@@ -25,7 +25,7 @@ fingerprint() {
 "##
 
 pub fn managed_source() -> bool needs { Away } {
-    let root = join(home(), ".local/share/baude-blood/host-blood")
+    let root = suite_host(home())
     if !is_file(join(root, "managed")) { return false }
     let script = r##"root=$1 bins=$2
 eligible
@@ -45,7 +45,7 @@ pub fn verify_handoff(r: client.Release, url: str) -> str needs { Away } {
 fn handoff(h: Host) needs { std.sys.Host, Native, OnDisk } {
     let proof = h.core.updates.handoff.clone()
     if proof == "" { return }
-    let root = join(h.home, ".local/share/baude-blood/host-blood")
+    let root = suite_host(h.home)
     let script = r##"
 root=$1 bins=$2 source=$3 version=$4 proof=$5
 mkdir "$root/.changing"

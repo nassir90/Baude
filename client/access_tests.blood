@@ -1,7 +1,6 @@
 namespace client_tests
 
 const ADA_ID: str = "ada"
-const SAM_ID: str = "sam"
 
 priv fn access_state(sam: str, more: str = "") -> str {
     "{\"host\":\"Workshop\",\"owner\":\"ada\",\"level\":\"host_write\",\"editable\":true,\"operators\":[{\"id\":\"ada\",\"name\":\"Ada\"},{\"id\":\"sam\",\"name\":\"Sam\"},{\"id\":\"theo\",\"name\":\"Theo\"}],\"machines\":[{\"id\":\"pi\",\"name\":\"Greenhouse\"}],\"grants\":[{\"who\":\"operator:sam\",\"level\":\"${sam}\"}${more}]}"

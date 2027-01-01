@@ -335,7 +335,7 @@ priv fn list_row(s: views.Model, at: views.At, other: bool, x: List, n: u64, w: 
         let name = client.cut_middle(r.name.surface, NAME_MOST)
         let used = lit(l, mut v, "name", name, x.words, true, kit.TEXT, ink, std.num.min<f32>(320.0, w - 46.0))
         let room = w - 12.0 - 18.0 - 8.0 - used - 8.0
-        if r.name.line != "" && room > 24.0 { let _ = lit(l, mut v, "line", cut_to(l, r.name.line, SMALL, room - 2.0), x.words, false, SMALL, dim, room) }
+        if r.name.line != "" && room > 24.0 { let _ = lit(l, mut v, "line", kit.text.cut_end(r.name.line, room - 2.0, l, SMALL), x.words, false, SMALL, dim, room) }
     }
     if r.name.tip != "" { kit.tip(l, s.kit, mut v, r.name.tip) }
     v.describe(0u8, r.name.surface)

@@ -118,7 +118,6 @@ pub fn show_in_git(mut s: views.Model, at: views.At, rev: str, sha: str, folder:
     let i = s.seat(side)
     s.seats[i].git.view.focus(rev, sha, folder)
     send(mut s, side)
-    s.touch(.Git)
 }
 
 /// A commit or a branch a link in the chat is to, the pointer on it ("" and "" for none): its row is lit, where the page is open.
@@ -126,7 +125,7 @@ pub fn point_at(mut s: views.Model, at: views.At, sha: str, branch: str, folder:
     let side = views.At { window: at.window, pane: 0 }
     if !s.seated(side) { return }
     let i = s.seat(side)
-    if s.seats[i].git.view.point_at(sha, branch, folder) { s.touch(.Git) }
+    let _ = s.seats[i].git.view.point_at(sha, branch, folder)
 }
 
 /// What the view wants asked and said.
@@ -169,7 +168,6 @@ fn level(mut s: views.Model, at: views.At) -> bool {
     if g.wide { find_fits(mut s, i, g.side - GRIP - 8.0) }
     let dock = said_now(mut s, at, g, l)
     dock = lines_now(mut s, at, g, l) || dock
-    if changed || dock { s.touch(.Git) }
     changed || dock
 }
 
@@ -416,7 +414,7 @@ fn face_key(email: str) -> str { "face ${std.text.lower(email)}" }
 fn face_came(mut s: views.Model, key: str, r: client.Reply) {
     if r.error != "" { return }
     let data = wire.File.read(std.json.Cursor.new(r.body)).data
-    if data != "" { s.kit.pictures.put_base64(key, data); s.touch(.Git) }
+    if data != "" { s.kit.pictures.put_base64(key, data) }
 }
 
 /// Something a host said that nobody asked for.
@@ -449,7 +447,7 @@ fn main(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
         }
     }
     let folder = k.view.where_said(home(s, at))
-    if g.folder > 0.0 { v.row("folder", ui.Box { h: .Fixed(g.folder), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => exact(l, mut v, "words", cut_end(l, folder, kit.SMALL, g.main - 24.0), kit.SMALL, muted(l)) } }
+    if g.folder > 0.0 { v.row("folder", ui.Box { h: .Fixed(g.folder), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => kit.exact(l, mut v, "words", kit.text.cut_end(folder, g.main - 24.0, l, kit.SMALL), kit.SMALL, muted(l)) } }
     if !k.view.is_repo() {
         let why = k.view.not_a_repo()
         if k.view.target is .Some(_) { said_only(l, mut v, if why != "" { why } else { folder }, g.main, muted(l)) }
@@ -494,10 +492,10 @@ fn stands(s: views.Model, at: views.At, w: f32, size: f32, mut v: ui.View<views.
             // (the first's name is the last to be cut)
             let most = (if i == 0 && all.len() > 1 { w * 0.6 } else { left }) - taken
             if most < 16.0 { break }
-            let name = cut_end(l, x.of, size, most)
+            let name = kit.text.cut_end(x.of, most, l, size)
             v.row_ix(i, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                if ahead != "" { exact(l, mut v, "ahead", ahead, size, l.c.diff_added, look.SANS_MEDIUM) }
-                if behind != "" { exact(l, mut v, "behind", behind, size, muted(l)) }
+                if ahead != "" { kit.exact(l, mut v, "ahead", ahead, size, l.c.diff_added, look.SANS_MEDIUM) }
+                if behind != "" { kit.exact(l, mut v, "behind", behind, size, muted(l)) }
                 struck(l, mut v, name, size, x.gone)
             }
             left -= taken + l.wide(name, size) + 10.0
@@ -510,7 +508,7 @@ fn stands(s: views.Model, at: views.At, w: f32, size: f32, mut v: ui.View<views.
 fn struck(l: look.Look, mut v: ui.View<views.Msg>, name: str, size: f32, gone: bool) {
     let (w, h) = (std.f32.ceil(l.wide(name, size)), l.line(size))
     v.stack("of", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        exact(l, mut v, "name", name, size, muted(l))
+        kit.exact(l, mut v, "name", name, size, muted(l))
         if gone { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, std.f32.round(h * 0.55), w, 1.0), fill: muted(l) }) }
     }
 }
@@ -523,7 +521,7 @@ fn autofix(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
     let l = s.look
     let on = autofix_on(s, at)
     v.row("autofix", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        exact(l, mut v, "words", words.autofix.title(), kit.TEXT, kit.ink(l))
+        kit.exact(l, mut v, "words", words.autofix.title(), kit.TEXT, kit.ink(l))
         kit.switch(l, mut v, "switch", words.autofix.title(), on, msg(at, .Autofix(!on)), s.seats[s.seat(at)].git.view.autofix_asking)
         kit.tip(l, s.kit, mut v, words.autofix.tip())
     }
@@ -582,7 +580,7 @@ pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: u
     if n >= all.len() { return }
     v.row("person", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
         kit.face(l, s.kit, mut v, "face", all[n].0.name, 22.0)
-        exact(l, mut v, "name", all[n].0.name, kit.TEXT, kit.ink(l))
+        kit.exact(l, mut v, "name", all[n].0.name, kit.TEXT, kit.ink(l))
     }
 }
 
@@ -614,13 +612,12 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
             s.app.to_clipboard(.Git, at.tag("copied"), text, html)
             true
         }
-        .All => { if diff { s.seats[i].git.lines.select_all() } else { s.seats[i].git.said.select_all() }; s.touch(.Git); true }
+        .All => { if diff { s.seats[i].git.lines.select_all() } else { s.seats[i].git.said.select_all() }; true }
         .Escape | .Back => {
             if s.seats[i].git.lines.selection() is .Some(_) { let _ = s.seats[i].git.lines.let_go() }
             else if s.seats[i].git.said.let_go() {}
             else if diff { s.seats[i].git.view.open_tab(.Commit); send(mut s, at); let _ = level(mut s, at) }
             else { return false }
-            s.touch(.Git)
             true
         }
         _ => false
@@ -634,7 +631,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     let i = s.seat(at)
     let place = views.place(at, .Git).child("page")
     let again = false
-    if w.rect_of(place) is .Some(r) { if r.w != s.seats[i].git.w || r.h != s.seats[i].git.h { s.seats[i].git.w = r.w; s.seats[i].git.h = r.h; s.touch(.Git); again = true } }
+    if w.rect_of(place) is .Some(r) { if r.w != s.seats[i].git.w || r.h != s.seats[i].git.h { s.seats[i].git.w = r.w; s.seats[i].git.h = r.h; again = true } }
     follow(mut s, at)
     again = level(mut s, at) || again
     again = branch_seen(mut s, at, mut w, t_ns) || again

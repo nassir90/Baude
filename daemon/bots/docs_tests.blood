@@ -137,3 +137,23 @@ test "a Bookmarks page the Bot made stays its to be accepted" {
     done_with(s)
     }
 }
+
+test "nothing a Bot's folder names for git is run as its page is kept" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, daemon.OnDisk } {
+    let s = a_shelf("hooks")
+    let _ = docs_said(mut s, r#"{"action":"write","path":"Plan.md","text":"one"}"#)
+    let ran = "${daemon.parent(daemon.parent(s.folder))}/ran"
+    let program = "${s.folder}/.git/hooks/pre-commit"
+    try {
+        daemon.own_dir(daemon.parent(program))?
+        let _ = daemon.write_whole(program, "#!/bin/sh\ntouch ${ran}\n", 0o755, true)?
+        daemon.set_mode(program, 0o755)?
+        let _ = daemon.write_whole("${s.folder}/.git/config", "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = ${program}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${program}\n[filter \"x\"]\n\tclean = ${program}\n", 0, true)?
+        let _ = daemon.write_whole("${s.folder}/docs/.gitattributes", "*.md filter=x\n", 0, true)?
+    } catch { _ => assert false }
+    let was = s.stamp.clone()
+    assert docs_text(mut s, r#"{"action":"write","path":"Plan.md","text":"two"}"#, "text") == "two" && s.stamp != was
+    assert !daemon.is_file(ran)
+    done_with(s)
+    }
+}

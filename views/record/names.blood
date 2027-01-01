@@ -87,7 +87,6 @@ fn look_names(mut s: views.Model, at: views.At, sign: u8, from: u64, query: str)
     }
     s.seats[k].record.sheet.e.rules.list = n.rows.len() > 0
     s.seats[k].record.names = .Some(move n)
-    s.touch(.Record)
 }
 
 /// This notebook's pages for +: those under this one first; last, a new one under it, called what's typed.
@@ -136,7 +135,6 @@ fn names_key(mut s: views.Model, at: views.At, key: ui.KeyIn, mut cmds: ui.Cmds<
     let .Some(n) = s.seats[k].record.names.clone() else { return }
     if !n.key(key) { take_name(mut s, at, n.lit, mut cmds); return }
     s.seats[k].record.names = .Some(move n)
-    s.touch(.Record)
 }
 
 /// Puts that row in.

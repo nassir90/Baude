@@ -158,45 +158,6 @@ fn pull_ink(l: look.Look, state: str) -> ui.Color {
 
 // ---- words
 
-/// Words cut at their end to fit, … after them.
-fn cut_end(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
-    if l.wide(words, size, face) <= w + 0.01 { return words.clone() }
-    let room = w - l.wide("…", size, face)
-    let (lo, hi): (u64, u64) = (0, words.len)
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2
-        while mid < words.len && !words.is_char_boundary(mid) { mid += 1 }
-        if mid > hi { break }
-        if l.wide(words[0..mid], size, face) <= room { lo = mid } else { hi = mid - 1; while hi > lo && !words.is_char_boundary(hi) { hi -= 1 } }
-    }
-    "${words[0..lo].trim_end()}…"
-}
-
-/// Words cut at their start: a file's name is at the end of its path.
-fn cut_start(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
-    if l.wide(words, size, face) <= w + 0.01 { return words.clone() }
-    let room = w - l.wide("…", size, face)
-    let from: u64 = 0
-    while from < words.len {
-        from += 1
-        while from < words.len && !words.is_char_boundary(from) { from += 1 }
-        if l.wide(words[from..words.len], size, face) <= room { break }
-    }
-    "…${words[from..words.len]}"
-}
-
-/// Words over as many lines as they need, `most` of them at most, the last one cut.
-pub fn clamped(l: look.Look, words: str, size: f32, w: f32, most: u64, face: u8 = look.SANS) -> Vec<str> {
-    let all = kit.wrap(l, words, size, w, face)
-    if all.len() <= most { return all }
-    let out: Vec<str> = []
-    for i in 0..most - 1 { out.push(all[i].clone()) }
-    let rest = ""
-    for i in most - 1..all.len() { if rest != "" { rest.push(" ") }; rest.push(all[i]); if rest.len > 400 { break } }
-    out.push(cut_end(l, "${rest} …", size, w, face))
-    out
-}
-
 /// A title over its lines, level with what's beside it on a row's line.
 fn title_of(l: look.Look, mut v: ui.View<views.Msg>, key: str, lines: Vec<str>, w: f32, ink: ui.Color, face: u8, size: f32 = kit.TEXT) {
     let (line, lead) = (line_of(l), lead_of(l))
@@ -205,17 +166,12 @@ fn title_of(l: look.Look, mut v: ui.View<views.Msg>, key: str, lines: Vec<str>, 
 }
 fn title_tall(l: look.Look, lines: u64) -> f32 { std.num.max<f32>(line_of(l) - lead_of(l), 0.0) + lines.to_f32() * lead_of(l) }
 
-/// `words` in a box just as wide as they are: what's laid beside or round them goes by the ruler, not by a guess at them.
-fn exact(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
-    v.row(key, ui.Box { w: .Fixed(std.f32.ceil(l.wide(words, size, face))), h: .Fixed(l.line(size)), align: .Center }) { mut v => kit.text(l, mut v, "words", words, size, color, face, true) }
-}
-
 /// Lines added and removed, each in its colour.
 fn delta(l: look.Look, mut v: ui.View<views.Msg>, key: str, added: i64, removed: i64, size: f32) {
     if added <= 0 && removed <= 0 { return }
     v.row(key, ui.Box { w: .Hug, align: .Center, gap: l.wide(" ", size) }) { mut v =>
-        if added > 0 { exact(l, mut v, "more", words.git.added(client.in_threes(added)), size, l.c.diff_added) }
-        if removed > 0 { exact(l, mut v, "less", words.git.removed(client.in_threes(removed)), size, l.c.diff_removed) }
+        if added > 0 { kit.exact(l, mut v, "more", words.git.added(client.in_threes(added)), size, l.c.diff_added) }
+        if removed > 0 { kit.exact(l, mut v, "less", words.git.removed(client.in_threes(removed)), size, l.c.diff_removed) }
     }
 }
 fn delta_wide(l: look.Look, added: i64, removed: i64, size: f32) -> f32 {

@@ -147,3 +147,19 @@ test "reusing a single run's advance matches measuring the pieces again at every
         }
     }
 }
+
+test "words too wide for their line lose their end, their start or their middle between letters, and what's left fits" {
+    let k = l()
+    let s = "a/päth/to/thé/file.txt"
+    let w = k.wide(s, 15.0)
+    assert kit.text.cut_end(s, w, k, 15.0) == s && kit.text.cut_start(s, w, k, 15.0) == s && kit.text.cut_middle(s, w, k, 15.0) == s
+    for n in 1..40u64 {
+        let room = w * n.to_f32() / 40.0
+        let (a, b) = (kit.text.cut_end(s, room, k, 15.0), kit.text.cut_start(s, room, k, 15.0))
+        if a != "" { assert k.wide(a, 15.0) <= room + 0.1 && a.ends_with("…") && s.starts_with(a[0..a.len - 3]) }
+        assert b.starts_with("…") && s.ends_with(b[3..b.len]) && (b.len == 3 || k.wide(b, 15.0) <= room + 0.1)
+    }
+    assert kit.text.cut_end(s, 1.0, k, 15.0) == ""
+    let lines = kit.clamp(k, "one two three four five six seven", 15.0, k.wide("three four", 15.0), 2)
+    assert lines.len() == 2 && lines[1].ends_with("…") && k.wide(lines[1], 15.0) <= k.wide("three four", 15.0) + 0.1
+}

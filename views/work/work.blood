@@ -119,7 +119,7 @@ pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views
             s.seats[i].work.spots[k].full = task
         }
         .Finished => if s.seats[i].work.what == "subagents" { s.seats[i].work.spots[k].agents_finished = !s.seats[i].work.spots[k].agents_finished } else { s.seats[i].work.spots[k].finished = !s.seats[i].work.spots[k].finished }
-        .Agent(call) => { if s.areas.work.known(host, id) is .Some(c) { agent_open(mut s, at, k, c, call); s.touch(.Work) } }
+        .Agent(call) => { if s.areas.work.known(host, id) is .Some(c) { agent_open(mut s, at, k, c, call) } }
         .Stop(task) => stop(mut s, at, host, id, task)
         .StopOf(_, _, _) => {}
         .Read(task, act) => read(mut s, at, k, task, act)
@@ -150,14 +150,14 @@ fn Seat.at(mut k: Seat, host: str, id: str) -> u64 {
 /// What this area asked for with `s.app.ask(…, .Work, tag, …)` or `s.app.call(.Work, tag, …)`.
 pub fn replied(mut s: views.Model, r: client.Reply) {
     if r.tag.starts_with("side") { side_replied(mut s, r); return }
-    if r.tag.starts_with("title ") { s.app.title_read(r); s.touch(.Work); return }
+    if r.tag.starts_with("title ") { s.app.title_read(r); return }
     let (at, what) = views.asked(r.tag)
     if what.starts_with("paste ") { side_pasted(mut s, at, try { std.num.parse_i64(what[6..what.len])?.to_u64() } catch { _ => 0 }, r); return }
     if what.starts_with("out ") { took_output(mut s, at, r, what[4..what.len]) }
     if what.starts_with("files ") { took_files(mut s, at, r, what[6..what.len].clone()) }
 }
 
-/// Something a host said that nobody asked for. Call `s.touch(.Work)` if it changes what's drawn.
+/// Something a host said that nobody asked for.
 pub fn heard(mut s: views.Model, h: client.Heard) { side_heard(mut s, h) }
 
 /// Its page, in the room it has: fill it.
@@ -204,7 +204,6 @@ pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Pres
     if s.seats[i].work.spots[k].full == "" { return false }
     s.seats[i].work.spots[k].was = s.seats[i].work.spots[k].full.clone()
     s.seats[i].work.spots[k].full = ""
-    s.touch(.Work)
     true
 }
 
@@ -222,7 +221,7 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     if page.what == "artifacts" {
         let (host, id) = chat_of(s, at)
         let n = if s.app.talk_at(host, id) is .Some(t) { s.app.talks[t].talk.work.rev + 1 } else { 0 }
-        if n != s.seats[i].work.made { s.seats[i].work.made = n; s.touch(.Work); return true }
+        if n != s.seats[i].work.made { s.seats[i].work.made = n; return true }
     }
     false
 }

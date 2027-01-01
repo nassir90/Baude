@@ -52,7 +52,8 @@ test "another computer's folder has what its host knows" {
     let g = Signal.of("far", "/srv/notes", false)
     g.read("c1", 1, "The `worker` table, on branch `fix/late-start`, and `lost_name`.", true)
     assert g.next() is .None && g.names("c1").len() == 0
-    g.catalogued("{\"items\":[{\"surface\":\"fix/late-start\",\"path\":null,\"entry\":{\"kind\":\"branch\",\"hint\":null,\"sources\":[[\"Branch\",\"\"]]}}]}")
+    read_catalogue("{\"items\":[{\"surface\":\"fix/late-start\",\"path\":null,\"entry\":{\"kind\":\"branch\",\"hint\":null,\"sources\":[[\"Branch\",\"\"]]}}]}", mut g.catalogue)
+    g.again_known()
     g.tables.push(Table { server: "db-1", engine: "postgres", database: "notes", schema: "public", name: "worker" })
     g.tabled(wire.DatabasesReply {}, "other", "postgres", "x")
     assert state_of(g, "c1", "fix/late-start") == "resolved" && state_of(g, "c1", "worker") == "resolved" && state_of(g, "c1", "lost_name") == "none"

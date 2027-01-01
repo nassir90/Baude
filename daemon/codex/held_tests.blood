@@ -60,8 +60,7 @@ test "what it really has is said back: as it opens, then as each turn's taken" {
     assert turn.on == .Some(true) && turn.why == "Writes only in its folder"
 }
 
-test "agy and pi are refused where a sandbox is demanded, and one that isn't known is the strictest" {
+test "agy and pi are refused where a sandbox is demanded" {
     assert unheld(.Free, "Antigravity") == ""
     assert unheld(.ReadOnly, "Antigravity") == "Antigravity has no sandbox, and Baude Write starts only sandboxed chats"
-    assert within(.Unknown) == .ReadOnly && within(.None) == .Free
 }

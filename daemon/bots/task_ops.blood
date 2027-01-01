@@ -90,7 +90,7 @@ fn run_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, chat: str, s: 
         if x.origin is .Some(o) { from = o.chat.clone() }
         if from == "" { from = x.acting.clone() }
     }
-    if daemon.is_id(from) { b.from = .Some(from) }
+    if client.is_an_id(from) { b.from = .Some(from) }
     if daemon.opt_text(c, "script") is .Some(script) {
         let f = daemon.Fields.new()
         let name = daemon.text_at(c, "name")
@@ -148,7 +148,7 @@ fn task_choices(mut h: daemon.Host, who: daemon.Who, chat: str, kind: str) {
 
 fn clock_json(h: daemon.Host) -> str needs { std.sys.Clock } {
     let f = daemon.Fields.new()
-    f.raw("zone", null_or(h.bots.tasks.zone))
+    f.raw("zone", daemon.null_or(h.bots.tasks.zone))
     f.int("offset", ahead_at(h.now.to_i64()))
     f.finish()
 }

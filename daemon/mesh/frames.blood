@@ -2,13 +2,6 @@
 /// who a tunnel's from, signed. Written byte for byte as the Rust host writes them, and read as leniently as it reads.
 namespace daemon.mesh
 
-/// This wire's version (schema/variables/VERSION).
-pub const MESH_VERSION: i64 = 58
-/// Hosts a tunnel may pass through.
-const MESH_TTL: i64 = 16
-/// How far a signed open's time may be from this host's clock (seconds).
-const MESH_SIGNED_S: f64 = 300.0
-
 // ---- reading, leniently
 
 /// A list's objects, each as it was written, on one line.
@@ -29,19 +22,6 @@ pub fn line_object(line: str) -> Option<std.json.Cursor> from { line } {
     if daemon.kind_of(c) is .Object { .Some(c) } else { .None }
 }
 
-/// Whether this can be given to ssh as where to go: a name, user@host or an address, not an option.
-pub fn is_ssh_dest(s: str) -> bool {
-    if s.len == 0 || s.byte(0) == '-' { return false }
-    for i in 0..s.len {
-        let b = s.byte(i)
-        if !std.text.is_ascii_alnum(b) && !"_.@%:[]+-".contains(std.text.from_scalar(b.to_u32())) { return false }
-    }
-    true
-}
-
-/// A commit's id: 7 to 64 digits, 0 to 9 and a to f.
-fn is_hex_commit(s: str) -> bool { s.len >= 7 && s.len <= 64 && std.enc.is_lower_hex(s) }
-
 // ---- keys
 
 fn decode64(s: str) -> Option<Vec<u8>> {
@@ -55,16 +35,6 @@ pub fn valid_key(key: str) -> Option<str> {
     if key.len != 44 { return .None }
     if decode64(key) is .Some(b) { if b.len() == 32 { return .Some(key.clone()) } }
     .None
-}
-
-/// Is `sig` (base64) body's, signed with `key` (Ed25519's public half, in base64)?
-pub fn signed_by(key: str, body: str, sig: str) -> bool {
-    let .Some(key) = decode64(key) else { return false }
-    let .Some(sig) = decode64(sig) else { return false }
-    if key.len() != 32 { return false }
-    let k: [u8; 32] = [0u8; 32]
-    for i in 0..32 { k[i] = key[i] }
-    std.crypto.ed25519_verify_bytes(k, body, sig) == .Valid
 }
 
 /// This host's key: the 32 bytes mesh-key keeps, in hex.
@@ -92,7 +62,7 @@ pub fn MeshKey.sign(k: MeshKey, body: str) -> str { encode64(std.crypto.ed25519_
 /// `given`: a test's address is one to link to too (mesh_address).
 pub fn peer_hello(c: std.json.Cursor, given: bool) -> Option<wire.HostHello> {
     let id = daemon.opt_text(c, "id") ?? ""
-    if !daemon.is_id(id) { return .None }
+    if !client.is_an_id(id) { return .None }
     let name = daemon.opt_text(c, "name") ?? ""
     let h = wire.HostHello {
         name: .Some(if name == "" { client.shorten(id, 8) } else { client.shorten(name, 64) })
@@ -140,7 +110,7 @@ pub fn clean_sender(c: std.json.Cursor) -> wire.Sender {
         run: sender_text(c, "run")
         over: wire.SenderOver.of(daemon.opt_text(c, "over") ?? "")
         // (it names, no more: what's allowed is by signed's card, acting and most)
-        operator: if daemon.is_id(daemon.opt_text(c, "operator") ?? "") { daemon.opt_text(c, "operator") } else { .None }
+        operator: if client.is_an_id(daemon.opt_text(c, "operator") ?? "") { daemon.opt_text(c, "operator") } else { .None }
     }
     if s.kind is .Unknown { s.kind = .Host }
     s
@@ -443,7 +413,7 @@ pub struct MeshRecordGiven { record: MeshRecord }
 
 fn MeshRecordGiven.read(c: std.json.Cursor, given: bool) -> Option<MeshRecordGiven> {
     let id = daemon.opt_text(c, "id") ?? ""
-    if !daemon.is_id(id) { return .None }
+    if !client.is_an_id(id) { return .None }
     let seq: Option<u64> = try { c.opt_u64("seq")? } catch { _ => .None }
     let .Some(seq) = seq else { return .None }
     let info = daemon.field(c, "info")?
@@ -459,7 +429,7 @@ fn MeshRecordGiven.read(c: std.json.Cursor, given: bool) -> Option<MeshRecordGiv
             n += 1
             if n > 256 { break }
             let l = if daemon.kind_of(x) is .Str { wire.str_of(x) } else { "" }
-            if daemon.is_id(l) && !links.contains(l) { links.push(l) }
+            if client.is_an_id(l) && !links.contains(l) { links.push(l) }
         }
     }
     links.sort()
@@ -468,7 +438,7 @@ fn MeshRecordGiven.read(c: std.json.Cursor, given: bool) -> Option<MeshRecordGiv
         info: MeshInfo {
             hello: move hello
             providers: given_objects(info, "providers", 32), deciders: given_objects(info, "deciders", 32), heads: given_objects(info, "heads", 32)
-            commit: if is_hex_commit(commit) { .Some(commit.clone()) } else { .None }
+            commit: if client.is_commit(commit) { .Some(commit.clone()) } else { .None }
             made: if made > 0 { .Some(made) } else { .None }
         }
     } })

@@ -498,7 +498,7 @@ priv fn PiChat.dialog(mut c: PiChat, d: std.json.Value, mut io: Pio) {
     let ask = if method == "input" { daemon.js.message(daemon.js.text_in(d, "title")) ?? nothing() } else { nothing() }
     if daemon.js.text_in(ask, "baude") != "can_use_tool" {
         // (only ask.ts's are for Baude)
-        if one_of(method, ["select", "confirm", "input", "editor"]) { c.answer(mut io, id, .None) }
+        if daemon.one_of(method, ["select", "confirm", "input", "editor"]) { c.answer(mut io, id, .None) }
         return
     }
     if c.mode == "bypassPermissions" { c.answer(mut io, id, .Some(daemon.js.obj([("behavior", daemon.js.s("allow"))]))); return }

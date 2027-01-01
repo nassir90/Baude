@@ -276,7 +276,8 @@ pub struct Card {
 
 pub const CARD_FORMAT: str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B%x00"
 
-fn all_digits(t: str) -> Option<i64> { if t != "" && digits_end(t, 0) == t.len { .Some(int_of(t)) } else { .None } }
+/// A whole number, where a text's nothing else.
+fn whole_number(t: str) -> Option<i64> { if client.all_digits(t) { .Some(int_of(t)) } else { .None } }
 
 fn without_breaks(t: str) -> str {
     let i: u64 = 0
@@ -301,7 +302,7 @@ pub fn numstat(parts: Vec<str>, from: u64) -> Vec<FileChange> {
             path = parts[i + 1].clone()
             i += 2
         }
-        files.push(FileChange { path, was, added: all_digits(f[0]), removed: all_digits(f[1]) })
+        files.push(FileChange { path, was, added: whole_number(f[0]), removed: whole_number(f[1]) })
     }
     files
 }

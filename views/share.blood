@@ -23,7 +23,6 @@ pub fn Model.share_in(mut s: Model, c: std.json.Cursor) -> bool {
         return true
     } }
     s.shared = .Some(Shared { text: client.text_at(c, "text"), files: if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "" } })  // (untyped: from before the rule)
-    s.touch(.Sidebar)
     s.kit.dropped()
     if client.node_at(c, "to") is .Some(to) {
         let id = client.text_at(to, "id")  // (untyped: from before the rule)
@@ -45,7 +44,6 @@ pub fn Model.share_out(mut s: Model) -> bool {
     let page = w.page_at(w.now())
     if !(page.area is .Chat) || page.what != "" { return false }
     s.shared = .None
-    s.touch(.Sidebar)
     views.composer.give(mut s, page.host, page.id, x.text, x.files)
     true
 }

@@ -143,26 +143,5 @@ pub fn drop_folder(p: Places, folder: str) needs { std.sys.Fs } {
     if p.made(folder) { try { std.sys.Fs.remove_tree(folder)? } catch { _ => {} } }
 }
 
-/// The `projects` folders of accounts that keep chats of their own: those that aren't links to the host's.
-pub fn own_projects(folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    for f in folders {
-        let projects = "${f}/projects"
-        if daemon.is_dir(projects) && !is_link(projects) { out.push(projects) }
-    }
-    out
-}
-
-/// The account a chat of Claude's own is under, found by whose folder has its transcript; "" for none.
-pub fn profile_with(folders: Vec<(str, str)>, session: str) -> str needs { std.sys.Fs } {
-    for f in folders {
-        let projects = "${f.1}/projects"
-        if is_link(projects) { continue }
-        let dirs = try { std.sys.Fs.list(projects)? } catch { _ => continue }
-        for d in dirs { if there("${projects}/${d.name}/${session}.jsonl") { return f.0.clone() } }
-    }
-    ""
-}
-
 /// An account's id: 32 hex digits.
 pub fn new_account_id() -> str needs { std.sys.Random } { std.text.replace(daemon.new_id(), "-", "") }

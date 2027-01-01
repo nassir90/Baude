@@ -77,9 +77,8 @@ test "rules from before operators become a grant for each machine they were abou
     // (one only an "everybody" was about: what it reached, for that machine by name)
     assert grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:m-3" && g.level == "baude_write" })
     assert !grants.any(|g: daemon.core.Given| -> bool { g.who == "operators" })
-    // (one that can't be read lets nobody in; what's written is read again)
+    // (one that can't be read lets nobody in)
     assert daemon.core.grants_of_old("{\"rules\":", ["m-1"], 5.0).len() == 0
-    assert (daemon.core.grants_in(daemon.core.grants_json(grants)) ?? []).len() == grants.len()
     assert daemon.core.grants_in(was) is .None
 }
 

@@ -527,9 +527,6 @@ pub fn Lines.tick(mut l: Lines, now_ns: u64, k: look.Look) -> bool {
 /// How far past an edge's margin a pointer is.
 priv fn over(at: f32, room: f32) -> f32 { std.num.clamp<f32>(if at < EDGE { at - EDGE } else if at > room - EDGE { at - (room - EDGE) } else { 0.0 }, -200.0, 200.0) }
 
-/// When the scrollbars go, 0 for never.
-pub fn Lines.wakes(l: Lines) -> u64 { if l.rolled > 0 && l.now < l.rolled + LINGER { l.rolled + LINGER } else { 0 } }
-
 fn Lines.barred(l: Lines) -> bool { l.near || l.grip is .Up { .. } | .Across { .. } || l.rolled > 0 && l.now < l.rolled + LINGER }
 
 // ---- what's selected
@@ -623,7 +620,7 @@ fn Lines.line<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, i: u64, y: f32, 
         let end = k.wide(r.end, size, look.MONO)
         say(mut v, k, "⋯", x, y, h, l.cell * 2.0, size, muted)
         let room = l.w - 24.0 - l.cell - 16.0 - end
-        say(mut v, k, cut(k, r.said, size, room), x + l.cell + 8.0, y, h, room, size, muted)
+        say(mut v, k, kit.text.cut_end(r.said, room, k, size, look.MONO), x + l.cell + 8.0, y, h, room, size, muted)
         say(mut v, k, r.end, l.w - 12.0 - end, y, h, end, size, look.mix(ground, muted, 0.8))
         return
     }
@@ -758,16 +755,6 @@ fn Hue.run_at(h: Hue, at: u64) -> u64 {
     let (lo, hi): (u64, u64) = (0, h.runs.len())
     while lo < hi { let mid = (lo + hi) / 2; if h.runs[mid].to <= at { lo = mid + 1 } else { hi = mid } }
     lo
-}
-
-/// Cut to a width, with an ellipsis.
-fn cut(k: look.Look, words: str, size: f32, w: f32) -> str {
-    if k.wide(words, size, look.MONO) <= w { return words.clone() }
-    let cell = k.wide("0", size, look.MONO)
-    let n = std.num.max<f32>(w / cell - 1.0, 0.0).to_u64()
-    let at: u64 = 0
-    for _ in 0..n { if at < words.len { at = kit.text.after(words, at) } }
-    "${words[0..at]}…"
 }
 
 fn Lines.bars<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, ground: ui.Color) {

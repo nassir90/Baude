@@ -306,8 +306,6 @@ fn runs_came(mut s: views.Model, r: client.Reply) {
         } }
         s.areas.signal.runs[k].found.push(Running { context: part[4].clone(), space: row.r#namespace.clone(), kind: part[2].clone(), name: row.name.clone(), state, ok })
     }
-    s.touch(.Signal)
-    s.touch(.Frame)
 }
 
 fn running(s: views.Model, at: views.At, r: client.signal.Ref, w: f32, mut v: ui.View<views.Msg>) {
@@ -381,7 +379,6 @@ pub fn press(mut s: views.Model, at: views.At, name: str, from: ui.Rect) {
         .Schema => if !open_table(mut s, at, name) { pops(mut s, at, "name", name, from, if r.locations.len() == 0 { NARROW } else { WIDE }) }
         .Cluster(_) => open_cluster(mut s, at, name)
     }
-    s.touch(.Signal)
 }
 
 /// A name picked in a list, or on a page, opened where it is: a file at its line, a branch in Git, an object of a cluster, a table, a page on
@@ -423,11 +420,7 @@ pub fn show_name(mut s: views.Model, at: views.At, name: str) {
     s.seats[i].signal.card = name.clone()
     s.seats[i].signal.reading = false
     s.show_side(at, views.Page.of(.Signal))
-    s.touch(.Signal)
 }
-
-/// What's copied for it, where its page's menu asks.
-pub fn copied(s: views.Model, at: views.At, name: str) -> str { if ref_of(s, at, name) is .Some(r) { r.copied(root_of(s, at)) } else { name.clone() } }
 
 /// Opens a place of its, where its line is now.
 fn open_place(mut s: views.Model, at: views.At, name: str, n: u64) {
@@ -446,7 +439,7 @@ fn place_came(mut s: views.Model, at: views.At, what: str, x: client.Reply) {
     let out = if x.error == "" { client.text_at(std.json.Cursor.new(x.body), "out") } else { "" }
     if place.found_at(out) is .Some(line) { go(mut s, at, place, line); return }
     let (host, chat) = chat_there(s, at)
-    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.stale(part[2]); s.touch(.Signal); s.touch(.Chat) }
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.stale(part[2]) }
     s.toast(at, "The code there changed and this couldn't be found again", "", .None, 6000)
 }
 

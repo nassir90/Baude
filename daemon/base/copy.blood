@@ -13,17 +13,6 @@ pub fn text(s: str) -> Arg { .Text { value: s.clone() } }
 pub fn num(n: i64) -> Arg { .Int { value: n } }
 pub fn count(n: u64) -> Arg { .Int { value: std.num.min<u64>(n, 9223372036854775807).to_i64() } }
 
-/// Any JSON as an argument.
-pub fn json(v: std.json.Value) -> Arg {
-    match v {
-        .Null => .Nothing,
-        .Bool { value } => .Flag { value },
-        .Str { value } => .Text { value: value.clone() },
-        .Number { .. } => if v.as_i64() is .Some(n) { .Int { value: n } } else { .Float { value: v.as_f64() ?? 0.0 } },
-        .List { .. } | .Object { .. } => .Text { value: v.encode() },
-    }
-}
-
 /// As text: a text as it is, a number as JSON writes it, a flag as true or false, nothing as null.
 pub fn plain(a: Arg) -> str {
     match a {
@@ -72,9 +61,6 @@ fn message(key: str) -> Option<u64> {
     }
     .None
 }
-
-/// Is there such a message?
-pub fn has(key: str) -> bool { message(key).is_some() }
 
 /// What the message says; a key that isn't there is said as itself.
 pub fn say(key: str) -> str { say_with(key, []) }

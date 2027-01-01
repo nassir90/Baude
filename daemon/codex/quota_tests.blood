@@ -28,3 +28,8 @@ test "the ports listened on, by lsof and by ss" {
     let ss = "LISTEN 0 4096 127.0.0.1:5001 0.0.0.0:* users:((\"agy\",pid=40,fd=9))\nLISTEN 0 4096 127.0.0.1:6000 0.0.0.0:* users:((\"x\",pid=401,fd=9))\n"
     assert ports_in(ss, "40") == [5001]
 }
+
+test "a word is looked for in a command line with letters of several bytes" {
+    assert word_in("/home/ada/josé/bin/agy serve", "agy")
+    assert !word_in("/home/ada/josé/été", "agy")
+}

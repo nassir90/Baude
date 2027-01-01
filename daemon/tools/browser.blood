@@ -11,7 +11,7 @@ fn emission_op(tool: str) -> str {
         "read_console_messages" => "console", "read_network_requests" => "network", "resize_window" => "resize", _ => "",
     }
     if does != "" { return does }
-    if one_of(tool, ["navigate", "screenshot", "zoom", "read_page", "find", "click", "hover", "drag", "type", "key", "scroll", "form_input", "save_pdf", "prompts", "answer_prompt"]) { return tool.clone() }
+    if daemon.one_of(tool, ["navigate", "screenshot", "zoom", "read_page", "find", "click", "hover", "drag", "type", "key", "scroll", "form_input", "save_pdf", "prompts", "answer_prompt"]) { return tool.clone() }
     "wait"
 }
 
